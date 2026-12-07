@@ -463,6 +463,7 @@ This repository is directed, architected, and maintained by **Mischa** ([`mischa
 
 - **Machine-Checked Verification:** Every theorem count, 179-theorem CI `#print axioms` gate (`0 sorryAx`, `0 Lean.ofReduceBool`, `0` custom axioms), 23-closure native & browser Wasm `nanoda_lib 0.4.33` check, Charon + Aeneas refinement, live `rustc 1.100.0` RV64GC parity check, 9/9 killed hardware mutant suite, 8-ROM QEMU `virt` boot, Verilator/Icarus/Yosys `8/8` SAT equivalence check, and LibreLane `3.0.17` SKY130A DRC/LVS/STA signoff metric is mechanically verified in CI rather than estimated.
 - **Formalization Manifest (`v0.4`):** [formalization.yaml](formalization.yaml)
+- **Trust Surface & Verification Contract:** [TRUST.md](TRUST.md)
 - **Citation Metadata:** [CITATION.cff](CITATION.cff)
 - **Agent & Epistemic Charter:** [AGENTS.md](AGENTS.md)
 - **Release History:** [CHANGELOG.md](CHANGELOG.md)
