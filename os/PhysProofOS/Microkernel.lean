@@ -1037,10 +1037,245 @@ theorem microkernel_baseline_boots_ok :
   ⟨microkernel_baseline_contract_ok,
    passesMicrokernelContract_obs bootMicrokernelRom microkernel_baseline_contract_ok⟩
 
-set_option maxRecDepth 32768 in
+private theorem verifyMicrokernelTrace_add (m n : Nat) (st : SecureState) (ok : Bool) (c : Nat) :
+    verifyMicrokernelTrace (m + n) st ok c =
+      let r := verifyMicrokernelTrace m st ok c
+      verifyMicrokernelTrace n r.2.2 r.1 r.2.1 := by
+  induction m generalizing st ok c with
+  | zero => rw [Nat.zero_add]; rfl
+  | succ k ih =>
+    rw [Nat.succ_add]
+    simp only [verifyMicrokernelTrace]
+    split
+    · exact ih (stepSecure st) _ _
+    · exact ih (stepSecure st) _ _
+
+private theorem stepSecure_of_halted (st : SecureState) (h : st.halted = true) :
+    stepSecure st = st := by
+  unfold stepSecure
+  simp only [h, Bool.true_or, ↓reduceIte]
+
+private theorem verifyMicrokernelTrace_halted (n : Nat) (st : SecureState) (ok : Bool) (c : Nat)
+    (hH : st.halted = true) (hM : st.privMode = PRIV_M) :
+    verifyMicrokernelTrace n st ok c = (ok, c, st) := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    unfold verifyMicrokernelTrace
+    rw [stepSecure_of_halted st hH]
+    have hCond : (st.privMode == PRIV_M && st.privMode == PRIV_U) = false := by
+      rw [hM]; decide
+    simp only [hCond, Bool.false_eq_true, ↓reduceIte]
+    exact ih
+
+private theorem bv5_funext (f g : BitVec 5 → BitVec 64)
+    (h : (List.finRange 32).all (fun i => f (BitVec.ofNat 5 i.val) == g (BitVec.ofNat 5 i.val)) = true) :
+    f = g := by
+  funext r
+  have hall := List.all_eq_true.mp h ⟨r.toNat, r.isLt⟩ (List.mem_finRange _)
+  rw [beq_iff_eq, BitVec.ofNat_toNat] at hall
+  exact hall
+
+private def checkSecureStateCore (a b : SecureState) : Bool :=
+  a.pc == b.pc &&
+  a.pmpcfg0 == b.pmpcfg0 &&
+  a.pmpaddr0 == b.pmpaddr0 &&
+  a.pmpaddr1 == b.pmpaddr1 &&
+  a.pmpaddr2 == b.pmpaddr2 &&
+  a.pmpaddr3 == b.pmpaddr3 &&
+  a.mstatus == b.mstatus &&
+  a.mtvec == b.mtvec &&
+  a.mepc == b.mepc &&
+  a.mcause == b.mcause &&
+  a.mtval == b.mtval &&
+  a.satp == b.satp &&
+  a.mcycle == b.mcycle &&
+  a.privMode == b.privMode &&
+  a.uartTx == b.uartTx &&
+  a.halted == b.halted &&
+  a.trapped == b.trapped &&
+  (List.finRange 32).all (fun i => a.regs (BitVec.ofNat 5 i.val) == b.regs (BitVec.ofNat 5 i.val))
+
+private theorem secureState_eq_of_check (a b : SecureState)
+    (hCore : checkSecureStateCore a b = true) (hMem : a.mem = b.mem) : a = b := by
+  cases a; cases b
+  simp only [checkSecureStateCore, Bool.and_eq_true, beq_iff_eq] at hCore
+  rcases hCore with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, hRegs⟩
+  dsimp only at hMem
+  exact (SecureState.mk.injEq ..).mpr
+    ⟨h1, bv5_funext _ _ hRegs, hMem, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩
+
+private def checkTraceRes (r : Bool × Nat × SecureState) (ok : Bool) (c : Nat) (s : SecureState) : Bool :=
+  r.1 == ok && r.2.1 == c && checkSecureStateCore r.2.2 s
+
+private theorem mkTraceChunk_eq (r : Bool × Nat × SecureState) (ok : Bool) (c : Nat) (s : SecureState)
+    (hCheck : checkTraceRes r ok c s = true) (hMem : r.2.2.mem = s.mem) :
+    r = (ok, c, s) := by
+  rcases r with ⟨ok', c', st'⟩
+  simp only [checkTraceRes, Bool.and_eq_true, beq_iff_eq] at hCheck
+  rcases hCheck with ⟨⟨hOk, hC⟩, hCore⟩
+  dsimp only at hMem
+  rw [hOk, hC, secureState_eq_of_check st' s hCore hMem]
+
+private def checkOptSecureState (o : Option SecureState) (s : SecureState) : Bool :=
+  match o with
+  | none => false
+  | some a => checkSecureStateCore a s
+
+private theorem optSecureState_eq_some (o : Option SecureState) (s : SecureState)
+    (hCore : checkOptSecureState o s = true)
+    (hMem : match o with | none => False | some a => a.mem = s.mem) :
+    o = some s := by
+  cases o with
+  | none => cases hMem
+  | some a =>
+    congr 1
+    exact secureState_eq_of_check a s hCore hMem
+
+private def mkSupInit : SecureState :=
+  mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload
+
+private def mkSupMem1 : BitVec 64 → BitVec 8 :=
+  writeByte
+    (writeByte
+      (writeByte (initSecureMem bootMicrokernelSuperoptRom umodeMicrokernelPayload)
+        VAULT_CANARY_ADDR 0xA5#8)
+      VAULT_OTP_ADDR 0x5A#8)
+    VAULT_CAP_ADDR 0x03#8
+
+private def mkSupMem2 : BitVec 64 → BitVec 8 :=
+  writeByte mkSupMem1 VAULT_OTP_ADDR 0#8
+
+private def mkSupS29 : SecureState :=
+  { pc       := 0x80002000#64
+    regs     := fun _ => 0#64
+    mem      := mkSupMem1
+    pmpcfg0  := STAGE1_PMPCFG0
+    pmpaddr0 := STAGE1_PMPADDR0
+    pmpaddr1 := STAGE1_PMPADDR1
+    pmpaddr2 := STAGE1_PMPADDR2
+    pmpaddr3 := STAGE1_PMPADDR3
+    mstatus  := 0x0000000A00000000#64
+    mtvec    := 0x80000074#64
+    mepc     := 0x80002000#64
+    mcause   := 0#64
+    mtval    := 0#64
+    satp     := 0#64
+    mcycle   := 29
+    privMode := PRIV_U
+    uartTx   := []
+    halted   := false
+    trapped  := false }
+
+private def mkSupS54 : SecureState :=
+  { mkSupS29 with
+    pc     := 0x8000200C#64
+    mepc   := 0x8000200C#64
+    mcause := 8#64
+    mcycle := 54
+    mem    := mkSupMem2
+    regs   := fun r => if r == 10#5 then 0x53#64 else if r == 17#5 then 2#64 else 0#64 }
+
+private def mkSupS73 : SecureState :=
+  { mkSupS54 with
+    pc     := 0x80002014#64
+    mepc   := 0x80002014#64
+    mcycle := 73
+    uartTx := [0x53#8]
+    regs   := fun r => if r == 17#5 then 1#64 else 0#64 }
+
+private def mkSupS92 : SecureState :=
+  { mkSupS73 with
+    pc     := 0x8000201C#64
+    mepc   := 0x8000201C#64
+    mcycle := 92
+    uartTx := [0x53#8, 0x59#8] }
+
+private def mkSupS111 : SecureState :=
+  { mkSupS92 with
+    pc     := 0x80002024#64
+    mepc   := 0x80002024#64
+    mcycle := 111
+    uartTx := [0x53#8, 0x59#8, 0x53#8] }
+
+private def mkSupS128 : SecureState :=
+  { mkSupS111 with
+    pc       := 0x8000011C#64
+    mepc     := 0x80002028#64
+    mcause   := 5#64
+    mtval    := 0x80001000#64
+    mcycle   := 128
+    privMode := PRIV_M
+    halted   := true
+    uartTx   := expectedUartSysOk
+    regs     := fun r =>
+      if r == 10#5 then 0x10000000#64
+      else if r == 11#5 then 0x0A#64
+      else if r == 17#5 then 1#64
+      else 0#64 }
+
+set_option maxRecDepth 16384 in
+private theorem mkSup_findUmode :
+    BootProof.findUmodeEntry 50 mkSupInit = some mkSupS29 :=
+  optSecureState_eq_some _ _ rfl rfl
+
+set_option maxRecDepth 16384 in
+private theorem mkSup_chunk1 :
+    verifyMicrokernelTrace 29 mkSupInit true 0 = (true, 1, mkSupS29) :=
+  mkTraceChunk_eq _ true 1 mkSupS29 rfl rfl
+
+set_option maxRecDepth 16384 in
+private theorem mkSup_chunk2 :
+    verifyMicrokernelTrace 25 mkSupS29 true 1 = (true, 2, mkSupS54) :=
+  mkTraceChunk_eq _ true 2 mkSupS54 rfl rfl
+
+set_option maxRecDepth 16384 in
+private theorem mkSup_chunk3 :
+    verifyMicrokernelTrace 19 mkSupS54 true 2 = (true, 3, mkSupS73) :=
+  mkTraceChunk_eq _ true 3 mkSupS73 rfl rfl
+
+set_option maxRecDepth 16384 in
+private theorem mkSup_chunk4 :
+    verifyMicrokernelTrace 19 mkSupS73 true 3 = (true, 4, mkSupS92) :=
+  mkTraceChunk_eq _ true 4 mkSupS92 rfl rfl
+
+set_option maxRecDepth 16384 in
+private theorem mkSup_chunk5 :
+    verifyMicrokernelTrace 19 mkSupS92 true 4 = (true, 5, mkSupS111) :=
+  mkTraceChunk_eq _ true 5 mkSupS111 rfl rfl
+
+set_option maxRecDepth 16384 in
+private theorem mkSup_chunk6 :
+    verifyMicrokernelTrace 17 mkSupS111 true 5 = (true, 5, mkSupS128) :=
+  mkTraceChunk_eq _ true 5 mkSupS128 rfl rfl
+
+private theorem mkSup_trace_165 :
+    verifyMicrokernelTrace 165 mkSupInit true 0 = (true, 5, mkSupS128) := by
+  have h165 : (165 : Nat) = 29 + (25 + (19 + (19 + (19 + (17 + 37))))) := rfl
+  rw [h165, verifyMicrokernelTrace_add, mkSup_chunk1]
+  dsimp only
+  rw [verifyMicrokernelTrace_add, mkSup_chunk2]
+  dsimp only
+  rw [verifyMicrokernelTrace_add, mkSup_chunk3]
+  dsimp only
+  rw [verifyMicrokernelTrace_add, mkSup_chunk4]
+  dsimp only
+  rw [verifyMicrokernelTrace_add, mkSup_chunk5]
+  dsimp only
+  rw [verifyMicrokernelTrace_add, mkSup_chunk6]
+  dsimp only
+  exact verifyMicrokernelTrace_halted 37 mkSupS128 true 5 rfl rfl
+
 private theorem microkernel_superopt_contract_ok :
     passesMicrokernelContract bootMicrokernelSuperoptRom = true := by
-  decide
+  unfold passesMicrokernelContract
+  dsimp only
+  have hF : BootProof.findUmodeEntry 50 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) =
+      some mkSupS29 := mkSup_findUmode
+  have hT : verifyMicrokernelTrace 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) true 0 =
+      (true, 5, mkSupS128) := mkSup_trace_165
+  rw [hF, hT]
+  rfl
 
 /-- Stage-2 ROM Theorem 2 (`microkernel_superopt_boots_ok`): Superoptimized microkernel ROM
     (72 insns / 288 B) satisfies the exact same full Stage-2 contract in 128 cycles. -/
