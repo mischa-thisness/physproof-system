@@ -73,7 +73,7 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
 <!-- oled-neon:showcase:start -->
 ## Live Observatory Showcase
 
-> Inspect every verified ROM, trigger live adversarial faults (Vault read, PMP lock bypass, W^X data exec, forged `ECALL` capability, cross-domain Sv39/MAC tamper), step the cycle-accurate 240Hz `soc.wasm` logic analyzer, zoom the 5,692-cell SKY130A die (`1×`–`16×`), trace the 16-edge Theory↔Silicon chain, and re-check all 23 proof closures in browser WebAssembly via `nanoda_lib 0.4.33` at [**`https://physproof.thisness.us/#os`**](https://physproof.thisness.us/#os) and [**`https://physproof.thisness.us/#soc`**](https://physproof.thisness.us/#soc).
+> Inspect every verified ROM, trigger live adversarial faults (Vault read, PMP lock bypass, W^X data exec, forged `ECALL` capability, cross-domain Sv39/MAC tamper), step the cycle-accurate 240Hz `soc.wasm` logic analyzer, zoom the 5,692-cell SKY130A die (`1×`–`16×`), trace the 18-edge Theory↔Silicon chain, and re-check all 23 proof closures in browser WebAssembly via `nanoda_lib 0.4.33` at [**`https://physproof.thisness.us/#os`**](https://physproof.thisness.us/#os) and [**`https://physproof.thisness.us/#soc`**](https://physproof.thisness.us/#soc).
 
 <p align="center">
   <a href="https://physproof.thisness.us/#os">
@@ -258,7 +258,7 @@ Across **20 core Lean 4 modules** (`20,815` core LOC + `361` LOC across 9 failin
 | [`silicon/PhysProofSoC/LandauerTile.lean`](silicon/PhysProofSoC/LandauerTile.lean) | 122 | 12 | 2 | Hardware `1 → 0` erasure & toggle accounting: `bitErasures_le_bitToggles`, `bitErasures_zeroize_exact` (`PP-0027` bridge target) |
 | [`silicon/PhysProofSoC/SocCore.lean`](silicon/PhysProofSoC/SocCore.lean) | 997 | — | — | Cycle-accurate 4-phase Stage-3 RV64IMW + Sv39 + 8-PMP + `custom-0` synchronous FSM (`rtlStep`) & `RtlSignals` wires |
 | [`silicon/PhysProofSoC/RefinementProof.lean`](silicon/PhysProofSoC/RefinementProof.lean) | 3,961 | 102 | 15 | End-to-end refinement & wire noninterference: `rtl_inst_refines_stepStage3`, `rtl_sv39_separates_page_fault_from_vault_pmp_fault`, `rtl_cycle_vault_noninterference`, `rtl_custom0_*` |
-| [`silicon/PhysProofSoC/SiliconScopeLedger.lean`](silicon/PhysProofSoC/SiliconScopeLedger.lean) | 320 | 7 | — | Compile-time 3-tier audit ledger (`SOC-001`..`SOC-010`) + **16-edge** Theory↔ISA/OS↔Silicon chain (`chain_count_exact`, `chain_physproof_modules_nodup`) |
+| [`silicon/PhysProofSoC/SiliconScopeLedger.lean`](silicon/PhysProofSoC/SiliconScopeLedger.lean) | 338 | 7 | — | Compile-time 3-tier audit ledger (`SOC-001`..`SOC-010`) + **18-edge** Theory↔ISA/OS↔Silicon chain (`chain_count_exact`, `chain_physproof_modules_nodup`) |
 | [`silicon/PhysProofSoC/Mutants/`](silicon/PhysProofSoC/Mutants) | 361 | 9 *(fail)* | 9/9 killed | **9 adversarial hardware bug mutants** — every mutant MUST fail Lean 4 elaboration in CI |
 | **`integration/` (`PhysProofSystem` — diamond join)** | **916** | **18** | **7** | **Cross-layer 10-ROM RTL boot proofs & Verilog/ledger emitter** |
 | [`integration/PhysProofSystem/BootVerification.lean`](integration/PhysProofSystem/BootVerification.lean) | 499 | 17 | 7 | Pure-kernel `decide` 4-phase RTL boot proofs for all **10 ROMs** + `rtl_domB_sv39_separates_page_fault_from_vault_pmp_fault` |
@@ -336,12 +336,12 @@ Every closure is deterministically exported from `isa/`, `os/`, or `silicon/`, v
 </details>
 
 <details>
-<summary><strong>16-Edge Compile-Time Theory ↔ ISA/OS ↔ Silicon Chain (<code>SiliconScopeLedger.lean</code>, incl. <code>PP-0027</code> &amp; <code>PP-0028</code>)</strong></summary>
+<summary><strong>18-Edge Compile-Time Theory ↔ ISA/OS ↔ Silicon Chain (<code>SiliconScopeLedger.lean</code>, incl. <code>PP-0027</code>, <code>PP-0028</code> &amp; <code>PP-0029</code>)</strong></summary>
 
-`silicon/PhysProofSoC/SiliconScopeLedger.lean` compiles and checks all 16 unique `PhysProof.*` → `PhysProofISA`/`PhysProofOS` → `PhysProofSoC`/`PhysProofSystem` → Verilog RTL edges at build time (`chain_count_exact`, `chain_physproof_modules_nodup`, `chain_proof_keys_valid`, plus `chain_theorems_exist_in_env` in `EmitMain.lean`):
+`silicon/PhysProofSoC/SiliconScopeLedger.lean` compiles and checks all 18 unique `PhysProof.*` → `PhysProofISA`/`PhysProofOS` → `PhysProofSoC`/`PhysProofSystem` → Verilog RTL edges at build time (`chain_count_exact`, `chain_physproof_modules_nodup`, `chain_proof_keys_valid`, plus `chain_theorems_exist_in_env` in `EmitMain.lean`):
 
 - **6 Primary Hardware-Block Edges:** `HardwareInTheLoop` → `pp_vault_gate`, `CertifiedSuperoptimization` → `pp_pmp_lock_byte`, `PvsNPCompiled` → `pp_mac61_unit`, `LandauerErasure` → `pp_landauer_counter`, `DigitalPhysicsBootstrap` (`PP-0016`) → `physproof_rv64_fsm`, `QuantumLandauerErasure` → `vault_sram_bank1`.
-- **10 Extended Theory & Phase-3 L6 ↔ L2/L3 Bridge Edges:** `ItFromBit` (`PP-0015`), `Lean4LeanContextErasureBoundary`, `QuantumLandauerFullRank`, `ThermoTriangle`, `UltimateLaptop`, `MargolusLevitin`, `LandauerTest`, `SourceCoding` (`PP-0028` → `PhysProofISA.ItsCrypto.otp_unique_key`), **`LandauerSiliconBridge`** (`PP-0027` → `PhysProofSoC.LandauerTile.bitErasures_zeroize_exact`), and **`SourceCodingItsCryptoBridge`** (`PP-0028` → `PhysProofISA.ItsCrypto.wcMac61_universal_unique_key`).
+- **12 Extended Theory & Phase-3/4 L6 ↔ L2/L3 Bridge Edges:** `ItFromBit` (`PP-0015`), `Lean4LeanContextErasureBoundary`, `QuantumLandauerFullRank`, `ThermoTriangle`, `UltimateLaptop`, `MargolusLevitin`, `LandauerTest`, `SourceCoding` (`PP-0028` → `PhysProofISA.ItsCrypto.otp_unique_key`), **`LandauerSiliconBridge`** (`PP-0027` → `PhysProofSoC.LandauerTile.bitErasures_zeroize_exact`), **`SourceCodingItsCryptoBridge`** (`PP-0028` → `PhysProofISA.ItsCrypto.wcMac61_universal_unique_key`), **`BusyBeaver`** (`PP-0029` → `PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3`), and **`BusyBeaverHardwareBridge`** (`PP-0029` → `PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3`).
 
 </details>
 

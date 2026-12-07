@@ -111,7 +111,7 @@ theorem ledger_has_all_three_tiers :
 theorem ledger_count_exact : v01Ledger.length = 10 := by
   decide
 
-/-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (16 Edges) -/
+/-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (18 Edges) -/
 
 /-- Single audited edge tracing a `PhysProof` theory module through `PhysProofISA` / `PhysProofOS`
     and a kernel-verified `PhysProofSoC` / `PhysProofSystem` theorem to a synthesized hardware RTL block.
@@ -144,9 +144,9 @@ def validSocProofKeys : List String :=
   , "soc_custom0_zeroize_trap"
   ]
 
-/-- Canonical 16-edge Theory <-> OS <-> Silicon chain unifying all 16 `PhysProof.*`
+/-- Canonical 18-edge Theory <-> OS <-> Silicon chain unifying all 18 `PhysProof.*`
     silicon/ISA-grounded theory modules (`6` primary hardware-block edges first, followed by
-    `10` extended theory-grounding and L6<->L2/L3 kernel bridge edges) with zero Python/JS duplication. -/
+    `12` extended theory-grounding and L6<->L2/L3 kernel bridge edges) with zero Python/JS duplication. -/
 def theoremToSiliconChain : List SiliconChainEdge :=
   [ -- Primary 6 hardware-block edges (1-to-1 with published nanoda_lib RTL closures)
     { leanTheorem     := "PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode"
@@ -294,9 +294,27 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , leanosModule    := "PhysProofISA.ItsCrypto"
     , ppTag           := some "PP-0028"
     , primary         := false }
+  , { leanTheorem     := "PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3"
+    , block           := "physproof_rv64_fsm"
+    , label           := "U-mode FSM Horizon"
+    , tier            := .leanKernelProved
+    , proofKey        := "soc_stage3_refines"
+    , physproofModule := "PhysProof.Foundations.AlgorithmicInfo.BusyBeaver"
+    , leanosModule    := "PhysProofSoC.RefinementProof"
+    , ppTag           := some "PP-0029"
+    , primary         := false }
+  , { leanTheorem     := "PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3"
+    , block           := "physproof_rv64_fsm"
+    , label           := "BB Hardware L6-L2 Bridge"
+    , tier            := .leanKernelProved
+    , proofKey        := "soc_stage3_refines"
+    , physproofModule := "PhysProof.Foundations.AlgorithmicInfo.BusyBeaverHardwareBridge"
+    , leanosModule    := "PhysProofSoC.RefinementProof"
+    , ppTag           := some "PP-0029"
+    , primary         := false }
   ]
 
-theorem chain_count_exact : theoremToSiliconChain.length = 16 := by
+theorem chain_count_exact : theoremToSiliconChain.length = 18 := by
   decide
 
 theorem chain_primary_count_exact :

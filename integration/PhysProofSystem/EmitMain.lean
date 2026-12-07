@@ -17,7 +17,7 @@ Emits:
 2. `build/roms_manifest.json` — Exact 32-bit machine words for all 10 verified ROMs directly
    from Lean (`bootBaselineRom`..`bootStage3SuperoptRom`, `socTileSelfTestRom`, `custom0SelfTestRom`).
 3. `build/ledger.json` — Compile-time `SiliconScopeLedger` (`v01Ledger`, 10 entries) and the
-   unified 16-edge Theory <-> OS <-> Silicon chain (`theoremToSiliconChain`).
+   unified 18-edge Theory <-> OS <-> Silicon chain (`theoremToSiliconChain`).
 -/
 
 open PhysProofSoC.RtlIr
@@ -388,6 +388,8 @@ private def resolvedChainTheoremNames : List String :=
   , nameToDotString ``PhysProofISA.ItsCrypto.otp_unique_key
   , nameToDotString ``PhysProofSoC.LandauerTile.bitErasures_zeroize_exact
   , nameToDotString ``PhysProofISA.ItsCrypto.wcMac61_universal_unique_key
+  , nameToDotString ``PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3
+  , nameToDotString ``PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3
   ]
 
 theorem chain_theorems_exist_in_env :

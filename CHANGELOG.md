@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Phase 4 `BusyBeaver` Hardware Horizon L6 ↔ L2 Grounding (`silicon/PhysProofSoC/SiliconScopeLedger.lean`, `integration/PhysProofSystem/EmitMain.lean`, `formalization.yaml`, `silicon/formalization.yaml`):**
+  - Expanded compile-time `theoremToSiliconChain` from `16` to `18` verified edges (`chain_count_exact : theoremToSiliconChain.length = 18`, `chain_physproof_modules_nodup`, `chain_proof_keys_valid`, `chain_theorems_exist_in_env`), grounding `PhysProof.Foundations.AlgorithmicInfo.BusyBeaver` and `PhysProof.Foundations.AlgorithmicInfo.BusyBeaverHardwareBridge` (`PP-0029`) directly to `PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3` (`physproof_rv64_fsm`, `proof_key: soc_stage3_refines`).
 - **Root Trust-Surface Contract & Zero-Escape-Hatch CI Ratchet (`TRUST.md`, `README.md`, `scripts/check_trust_surface.py`, `.github/workflows/ci-os.yml`, `.github/workflows/ci-silicon.yml`):**
   - Added repo-root `TRUST.md` (linked from `README.md`) formalizing the 3-tier trust contract (`SiliconScopeLedger.lean`), machine-paired CI verification gates, and the permanent `CNL-20261207-D1C5` Option `2A` zero-Mathlib integer/`BitVec` boundary across `isa/`, `os/`, `silicon/`, and `integration/`.
   - Added nesting-aware `scripts/check_trust_surface.py --self-test` enforcing strictly `0` `implemented_by`, `csimp`, `@[extern]`, Lean `unsafe`, `debug.skipKernelTC`, `trustedArith`, and `native_decide` across all 5 packages (`37` `.lean` files passing) and wired it into `ci-os.yml` and `ci-silicon.yml`.

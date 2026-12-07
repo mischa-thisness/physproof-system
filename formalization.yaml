@@ -65,7 +65,7 @@ automation:
       prompting_notes: "Mischa directs the 4-package diamond architecture, Stage-1/2/3 microkernel, non-speculative 4-phase RTL core, CE-gated Vault, custom-0 ISA extensions, SiliconScopeLedger honesty tiers, and adversarial mutant gates."
   notes: Three SHA-pinned path-filtered CI workflows (ci-os.yml, ci-silicon.yml, ci-proofs.yml) verify all 5 packages, 179 CI axiom gates, 9/9 killed HW mutants, 8-ROM QEMU boots, 8/8 Yosys equiv, SKY130A GDSII, and 23 nanoda_lib 0.4.33 closures.
 status:
-  scope: 20 core Lean 4 modules (585 core theorems across isa/, os/, os-aeneas/, silicon/, integration/), 179 CI #print axioms-gated headline theorems (57 ISA + 78 OS + 13 Aeneas + 24 SoC + 7 Integration), 9 mandatory failing HW mutants, 10 RTL-verified ROMs (8 QEMU virt ROMs), 16-edge compile-time SiliconScopeLedger chain, and 23 independently verified lean4export 3.1.0 + nanoda_lib 0.4.33 closures.
+  scope: 20 core Lean 4 modules (585 core theorems across isa/, os/, os-aeneas/, silicon/, integration/), 179 CI #print axioms-gated headline theorems (57 ISA + 78 OS + 13 Aeneas + 24 SoC + 7 Integration), 9 mandatory failing HW mutants, 10 RTL-verified ROMs (8 QEMU virt ROMs), 18-edge compile-time SiliconScopeLedger chain, and 23 independently verified lean4export 3.1.0 + nanoda_lib 0.4.33 closures.
   sorry_count: 0
   sorry_in_definitions: 0
   axioms: [propext, Classical.choice, Quot.sound]
