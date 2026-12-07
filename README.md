@@ -8,9 +8,9 @@
   <a href="https://physproof.thisness.us/#os"><img src="https://img.shields.io/badge/Live_OS_Cockpit-physproof.thisness.us%2F%23os-FFB800?style=flat-square&labelColor=18181B" alt="Live OS Cockpit" /></a>
   <a href="https://physproof.thisness.us/#soc"><img src="https://img.shields.io/badge/Live_Silicon_Lab-physproof.thisness.us%2F%23soc-FFB800?style=flat-square&labelColor=18181B" alt="Live Silicon Observatory" /></a>
   <a href="https://github.com/mischa-thisness/physproof-system/releases"><img src="https://img.shields.io/github/v/release/mischa-thisness/physproof-system?style=flat-square&color=FFB800&label=Release&labelColor=18181B" alt="Latest Release" /></a>
-  <a href="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-os.yml"><img src="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-os.yml/badge.svg" alt="CI OS" /></a>
-  <a href="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-silicon.yml"><img src="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-silicon.yml/badge.svg" alt="CI Silicon" /></a>
-  <a href="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-proofs.yml"><img src="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-proofs.yml/badge.svg" alt="CI Proofs" /></a>
+  <a href="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-os.yml"><img src="https://img.shields.io/github/actions/workflow/status/mischa-thisness/physproof-system/ci-os.yml?branch=main&style=flat-square&label=CI_OS&labelColor=18181B" alt="CI OS" /></a>
+  <a href="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-silicon.yml"><img src="https://img.shields.io/github/actions/workflow/status/mischa-thisness/physproof-system/ci-silicon.yml?branch=main&style=flat-square&label=CI_Silicon&labelColor=18181B" alt="CI Silicon" /></a>
+  <a href="https://github.com/mischa-thisness/physproof-system/actions/workflows/ci-proofs.yml"><img src="https://img.shields.io/github/actions/workflow/status/mischa-thisness/physproof-system/ci-proofs.yml?branch=main&style=flat-square&label=CI_Proofs&labelColor=18181B" alt="CI Proofs" /></a>
 </p>
 <p align="center">
   <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean_4-v4.36.0_(Zero_Mathlib_Core)-3B82F6?style=flat-square&labelColor=18181B" alt="Lean 4 v4.36.0 Zero Mathlib Core" /></a>
