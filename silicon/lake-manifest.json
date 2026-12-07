@@ -3,10 +3,10 @@
  "packages":
  [{"type": "path",
    "scope": "",
-   "name": "LeanOS",
+   "name": "PhysProofISA",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
-   "dir": "../os",
+   "dir": "../isa",
    "copy": false,
    "configFile": "lakefile.toml"}],
  "name": "PhysProofSoC",

@@ -1,29 +1,27 @@
-name = "LeanOS"
-version = "0.4.0"
+name = "PhysProofOS"
+version = "0.5.0"
 defaultTargets = [
-  "LeanOS.Rv64Isa",
-  "LeanOS.BootProof",
-  "LeanOS.SecurityProof",
-  "LeanOS.ItsCrypto",
-  "LeanOS.Sv39Mmu",
-  "LeanOS.Microkernel",
-  "LeanOS.Stage3Isa",
-  "LeanOS.P61Rv64Mac",
-  "LeanOS.RustcValidation",
-  "LeanOS.Stage3Sv39Ipc"
+  "PhysProofOS",
+  "PhysProofOS.BootProof",
+  "PhysProofOS.SecurityProof",
+  "PhysProofOS.Microkernel",
+  "PhysProofOS.P61Rv64Mac",
+  "PhysProofOS.RustcValidation",
+  "PhysProofOS.Stage3Sv39Ipc"
 ]
 
+[[require]]
+name = "PhysProofISA"
+path = "../isa"
+
 [[lean_lib]]
-name = "LeanOS"
+name = "PhysProofOS"
 roots = [
-  "LeanOS.Rv64Isa",
-  "LeanOS.BootProof",
-  "LeanOS.SecurityProof",
-  "LeanOS.ItsCrypto",
-  "LeanOS.Sv39Mmu",
-  "LeanOS.Microkernel",
-  "LeanOS.Stage3Isa",
-  "LeanOS.P61Rv64Mac",
-  "LeanOS.RustcValidation",
-  "LeanOS.Stage3Sv39Ipc"
+  "PhysProofOS",
+  "PhysProofOS.BootProof",
+  "PhysProofOS.SecurityProof",
+  "PhysProofOS.Microkernel",
+  "PhysProofOS.P61Rv64Mac",
+  "PhysProofOS.RustcValidation",
+  "PhysProofOS.Stage3Sv39Ipc"
 ]

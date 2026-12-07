@@ -60,7 +60,7 @@ def stream_event(
     *,
     kind: str,
     text: str,
-    module: str = "LeanOS.BootProof",
+    module: str = "PhysProofOS.BootProof",
     active: bool = True,
 ) -> None:
     if not token:
@@ -129,7 +129,7 @@ def verify_candidate_lean(name: str, lean_words_expr: str, mode: str = "boot") -
     probe = ROOT / ".lake" / f"_cand_{name}.lean"
     probe.parent.mkdir(parents=True, exist_ok=True)
     if mode == "stage3":
-        imports = "import LeanOS.Stage3Sv39Ipc\nopen LeanOS.Rv64 LeanOS.Stage3Isa LeanOS.Stage3Sv39Ipc"
+        imports = "import PhysProofOS.Stage3Sv39Ipc\nopen PhysProofISA.Rv64 PhysProofISA.Stage3Isa PhysProofOS.Stage3Sv39Ipc"
         expected_cyc = 328 if name == "stage3_baseline" else 302
         goal = (
             "set_option maxRecDepth 65536 in\n"
@@ -137,19 +137,19 @@ def verify_candidate_lean(name: str, lean_words_expr: str, mode: str = "boot") -
             f"theorem cand_equiv : passesStage3Contract candRom {expected_cyc} = true := by decide\n"
         )
     elif mode == "microkernel":
-        imports = "import LeanOS.Microkernel\nopen LeanOS.Rv64 LeanOS.BootProof LeanOS.Microkernel"
+        imports = "import PhysProofOS.Microkernel\nopen PhysProofISA.Rv64 PhysProofOS.BootProof PhysProofOS.Microkernel"
         goal = (
             "set_option maxRecDepth 32768 in\n"
             "theorem cand_equiv : passesMicrokernelContract candRom = true := by decide\n"
         )
     elif mode == "isolation":
-        imports = "import LeanOS.BootProof\nopen LeanOS.Rv64 LeanOS.BootProof"
+        imports = "import PhysProofOS.BootProof\nopen PhysProofISA.Rv64 PhysProofOS.BootProof"
         goal = (
             "set_option maxRecDepth 16384 in\n"
             "theorem cand_equiv : passesIsolationContract candRom = true := by decide\n"
         )
     else:
-        imports = "import LeanOS.BootProof\nopen LeanOS.Rv64 LeanOS.BootProof"
+        imports = "import PhysProofOS.BootProof\nopen PhysProofISA.Rv64 PhysProofOS.BootProof"
         goal = "theorem cand_equiv : observe (run candRom 20 {}) = expectedBootObs := by decide\n"
     probe.write_text(
         f"""{imports}
@@ -278,7 +278,7 @@ def build_stage3_mutants() -> tuple[list[int], list[int], list[int]]:
 
 SECURITY_THEOREMS = [
     {
-        "module": "LeanOS.Stage3Sv39Ipc",
+        "module": "PhysProofOS.Stage3Sv39Ipc",
         "name": "stage3_superopt_boots_ok",
         "property": "193-insn Stage-3 superopt ROM (-29.8% size, -7.9% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -286,7 +286,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_stage3_sv39_opt",
     },
     {
-        "module": "LeanOS.Stage3Sv39Ipc",
+        "module": "PhysProofOS.Stage3Sv39Ipc",
         "name": "stage3_booted_pmp_blocks_adversarial_vault_pte",
         "property": "Stage-3 Defense-in-Depth: even with a live adversarial Sv39 PTE mapping VA 0x1000 -> PA 0x8000_1000 in Domain B, hardware-locked PMP1 blocks Secret Vault access (mcause=5) while unmapped Domain A VA 0x3000 traps Sv39 (mcause=13)",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -294,7 +294,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_stage3_vault_pmp",
     },
     {
-        "module": "LeanOS.P61Rv64Mac",
+        "module": "PhysProofOS.P61Rv64Mac",
         "name": "wcMac61Routine_universal_unique_key",
         "property": "Constant-time branchless RV64M F_{2^61-1} Wegman-Carter MAC (21 insns / 84 B): exact 1/(2^61-1) forgery bound & unconditional 1-bit tamper rejection lifted directly to bare-metal RV64GC machine words",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -302,7 +302,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_p61_rv64_mac",
     },
     {
-        "module": "LeanOS.RustcValidation",
+        "module": "PhysProofOS.RustcValidation",
         "name": "rustc_stage1_contract_end_to_end",
         "property": "Closing the TCB: 10/10 real rustc 1.100.0 (riscv64gc-unknown-none-elf) compiled firmware functions (90 insns / 360 B, 0 relocs) universally translation-validated in Lean 4",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -310,7 +310,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_rustc_validation",
     },
     {
-        "module": "LeanOS.Microkernel",
+        "module": "PhysProofOS.Microkernel",
         "name": "roundtrip_ecall_noninterference",
         "property": "Stage-2 P=NP-invariant round-trip U -> ecall -> M -> mret -> U noninterference across arbitrary U-mode programs and step counts",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -318,7 +318,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_roundtrip_ni",
     },
     {
-        "module": "LeanOS.Microkernel",
+        "module": "PhysProofOS.Microkernel",
         "name": "microkernel_superopt_boots_ok",
         "property": "72-insn Stage-2 superopt microkernel (-25.0% size, -17.4% cyc): SYS_OTP_SEAL zeroizes Vault key, 3x SYS_UART_PUTC, 5/5 M->U scrubs, traps Vault read (mcause=5), emits SYS_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -326,14 +326,14 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_microkernel_opt",
     },
     {
-        "module": "LeanOS.Microkernel",
+        "module": "PhysProofOS.Microkernel",
         "name": "two_domain_ipc_isolation",
         "property": "2-domain capability-gated IPC + full 32-GPR context-switch scrubbing prevents cross-domain leakage without CAP_IPC_SEND",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
     {
-        "module": "LeanOS.Sv39Mmu",
+        "module": "PhysProofOS.SecurityProof",
         "name": "sv39_vault_unmapped_pmp_layered",
         "property": "Defense-in-depth: Stage-1 locked PMP blocks M-mode Secret Vault & ROM even under arbitrary adversarial S-mode Sv39 page tables",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -341,14 +341,14 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_sv39_pmp",
     },
     {
-        "module": "LeanOS.Sv39Mmu",
+        "module": "PhysProofISA.Sv39Mmu",
         "name": "sv39_wx_enforced",
         "property": "3-level Sv39 MMU enforces W^X, hardware SMEP/SMAP, reserved W=1/R=0 rejection, disjoint ASID isolation, and SFENCE.VMA TLB coherence",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
     {
-        "module": "LeanOS.ItsCrypto",
+        "module": "PhysProofISA.ItsCrypto",
         "name": "wcPolyMac61_forgery_keys_le",
         "property": "Multi-block Wegman-Carter polynomial forgery bound over prime field F_{2^61-1}: at most d colliding keys for any distinct d-block messages (<= d/(2^61-1))",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -356,14 +356,14 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_wc_poly_bound",
     },
     {
-        "module": "LeanOS.ItsCrypto",
+        "module": "PhysProofISA.ItsCrypto",
         "name": "wcPolyMacLen61_forgery_keys_le",
         "property": "Length-padded variable-length Wegman-Carter MAC bound over F_{2^61-1}: <= (max(d1,d2)+1)/(2^61-1) against unbounded P=NP/P=BQP adversaries",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
     {
-        "module": "LeanOS.ItsCrypto",
+        "module": "PhysProofISA.ItsCrypto",
         "name": "wcMac61_universal_unique_key",
         "property": "Wegman-Carter strongly universal_2 unique-key theorem over F_{2^61-1} (exact 1/(2^61-1) unconditional forgery bound)",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -371,7 +371,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_wc_mac61",
     },
     {
-        "module": "LeanOS.ItsCrypto",
+        "module": "PhysProofISA.ItsCrypto",
         "name": "p61_prime",
         "property": "Self-contained zero-Mathlib kernel Pocklington primality certificate for Mersenne prime P61 = 2^61 - 1",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -379,7 +379,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_p61_prime",
     },
     {
-        "module": "LeanOS.SecurityProof",
+        "module": "PhysProofOS.SecurityProof",
         "name": "umode_secret_noninterference",
         "property": "P=NP & P=BQP invariant information-theoretic noninterference across arbitrary U-mode programs and step counts",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -387,21 +387,21 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_noninterference",
     },
     {
-        "module": "LeanOS.SecurityProof",
+        "module": "PhysProofOS.SecurityProof",
         "name": "locked_pmp_immutable",
         "property": "Hardware-locked PMP2/PMP3 (L=1) ignore all M-mode and U-mode CSR writes until reset",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
     {
-        "module": "LeanOS.SecurityProof",
+        "module": "PhysProofOS.SecurityProof",
         "name": "wx_enforced_umode",
         "property": "Hardware-locked W^X prevents U-mode fetch from Data Sandbox and store to Code Sandbox",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
     {
-        "module": "LeanOS.BootProof",
+        "module": "PhysProofOS.BootProof",
         "name": "isolation_superopt_traps_and_boots_ok",
         "property": "44-insn Stage-1 superopt ROM (-24.1% size, -23.7% cyc) scrubs all 32 GPRs, locks 4-entry PMP, traps Vault read (mcause=5), emits PMP_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -409,7 +409,7 @@ SECURITY_THEOREMS = [
         "proof_key": "leanos_isolation_opt",
     },
     {
-        "module": "LeanOS.FirmwareRefinement",
+        "module": "PhysProofOS.FirmwareRefinement",
         "name": "rust_wc_mac_block_refines_wcMac61",
         "property": "Charon+Aeneas Rust->Lean refinement: #![no_std] firmware/src/lib.rs PMP, OTP, capabilities, Sv39 guards & 128-bit wc_mac_block proven panic-free & bit-exact to Lean specs",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
@@ -625,9 +625,9 @@ def main() -> int:
                 kind="lean" if ok else "status",
                 text=f"[{verdict}] {cname} ({insns} insns, {nbytes} B): {msg}",
                 module=(
-                    "LeanOS.Stage3Sv39Ipc"
+                    "PhysProofOS.Stage3Sv39Ipc"
                     if mode == "stage3"
-                    else ("LeanOS.Microkernel" if mode == "microkernel" else "LeanOS.BootProof")
+                    else ("PhysProofOS.Microkernel" if mode == "microkernel" else "PhysProofOS.BootProof")
                 ),
                 active=True,
             )
@@ -659,7 +659,7 @@ def main() -> int:
     report = {
         "schema": "lean-os-v1",
         "stage": 3,
-        "repo": "mischa-thisness/lean-os",
+        "repo": "mischa-thisness/physproof-system",
         "lean_version": (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip().replace("leanprover/lean4:", ""),
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
@@ -791,7 +791,7 @@ def main() -> int:
                 f"· Stage 3 Sv39+IPC {len(roms.STAGE3_SUPEROPT_WORDS)}/{len(roms.STAGE3_BASELINE_WORDS)} insns "
                 f"(302/328 cyc, -29.8% size, -7.9% cyc) · UART \"{qemu_s3_out.strip()}\" · 0 sorry"
             ),
-            module="LeanOS.Stage3Sv39Ipc",
+            module="PhysProofOS.Stage3Sv39Ipc",
             active=False,
         )
     return 0

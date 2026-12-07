@@ -1,0 +1,30 @@
+name = "PhysProofSystem"
+version = "0.5.0"
+defaultTargets = [
+  "PhysProofSystem",
+  "PhysProofSystem.BootVerification",
+  "emit_soc"
+]
+
+[[require]]
+name = "PhysProofISA"
+path = "../isa"
+
+[[require]]
+name = "PhysProofOS"
+path = "../os"
+
+[[require]]
+name = "PhysProofSoC"
+path = "../silicon"
+
+[[lean_lib]]
+name = "PhysProofSystem"
+roots = [
+  "PhysProofSystem",
+  "PhysProofSystem.BootVerification"
+]
+
+[[lean_exe]]
+name = "emit_soc"
+root = "PhysProofSystem.EmitMain"

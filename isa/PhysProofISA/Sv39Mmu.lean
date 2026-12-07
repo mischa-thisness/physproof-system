@@ -1,8 +1,7 @@
-import LeanOS.Rv64Isa
-import LeanOS.SecurityProof
+import PhysProofISA.Rv64Isa
 
 /-!
-# LeanOS.Sv39Mmu — Formal RISC-V Sv39 3-Level Virtual Memory MMU & PMP Defense-in-Depth
+# PhysProofISA.Sv39Mmu — Formal RISC-V Sv39 3-Level Virtual Memory MMU & PMP Defense-in-Depth
 
 Mechanically verifies **Stage-2B RISC-V Sv39 3-Level Virtual Memory** (RISC-V Privileged Spec
 v1.12 §4.4, matching `physproof-live/crates/physproof-riscv/src/lib.rs`), S-mode/U-mode hardware
@@ -23,31 +22,29 @@ axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`):
 2. **Universal MMU & Permission Security Theorems:**
    - `sv39_reserved_rw_faults`: reserved `R=0, W=1` PTEs unconditionally fault across all modes.
    - `sv39_wx_enforced`: W^X-compliant Sv39 page tables never allow both `.write` and `.exec` on
-     the same virtual address (`sv39_wx_enforced_of_dram_ptes` & `sv39_wx_enforced_pmp_defense_in_depth`).
+     the same virtual address (`sv39_wx_enforced_of_dram_ptes`).
    - `sv39_umode_supervisor_page_denied`: U-mode cannot access supervisor pages (`U=0`).
    - `sv39_smode_user_exec_denied` & `sv39_smode_user_data_denied_without_sum`: hardware SMEP
      (S-mode never executes `U=1` pages even when `SUM=1`) and hardware SMAP (`SUM=0` denies
      S-mode data access to `U=1` pages).
-   - `sv39_vault_unmapped_pmp_layered` & `sv39_vault_unmapped_stage2b_pmp_layered`: **Defense-in-Depth
-     Headline Theorems** — under Stage-1 (and Stage-2B) PMP, for ANY non-M-mode privilege (`PRIV_S`
-     or `PRIV_U`), ANY adversarial `satp`, ANY adversarial page tables in `mem`, ANY `va`, and ANY
-     access type, NO translation can EVER target the Secret Vault (`0x8000_1000..0x8000_1FFF`) or
-     M-mode ROM (`0x8000_0000..0x8000_0FFF`), `.exec` lands strictly in `UCode`, and `.write` lands
-     strictly in `UData`.
+   - `sv39_vault_unmapped_stage2b_pmp_layered`: **Stage-2B Defense-in-Depth Theorem** —
+     under Stage-2B PMP, for ANY non-M-mode privilege (`PRIV_S` or `PRIV_U`), ANY adversarial
+     `satp`, ANY adversarial page tables in `mem`, ANY `va`, and ANY access type, NO translation
+     can EVER target the Secret Vault (`0x8000_1000..0x8000_1FFF`) or M-mode ROM
+     (`0x8000_0000..0x8000_0FFF`), `.exec` lands strictly in `UCode`, and `.write` lands
+     strictly in `UData`. (Stage-1 OS PMP specializations live in `PhysProofOS.SecurityProof`.)
    - `sv39_disjoint_pt_isolation`: disjoint writable physical leaf PPNs yield disjoint writable
      physical addresses across arbitrary 4 KB / 2 MB / 1 GB mappings.
 3. **`SFENCE.VMA` Abstract TLB Coherence & Concrete 3-Level Witnesses:**
    - `tlb_coherent_after_sfence_all`, `tlb_coherent_after_sfence_active_asid`,
      `sfence_asid_preserves_other_asids`, and `tlb_hit_agrees_with_sv39Walk`.
    - `sv39_concrete_walk_witness` (3-level page table at L2 `0x8000_4000`, L1 `0x8000_5000`,
-     L0 `0x8000_6000` under Stage-2B 4-entry locked PMP) and `sv39_stage1_nonvacuous_witness`
-     (exact `stage1PmpActive` 3-level non-vacuity witness).
+     L0 `0x8000_6000` under Stage-2B 4-entry locked PMP).
 -/
 
-namespace LeanOS.Sv39Mmu
+namespace PhysProofISA.Sv39Mmu
 
-open LeanOS.Rv64
-open LeanOS.SecurityProof
+open PhysProofISA.Rv64
 
 /-! ### Section 1: Sv39 `satp`, PTE Bitfields, Canonical VA & Access Types -/
 
@@ -482,30 +479,6 @@ theorem pmpAllowRaw_eq_umode_of_ne_privM (priv : BitVec 2)
   have h2 : (PRIV_U == PRIV_M) = false := by decide
   simp only [pmpCheckCfg_eq_umode_of_ne_privM priv _ accessMask hNotM, h1, h2]
 
-theorem pmpAllow_stage1_nonm_exec (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
-    pmpAllow st a PMP_X = inUCode a := by
-  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
-  unfold pmpAllow
-  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
-  exact stage1_pmp_umode_exec_iff a
-
-theorem pmpAllow_stage1_nonm_read (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
-    pmpAllow st a PMP_R = (inUCode a || inUData a) := by
-  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
-  unfold pmpAllow
-  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
-  exact stage1_pmp_umode_read_iff a
-
-theorem pmpAllow_stage1_nonm_write (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
-    pmpAllow st a PMP_W = inUData a := by
-  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
-  unfold pmpAllow
-  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
-  exact stage1_pmp_umode_write_iff a
-
 /-- Stage-2B PMP exact access characterizations for all non-M-mode privileges (`PRIV_S` & `PRIV_U`). -/
 theorem stage2b_pmp_umode_exec_iff (a : BitVec 64) :
     pmpAllowRaw PRIV_U STAGE2B_PMPCFG0 STAGE2B_PMPADDR0 STAGE2B_PMPADDR1 STAGE2B_PMPADDR2 STAGE2B_PMPADDR3 a PMP_X =
@@ -789,88 +762,9 @@ theorem sv39_wx_enforced_of_dram_ptes (st : SecureState) (sum : Bool) (va pa1 : 
   rcases sv39Lookup_leaf_from_aligned_dram st v pte pa hL with ⟨addr, hDram, hAlign, _, rfl⟩
   exact hAll addr hDram hAlign
 
-/-- Hardware PMP Defense-in-Depth W^X: under `stage1PmpActive` (and even with adversarial `W=1, X=1`
-    page-table entries or in Bare mode!), no `va` can translate for BOTH `.write` and `.exec`. -/
-theorem sv39_wx_enforced_pmp_defense_in_depth (st : SecureState) (sum : Bool) (va pa1 : BitVec 64)
-    (hPmp : stage1PmpActive st)
-    (hNotM : st.privMode ≠ PRIV_M)
-    (hWrite : translateSv39 st sum va .write = some pa1) :
-    translateSv39 st sum va .exec = none := by
-  cases hExec : translateSv39 st sum va .exec with
-  | none => rfl
-  | some pa2 =>
-    exfalso
-    have hSamePa : pa1 = pa2 := by
-      unfold translateSv39 at hWrite hExec
-      by_cases hMode : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = true
-      · simp only [hMode, ↓reduceIte] at hWrite hExec
-        split at hWrite
-        · cases hWrite
-          split at hExec
-          · cases hExec; rfl
-          · cases hExec
-        · cases hWrite
-      · simp only [hMode] at hWrite hExec
-        by_cases hSv : (satpMode st.satp == SATP_MODE_SV39) = true
-        · simp only [hSv, ↓reduceIte] at hWrite hExec
-          rcases sv39Walk_spec st sum va pa1 .write hWrite with ⟨pte1, hL1, _, _⟩
-          rcases sv39Walk_spec st sum va pa2 .exec hExec with ⟨pte2, hL2, _, _⟩
-          rw [hL1] at hL2
-          cases hL2
-          rfl
-        · simp only [hSv] at hWrite
-          cases hWrite
-    subst hSamePa
-    have hW := translateSv39_implies_pmpAllow st sum va pa1 .write hWrite
-    have hX := translateSv39_implies_pmpAllow st sum va pa1 .exec hExec
-    simp only [accessToPmpMask] at hW hX
-    rw [pmpAllow_stage1_nonm_write st pa1 hPmp hNotM] at hW
-    rw [pmpAllow_stage1_nonm_exec st pa1 hPmp hNotM] at hX
-    have hDisj := inUData_not_inUCode pa1 hW
-    rw [hX] at hDisj
-    cases hDisj
-
-/-- Theorem 5 (`sv39_vault_unmapped_pmp_layered`): **Defense-in-Depth Headline Theorem** —
-    For ANY `SecureState` with `stage1PmpActive st`, ANY non-M-mode privilege (`PRIV_S` or `PRIV_U`),
-    ANY adversarial `satp`, ANY adversarial memory/page tables, ANY `va : BitVec 64`, and ANY
-    `acc : MemAccess`, if `translateSv39 st sum va acc = some pa`, then:
-    - `inVault pa = false` (Secret Vault `0x8000_1000..0x8000_1FFF` is strictly unreachable),
-    - `inMModeRom pa = false` (M-mode Firmware ROM `0x8000_0000..0x8000_0FFF` is strictly unreachable),
-    - `acc = .exec → inUCode pa = true` (execution confined to locked Code Sandbox),
-    - `acc = .write → inUData pa = true` (writes confined to locked Data Sandbox). -/
-theorem sv39_vault_unmapped_pmp_layered (st : SecureState) (sum : Bool)
-    (va pa : BitVec 64) (acc : MemAccess)
-    (hPmp : stage1PmpActive st)
-    (hNotM : st.privMode ≠ PRIV_M)
-    (hTrans : translateSv39 st sum va acc = some pa) :
-    inVault pa = false ∧
-    inMModeRom pa = false ∧
-    (acc = .exec → inUCode pa = true) ∧
-    (acc = .write → inUData pa = true) := by
-  have hAllow := translateSv39_implies_pmpAllow st sum va pa acc hTrans
-  cases acc with
-  | read =>
-    simp only [accessToPmpMask] at hAllow
-    rw [pmpAllow_stage1_nonm_read st pa hPmp hNotM] at hAllow
-    have hNV : inVault pa = false := inUCode_or_inUData_not_inVault pa hAllow
-    have hNR : inMModeRom pa = false := by
-      cases (Bool.or_eq_true _ _).mp hAllow with
-      | inl hc => exact inUCode_not_inMModeRom pa hc
-      | inr hd => exact inUData_not_inMModeRom pa hd
-    exact ⟨hNV, hNR, (fun h => nomatch h), (fun h => nomatch h)⟩
-  | write =>
-    simp only [accessToPmpMask] at hAllow
-    rw [pmpAllow_stage1_nonm_write st pa hPmp hNotM] at hAllow
-    exact ⟨inUData_not_inVault pa hAllow, inUData_not_inMModeRom pa hAllow,
-           (fun h => nomatch h), (fun _ => hAllow)⟩
-  | exec =>
-    simp only [accessToPmpMask] at hAllow
-    rw [pmpAllow_stage1_nonm_exec st pa hPmp hNotM] at hAllow
-    exact ⟨inUCode_not_inVault pa hAllow, inUCode_not_inMModeRom pa hAllow,
-           (fun _ => hAllow), (fun h => nomatch h)⟩
-
-/-- Stage-2B Defense-in-Depth Headline Theorem: identical guarantee under `stage2bPmpActive st`
-    (with locked Read-Only 16 KB Sv39 Page-Table Arena at `0x8000_4000..0x8000_7FFF`). -/
+/-- Stage-2B Defense-in-Depth Headline Theorem: under `stage2bPmpActive st`
+    (with locked Read-Only 16 KB Sv39 Page-Table Arena at `0x8000_4000..0x8000_7FFF`),
+    no non-M-mode translation can ever reach the Secret Vault or M-mode ROM. -/
 theorem sv39_vault_unmapped_stage2b_pmp_layered (st : SecureState) (sum : Bool)
     (va pa : BitVec 64) (acc : MemAccess)
     (hPmp : stage2bPmpActive st)
@@ -1196,51 +1090,4 @@ theorem sv39_concrete_walk_witness :
   · decide
   · decide
 
-/-- Compact 3-level Sv39 page table inside `UData` (`0x8000_3000`) demonstrating non-vacuity of
-    `sv39_vault_unmapped_pmp_layered` directly under exact `stage1PmpActive`:
-    - Slot 0 (`vpn2 = 0`): non-leaf → `0x8000_3000`
-    - Slot 1 (`vpn1 = 1`): non-leaf → `0x8000_3000`
-    - Slot 2 (`vpn0 = 2`, VA `0x0020_2000`): leaf → UCode `0x8000_2000` (`V|R|X|U|A`)
-    - Slot 3 (`vpn0 = 3`, VA `0x0020_3000`): leaf → UData `0x8000_3000` (`V|R|W|U|A|D`)
-    - Slot 4 (`vpn0 = 4`, VA `0x0020_4000`): malicious leaf → Vault `0x8000_1000` (`V|R|W|U|A|D`) -/
-def witnessStage1Sv39Mem : BitVec 64 → BitVec 8 :=
-  let m0 : BitVec 64 → BitVec 8 := fun _ => 0#8
-  let ptePtr := mkSv39Pte 0x80003#44 PTE_V
-  let m1 := writeU64 m0 0x80003000#64 ptePtr
-  let m2 := writeU64 m1 0x80003008#64 ptePtr
-  let m3 := writeU64 m2 0x80003010#64 witnessPteUCode
-  let m4 := writeU64 m3 0x80003018#64 witnessPteUData
-  writeU64 m4 0x80003020#64           witnessPteVault
-
-def witnessStage1Sv39State : SecureState :=
-  { pc       := 0x0000000000202000#64
-    mem      := witnessStage1Sv39Mem
-    pmpcfg0  := STAGE1_PMPCFG0
-    pmpaddr0 := STAGE1_PMPADDR0
-    pmpaddr1 := STAGE1_PMPADDR1
-    pmpaddr2 := STAGE1_PMPADDR2
-    pmpaddr3 := STAGE1_PMPADDR3
-    satp     := 0x8000000000080003#64
-    privMode := PRIV_U }
-
-/-- Non-vacuity witness directly under exact Stage-1 PMP (`stage1PmpActive`): proves 3-level Sv39
-    translation succeeds for UCode/UData while Stage-1 PMP1 blocks the malicious Vault mapping. -/
-theorem sv39_stage1_nonvacuous_witness :
-    stage1PmpActive witnessStage1Sv39State ∧
-    translateSv39 witnessStage1Sv39State false 0x0000000000202000#64 .exec  = some 0x80002000#64 ∧
-    translateSv39 witnessStage1Sv39State false 0x0000000000202000#64 .write = none ∧
-    translateSv39 witnessStage1Sv39State false 0x0000000000203000#64 .write = some 0x80003000#64 ∧
-    translateSv39 witnessStage1Sv39State false 0x0000000000203000#64 .exec  = none ∧
-    sv39Lookup witnessStage1Sv39State 0x0000000000204000#64 = some (witnessPteVault, 0x80001000#64) ∧
-    translateSv39 witnessStage1Sv39State false 0x0000000000204000#64 .read  = none ∧
-    translateSv39 witnessStage1Sv39State false 0x0000000000204000#64 .write = none := by
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-
-end LeanOS.Sv39Mmu
+end PhysProofISA.Sv39Mmu

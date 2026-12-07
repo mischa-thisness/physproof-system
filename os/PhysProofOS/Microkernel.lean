@@ -1,12 +1,12 @@
-import LeanOS.Rv64Isa
-import LeanOS.SecurityProof
-import LeanOS.BootProof
+import PhysProofISA.Rv64Isa
+import PhysProofOS.SecurityProof
+import PhysProofOS.BootProof
 
 /-!
-# LeanOS.Microkernel — Stage-2 Verified `ECALL` Capability Microkernel & Round-Trip Noninterference
+# PhysProofOS.Microkernel — Stage-2 Verified `ECALL` Capability Microkernel & Round-Trip Noninterference
 
 Mechanically verifies the Stage-2 RV64GC capability-enforced microkernel on top of the Stage-1
-4-entry hardware-locked PMP (`LeanOS.Rv64.SecureState` & `LeanOS.SecurityProof`) with **0 `sorry`**,
+4-entry hardware-locked PMP (`PhysProofISA.Rv64.SecureState` & `PhysProofOS.SecurityProof`) with **0 `sorry`**,
 **0 `Lean.ofReduceBool`**, and **0 custom axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`):
 
 ## Part 1: Universal Stage-2 Capability Microkernel, Round-Trip Noninterference & 2-Domain IPC
@@ -38,10 +38,10 @@ Mechanically verifies the Stage-2 RV64GC capability-enforced microkernel on top 
   `M → U` transition, vault OTP zeroization, and `"SYS_OK\n"` UART output via pure kernel `decide`.
 -/
 
-namespace LeanOS.Microkernel
+namespace PhysProofOS.Microkernel
 
-open LeanOS.Rv64
-open LeanOS.SecurityProof
+open PhysProofISA.Rv64
+open PhysProofOS.SecurityProof
 
 /-! ### Part 1.1: Stage-2 Microkernel Capability & ABI Constants -/
 
@@ -1129,4 +1129,4 @@ theorem nonvacuous_roundtrip_ecall_witness :
   · decide
   · decide
 
-end LeanOS.Microkernel
+end PhysProofOS.Microkernel

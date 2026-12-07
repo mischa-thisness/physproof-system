@@ -10,10 +10,10 @@ extracts exact 32-bit little-endian RV64GC instruction words for all exported
      uncompressed 32-bit RV64GC instruction words (bits `[1:0] == 0b11`),
   3. ZERO relocations inside every extracted function body (pure register-only,
      position-independent, self-contained machine code),
-  4. Every instruction decodes within `LeanOS.Stage3Isa.decodeStage3`'s verified
+  4. Every instruction decodes within `PhysProofISA.Stage3Isa.decodeStage3`'s verified
      RV64I + RV64M + RV64W + Zicsr subset.
 
-Supports `--verify-against LeanOS/RustcValidation.lean` so CI can compile live
+Supports `--verify-against PhysProofOS/RustcValidation.lean` so CI can compile live
 with `rustc --target riscv64gc-unknown-none-elf` and assert 100% byte-for-byte
 parity against the formally verified machine words embedded in Lean 4.
 """
@@ -126,7 +126,7 @@ def parse_ar_members(data: bytes) -> List[Tuple[str, bytes]]:
 
 
 def decode_stage3_mnemonic(word: int) -> Tuple[bool, str]:
-    """Check whether a 32-bit word is supported by `LeanOS.Stage3Isa.decodeStage3`."""
+    """Check whether a 32-bit word is supported by `PhysProofISA.Stage3Isa.decodeStage3`."""
     if (word & 0x3) != 0x3:
         return False, f"COMPRESSED_OR_INVALID(0x{word:08x})"
     opcode = word & 0x7F
@@ -495,7 +495,7 @@ def get_rustc_version() -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Extract and verify live rustc RV64GC machine words for LeanOS."
+        description="Extract and verify live rustc RV64GC machine words for PhysProofOS."
     )
     ap.add_argument(
         "--input",

@@ -1,4 +1,4 @@
-import LeanOS.Rv64Isa
+import PhysProofISA.Rv64Isa
 
 /-!
 # PhysProofSoC.RtlIr — Zero-Mathlib Typed Lean 4 RTL IR & Verilog-2005 Emitter
@@ -17,7 +17,7 @@ Self-contained, pure-kernel hardware description IR over fixed-width bitvectors 
 
 namespace PhysProofSoC.RtlIr
 
-open LeanOS.Rv64
+open PhysProofISA.Rv64
 
 /-- Port direction on a synthesizable RTL module boundary. -/
 inductive PortDir where
@@ -257,7 +257,7 @@ def mac61DatapathModule : RtlModule :=
   { name := "pp_mac61_unit"
   , comments :=
       [ "PhysProof-SoC v0.1 — Constant-Time F_{2^61-1} Wegman-Carter MAC Datapath"
-      , "Refines LeanOS.ItsCrypto.wcMac61 with zero computational hardness assumptions."
+      , "Refines PhysProofISA.ItsCrypto.wcMac61 with zero computational hardness assumptions."
       , "Generated directly from Lean 4 verified IR (PhysProofSoC.RtlIr.mac61DatapathModule)."
       ]
   , ports :=

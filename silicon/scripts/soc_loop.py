@@ -28,12 +28,13 @@ import urllib.request
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+INTEGRATION_ROOT = ROOT.parent / "integration"
 DEFAULT_ENDPOINT = "https://physproof.thisness.us/"
 USER_AGENT = "physproof-soc-loop/0.2"
 
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
-HEADLINE_THEOREMS = [
+SILICON_THEOREMS = [
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode"),
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_pmp_lock_byte_immutable"),
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_custom0_zeroize_traps_non_mmode"),
@@ -58,14 +59,19 @@ HEADLINE_THEOREMS = [
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_vault_zeroize_clears_slot"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_mac61_mmio_refines_itscrypto"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"),
-    ("PhysProofSoC.BootVerification", "PhysProofSoC.BootVerification.rtl_phase1_superopt_boots_ok"),
-    ("PhysProofSoC.BootVerification", "PhysProofSoC.BootVerification.rtl_stage1_superopt_boots_pmp_ok"),
-    ("PhysProofSoC.BootVerification", "PhysProofSoC.BootVerification.rtl_stage2_superopt_boots_sys_ok"),
-    ("PhysProofSoC.BootVerification", "PhysProofSoC.BootVerification.rtl_stage3_baseline_boots_ok"),
-    ("PhysProofSoC.BootVerification", "PhysProofSoC.BootVerification.rtl_stage3_superopt_boots_ok"),
-    ("PhysProofSoC.BootVerification", "PhysProofSoC.BootVerification.rtl_soc_tile_selftest_passes"),
-    ("PhysProofSoC.BootVerification", "PhysProofSoC.BootVerification.rtl_custom0_rom_passes"),
 ]
+
+INTEGRATION_THEOREMS = [
+    ("PhysProofSystem.BootVerification", "PhysProofSystem.BootVerification.rtl_phase1_superopt_boots_ok"),
+    ("PhysProofSystem.BootVerification", "PhysProofSystem.BootVerification.rtl_stage1_superopt_boots_pmp_ok"),
+    ("PhysProofSystem.BootVerification", "PhysProofSystem.BootVerification.rtl_stage2_superopt_boots_sys_ok"),
+    ("PhysProofSystem.BootVerification", "PhysProofSystem.BootVerification.rtl_stage3_baseline_boots_ok"),
+    ("PhysProofSystem.BootVerification", "PhysProofSystem.BootVerification.rtl_stage3_superopt_boots_ok"),
+    ("PhysProofSystem.BootVerification", "PhysProofSystem.BootVerification.rtl_soc_tile_selftest_passes"),
+    ("PhysProofSystem.BootVerification", "PhysProofSystem.BootVerification.rtl_custom0_rom_passes"),
+]
+
+HEADLINE_THEOREMS = SILICON_THEOREMS + INTEGRATION_THEOREMS
 
 _SCRUB_PATTERNS = (
     (re.compile(r"[A-Za-z]:\\Users\\[^\\\s\"'`]+", re.IGNORECASE), "<home>"),
@@ -199,21 +205,21 @@ def publish_r2_file(
         return False
 
 
-def stage_lean_axioms(lake: str) -> dict[str, Any]:
-    imports = sorted({mod for mod, _ in HEADLINE_THEOREMS})
+def _probe_axioms(lake: str, pkg_dir: pathlib.Path, theorems: list[tuple[str, str]]) -> tuple[bool, float, list[dict[str, Any]]]:
+    imports = sorted({mod for mod, _ in theorems})
     lines = [f"import {m}" for m in imports] + [""]
-    lines += [f"#print axioms {thm}" for _, thm in HEADLINE_THEOREMS]
+    lines += [f"#print axioms {thm}" for _, thm in theorems]
     with tempfile.NamedTemporaryFile("w", suffix=".lean", dir=str(ROOT / "build"), delete=False, encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
         probe_path = pathlib.Path(f.name)
     try:
-        rc, out, dt = run_cmd([lake, "env", "lean", str(probe_path)])
+        rc, out, dt = run_cmd([lake, "env", "lean", str(probe_path)], cwd=pkg_dir)
     finally:
         probe_path.unlink(missing_ok=True)
 
     results = []
     ok_all = rc == 0
-    for mod, thm in HEADLINE_THEOREMS:
+    for mod, thm in theorems:
         m = re.search(rf"'{re.escape(thm)}'\s+depends\s+on\s+axioms:\s*\[(.*?)\]", out, re.DOTALL)
         no_ax = re.search(rf"'{re.escape(thm)}'\s+does\s+not\s+depend\s+on\s+any\s+axioms", out, re.DOTALL)
         if no_ax:
@@ -234,9 +240,16 @@ def stage_lean_axioms(lake: str) -> dict[str, Any]:
                 "pure_kernel": len(forbidden) == 0,
             }
         )
+    return ok_all, dt, results
+
+
+def stage_lean_axioms(lake: str) -> dict[str, Any]:
+    ok1, dt1, res1 = _probe_axioms(lake, ROOT, SILICON_THEOREMS)
+    ok2, dt2, res2 = _probe_axioms(lake, INTEGRATION_ROOT, INTEGRATION_THEOREMS)
+    results = res1 + res2
     return {
-        "passed": ok_all,
-        "elapsed_s": dt,
+        "passed": ok1 and ok2,
+        "elapsed_s": round(dt1 + dt2, 3),
         "theorem_count": len(results),
         "theorems": results,
     }
@@ -467,10 +480,15 @@ def main() -> int:
     if do_stream:
         stream_event(args.endpoint, args.room, live_token, kind="status", text="[1/5 LEAN] Building PhysProofSoC v0.2 kernel proofs (Stage-3 RV64IMW + Sv39 + 8-PMP + custom-0)...")
 
-    rc_build, out_build, dt_build = run_cmd([lake, "build"], timeout=900)
+    rc_build, out_build, dt_build = run_cmd([lake, "build"], cwd=ROOT, timeout=900)
     if rc_build != 0:
         print(out_build)
         return rc_build
+    rc_int, out_int, dt_int = run_cmd([lake, "build"], cwd=INTEGRATION_ROOT, timeout=900)
+    if rc_int != 0:
+        print(out_int)
+        return rc_int
+    dt_build = round(dt_build + dt_int, 3)
     print(f"[1/5 LEAN BUILD] PASS ({dt_build}s)")
 
     axioms = stage_lean_axioms(lake)
@@ -489,8 +507,8 @@ def main() -> int:
         return 1
 
     if do_stream:
-        stream_event(args.endpoint, args.room, live_token, kind="tool", module="PhysProofSoC.EmitMain", text="[3/5 EMIT] Emitting Verilog-2005 rtl/physproof_soc.v + verified ROM & ledger manifests...")
-    rc_emit, out_emit, dt_emit = run_cmd([lake, "exe", "emit_soc"])
+        stream_event(args.endpoint, args.room, live_token, kind="tool", module="PhysProofSystem.EmitMain", text="[3/5 EMIT] Emitting Verilog-2005 rtl/physproof_soc.v + verified ROM & ledger manifests...")
+    rc_emit, out_emit, dt_emit = run_cmd([lake, "exe", "emit_soc", str(ROOT)], cwd=INTEGRATION_ROOT)
     if rc_emit != 0:
         print(out_emit)
         return rc_emit
@@ -556,7 +574,7 @@ def main() -> int:
     manifest = {
         "schema": "physproof-soc-manifest/v1",
         "version": "0.2.0",
-        "repo": "mischa-thisness/physproof-soc",
+        "repo": "mischa-thisness/physproof-system",
         "head_sha": git_sha,
         "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "lean_toolchain": (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip(),

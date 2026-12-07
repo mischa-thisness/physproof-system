@@ -1,8 +1,8 @@
 import Std.Tactic.BVDecide
-import LeanOS.Rv64Isa
+import PhysProofISA.Rv64Isa
 
 /-!
-# LeanOS.BootProof — Verified RV64GC Reset-Vector ROMs & Superoptimization Equivalence
+# PhysProofOS.BootProof — Verified RV64GC Reset-Vector ROMs & Superoptimization Equivalence
 
 Proves with **0 `sorry`** and **0 custom axioms** that:
 1. `bootBaselineRom` (17 RV64GC instructions / 68 bytes — direct unoptimized lowering of
@@ -15,9 +15,9 @@ Proves with **0 `sorry`** and **0 custom axioms** that:
    baseline and superoptimized ROMs.
 -/
 
-namespace LeanOS.BootProof
+namespace PhysProofOS.BootProof
 
-open LeanOS.Rv64
+open PhysProofISA.Rv64
 
 -- RISC-V ABI register indices
 private def x0 : BitVec 5 := 0#5
@@ -428,4 +428,4 @@ theorem pmpaddr_step_400_bv :
   unfold STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3
   bv_decide
 
-end LeanOS.BootProof
+end PhysProofOS.BootProof

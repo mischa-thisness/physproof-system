@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Emit byte-identical RV64GC Phase-1 (baseline/superopt) & Stage-1 (isolation/isolation_superopt)
-ROM binaries + minimal ELF64 images matching LeanOS/BootProof.lean word-for-word for QEMU `virt`
+ROM binaries + minimal ELF64 images matching PhysProofOS/BootProof.lean word-for-word for QEMU `virt`
 and browser Wasm execution.
 """
 from __future__ import annotations
@@ -331,7 +331,7 @@ UMODE_MICROKERNEL_WORDS = [
 ]
 
 # Stage-2 Baseline Capability Microkernel ROM (96 M-mode insns = 384 B, 155 cycles to WFI).
-# Exact word-for-word parity with LeanOS.Microkernel.bootMicrokernelRom.
+# Exact word-for-word parity with PhysProofOS.Microkernel.bootMicrokernelRom.
 MICROKERNEL_BASELINE_WORDS = [
     0x00001517, 0x0A500593, 0x00B50023, 0x00001517, 0xFFC50513, 0x05A00593,
     0x00B50023, 0x00001517, 0xFF450513, 0x00300593, 0x00B50023, 0x00000297,
@@ -369,7 +369,7 @@ DOMB_STAGE3_WORDS = [
 
 # Stage-3 Baseline Sv39 + Two-Domain ASID + P61 Wegman-Carter Authenticated IPC ROM
 # (275 M-mode insns = 1,100 B, 328 cycles to WFI, 23 live Sv39 walks, UART "IPC_MAC_REJ_MMU_OK\n").
-# Exact word-for-word parity with LeanOS.Stage3Sv39Ipc.bootStage3BaselineRom.
+# Exact word-for-word parity with PhysProofOS.Stage3Sv39Ipc.bootStage3BaselineRom.
 STAGE3_BASELINE_WORDS = [
     0x00001517, 0x0A500593, 0x00B50023, 0x00001517, 0x01450513, 0x133705B7,
     0x02059593, 0x5A55E593, 0x00B53023, 0x00001517, 0x00450513, 0x0CAFE5B7,
@@ -421,7 +421,7 @@ STAGE3_BASELINE_WORDS = [
 
 # Stage-3 Superoptimized Sv39 + Two-Domain ASID + P61 Wegman-Carter Authenticated IPC ROM
 # (193 M-mode insns = 772 B, 302 cycles to WFI — -29.8% size / -7.9% cycles vs baseline).
-# Exact word-for-word parity with LeanOS.Stage3Sv39Ipc.bootStage3SuperoptRom.
+# Exact word-for-word parity with PhysProofOS.Stage3Sv39Ipc.bootStage3SuperoptRom.
 STAGE3_SUPEROPT_WORDS = [
     0x00008297, 0x000013B7, 0x00139313, 0x34131073, 0x20002337, 0x40130313,
     0x0062B023, 0x007282B3, 0x40030313, 0x0062B023, 0x007282B3, 0x20001E37,
@@ -460,7 +460,7 @@ STAGE3_SUPEROPT_WORDS = [
 
 # Stage-2 Superoptimized Capability Microkernel ROM (72 M-mode insns = 288 B, 128 cycles to WFI).
 # -25.0% smaller (-24 insns / -96 B) and -17.4% faster (-27 cycles) than baseline.
-# Exact word-for-word parity with LeanOS.Microkernel.bootMicrokernelSuperoptRom.
+# Exact word-for-word parity with PhysProofOS.Microkernel.bootMicrokernelSuperoptRom.
 MICROKERNEL_SUPEROPT_WORDS = [
     0x00002297, 0x34129073, 0x00001297, 0x0A500313, 0xFE628C23, 0x05A00313,
     0x00628023, 0x00300313, 0x00628423, 0x00000297, 0x05028293, 0x30529073,
@@ -494,7 +494,7 @@ DOMB_STAGE3_WORDS = [
 
 # Stage-3 Baseline Sv39 + Two-Domain ASID + P61 Wegman-Carter Authenticated IPC ROM
 # (275 M-mode insns = 1,100 B, 328 cycles to WFI, 23 live Sv39 walks, UART "IPC_MAC_REJ_MMU_OK\n").
-# Exact word-for-word parity with LeanOS.Stage3Sv39Ipc.bootStage3BaselineRom.
+# Exact word-for-word parity with PhysProofOS.Stage3Sv39Ipc.bootStage3BaselineRom.
 STAGE3_BASELINE_WORDS = [
     0x00001517, 0x0A500593, 0x00B50023, 0x00001517, 0x01450513, 0x133705B7,
     0x02059593, 0x5A55E593, 0x00B53023, 0x00001517, 0x00450513, 0x0CAFE5B7,
@@ -546,7 +546,7 @@ STAGE3_BASELINE_WORDS = [
 
 # Stage-3 Superoptimized Sv39 + Two-Domain ASID + P61 Wegman-Carter Authenticated IPC ROM
 # (193 M-mode insns = 772 B, 302 cycles to WFI — -29.8% size / -7.9% cycles vs baseline).
-# Exact word-for-word parity with LeanOS.Stage3Sv39Ipc.bootStage3SuperoptRom.
+# Exact word-for-word parity with PhysProofOS.Stage3Sv39Ipc.bootStage3SuperoptRom.
 STAGE3_SUPEROPT_WORDS = [
     0x00008297, 0x000013B7, 0x00139313, 0x34131073, 0x20002337, 0x40130313,
     0x0062B023, 0x007282B3, 0x40030313, 0x0062B023, 0x007282B3, 0x20001E37,

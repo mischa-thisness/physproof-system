@@ -1,7 +1,7 @@
 import Std.Tactic.BVDecide
 
 /-!
-# LeanOS.Rv64Isa — Formal RISC-V `rv64gc` (RV64I + Zicsr + 4-Entry Locked PMP + NS16550A UART)
+# PhysProofISA.Rv64Isa — Formal RISC-V `rv64gc` (RV64I + Zicsr + 4-Entry Locked PMP + NS16550A UART)
 
 Bit-precise operational semantics over `BitVec 64` registers, CSRs (`pmpcfg0`, `pmpaddr0..3`,
 `mstatus`, `misa`, `mtvec`, `mepc`, `mcause`, `mtval`, `mcycle`, `minstret`, `satp`),
@@ -14,7 +14,7 @@ hardware-isolation model. Designed for `bv_decide` / kernel verification with ze
 zero custom axioms.
 -/
 
-namespace LeanOS.Rv64
+namespace PhysProofISA.Rv64
 
 /-- QEMU `virt` physical base address for reset vector ROM / DRAM. -/
 def RESET_PC : BitVec 64 := 0x80000000#64
@@ -1151,4 +1151,44 @@ theorem stage1_napot3_iff (a : BitVec 64) :
   simp only [BitVec.le_def, BitVec.toNat_ofNat]
   by_cases h : a.toNat / 4096 = 0x800037FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
 
-end LeanOS.Rv64
+theorem inUCode_not_inVault (a : BitVec 64) (h : inUCode a = true) : inVault a = false := by
+  simp only [inUCode, inVault, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_inVault (a : BitVec 64) (h : inUData a = true) : inVault a = false := by
+  simp only [inUData, inVault, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_inMModeRom (a : BitVec 64) (h : inUData a = true) : inMModeRom a = false := by
+  simp only [inUData, inMModeRom, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_inUCode (a : BitVec 64) (h : inUData a = true) : inUCode a = false := by
+  simp only [inUData, inUCode, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUCode_not_inMModeRom (a : BitVec 64) (h : inUCode a = true) : inMModeRom a = false := by
+  simp only [inUCode, inMModeRom, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_uart0 (a : BitVec 64) (h : inUData a = true) : (a == UART0_BASE) = false := by
+  simp only [inUData, Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at h
+  cases heq : (a == UART0_BASE)
+  · rfl
+  · exfalso
+    have h1 := beq_iff_eq.mp heq
+    subst h1
+    simp [UART0_BASE, BitVec.toNat_ofNat] at h
+
+theorem inUCode_or_inUData_not_inVault (a : BitVec 64) (h : (inUCode a || inUData a) = true) :
+    inVault a = false := by
+  cases (Bool.or_eq_true _ _).mp h with
+  | inl hc => exact inUCode_not_inVault a hc
+  | inr hd => exact inUData_not_inVault a hd
+
+end PhysProofISA.Rv64

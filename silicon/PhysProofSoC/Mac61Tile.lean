@@ -1,11 +1,11 @@
-import LeanOS.ItsCrypto
+import PhysProofISA.ItsCrypto
 
 /-!
 # PhysProofSoC.Mac61Tile — Verified Constant-Time $\mathbb{F}_{2^{61}-1}$ Hardware MAC Tile
 
 Mechanically proves that the branchless, constant-time shift-and-add hardware Mersenne-61
 datapath (`hwMersenne61Fold` / `hwMac61` / `hwMac61Verify`) computes the exact prime-field
-Wegman–Carter universal hash MAC `LeanOS.ItsCrypto.wcMac61` over the Pocklington-certified
+Wegman–Carter universal hash MAC `PhysProofISA.ItsCrypto.wcMac61` over the Pocklington-certified
 Mersenne prime `P61 = 2^61 - 1`, inheriting unconditional $1/(2^{61}-1)$ forgery security
 even against an unbounded `P = NP` or `P = BQP` adversary.
 
@@ -15,7 +15,7 @@ Strict kernel bar: **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, **0 custom axioms
 
 namespace PhysProofSoC.Mac61Tile
 
-open LeanOS.ItsCrypto
+open PhysProofISA.ItsCrypto
 
 /-- Hardware 61-bit Mersenne prime mask `P61 = 2^61 - 1 = 0x1FFF_FFFF_FFFF_FFFF`. -/
 def P61_BV64 : BitVec 64 := 0x1FFFFFFFFFFFFFFF#64
@@ -165,7 +165,7 @@ theorem hwMersenne61Fold_toNat_eq_mod (x : BitVec 128) (hx : x.toNat < 2 ^ 122) 
 
 /-- **Headline Hardware-to-Crypto Refinement (`hwMac61_eq_wcMac61`)**:
     For ALL keys `k1, k2 : Fin P61` and ALL message blocks `msg : Fin P61`, the hardware
-    constant-time circuit `hwMac61` equals `LeanOS.ItsCrypto.wcMac61 k1 k2 msg` bit-for-bit. -/
+    constant-time circuit `hwMac61` equals `PhysProofISA.ItsCrypto.wcMac61 k1 k2 msg` bit-for-bit. -/
 theorem hwMac61_eq_wcMac61 (k1 k2 msg : Fin P61) :
     (hwMac61 (BitVec.ofNat 64 k1.val) (BitVec.ofNat 64 k2.val) (BitVec.ofNat 64 msg.val)).toNat =
       (wcMac61 k1 k2 msg).val := by

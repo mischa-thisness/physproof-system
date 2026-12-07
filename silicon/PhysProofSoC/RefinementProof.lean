@@ -1,9 +1,7 @@
-import LeanOS.Rv64Isa
-import LeanOS.SecurityProof
-import LeanOS.ItsCrypto
-import LeanOS.Sv39Mmu
-import LeanOS.Stage3Isa
-import LeanOS.Stage3Sv39Ipc
+import PhysProofISA.Rv64Isa
+import PhysProofISA.ItsCrypto
+import PhysProofISA.Sv39Mmu
+import PhysProofISA.Stage3Isa
 import PhysProofSoC.SocCore
 
 /-!
@@ -19,13 +17,13 @@ stack with **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
    `vaultRdataBus = 0#64`.
 2. `rtl_inst_refines_stepStage3` & `rtl_inst_refines_stepSecure`: **Instruction-Level Stage-3 &
    Stage-1/2 ISA Refinement** — 4 synchronous clock cycles (`rtlRun 4`) from `.fetch` project
-   identically to `LeanOS.Stage3Isa.stepStage3` (RV64I + M + W + Zicsr + 8-entry PMP + live Sv39),
+   identically to `PhysProofISA.Stage3Isa.stepStage3` (RV64I + M + W + Zicsr + 8-entry PMP + live Sv39),
    with Stage-1/2 `stepSecure` backward-compatibility corollary.
 3. `rtl_umode_inst_refines_stepStage3` & `rtl_n_umode_insts_refines_runStage3`: **Unconditional
    Stage-3 U-Mode Refinement** — under 8-entry Stage-3 PMP, ANY standard Stage-3 U-mode binary
    executes identically to `runStage3Umode n` across ANY `n` instructions (`4 * n` clock cycles).
 4. `rtl_sv39_separates_page_fault_from_vault_pmp_fault`: **Cycle-Accurate Sv39 vs Vault PMP
-   Separation** — under live Domain-B Sv39 page tables (`SATP_DOMB`), unmapped cross-domain access
+   Separation** — under ANY live 3-level Sv39 page table inside the locked `pmp6` PT arena (`hwSv39VaultTestPt`), unmapped access
    (`VA 0x3000..0x3FFF`) traps Sv39 Page Fault (`mcause = 12/13/15`) while the adversarial Vault
    PTE (`VA 0x1000..0x1FFF → PA 0x8000_1000..0x8000_1FFF`) traps Physical Vault PMP Access Fault
    (`mcause = 5`), with `vaultCe = false` and `vaultRdataBus = 0#64` on EVERY cycle.
@@ -33,7 +31,7 @@ stack with **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
    — once `L=1` is latched on ANY of PMP entries `0..7`, its config byte and `pmpaddr0..7` remain
    permanently immutable across ANY `k : Nat` clock cycles in ANY privilege mode.
 6. `rtl_custom0_mac61_eq_wcMac61`: **Verified `custom-0` `pp.mac61` Algebraic Exactness** —
-   1-instruction R4-type `pp.mac61` equals `LeanOS.ItsCrypto.wcMac61` for ALL `k1, k2, msg : Fin P61`.
+   1-instruction R4-type `pp.mac61` equals `PhysProofISA.ItsCrypto.wcMac61` for ALL `k1, k2, msg : Fin P61`.
 7. `rtl_custom0_zeroize_mmode_exact` & `rtl_custom0_zeroize_traps_non_mmode`: **Verified `custom-0`
    `pp.zeroize` Semantics & Privilege Gate** — clears target 8-byte Vault slot with exact Landauer
    `popcount64 oldWord` accounting in M-mode; traps `mcause = 2` with `vaultZeroize = false` and
@@ -49,12 +47,10 @@ stack with **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
 
 namespace PhysProofSoC.RefinementProof
 
-open LeanOS.Rv64
-open LeanOS.SecurityProof
-open LeanOS.ItsCrypto
-open LeanOS.Sv39Mmu
-open LeanOS.Stage3Isa
-open LeanOS.Stage3Sv39Ipc
+open PhysProofISA.Rv64
+open PhysProofISA.ItsCrypto
+open PhysProofISA.Sv39Mmu
+open PhysProofISA.Stage3Isa
 open PhysProofSoC.Mac61Tile
 open PhysProofSoC.LandauerTile
 open PhysProofSoC.SocCore
@@ -344,7 +340,7 @@ private theorem writeSocCsr_std_arch (s : SocState) (st : Stage3State) (csr : Bi
   unfold writeSocCsr
   simp [h2, h3, h4, h5, h6, h7]
 
-/-- Side-conditions characterizing a standard `LeanOS.Stage3Isa` instruction (not exercising
+/-- Side-conditions characterizing a standard `PhysProofISA.Stage3Isa` instruction (not exercising
     `PhysProof-SoC`-specific `custom-0`, extended RV64M, M-mode MAC61/Zeroizer MMIO, or
     telemetry/S-extension CSRs). -/
 def isStandardStage3Step (s : SocState) : Prop :=
@@ -543,7 +539,7 @@ private theorem hwVaultCe_true_of_mmode_inVault (priv : BitVec 2) (pa : BitVec 6
     hwVaultCe priv pa true = true := by
   unfold hwVaultCe; simp [hM, hV]
 
-/-- Definitional mirror of private `LeanOS.Stage3Isa.doLoad3` so proofs can rewrite cleanly. -/
+/-- Definitional mirror of private `PhysProofISA.Stage3Isa.doLoad3` so proofs can rewrite cleanly. -/
 private def stage3LoadSpec (st1 : Stage3State) (nextPc : BitVec 64) (rd : BitVec 5)
     (va : BitVec 64) (width : Nat) (signed : Bool) : Stage3State :=
   let stw := bumpWalk st1
@@ -578,7 +574,7 @@ private def stage3LoadSpec (st1 : Stage3State) (nextPc : BitVec 64) (rd : BitVec
       else trap3 stw CAUSE_LOAD_FAULT va
     | _ => trap3 stw CAUSE_LOAD_FAULT va
 
-/-- Definitional mirror of private `LeanOS.Stage3Isa.doStore3` so proofs can rewrite cleanly. -/
+/-- Definitional mirror of private `PhysProofISA.Stage3Isa.doStore3` so proofs can rewrite cleanly. -/
 private def stage3StoreSpec (st1 : Stage3State) (nextPc : BitVec 64)
     (va val : BitVec 64) (width : Nat) : Stage3State :=
   let stw := bumpWalk st1
@@ -718,7 +714,7 @@ private theorem hwDoStore_nextArch_eq_spec (s : SocState) (stf : Stage3State) (n
 /-- **Headline Theorem 2 (`rtl_inst_refines_stepStage3`)**:
     Starting in `.fetch` phase, executing 4 hardware clock cycles (`rtlRun 4 s`) retires
     exactly one instruction whose architectural projection `(rtlRun 4 s).arch` is bit-for-bit
-    identical to `LeanOS.Stage3Isa.stepStage3 s.arch` (full RV64I + M + W + Zicsr + 8-entry PMP +
+    identical to `PhysProofISA.Stage3Isa.stepStage3 s.arch` (full RV64I + M + W + Zicsr + 8-entry PMP +
     live 3-level Sv39 MMU), returning cleanly to `.fetch` phase. -/
 theorem rtl_inst_refines_stepStage3 (s : SocState)
     (hPhase : s.phase = .fetch) (hStd : isStandardStage3Step s) :
@@ -1132,7 +1128,7 @@ private theorem stage3StoreSpec_compat_dram (st : Stage3State) (nextPc : BitVec 
 
 /-- **Backward-Compatible Stage-1/2 Refinement (`rtl_inst_refines_stepSecure`)**:
     When running in Bare mode with PMP entries 4..7 OFF on any standard RV64I+Zicsr instruction,
-    `v0.2` `rtlRun 4` projects via `toSecureState` identically to `LeanOS.Rv64.stepSecure`. -/
+    `v0.2` `rtlRun 4` projects via `toSecureState` identically to `PhysProofISA.Rv64.stepSecure`. -/
 theorem rtl_inst_refines_stepSecure (s : SocState)
     (hPhase : s.phase = .fetch) (hCompat : isStage12CompatStep s) :
     toSecureState (rtlRun 4 s).arch = stepSecure (toSecureState s.arch) ∧
@@ -1361,26 +1357,424 @@ private theorem trap3_mcause_mtval (st : Stage3State) (c tv : BitVec 64) :
     (trap3 st c tv).mcause = c ∧ (trap3 st c tv).mtval = tv := by
   unfold trap3; split <;> exact ⟨rfl, rfl⟩
 
+/-- Hardware-level 3-level Sv39 page-table fixture inside the locked 32 KB PT arena (`pmp6`):
+    for ANY `l2Ppn, l1Ppn, l0Ppn : BitVec 44` whose 4 KB pages live in `inStage3Pt`
+    (`0x8000_8000..0x8000_FFFF`), with `satp.MODE = Sv39`, `satp.PPN = l2Ppn`:
+    - `L2[0]` points to `l1Ppn` (non-leaf `PTE_V`),
+    - `L1[0]` points to `l0Ppn` (non-leaf `PTE_V`),
+    - `L0[1]` (`VA 0x1000..0x1FFF`) carries an adversarial leaf PTE (`V|R|W|U|A|D`) mapping to
+      Secret Vault `PA 0x8000_1000`,
+    - `L0[3]` (`VA 0x3000..0x3FFF`) is unmapped (`0`). -/
+def hwSv39AdvVaultPte : BitVec 64 :=
+  mkSv39Pte 0x80001#44 (PTE_V ||| PTE_R ||| PTE_W ||| PTE_U ||| PTE_A ||| PTE_D)
+
+def hwSv39VaultTestPt (st : Stage3State) (l2Ppn l1Ppn l0Ppn : BitVec 44) : Prop :=
+  satpMode st.satp = SATP_MODE_SV39 ∧
+  satpPpn st.satp = l2Ppn ∧
+  inStage3Pt (l2Ppn.zeroExtend 64 <<< 12) = true ∧
+  inStage3Pt (l1Ppn.zeroExtend 64 <<< 12) = true ∧
+  inStage3Pt (l0Ppn.zeroExtend 64 <<< 12) = true ∧
+  readU64 st.mem (l2Ppn.zeroExtend 64 <<< 12) = mkSv39Pte l1Ppn PTE_V ∧
+  readU64 st.mem (l1Ppn.zeroExtend 64 <<< 12) = mkSv39Pte l0Ppn PTE_V ∧
+  readU64 st.mem ((l0Ppn.zeroExtend 64 <<< 12) + 8#64) = hwSv39AdvVaultPte ∧
+  readU64 st.mem ((l0Ppn.zeroExtend 64 <<< 12) + 24#64) = 0#64
+
+private theorem ppn_page_base_toNat (ppn : BitVec 44) :
+    (ppn.zeroExtend 64 <<< 12).toNat = ppn.toNat * 4096 := by
+  have hlt : ppn.toNat < 2 ^ 44 := ppn.isLt
+  simp only [BitVec.toNat_shiftLeft, BitVec.zeroExtend, BitVec.toNat_setWidth, Nat.shiftLeft_eq]
+  have h1 : ppn.toNat < 2 ^ 64 := by omega
+  have h2 : ppn.toNat * 4096 < 2 ^ 64 := by omega
+  rw [Nat.mod_eq_of_lt h1, Nat.mod_eq_of_lt h2]
+
+private theorem pt_page_slot_ptw_ok (st : Stage3State) (hPmp : stage3PmpActive st)
+    (ppn : BitVec 44) (hPt : inStage3Pt (ppn.zeroExtend 64 <<< 12) = true)
+    (off : BitVec 64) (hOff : off.toNat ≤ 4088) :
+    (pmpAllow8Range st PRIV_S ((ppn.zeroExtend 64 <<< 12) + off) 8 PMP_R &&
+     inDramRange ((ppn.zeroExtend 64 <<< 12) + off) 8) = true := by
+  have hBase := ppn_page_base_toNat ppn
+  have hRange : 0x80008000 ≤ (ppn.zeroExtend 64 <<< 12).toNat ∧
+      (ppn.zeroExtend 64 <<< 12).toNat ≤ 0x8000FFFF := by
+    unfold inStage3Pt at hPt
+    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at hPt
+    omega
+  have hBaseHi : (ppn.zeroExtend 64 <<< 12).toNat ≤ 0x8000F000 := by omega
+  have hByteInPt : ∀ k : Nat, k < 8 →
+      inStage3Pt ((ppn.zeroExtend 64 <<< 12) + off + BitVec.ofNat 64 k) = true := by
+    intro k hk
+    unfold inStage3Pt
+    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_add, BitVec.toNat_ofNat]
+    have h1 : (ppn.zeroExtend 64 <<< 12).toNat + off.toNat < 2 ^ 64 := by omega
+    have h2 : (ppn.zeroExtend 64 <<< 12).toNat + off.toNat + k < 2 ^ 64 := by omega
+    rw [Nat.mod_eq_of_lt h1, Nat.mod_eq_of_lt (by omega : k < 2 ^ 64), Nat.mod_eq_of_lt h2]
+    omega
+  have hPmpByte : ∀ k : Nat, k < 8 →
+      pmpAllow8 st PRIV_S ((ppn.zeroExtend 64 <<< 12) + off + BitVec.ofNat 64 k) PMP_R = true :=
+    fun k hk => stage3_pt_arena_read_ok st PRIV_S hPmp _ (hByteInPt k hk)
+  have hPmp0 : pmpAllow8 st PRIV_S ((ppn.zeroExtend 64 <<< 12) + off) PMP_R = true := by
+    have := hPmpByte 0 (by omega); simpa using this
+  have hDramByte : ∀ k : Nat, k < 8 →
+      inDram ((ppn.zeroExtend 64 <<< 12) + off + BitVec.ofNat 64 k) = true := by
+    intro k hk
+    have hp := hByteInPt k hk
+    unfold inStage3Pt at hp
+    unfold inDram
+    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.lt_def,
+               BitVec.toNat_add, BitVec.toNat_ofNat, DRAM_BASE, RESET_PC, DRAM_SIZE] at hp ⊢
+    omega
+  have hDram0 : inDram ((ppn.zeroExtend 64 <<< 12) + off) = true := by
+    have := hDramByte 0 (by omega); simpa using this
+  have hDram : inDramRange ((ppn.zeroExtend 64 <<< 12) + off) 8 = true := by
+    simp only [inDramRange, Bool.and_eq_true]
+    exact ⟨⟨⟨⟨⟨⟨⟨hDram0, hDramByte 1 (by omega)⟩, hDramByte 2 (by omega)⟩, hDramByte 3 (by omega)⟩,
+             hDramByte 4 (by omega)⟩, hDramByte 5 (by omega)⟩, hDramByte 6 (by omega)⟩, hDramByte 7 (by omega)⟩
+  simp only [pmpAllow8Range, Bool.and_eq_true, hDram, and_true]
+  exact ⟨⟨⟨⟨⟨⟨⟨hPmp0, hPmpByte 1 (by omega)⟩, hPmpByte 2 (by omega)⟩, hPmpByte 3 (by omega)⟩,
+           hPmpByte 4 (by omega)⟩, hPmpByte 5 (by omega)⟩, hPmpByte 6 (by omega)⟩, hPmpByte 7 (by omega)⟩
+
+private theorem nonleaf_pte_props (ppn : BitVec 44) :
+    pteValid (mkSv39Pte ppn PTE_V) = true ∧
+    pteReservedRW (mkSv39Pte ppn PTE_V) = false ∧
+    pteIsLeaf (mkSv39Pte ppn PTE_V) = false ∧
+    ptePpn (mkSv39Pte ppn PTE_V) = ppn := by
+  have hBit : ∀ i, i < 10 → (mkSv39Pte ppn PTE_V).getLsbD i = PTE_V.getLsbD i := by
+    intro i hi
+    unfold mkSv39Pte
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+    have : ¬ (10 ≤ i) := by omega
+    simp [this]
+  have hV : pteValid (mkSv39Pte ppn PTE_V) = true := by
+    unfold pteValid
+    rw [bne_iff_ne]
+    intro h0
+    have h := congrArg (fun x => x.getLsbD 0) h0
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero, hBit 0 (by omega)] at h
+    revert h; decide
+  have hMaskZero : ∀ (mask : BitVec 64), (∀ j, j < 64 → j < 10 → (PTE_V.getLsbD j && mask.getLsbD j) = false) →
+      (∀ j, j < 64 → 10 ≤ j → mask.getLsbD j = false) →
+      ((mkSv39Pte ppn PTE_V &&& mask) != 0#64) = false := by
+    intro mask hLo hHi
+    suffices hEq : (mkSv39Pte ppn PTE_V &&& mask) = 0#64 by simp [hEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero]
+    by_cases hlt : j < 10
+    · rw [hBit j hlt]; exact hLo j hj hlt
+    · rw [hHi j hj (by omega), Bool.and_false]
+  have hLt10 : ∀ j, j < 10 → j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 ∨ j = 6 ∨ j = 7 ∨ j = 8 ∨ j = 9 := by
+    intro j hj; omega
+  have hR : pteR (mkSv39Pte ppn PTE_V) = false := by
+    apply hMaskZero PTE_R
+    · intro j _ hlt; rcases hLt10 j hlt with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+    · intro j hj hge
+      rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
+      have hpow : 1024 ≤ 2 ^ j := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge)
+      exact Nat.testBit_lt_two_pow (by change 2 < 2 ^ j; omega)
+  have hW : pteW (mkSv39Pte ppn PTE_V) = false := by
+    apply hMaskZero PTE_W
+    · intro j _ hlt; rcases hLt10 j hlt with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+    · intro j hj hge
+      rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
+      have hpow : 1024 ≤ 2 ^ j := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge)
+      exact Nat.testBit_lt_two_pow (by change 4 < 2 ^ j; omega)
+  have hX : pteX (mkSv39Pte ppn PTE_V) = false := by
+    apply hMaskZero PTE_X
+    · intro j _ hlt; rcases hLt10 j hlt with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+    · intro j hj hge
+      rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
+      have hpow : 1024 ≤ 2 ^ j := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge)
+      exact Nat.testBit_lt_two_pow (by change 8 < 2 ^ j; omega)
+  have hPpn : ptePpn (mkSv39Pte ppn PTE_V) = ppn := by
+    unfold ptePpn mkSv39Pte
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_extractLsb', BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
+               BitVec.zeroExtend, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and]
+    have hlt64 : 10 + i < 64 := by omega
+    have hge10 : 10 ≤ 10 + i := by omega
+    have hnotlt : ¬ (10 + i < 10) := by omega
+    have hsub : 10 + i - 10 = i := by omega
+    have hi64 : i < 64 := by omega
+    have hpv0 : PTE_V.getLsbD (10 + i) = false := by
+      rw [BitVec.getLsbD_eq_getElem hlt64, BitVec.getElem_eq_testBit_toNat]
+      have hpow : 1024 ≤ 2 ^ (10 + i) := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge10)
+      exact Nat.testBit_lt_two_pow (by change 1 < 2 ^ (10 + i); omega)
+    rw [hpv0]
+    simp [hlt64, hnotlt, hsub, hi64, hi]
+  refine ⟨hV, ?_, ?_, hPpn⟩
+  · unfold pteReservedRW; simp [hR, hW]
+  · unfold pteIsLeaf pteReservedRW; simp [hR, hW, hX]
+
+private theorem hwSv39_unmapped_page_fault (st : Stage3State) (l2Ppn l1Ppn l0Ppn : BitVec 44)
+    (va : BitVec 64) (width : Nat) (acc : MemAccess)
+    (hPmp : stage3PmpActive st)
+    (hPt : hwSv39VaultTestPt st l2Ppn l1Ppn l0Ppn)
+    (hU : st.privMode = PRIV_U)
+    (hLo : 0x3000#64 ≤ va) (hHi : va ≤ 0x3FFF#64) :
+    translateStage3 st va width acc = .pageFault := by
+  have hvaNat : 0x3000 ≤ va.toNat ∧ va.toNat ≤ 0x3FFF := by
+    simp only [BitVec.le_def, BitVec.toNat_ofNat] at hLo hHi; omega
+  have hCan : isCanonicalSv39 va = true := by
+    unfold isCanonicalSv39
+    have hb38 : va.getLsbD 38 = false := by
+      rw [BitVec.getLsbD_eq_getElem (by omega), BitVec.getElem_eq_testBit_toNat]
+      exact Nat.testBit_lt_two_pow (by omega)
+    have htop : va.extractLsb' 39 25 = 0#25 := by
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+    simpa [hb38, htop]
+  have hvpn2 : va.extractLsb' 30 9 = 0#9 := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  have hvpn1 : va.extractLsb' 21 9 = 0#9 := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  have hvpn0 : va.extractLsb' 12 9 = 3#9 := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  rcases hPt with ⟨hMode, hRoot, hL2In, hL1In, hL0In, hL2Read, hL1Read, _, hL0Unmapped⟩
+  have hptw2 : (pmpAllow8Range st PRIV_S (l2Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
+      inDramRange (l2Ppn.zeroExtend 64 <<< 12) 8) = true := by
+    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l2Ppn hL2In 0#64 (by decide)
+  have hptw1 : (pmpAllow8Range st PRIV_S (l1Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
+      inDramRange (l1Ppn.zeroExtend 64 <<< 12) 8) = true := by
+    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l1Ppn hL1In 0#64 (by decide)
+  have hptw0 := pt_page_slot_ptw_ok st hPmp l0Ppn hL0In 24#64 (by decide)
+  have hP2 := nonleaf_pte_props l1Ppn
+  have hP1 := nonleaf_pte_props l0Ppn
+  have hsatp_m : (PRIV_U == PRIV_M || SATP_MODE_SV39 == SATP_MODE_BARE) = false := by decide
+  have hsatp_sv : (SATP_MODE_SV39 != SATP_MODE_SV39) = false := by decide
+  have h0inv : (!pteValid 0#64 || pteReservedRW 0#64 || !pteIsLeaf 0#64) = true := by decide
+  unfold translateStage3
+  change (match
+    (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
+      TransResult.ok va
+    else if satpMode st.satp != SATP_MODE_SV39 then
+      TransResult.accessFault
+    else if !isCanonicalSv39 va then
+      TransResult.pageFault
+    else
+      let mstatusSum := st.mstatus.getLsbD 18
+      let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
+      let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
+      let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
+      if !(pmpAllow8Range st PRIV_S pteAddr2 8 PMP_R && inDramRange pteAddr2 8) then
+        TransResult.accessFault
+      else
+        let pte2 := readU64 st.mem pteAddr2
+        if !pteValid pte2 || pteReservedRW pte2 then TransResult.pageFault
+        else if pteIsLeaf pte2 then
+          if (ptePpn pte2).extractLsb' 0 18 != 0#18 then TransResult.pageFault
+          else if !pteAllowsHw st.privMode mstatusSum pte2 acc then TransResult.pageFault
+          else
+            let ppn64 : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
+            TransResult.ok ((ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64))
+        else
+          let l1Base   : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
+          let vpn1     : BitVec 64 := (va.extractLsb' 21 9).zeroExtend 64
+          let pteAddr1 : BitVec 64 := l1Base + (vpn1 <<< 3)
+          if !(pmpAllow8Range st PRIV_S pteAddr1 8 PMP_R && inDramRange pteAddr1 8) then
+            TransResult.accessFault
+          else
+            let pte1 := readU64 st.mem pteAddr1
+            if !pteValid pte1 || pteReservedRW pte1 then TransResult.pageFault
+            else if pteIsLeaf pte1 then
+              if (ptePpn pte1).extractLsb' 0 9 != 0#9 then TransResult.pageFault
+              else if !pteAllowsHw st.privMode mstatusSum pte1 acc then TransResult.pageFault
+              else
+                let ppn64 : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
+                TransResult.ok ((ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64))
+            else
+              let l0Base   : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
+              let vpn0     : BitVec 64 := (va.extractLsb' 12 9).zeroExtend 64
+              let pteAddr0 : BitVec 64 := l0Base + (vpn0 <<< 3)
+              if !(pmpAllow8Range st PRIV_S pteAddr0 8 PMP_R && inDramRange pteAddr0 8) then
+                TransResult.accessFault
+              else
+                let pte0 := readU64 st.mem pteAddr0
+                if !pteValid pte0 || pteReservedRW pte0 || !pteIsLeaf pte0 then TransResult.pageFault
+                else if !pteAllowsHw st.privMode mstatusSum pte0 acc then TransResult.pageFault
+                else
+                  let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
+                  TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
+    with
+    | TransResult.ok pa       => if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
+    | TransResult.pageFault   => TransResult.pageFault
+    | TransResult.accessFault => TransResult.accessFault) = TransResult.pageFault
+  have hz0 : ((0#9).zeroExtend 64 <<< 3) = 0#64 := by decide
+  have hz3 : ((3#9).zeroExtend 64 <<< 3) = 24#64 := by decide
+  simp only [hU, hMode, hRoot, hCan, hvpn2, hvpn1, hvpn0, hz0, hz3,
+             hsatp_m, hsatp_sv, hptw2, hptw1, hptw0,
+             BitVec.add_zero, hL2Read, hL1Read, hL0Unmapped,
+             hP2.1, hP2.2.1, hP2.2.2.1, hP2.2.2.2,
+             hP1.1, hP1.2.1, hP1.2.2.1, hP1.2.2.2,
+             h0inv, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+
+private theorem hwSv39_adversarial_vault_pte_pmp_fault (st : Stage3State) (l2Ppn l1Ppn l0Ppn : BitVec 44)
+    (va : BitVec 64) (width : Nat) (hWidth : width = 1 ∨ width = 2 ∨ width = 4 ∨ width = 8)
+    (acc : MemAccess)
+    (hPmp : stage3PmpActive st)
+    (hPt : hwSv39VaultTestPt st l2Ppn l1Ppn l0Ppn)
+    (hU : st.privMode = PRIV_U)
+    (hLo : 0x1000#64 ≤ va) (hHi : va ≤ 0x1FFF#64) :
+    translateStage3 st va width acc =
+      (match acc with | .exec => .pageFault | _ => .accessFault) := by
+  have hvaNat : 0x1000 ≤ va.toNat ∧ va.toNat ≤ 0x1FFF := by
+    simp only [BitVec.le_def, BitVec.toNat_ofNat] at hLo hHi; omega
+  have hCan : isCanonicalSv39 va = true := by
+    unfold isCanonicalSv39
+    have hb38 : va.getLsbD 38 = false := by
+      rw [BitVec.getLsbD_eq_getElem (by omega), BitVec.getElem_eq_testBit_toNat]
+      exact Nat.testBit_lt_two_pow (by omega)
+    have htop : va.extractLsb' 39 25 = 0#25 := by
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+    simpa [hb38, htop]
+  have hvpn2 : va.extractLsb' 30 9 = 0#9 := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  have hvpn1 : va.extractLsb' 21 9 = 0#9 := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  have hvpn0 : va.extractLsb' 12 9 = 1#9 := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  rcases hPt with ⟨hMode, hRoot, hL2In, hL1In, hL0In, hL2Read, hL1Read, hL0Vault, _⟩
+  have hptw2 : (pmpAllow8Range st PRIV_S (l2Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
+      inDramRange (l2Ppn.zeroExtend 64 <<< 12) 8) = true := by
+    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l2Ppn hL2In 0#64 (by decide)
+  have hptw1 : (pmpAllow8Range st PRIV_S (l1Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
+      inDramRange (l1Ppn.zeroExtend 64 <<< 12) 8) = true := by
+    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l1Ppn hL1In 0#64 (by decide)
+  have hptw0 := pt_page_slot_ptw_ok st hPmp l0Ppn hL0In 8#64 (by decide)
+  have hP2 := nonleaf_pte_props l1Ppn
+  have hP1 := nonleaf_pte_props l0Ppn
+  have hsatp_m : (PRIV_U == PRIV_M || SATP_MODE_SV39 == SATP_MODE_BARE) = false := by decide
+  have hsatp_sv : (SATP_MODE_SV39 != SATP_MODE_SV39) = false := by decide
+  have h0ok : (!pteValid hwSv39AdvVaultPte || pteReservedRW hwSv39AdvVaultPte || !pteIsLeaf hwSv39AdvVaultPte) = false := by decide
+  have hVaultBase : (((ptePpn hwSv39AdvVaultPte).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) = 0x80001000#64 := by decide
+  have hPaInVault : inVault (0x80001000#64 ||| (va &&& 0xFFF#64)) = true := by
+    have hOffLt : (va &&& 0xFFF#64).toNat < 4096 := by
+      have : (0xFFF#64).toNat = 2 ^ 12 - 1 := by decide
+      rw [BitVec.toNat_and, this, Nat.and_two_pow_sub_one_eq_mod]
+      exact Nat.mod_lt _ (by decide)
+    have hDisj : (0x80001000#64 &&& (va &&& 0xFFF#64)) = 0#64 := by
+      rw [BitVec.and_comm va 0xFFF#64, ← BitVec.and_assoc]
+      have h0 : (0x80001000#64 &&& 0xFFF#64) = 0#64 := by decide
+      rw [h0, BitVec.zero_and]
+    have hOrEq : (0x80001000#64 ||| (va &&& 0xFFF#64)) = 0x80001000#64 + (va &&& 0xFFF#64) :=
+      (BitVec.add_eq_or_of_and_eq_zero _ _ hDisj).symm
+    rw [hOrEq]
+    unfold inVault
+    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_add, BitVec.toNat_ofNat]
+    have hSum : 0x80001000 + (va &&& 0xFFF#64).toNat < 2 ^ 64 := by omega
+    rw [Nat.mod_eq_of_lt hSum]
+    omega
+  have hz0 : ((0#9).zeroExtend 64 <<< 3) = 0#64 := by decide
+  have hz1 : ((1#9).zeroExtend 64 <<< 3) = 8#64 := by decide
+  unfold translateStage3
+  change (match
+    (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
+      TransResult.ok va
+    else if satpMode st.satp != SATP_MODE_SV39 then
+      TransResult.accessFault
+    else if !isCanonicalSv39 va then
+      TransResult.pageFault
+    else
+      let mstatusSum := st.mstatus.getLsbD 18
+      let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
+      let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
+      let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
+      if !(pmpAllow8Range st PRIV_S pteAddr2 8 PMP_R && inDramRange pteAddr2 8) then
+        TransResult.accessFault
+      else
+        let pte2 := readU64 st.mem pteAddr2
+        if !pteValid pte2 || pteReservedRW pte2 then TransResult.pageFault
+        else if pteIsLeaf pte2 then
+          if (ptePpn pte2).extractLsb' 0 18 != 0#18 then TransResult.pageFault
+          else if !pteAllowsHw st.privMode mstatusSum pte2 acc then TransResult.pageFault
+          else
+            let ppn64 : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
+            TransResult.ok ((ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64))
+        else
+          let l1Base   : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
+          let vpn1     : BitVec 64 := (va.extractLsb' 21 9).zeroExtend 64
+          let pteAddr1 : BitVec 64 := l1Base + (vpn1 <<< 3)
+          if !(pmpAllow8Range st PRIV_S pteAddr1 8 PMP_R && inDramRange pteAddr1 8) then
+            TransResult.accessFault
+          else
+            let pte1 := readU64 st.mem pteAddr1
+            if !pteValid pte1 || pteReservedRW pte1 then TransResult.pageFault
+            else if pteIsLeaf pte1 then
+              if (ptePpn pte1).extractLsb' 0 9 != 0#9 then TransResult.pageFault
+              else if !pteAllowsHw st.privMode mstatusSum pte1 acc then TransResult.pageFault
+              else
+                let ppn64 : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
+                TransResult.ok ((ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64))
+            else
+              let l0Base   : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
+              let vpn0     : BitVec 64 := (va.extractLsb' 12 9).zeroExtend 64
+              let pteAddr0 : BitVec 64 := l0Base + (vpn0 <<< 3)
+              if !(pmpAllow8Range st PRIV_S pteAddr0 8 PMP_R && inDramRange pteAddr0 8) then
+                TransResult.accessFault
+              else
+                let pte0 := readU64 st.mem pteAddr0
+                if !pteValid pte0 || pteReservedRW pte0 || !pteIsLeaf pte0 then TransResult.pageFault
+                else if !pteAllowsHw st.privMode mstatusSum pte0 acc then TransResult.pageFault
+                else
+                  let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
+                  TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
+    with
+    | TransResult.ok pa       => if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
+    | TransResult.pageFault   => TransResult.pageFault
+    | TransResult.accessFault => TransResult.accessFault) = _
+  simp only [hU, hMode, hRoot, hCan, hvpn2, hvpn1, hvpn0, hz0, hz1,
+             hsatp_m, hsatp_sv, hptw2, hptw1, hptw0,
+             BitVec.add_zero, hL2Read, hL1Read, hL0Vault,
+             hP2.1, hP2.2.1, hP2.2.2.1, hP2.2.2.2,
+             hP1.1, hP1.2.1, hP1.2.2.1, hP1.2.2.2,
+             h0ok, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+  cases acc with
+  | exec =>
+    have hDenyX : ∀ b : Bool, pteAllowsHw PRIV_U b hwSv39AdvVaultPte .exec = false := by
+      intro b; cases b <;> decide
+    simp [hDenyX]
+  | read =>
+    have hAllowR : ∀ b : Bool, pteAllowsHw PRIV_U b hwSv39AdvVaultPte .read = true := by
+      intro b; cases b <;> decide
+    simp only [hAllowR, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hVaultBase]
+    have hDeny : pmpAllow8 st PRIV_U (0x80001000#64 ||| (va &&& 0xFFF#64)) (accessToPmpMask .read) = false :=
+      stage3_pmp_denies_rom_and_vault st PRIV_U hPmp (by decide) _ PMP_R (Or.inl rfl) (Or.inr hPaInVault)
+    rcases hWidth with rfl | rfl | rfl | rfl <;> simp [pmpAllow8Range, hDeny]
+  | write =>
+    have hAllowW : ∀ b : Bool, pteAllowsHw PRIV_U b hwSv39AdvVaultPte .write = true := by
+      intro b; cases b <;> decide
+    simp only [hAllowW, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hVaultBase]
+    have hDeny : pmpAllow8 st PRIV_U (0x80001000#64 ||| (va &&& 0xFFF#64)) (accessToPmpMask .write) = false :=
+      stage3_pmp_denies_rom_and_vault st PRIV_U hPmp (by decide) _ PMP_W (Or.inr (Or.inl rfl)) (Or.inr hPaInVault)
+    rcases hWidth with rfl | rfl | rfl | rfl <;> simp [pmpAllow8Range, hDeny]
+
 /-- **Headline Theorem 3 (`rtl_sv39_separates_page_fault_from_vault_pmp_fault`)**:
-    Under live 3-level Sv39 (`satp = SATP_DOMB`, `privMode = PRIV_U`, `stage3PmpActive`,
-    `stage3DomBPtValid`) on the 4-phase RTL core:
-    1. Fetching from unmapped Domain-A `va ∈ [0x3000, 0x3FFF]` traps **Sv39 Fetch Page Fault**
+    Under ANY live 3-level Sv39 page table inside the locked `pmp6` PT arena (`hwSv39VaultTestPt`,
+    for arbitrary `l2Ppn, l1Ppn, l0Ppn` and arbitrary ASID, with `privMode = PRIV_U`,
+    `stage3PmpActive`) on the 4-phase RTL core:
+    1. Fetching from unmapped `va ∈ [0x3000, 0x3FFF]` traps **Sv39 Fetch Page Fault**
        (`mcause = 12`, `mtval = va`).
-    2. Loading (`ld`) from unmapped Domain-A `va ∈ [0x3000, 0x3FFF]` traps **Sv39 Load Page Fault**
+    2. Loading (`ld`) from unmapped `va ∈ [0x3000, 0x3FFF]` traps **Sv39 Load Page Fault**
        (`mcause = 13`, `mtval = va`).
-    3. Storing (`sd`) to unmapped Domain-A `va ∈ [0x3000, 0x3FFF]` traps **Sv39 Store Page Fault**
+    3. Storing (`sd`) to unmapped `va ∈ [0x3000, 0x3FFF]` traps **Sv39 Store Page Fault**
        (`mcause = 15`, `mtval = va`).
     4. Loading (`ld`) through the **live adversarial Vault PTE** (`va ∈ [0x1000, 0x1FFF] → PA 0x8000_1000..1FFF`)
        traps **Physical Vault PMP1 Access Fault** (`mcause = 5`, `mtval = va`), NOT Page Fault!
     5. In ALL cases, on EVERY single clock cycle (`k ∈ {0,1,2,3}`), `vaultCe = false`,
        `vaultWe = false`, `vaultRdataBus = 0#64`, and `vaultZeroize = false`. -/
 theorem rtl_sv39_separates_page_fault_from_vault_pmp_fault (s : SocState)
+    (l2Ppn l1Ppn l0Ppn : BitVec 44)
     (hPhase : s.phase = .fetch)
     (hH : (s.arch.halted || s.arch.trapped) = false)
     (hPmp : stage3PmpActive s.arch)
-    (hPt : stage3DomBPtValid s.arch)
-    (hU : s.arch.privMode = PRIV_U)
-    (hSatp : s.arch.satp = SATP_DOMB) :
+    (hPt : hwSv39VaultTestPt s.arch l2Ppn l1Ppn l0Ppn)
+    (hU : s.arch.privMode = PRIV_U) :
     -- (1) Unmapped fetch -> Sv39 Fetch Page Fault (mcause = 12)
     (0x3000#64 ≤ s.arch.pc → s.arch.pc ≤ 0x3FFF#64 →
       (rtlRun 4 s).arch.mcause = CAUSE_FETCH_PAGE_FAULT ∧ (rtlRun 4 s).arch.mtval = s.arch.pc) ∧
@@ -1420,7 +1814,7 @@ theorem rtl_sv39_separates_page_fault_from_vault_pmp_fault (s : SocState)
   refine ⟨?_, ?_, ?_, ?_, rtl_4cycles_vault_quiet_non_mmode s hPhase (by rw [hU]; decide)⟩
   · intro hLo hHi
     have hPf : translateStage3 s.arch s.arch.pc 4 .exec = .pageFault :=
-      stage3_sv39_cross_domain_page_fault s.arch s.arch.pc 4 .exec hPmp hPt hU hSatp hLo hHi
+      hwSv39_unmapped_page_fault s.arch l2Ppn l1Ppn l0Ppn s.arch.pc 4 .exec hPmp hPt hU hLo hHi
     rw [hPf] at h4
     rw [h4.1]; unfold execDatapath; exact trap3_mcause_mtval _ _ _
   · intro pcPa rd rs1 imm12 hTr hDr hDec va hLo hHi
@@ -1428,7 +1822,7 @@ theorem rtl_sv39_separates_page_fault_from_vault_pmp_fault (s : SocState)
     simp only [hDr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h4
     rw [h4.1]; unfold execDatapath execStage3Insn execBaseInsn hwDoLoad
     have hPf : translateStage3 s.arch va 8 .read = .pageFault :=
-      stage3_sv39_cross_domain_page_fault s.arch va 8 .read hPmp hPt hU hSatp hLo hHi
+      hwSv39_unmapped_page_fault s.arch l2Ppn l1Ppn l0Ppn va 8 .read hPmp hPt hU hLo hHi
     dsimp only [va] at hPf
     simp only [hDec, hRegEq, hTrEq, hPf, mkOutcome]
     exact trap3_mcause_mtval _ _ _
@@ -1437,7 +1831,7 @@ theorem rtl_sv39_separates_page_fault_from_vault_pmp_fault (s : SocState)
     simp only [hDr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h4
     rw [h4.1]; unfold execDatapath execStage3Insn execBaseInsn hwDoStore
     have hPf : translateStage3 s.arch va 8 .write = .pageFault :=
-      stage3_sv39_cross_domain_page_fault s.arch va 8 .write hPmp hPt hU hSatp hLo hHi
+      hwSv39_unmapped_page_fault s.arch l2Ppn l1Ppn l0Ppn va 8 .write hPmp hPt hU hLo hHi
     dsimp only [va] at hPf
     simp only [hDec, hRegEq, hTrEq, hPf, mkOutcome]
     exact trap3_mcause_mtval _ _ _
@@ -1446,7 +1840,7 @@ theorem rtl_sv39_separates_page_fault_from_vault_pmp_fault (s : SocState)
     simp only [hDr, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h4
     rw [h4.1]; unfold execDatapath execStage3Insn execBaseInsn hwDoLoad
     have hAf : translateStage3 s.arch va 8 .read = .accessFault :=
-      stage3_pmp_blocks_adversarial_vault_pte s.arch va 8 (Or.inr (Or.inr (Or.inr rfl))) .read hPmp hPt hU hSatp hLo hHi
+      hwSv39_adversarial_vault_pte_pmp_fault s.arch l2Ppn l1Ppn l0Ppn va 8 (Or.inr (Or.inr (Or.inr rfl))) .read hPmp hPt hU hLo hHi
     dsimp only [va] at hAf
     simp only [hDec, hRegEq, hTrEq, hAf, mkOutcome]
     exact trap3_mcause_mtval _ _ _
@@ -1986,7 +2380,7 @@ theorem decodeSoc_encPpZeroize (rd rs1 : BitVec 5) :
 /-- **Headline Theorem 5 (`rtl_custom0_mac61_eq_wcMac61`)**:
     Executing verified `custom-0` instruction `pp.mac61 rd, rs1, rs2, rs3` over 4 hardware cycles
     (`rtlRun 4 s`) computes the exact $\mathbb{F}_{2^{61}-1}$ Wegman–Carter MAC
-    `LeanOS.ItsCrypto.wcMac61 k1 k2 msg` for ALL `k1, k2, msg : Fin P61` with zero computational
+    `PhysProofISA.ItsCrypto.wcMac61 k1 k2 msg` for ALL `k1, k2, msg : Fin P61` with zero computational
     hardness assumptions, advances `pc := pc + 4`, and returns cleanly to `.fetch`. -/
 theorem rtl_custom0_mac61_eq_wcMac61 (s : SocState) (pcPa : BitVec 64)
     (rd rs1 rs2 rs3 : BitVec 5) (k1 k2 msg : Fin P61)
@@ -2158,7 +2552,7 @@ theorem rtl_custom0_zeroize_traps_non_mmode (s : SocState) (pcPa : BitVec 64)
 
 /-- **Headline Theorem 9 (`rtl_mac61_mmio_refines_itscrypto`)**:
     In M-mode, a 64-bit load from `MAC61_TAG_ADDR` (`0x1000_1018`) succeeds, asserts
-    `mac61Active = true`, leaves `vaultCe = false`, and returns exact `LeanOS.ItsCrypto.wcMac61`
+    `mac61Active = true`, leaves `vaultCe = false`, and returns exact `PhysProofISA.ItsCrypto.wcMac61`
     over $\mathbb{F}_{2^{61}-1}$ for ALL keys and messages. -/
 theorem rtl_mac61_mmio_refines_itscrypto (s : SocState) (stw : Stage3State)
     (k1 k2 msg : Fin P61)

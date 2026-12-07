@@ -11,7 +11,7 @@ The Lean 4 kernel MUST reject `mutant05_mac61_exact`!
 
 namespace PhysProofSoC.Mutants.Mutant05
 
-open LeanOS.ItsCrypto
+open PhysProofISA.ItsCrypto
 open PhysProofSoC.Mac61Tile
 
 def hwMac61Mutant (k1 k2 msg : BitVec 64) : BitVec 64 :=

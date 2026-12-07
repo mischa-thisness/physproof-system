@@ -1,0 +1,23 @@
+name = "PhysProofOSAeneas"
+version = "0.5.0"
+defaultTargets = [
+  "PhysProofOS.Firmware",
+  "PhysProofOS.FirmwareRefinement"
+]
+
+[[require]]
+name = "PhysProofISA"
+path = "../isa"
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+subDir = "backends/lean"
+rev = "7d2dc3990a5947c7769da8ef5e16c028fc49b592"
+
+[[lean_lib]]
+name = "PhysProofOS"
+roots = [
+  "PhysProofOS.Firmware",
+  "PhysProofOS.FirmwareRefinement"
+]

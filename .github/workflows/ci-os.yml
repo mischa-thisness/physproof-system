@@ -1,15 +1,19 @@
-name: CI — OS & Firmware (RV64GC Proofs, rustc Validation, Aeneas & QEMU virt)
+name: CI — ISA, OS & Firmware (RV64GC Proofs, rustc Validation, Aeneas & QEMU virt)
 
 on:
   push:
     branches: [main]
     paths:
+      - 'isa/**'
       - 'os/**'
+      - 'os-aeneas/**'
       - 'lean-toolchain'
       - '.github/workflows/ci-os.yml'
   pull_request:
     paths:
+      - 'isa/**'
       - 'os/**'
+      - 'os-aeneas/**'
       - 'lean-toolchain'
       - '.github/workflows/ci-os.yml'
   workflow_dispatch:
@@ -34,22 +38,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify lean-toolchain parity across root, os/, and silicon/
+      - name: Verify lean-toolchain parity across root and all 5 packages
         working-directory: .
         run: |
-          diff -u lean-toolchain os/lean-toolchain
-          diff -u lean-toolchain silicon/lean-toolchain
+          for pkg in isa os os-aeneas silicon integration; do
+            diff -u lean-toolchain "${pkg}/lean-toolchain"
+          done
 
-      - name: Cache Lean 4 toolchain & os/.lake build artifacts
+      - name: Cache Lean 4 toolchain & isa/os .lake build artifacts
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.elan
+            isa/.lake
             os/.lake
-          key: lean-os-${{ runner.os }}-${{ hashFiles('os/lean-toolchain', 'os/lakefile.toml', 'os/LeanOS/*.lean') }}
+          key: physproof-os-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean') }}
           restore-keys: |
-            lean-os-${{ runner.os }}-${{ hashFiles('os/lean-toolchain', 'os/lakefile.toml') }}-
-            lean-os-${{ runner.os }}-
+            physproof-os-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'os/lakefile.toml') }}-
+            physproof-os-${{ runner.os }}-
 
       - name: Cache Rust firmware crate
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -63,175 +69,176 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Verify all 10 LeanOS modules & enforce strict 135-theorem core axiom gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
+      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 135-theorem core axiom gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
+          (cd ../isa && lake build)
           lake build
           cat > /tmp/ci_axioms.lean <<'EOF'
-          import LeanOS.Rv64Isa
-          import LeanOS.BootProof
-          import LeanOS.SecurityProof
-          import LeanOS.ItsCrypto
-          import LeanOS.Sv39Mmu
-          import LeanOS.Microkernel
-          import LeanOS.Stage3Isa
-          import LeanOS.P61Rv64Mac
-          import LeanOS.RustcValidation
-          import LeanOS.Stage3Sv39Ipc
+          import PhysProofISA.Rv64Isa
+          import PhysProofISA.ItsCrypto
+          import PhysProofISA.Sv39Mmu
+          import PhysProofISA.Stage3Isa
+          import PhysProofOS.BootProof
+          import PhysProofOS.SecurityProof
+          import PhysProofOS.Microkernel
+          import PhysProofOS.P61Rv64Mac
+          import PhysProofOS.RustcValidation
+          import PhysProofOS.Stage3Sv39Ipc
 
-          -- LeanOS.Rv64Isa (10)
-          #print axioms LeanOS.Rv64.readReg_x0_zero
-          #print axioms LeanOS.Rv64.readRegSecure_x0_zero
-          #print axioms LeanOS.Rv64.lui_uart_base_bv
-          #print axioms LeanOS.Rv64.pmp_napot_shift_bv
-          #print axioms LeanOS.Rv64.pmp_cfg_fusion_bv
-          #print axioms LeanOS.Rv64.encJal_back4_eq
-          #print axioms LeanOS.Rv64.stage1_napot0_iff
-          #print axioms LeanOS.Rv64.stage1_napot1_iff
-          #print axioms LeanOS.Rv64.stage1_napot2_iff
-          #print axioms LeanOS.Rv64.stage1_napot3_iff
+          -- PhysProofISA.Rv64Isa (10)
+          #print axioms PhysProofISA.Rv64.readReg_x0_zero
+          #print axioms PhysProofISA.Rv64.readRegSecure_x0_zero
+          #print axioms PhysProofISA.Rv64.lui_uart_base_bv
+          #print axioms PhysProofISA.Rv64.pmp_napot_shift_bv
+          #print axioms PhysProofISA.Rv64.pmp_cfg_fusion_bv
+          #print axioms PhysProofISA.Rv64.encJal_back4_eq
+          #print axioms PhysProofISA.Rv64.stage1_napot0_iff
+          #print axioms PhysProofISA.Rv64.stage1_napot1_iff
+          #print axioms PhysProofISA.Rv64.stage1_napot2_iff
+          #print axioms PhysProofISA.Rv64.stage1_napot3_iff
 
-          -- LeanOS.BootProof (13)
-          #print axioms LeanOS.BootProof.baseline_boots_ok
-          #print axioms LeanOS.BootProof.superopt_boots_ok
-          #print axioms LeanOS.BootProof.superopt_equiv_baseline
-          #print axioms LeanOS.BootProof.superopt_strictly_faster
-          #print axioms LeanOS.BootProof.warl_pmpaddr_equiv_shift
-          #print axioms LeanOS.BootProof.csrrwi_pmpcfg_equiv_baseline
-          #print axioms LeanOS.BootProof.isolation_baseline_traps_and_boots_ok
-          #print axioms LeanOS.BootProof.isolation_superopt_traps_and_boots_ok
-          #print axioms LeanOS.BootProof.isolation_superopt_equiv_baseline
-          #print axioms LeanOS.BootProof.isolation_superopt_strictly_faster
-          #print axioms LeanOS.BootProof.pmpcfg0_half_shift_bv
-          #print axioms LeanOS.BootProof.csrrc_mstatus_pmpcfg_reuse_bv
-          #print axioms LeanOS.BootProof.pmpaddr_step_400_bv
+          -- PhysProofOS.BootProof (13)
+          #print axioms PhysProofOS.BootProof.baseline_boots_ok
+          #print axioms PhysProofOS.BootProof.superopt_boots_ok
+          #print axioms PhysProofOS.BootProof.superopt_equiv_baseline
+          #print axioms PhysProofOS.BootProof.superopt_strictly_faster
+          #print axioms PhysProofOS.BootProof.warl_pmpaddr_equiv_shift
+          #print axioms PhysProofOS.BootProof.csrrwi_pmpcfg_equiv_baseline
+          #print axioms PhysProofOS.BootProof.isolation_baseline_traps_and_boots_ok
+          #print axioms PhysProofOS.BootProof.isolation_superopt_traps_and_boots_ok
+          #print axioms PhysProofOS.BootProof.isolation_superopt_equiv_baseline
+          #print axioms PhysProofOS.BootProof.isolation_superopt_strictly_faster
+          #print axioms PhysProofOS.BootProof.pmpcfg0_half_shift_bv
+          #print axioms PhysProofOS.BootProof.csrrc_mstatus_pmpcfg_reuse_bv
+          #print axioms PhysProofOS.BootProof.pmpaddr_step_400_bv
 
-          -- LeanOS.SecurityProof (16)
-          #print axioms LeanOS.SecurityProof.stage1_pmp2_locked
-          #print axioms LeanOS.SecurityProof.stage1_pmp3_locked
-          #print axioms LeanOS.SecurityProof.writePmpCfg0Locked_preserves_locked
-          #print axioms LeanOS.SecurityProof.stage1_pmp_umode_exec_iff
-          #print axioms LeanOS.SecurityProof.stage1_pmp_umode_read_iff
-          #print axioms LeanOS.SecurityProof.stage1_pmp_umode_write_iff
-          #print axioms LeanOS.SecurityProof.locked_pmp_immutable_any
-          #print axioms LeanOS.SecurityProof.locked_pmp_immutable
-          #print axioms LeanOS.SecurityProof.umode_cannot_escalate_or_touch_csrs
-          #print axioms LeanOS.SecurityProof.runUmode_eq_runSecure_before_trap
-          #print axioms LeanOS.SecurityProof.runUmode_eq_runSecure_until_first_trap
-          #print axioms LeanOS.SecurityProof.umode_vault_integrity
-          #print axioms LeanOS.SecurityProof.wx_enforced_umode
-          #print axioms LeanOS.SecurityProof.umode_secret_noninterference_lowEquiv
-          #print axioms LeanOS.SecurityProof.umode_secret_noninterference
-          #print axioms LeanOS.SecurityProof.nonvacuous_stage1_noninterference_witness
+          -- PhysProofOS.SecurityProof (19: 16 Stage-1 PMP/NI + 3 Stage-1 Sv39+PMP defense-in-depth)
+          #print axioms PhysProofOS.SecurityProof.stage1_pmp2_locked
+          #print axioms PhysProofOS.SecurityProof.stage1_pmp3_locked
+          #print axioms PhysProofOS.SecurityProof.writePmpCfg0Locked_preserves_locked
+          #print axioms PhysProofOS.SecurityProof.stage1_pmp_umode_exec_iff
+          #print axioms PhysProofOS.SecurityProof.stage1_pmp_umode_read_iff
+          #print axioms PhysProofOS.SecurityProof.stage1_pmp_umode_write_iff
+          #print axioms PhysProofOS.SecurityProof.locked_pmp_immutable_any
+          #print axioms PhysProofOS.SecurityProof.locked_pmp_immutable
+          #print axioms PhysProofOS.SecurityProof.umode_cannot_escalate_or_touch_csrs
+          #print axioms PhysProofOS.SecurityProof.runUmode_eq_runSecure_before_trap
+          #print axioms PhysProofOS.SecurityProof.runUmode_eq_runSecure_until_first_trap
+          #print axioms PhysProofOS.SecurityProof.umode_vault_integrity
+          #print axioms PhysProofOS.SecurityProof.wx_enforced_umode
+          #print axioms PhysProofOS.SecurityProof.umode_secret_noninterference_lowEquiv
+          #print axioms PhysProofOS.SecurityProof.umode_secret_noninterference
+          #print axioms PhysProofOS.SecurityProof.nonvacuous_stage1_noninterference_witness
+          #print axioms PhysProofOS.SecurityProof.sv39_wx_enforced_pmp_defense_in_depth
+          #print axioms PhysProofOS.SecurityProof.sv39_vault_unmapped_pmp_layered
+          #print axioms PhysProofOS.SecurityProof.sv39_stage1_nonvacuous_witness
 
-          -- LeanOS.ItsCrypto (28: 13 Stage-1 + 15 Stage-2 multi-block polynomial forgery bounds)
-          #print axioms LeanOS.ItsCrypto.otp_involutive
-          #print axioms LeanOS.ItsCrypto.otp_bijective
-          #print axioms LeanOS.ItsCrypto.otp_unique_key
-          #print axioms LeanOS.ItsCrypto.otpXorList_involutive
-          #print axioms LeanOS.ItsCrypto.otpXorList_unique_key
-          #print axioms LeanOS.ItsCrypto.fermat_little_theorem
-          #print axioms LeanOS.ItsCrypto.pocklington_prime_4
-          #print axioms LeanOS.ItsCrypto.p61_prime
-          #print axioms LeanOS.ItsCrypto.wcMac_single_uniform
-          #print axioms LeanOS.ItsCrypto.wcMac_universal_unique_key
-          #print axioms LeanOS.ItsCrypto.wcMac61_universal_unique_key
-          #print axioms LeanOS.ItsCrypto.wcPolyMac_single_eq_wcMac
-          #print axioms LeanOS.ItsCrypto.wcPolyMac_single_uniform
-          #print axioms LeanOS.ItsCrypto.mul_mod_prime_eq_zero_iff
-          #print axioms LeanOS.ItsCrypto.fpMul_eq_zero_iff
-          #print axioms LeanOS.ItsCrypto.polyQuot_length
-          #print axioms LeanOS.ItsCrypto.evalPoly_sub_evalPoly_eq_mul_polyQuot
-          #print axioms LeanOS.ItsCrypto.evalPoly_factor_of_root
-          #print axioms LeanOS.ItsCrypto.poly_roots_nodup_le
-          #print axioms LeanOS.ItsCrypto.evalPoly_polySub
-          #print axioms LeanOS.ItsCrypto.polySub_length
-          #print axioms LeanOS.ItsCrypto.wcPolyHash_mod_eq_evalPoly
-          #print axioms LeanOS.ItsCrypto.wcPolyMac_eq_evalPoly
-          #print axioms LeanOS.ItsCrypto.wcPolyMac_forgery_keys_le
-          #print axioms LeanOS.ItsCrypto.wcPolyMac61_forgery_keys_le
-          #print axioms LeanOS.ItsCrypto.wcPolyMacLen_single_uniform
-          #print axioms LeanOS.ItsCrypto.wcPolyMacLen_forgery_keys_le
-          #print axioms LeanOS.ItsCrypto.wcPolyMacLen61_forgery_keys_le
+          -- PhysProofISA.ItsCrypto (28: 13 Stage-1 + 15 Stage-2 multi-block polynomial forgery bounds)
+          #print axioms PhysProofISA.ItsCrypto.otp_involutive
+          #print axioms PhysProofISA.ItsCrypto.otp_bijective
+          #print axioms PhysProofISA.ItsCrypto.otp_unique_key
+          #print axioms PhysProofISA.ItsCrypto.otpXorList_involutive
+          #print axioms PhysProofISA.ItsCrypto.otpXorList_unique_key
+          #print axioms PhysProofISA.ItsCrypto.fermat_little_theorem
+          #print axioms PhysProofISA.ItsCrypto.pocklington_prime_4
+          #print axioms PhysProofISA.ItsCrypto.p61_prime
+          #print axioms PhysProofISA.ItsCrypto.wcMac_single_uniform
+          #print axioms PhysProofISA.ItsCrypto.wcMac_universal_unique_key
+          #print axioms PhysProofISA.ItsCrypto.wcMac61_universal_unique_key
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMac_single_eq_wcMac
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMac_single_uniform
+          #print axioms PhysProofISA.ItsCrypto.mul_mod_prime_eq_zero_iff
+          #print axioms PhysProofISA.ItsCrypto.fpMul_eq_zero_iff
+          #print axioms PhysProofISA.ItsCrypto.polyQuot_length
+          #print axioms PhysProofISA.ItsCrypto.evalPoly_sub_evalPoly_eq_mul_polyQuot
+          #print axioms PhysProofISA.ItsCrypto.evalPoly_factor_of_root
+          #print axioms PhysProofISA.ItsCrypto.poly_roots_nodup_le
+          #print axioms PhysProofISA.ItsCrypto.evalPoly_polySub
+          #print axioms PhysProofISA.ItsCrypto.polySub_length
+          #print axioms PhysProofISA.ItsCrypto.wcPolyHash_mod_eq_evalPoly
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMac_eq_evalPoly
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMac_forgery_keys_le
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMac61_forgery_keys_le
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMacLen_single_uniform
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMacLen_forgery_keys_le
+          #print axioms PhysProofISA.ItsCrypto.wcPolyMacLen61_forgery_keys_le
 
-          -- LeanOS.Sv39Mmu (15 headline theorems)
-          #print axioms LeanOS.Sv39Mmu.sv39_noncanonical_va_faults
-          #print axioms LeanOS.Sv39Mmu.sv39_reserved_rw_faults
-          #print axioms LeanOS.Sv39Mmu.sv39_umode_supervisor_page_denied
-          #print axioms LeanOS.Sv39Mmu.sv39_smode_user_exec_denied
-          #print axioms LeanOS.Sv39Mmu.sv39_smode_user_data_denied_without_sum
-          #print axioms LeanOS.Sv39Mmu.sv39_wx_enforced
-          #print axioms LeanOS.Sv39Mmu.sv39_wx_enforced_pmp_defense_in_depth
-          #print axioms LeanOS.Sv39Mmu.sv39_vault_unmapped_pmp_layered
-          #print axioms LeanOS.Sv39Mmu.sv39_vault_unmapped_stage2b_pmp_layered
-          #print axioms LeanOS.Sv39Mmu.sv39_disjoint_pt_isolation
-          #print axioms LeanOS.Sv39Mmu.tlb_coherent_after_sfence_all
-          #print axioms LeanOS.Sv39Mmu.sfence_asid_preserves_other_asids
-          #print axioms LeanOS.Sv39Mmu.tlb_hit_agrees_with_sv39Walk
-          #print axioms LeanOS.Sv39Mmu.sv39_concrete_walk_witness
-          #print axioms LeanOS.Sv39Mmu.sv39_stage1_nonvacuous_witness
+          -- PhysProofISA.Sv39Mmu (12 pure ISA Sv39 theorems)
+          #print axioms PhysProofISA.Sv39Mmu.sv39_noncanonical_va_faults
+          #print axioms PhysProofISA.Sv39Mmu.sv39_reserved_rw_faults
+          #print axioms PhysProofISA.Sv39Mmu.sv39_umode_supervisor_page_denied
+          #print axioms PhysProofISA.Sv39Mmu.sv39_smode_user_exec_denied
+          #print axioms PhysProofISA.Sv39Mmu.sv39_smode_user_data_denied_without_sum
+          #print axioms PhysProofISA.Sv39Mmu.sv39_wx_enforced
+          #print axioms PhysProofISA.Sv39Mmu.sv39_vault_unmapped_stage2b_pmp_layered
+          #print axioms PhysProofISA.Sv39Mmu.sv39_disjoint_pt_isolation
+          #print axioms PhysProofISA.Sv39Mmu.tlb_coherent_after_sfence_all
+          #print axioms PhysProofISA.Sv39Mmu.sfence_asid_preserves_other_asids
+          #print axioms PhysProofISA.Sv39Mmu.tlb_hit_agrees_with_sv39Walk
+          #print axioms PhysProofISA.Sv39Mmu.sv39_concrete_walk_witness
 
-          -- LeanOS.Microkernel (14: Stage-2 ECALL round-trip noninterference, 2-domain IPC & Stage-2 ROMs)
-          #print axioms LeanOS.Microkernel.ecall_entry_preserves_pmp_and_vault
-          #print axioms LeanOS.Microkernel.cap_uart_enforcement
-          #print axioms LeanOS.Microkernel.otp_seal_zeroizes_and_preserves_other_vault
-          #print axioms LeanOS.Microkernel.roundtrip_ecall_noninterference
-          #print axioms LeanOS.Microkernel.roundtrip_ecall_noninterference_obs
-          #print axioms LeanOS.Microkernel.ctxSwitchScrub_allRegsZero
-          #print axioms LeanOS.Microkernel.two_domain_no_cap_noninterference
-          #print axioms LeanOS.Microkernel.two_domain_ipc_isolation
-          #print axioms LeanOS.Microkernel.verifyMicrokernelTrace_state
-          #print axioms LeanOS.Microkernel.microkernel_baseline_boots_ok
-          #print axioms LeanOS.Microkernel.microkernel_superopt_boots_ok
-          #print axioms LeanOS.Microkernel.microkernel_superopt_equiv_baseline
-          #print axioms LeanOS.Microkernel.microkernel_superopt_strictly_faster
-          #print axioms LeanOS.Microkernel.nonvacuous_roundtrip_ecall_witness
+          -- PhysProofOS.Microkernel (14: Stage-2 ECALL round-trip noninterference, 2-domain IPC & Stage-2 ROMs)
+          #print axioms PhysProofOS.Microkernel.ecall_entry_preserves_pmp_and_vault
+          #print axioms PhysProofOS.Microkernel.cap_uart_enforcement
+          #print axioms PhysProofOS.Microkernel.otp_seal_zeroizes_and_preserves_other_vault
+          #print axioms PhysProofOS.Microkernel.roundtrip_ecall_noninterference
+          #print axioms PhysProofOS.Microkernel.roundtrip_ecall_noninterference_obs
+          #print axioms PhysProofOS.Microkernel.ctxSwitchScrub_allRegsZero
+          #print axioms PhysProofOS.Microkernel.two_domain_no_cap_noninterference
+          #print axioms PhysProofOS.Microkernel.two_domain_ipc_isolation
+          #print axioms PhysProofOS.Microkernel.verifyMicrokernelTrace_state
+          #print axioms PhysProofOS.Microkernel.microkernel_baseline_boots_ok
+          #print axioms PhysProofOS.Microkernel.microkernel_superopt_boots_ok
+          #print axioms PhysProofOS.Microkernel.microkernel_superopt_equiv_baseline
+          #print axioms PhysProofOS.Microkernel.microkernel_superopt_strictly_faster
+          #print axioms PhysProofOS.Microkernel.nonvacuous_roundtrip_ecall_witness
 
-          -- LeanOS.Stage3Isa (7: 8-entry locked PMP + live Sv39 defense-in-depth)
-          #print axioms LeanOS.Stage3Isa.pmpAllow8_eq_pmpAllowRaw_when_hi_off
-          #print axioms LeanOS.Stage3Isa.stage3_napot4_iff
-          #print axioms LeanOS.Stage3Isa.stage3_napot5_iff
-          #print axioms LeanOS.Stage3Isa.stage3_napot6_iff
-          #print axioms LeanOS.Stage3Isa.stage3_pmp_denies_rom_and_vault
-          #print axioms LeanOS.Stage3Isa.stage3_pt_arena_locked_read_only
-          #print axioms LeanOS.Stage3Isa.translateStage3_denies_rom_and_vault
+          -- PhysProofISA.Stage3Isa (7: 8-entry locked PMP + live Sv39 defense-in-depth)
+          #print axioms PhysProofISA.Stage3Isa.pmpAllow8_eq_pmpAllowRaw_when_hi_off
+          #print axioms PhysProofISA.Stage3Isa.stage3_napot4_iff
+          #print axioms PhysProofISA.Stage3Isa.stage3_napot5_iff
+          #print axioms PhysProofISA.Stage3Isa.stage3_napot6_iff
+          #print axioms PhysProofISA.Stage3Isa.stage3_pmp_denies_rom_and_vault
+          #print axioms PhysProofISA.Stage3Isa.stage3_pt_arena_locked_read_only
+          #print axioms PhysProofISA.Stage3Isa.translateStage3_denies_rom_and_vault
 
-          -- LeanOS.P61Rv64Mac (10 headline constant-time bare-metal F_{2^61-1} RV64M MAC theorems)
-          #print axioms LeanOS.P61Rv64Mac.p61Mul_math_exact
-          #print axioms LeanOS.P61Rv64Mac.p61MulRoutine_exec_exact
-          #print axioms LeanOS.P61Rv64Mac.wcMac61Routine_exec_exact
-          #print axioms LeanOS.P61Rv64Mac.wcVerify61Routine_exec_exact
-          #print axioms LeanOS.P61Rv64Mac.wcVerify61Routine_accepts_authentic
-          #print axioms LeanOS.P61Rv64Mac.wcVerify61Routine_rejects_any_tamper
-          #print axioms LeanOS.P61Rv64Mac.wcVerify61Routine_rejects_single_bit_flip
-          #print axioms LeanOS.P61Rv64Mac.wcMac61Routine_is_branchless
-          #print axioms LeanOS.P61Rv64Mac.routines_are_pure_constant_time_alu
-          #print axioms LeanOS.P61Rv64Mac.wcMac61Routine_universal_unique_key
+          -- PhysProofOS.P61Rv64Mac (10 headline constant-time bare-metal F_{2^61-1} RV64M MAC theorems)
+          #print axioms PhysProofOS.P61Rv64Mac.p61Mul_math_exact
+          #print axioms PhysProofOS.P61Rv64Mac.p61MulRoutine_exec_exact
+          #print axioms PhysProofOS.P61Rv64Mac.wcMac61Routine_exec_exact
+          #print axioms PhysProofOS.P61Rv64Mac.wcVerify61Routine_exec_exact
+          #print axioms PhysProofOS.P61Rv64Mac.wcVerify61Routine_accepts_authentic
+          #print axioms PhysProofOS.P61Rv64Mac.wcVerify61Routine_rejects_any_tamper
+          #print axioms PhysProofOS.P61Rv64Mac.wcVerify61Routine_rejects_single_bit_flip
+          #print axioms PhysProofOS.P61Rv64Mac.wcMac61Routine_is_branchless
+          #print axioms PhysProofOS.P61Rv64Mac.routines_are_pure_constant_time_alu
+          #print axioms PhysProofOS.P61Rv64Mac.wcMac61Routine_universal_unique_key
 
-          -- LeanOS.RustcValidation (11: real rustc 1.100.0 RV64GC machine-code translation validation)
-          #print axioms LeanOS.RustcValidation.rustc_stage1_pmpcfg0_valid
-          #print axioms LeanOS.RustcValidation.rustc_encode_pmp_napot_4k_valid
-          #print axioms LeanOS.RustcValidation.rustc_is_wx_safe_valid
-          #print axioms LeanOS.RustcValidation.rustc_encode_pmp_cfg_valid
-          #print axioms LeanOS.RustcValidation.rustc_stage1_pmpcfg0_is_wx_locked_valid
-          #print axioms LeanOS.RustcValidation.rustc_cap_allows_valid
-          #print axioms LeanOS.RustcValidation.rustc_syscall_required_cap_valid
-          #print axioms LeanOS.RustcValidation.rustc_syscall_authorized_valid
-          #print axioms LeanOS.RustcValidation.rustc_sv39_pte_is_valid_leaf_valid
-          #print axioms LeanOS.RustcValidation.rustc_sv39_pte_is_wx_safe_valid
-          #print axioms LeanOS.RustcValidation.rustc_stage1_contract_end_to_end
+          -- PhysProofOS.RustcValidation (11: real rustc 1.100.0 RV64GC machine-code translation validation)
+          #print axioms PhysProofOS.RustcValidation.rustc_stage1_pmpcfg0_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_encode_pmp_napot_4k_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_is_wx_safe_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_encode_pmp_cfg_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_stage1_pmpcfg0_is_wx_locked_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_cap_allows_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_syscall_required_cap_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_syscall_authorized_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_sv39_pte_is_valid_leaf_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_sv39_pte_is_wx_safe_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end
 
-          -- LeanOS.Stage3Sv39Ipc (11: Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs)
-          #print axioms LeanOS.Stage3Sv39Ipc.rv64m_mersenne61_mac_exact
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_ipc_tag_eq_wcMac61
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_sv39_cross_domain_page_fault
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_pmp_blocks_adversarial_vault_pte
-          #print axioms LeanOS.Stage3Sv39Ipc.verifyStage3Trace_state
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_baseline_boots_ok
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_superopt_boots_ok
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_superopt_equiv_baseline
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_superopt_strictly_faster
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_booted_cross_domain_page_fault
-          #print axioms LeanOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte
+          -- PhysProofOS.Stage3Sv39Ipc (11: Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs)
+          #print axioms PhysProofOS.Stage3Sv39Ipc.rv64m_mersenne61_mac_exact
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_ipc_tag_eq_wcMac61
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_sv39_cross_domain_page_fault
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_pmp_blocks_adversarial_vault_pte
+          #print axioms PhysProofOS.Stage3Sv39Ipc.verifyStage3Trace_state
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_baseline_boots_ok
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_superopt_equiv_baseline
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_superopt_strictly_faster
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_cross_domain_page_fault
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte
           EOF
           OUT=$(lake env lean /tmp/ci_axioms.lean)
           echo "$OUT"
@@ -254,7 +261,7 @@ jobs:
           cargo test --manifest-path firmware/Cargo.toml
           cargo test --manifest-path firmware/Cargo.toml --features aeneas
           rustup toolchain install 1.100.0 --profile minimal --target riscv64gc-unknown-none-elf
-          RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against LeanOS/RustcValidation.lean
+          RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean
 
       - name: Install QEMU RISC-V and verify byte-identical boot of all 8 ROMs
         run: |
@@ -304,43 +311,55 @@ jobs:
 
   verify-aeneas:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
-        working-directory: os
+        working-directory: os-aeneas
     steps:
       - name: Checkout physproof-system
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Cache Lean 4 toolchain & os-aeneas .lake build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.elan
+            isa/.lake
+            os-aeneas/.lake
+          key: physproof-aeneas-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os-aeneas/lakefile.toml', 'os-aeneas/lake-manifest.json', 'os-aeneas/PhysProofOS/*.lean') }}
+          restore-keys: |
+            physproof-aeneas-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'os-aeneas/lake-manifest.json') }}-
+            physproof-aeneas-${{ runner.os }}-
+
       - name: Install elan & Lean 4 toolchain
         run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Verify Charon+Aeneas extracted LeanOS.Firmware & all 13 LeanOS.FirmwareRefinement theorems
+      - name: Verify isolated os-aeneas PhysProofOS.Firmware & all 13 PhysProofOS.FirmwareRefinement theorems
         run: |
-          rm -f lake-manifest.json
-          lake -f lakefile-aeneas.toml update
-          lake -f lakefile-aeneas.toml build LeanOS.Firmware LeanOS.FirmwareRefinement
+          lake build PhysProofOS.Firmware PhysProofOS.FirmwareRefinement
           cat > /tmp/ci_aeneas_axioms.lean <<'EOF'
-          import LeanOS.FirmwareRefinement
-          #print axioms LeanOS.FirmwareRefinement.rust_stage1_pmpcfg0_eq_spec
-          #print axioms LeanOS.FirmwareRefinement.rust_encode_pmp_napot_4k_spec
-          #print axioms LeanOS.FirmwareRefinement.rust_stage1_pmpaddrs_eq_spec
-          #print axioms LeanOS.FirmwareRefinement.rust_is_wx_safe_spec
-          #print axioms LeanOS.FirmwareRefinement.rust_stage1_pmpcfg0_wx_locked
-          #print axioms LeanOS.FirmwareRefinement.rust_wc_prime_eq_p61
-          #print axioms LeanOS.FirmwareRefinement.rust_vault_otp_seal_refines_otp
-          #print axioms LeanOS.FirmwareRefinement.rust_wc_mac_block_refines_wcMac61
-          #print axioms LeanOS.FirmwareRefinement.rust_syscall_unknown_denied
-          #print axioms LeanOS.FirmwareRefinement.rust_stage2_default_caps_exact
-          #print axioms LeanOS.FirmwareRefinement.rust_sv39_pte_is_valid_leaf_total
-          #print axioms LeanOS.FirmwareRefinement.rust_sv39_reserved_rw_rejected
-          #print axioms LeanOS.FirmwareRefinement.rust_sv39_smep_enforced
+          import PhysProofOS.FirmwareRefinement
+          #print axioms PhysProofOS.FirmwareRefinement.rust_stage1_pmpcfg0_eq_spec
+          #print axioms PhysProofOS.FirmwareRefinement.rust_encode_pmp_napot_4k_spec
+          #print axioms PhysProofOS.FirmwareRefinement.rust_stage1_pmpaddrs_eq_spec
+          #print axioms PhysProofOS.FirmwareRefinement.rust_is_wx_safe_spec
+          #print axioms PhysProofOS.FirmwareRefinement.rust_stage1_pmpcfg0_wx_locked
+          #print axioms PhysProofOS.FirmwareRefinement.rust_wc_prime_eq_p61
+          #print axioms PhysProofOS.FirmwareRefinement.rust_vault_otp_seal_refines_otp
+          #print axioms PhysProofOS.FirmwareRefinement.rust_wc_mac_block_refines_wcMac61
+          #print axioms PhysProofOS.FirmwareRefinement.rust_syscall_unknown_denied
+          #print axioms PhysProofOS.FirmwareRefinement.rust_stage2_default_caps_exact
+          #print axioms PhysProofOS.FirmwareRefinement.rust_sv39_pte_is_valid_leaf_total
+          #print axioms PhysProofOS.FirmwareRefinement.rust_sv39_reserved_rw_rejected
+          #print axioms PhysProofOS.FirmwareRefinement.rust_sv39_smep_enforced
           EOF
-          OUT=$(lake -f lakefile-aeneas.toml env lean /tmp/ci_aeneas_axioms.lean)
+          OUT=$(lake env lean /tmp/ci_aeneas_axioms.lean)
           echo "$OUT"
           CI_AXIOMS_OUT="$OUT" python3 - <<'PY'
           import os, re

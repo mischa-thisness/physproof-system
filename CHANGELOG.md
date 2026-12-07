@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
+### Added
+- **Strict 4-Package Diamond Architecture + Isolated Aeneas Package:**
+  - `isa/` (`PhysProofISA`, zero deps): `Rv64Isa`, pure `Sv39Mmu`, `Stage3Isa`, `ItsCrypto` — clean Layer 3 foundation ready for direct Phase 3 import from `mischa-thisness/PhysProof` without pulling OS or Aeneas dependencies.
+  - `os/` (`PhysProofOS`, depends strictly on `../isa`): `BootProof`, `SecurityProof` (now owning Stage-1 PMP Sv39 defense-in-depth theorems), `Microkernel`, `P61Rv64Mac`, `RustcValidation`, `Stage3Sv39Ipc`, `#![no_std]` Rust firmware, and verified ROM binaries.
+  - `os-aeneas/` (`PhysProofOSAeneas`, isolated `lakefile.toml` + committed `lake-manifest.json`): `PhysProofOS.Firmware` & `PhysProofOS.FirmwareRefinement` (13 theorems) cleanly isolated from zero-Mathlib packages so CI never mutates manifests (`rm -f lake-manifest.json && lake update` eliminated).
+  - `silicon/` (`PhysProofSoC`, depends strictly on `../isa`, **zero dependency on `os/`**): generalized `RefinementProof.lean` (`hwSv39VaultTestPt` / `rtl_sv39_separates_page_fault_from_vault_pmp_fault`) and decoupled `Mutant08_Sv39BypassVaultPmpCheck.lean` off `Stage3Sv39Ipc` using hardware-local `pmp6` page-table fixtures.
+  - `integration/` (`PhysProofSystem`, depends on `../isa`, `../os`, `../silicon`): `BootVerification` (all 10 ROMs verified on RTL, plus `rtl_domB_sv39_separates_page_fault_from_vault_pmp_fault` instantiating the generalized silicon theorem on Domain B) and `EmitMain` (`emit_soc`).
+- **Automated `lean4export 3.1.0` + `nanoda_lib 0.4.33` Proof Regeneration Pipeline (`.github/workflows/ci-proofs.yml`, `scripts/export_proofs.py`, `scripts/nanoda-verify/`):**
+  - Exports all 23 ISA/OS/SoC proof closures reproducibly via Lean `v4.36.0`'s built-in `leanexport` (`lean4export 3.1.0`), typechecks every closure with native upstream `nanoda_lib 0.4.33` (`rev = 7aa17cf6d5aca6a298db935f5a317076db2d1e25`), writes deterministic gzip archives + `SHA256SUMS.txt` + merged 26-proof `proofs.json`, and publishes to Cloudflare R2 (`https://physproof.thisness.us/`) and GitHub Releases.
+
+### Changed
+- **Clean Full Namespace Rename (`LeanOS.*` -> `PhysProofISA.*` / `PhysProofOS.*` / `PhysProofSystem.*`):** Dropped legacy `LeanOS` Lean module prefixes across all source files, CI axiom gates (135 core + 13 Aeneas + 31 SoC/integration = 179 theorems), `SiliconScopeLedger`, superopt/ROM/SoC scripts, and `physproof-system.code-workspace`, while preserving backward-compatible telemetry room and R2 keys (`room=lean-os`, `/lean-os.json`, `proof_key` identifiers).
+- **CI Diamond Isolation & 5-Package Toolchain Parity Gates (`.github/workflows/ci-os.yml`, `.github/workflows/ci-silicon.yml`, `.github/workflows/ci-proofs.yml`):** Enforced plain-text `lean-toolchain` byte parity across root and all 5 packages plus automated assertion that `silicon/` contains zero `os/` or `PhysProofOS` dependencies.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

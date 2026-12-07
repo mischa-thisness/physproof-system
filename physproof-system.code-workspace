@@ -5,12 +5,24 @@
       "path": "."
     },
     {
-      "name": "os (Firmware & Stage-3 Microkernel)",
+      "name": "isa (PhysProofISA — Layer 3 Zero-Dep)",
+      "path": "isa"
+    },
+    {
+      "name": "os (PhysProofOS — Layer 4 Microkernel)",
       "path": "os"
     },
     {
-      "name": "silicon (PhysProofSoC RTL & SKY130A)",
+      "name": "os-aeneas (Isolated Aeneas Refinement)",
+      "path": "os-aeneas"
+    },
+    {
+      "name": "silicon (PhysProofSoC — Layers 1-2 RTL)",
       "path": "silicon"
+    },
+    {
+      "name": "integration (PhysProofSystem — 10 ROMs)",
+      "path": "integration"
     }
   ],
   "settings": {

@@ -1,0 +1,16 @@
+[package]
+name = "nanoda-verify"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Standalone native CLI wrapper around upstream nanoda_lib 0.4.33 matching physproof-live/crates/physproof-kernel"
+
+[dependencies]
+flate2 = "1.0"
+nanoda_lib = { git = "https://github.com/ammkrn/nanoda_lib.git", rev = "7aa17cf6d5aca6a298db935f5a317076db2d1e25" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

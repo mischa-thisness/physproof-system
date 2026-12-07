@@ -1,19 +1,19 @@
-import LeanOS.Rv64Isa
-import LeanOS.Sv39Mmu
-import LeanOS.Microkernel
-import LeanOS.Stage3Isa
+import PhysProofISA.Rv64Isa
+import PhysProofISA.Sv39Mmu
+import PhysProofOS.Microkernel
+import PhysProofISA.Stage3Isa
 
 /-!
-# LeanOS.RustcValidation — Real `rustc` RV64GC Machine-Code Translation Validation
+# PhysProofOS.RustcValidation — Real `rustc` RV64GC Machine-Code Translation Validation
 
 Closes the final Trusted Computing Base (TCB) link between verified `#![no_std]` Rust firmware
-(`firmware/src/lib.rs`) and bare-metal RISC-V RV64GC hardware execution (`LeanOS.Stage3Isa.stepStage3`):
+(`firmware/src/lib.rs`) and bare-metal RISC-V RV64GC hardware execution (`PhysProofISA.Stage3Isa.stepStage3`):
 
 1. `firmware/rv64-bin/src/lib.rs` exports 10 `#[no_mangle] pub extern "C"` wrappers calling the
    real `lean_os_firmware` functions directly (zero re-implementation), compiled with live
    `rustc --target riscv64gc-unknown-none-elf` (`RUSTFLAGS="-C target-feature=-c,-zca"`,
    `opt-level = 2`, `lto = false`, `panic = "abort"`, `codegen-units = 1`).
-2. `scripts/extract_rustc_rv64.py --verify-against LeanOS/RustcValidation.lean` compiles live
+2. `scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean` compiles live
    with `rustc`, parses the ELF64 / `ar` object using pure Python stdlib, asserts 0 relocations
    and 100% uncompressed 32-bit RV64GC words, and checks 100% byte-for-byte parity with all 10
    `rv64_*_words` lists embedded below (90 instructions, 360 bytes total).
@@ -24,12 +24,12 @@ Closes the final Trusted Computing Base (TCB) link between verified `#![no_std]`
    (strictly `⊆ [propext, Classical.choice, Quot.sound]`).
 -/
 
-namespace LeanOS.RustcValidation
+namespace PhysProofOS.RustcValidation
 
-open LeanOS.Rv64
-open LeanOS.Sv39Mmu
-open LeanOS.Microkernel
-open LeanOS.Stage3Isa
+open PhysProofISA.Rv64
+open PhysProofISA.Sv39Mmu
+open PhysProofOS.Microkernel
+open PhysProofISA.Stage3Isa
 
 /-! ### Section 1: Exact `rustc --target riscv64gc-unknown-none-elf` Machine Words (90 insns / 360 B) -/
 
@@ -1676,7 +1676,7 @@ theorem rustc_syscall_authorized_valid (regs : BitVec 5 → BitVec 64)
     For ALL `pte : BitVec 64` (all $2^{64}$ page-table entries!) and ALL caller register banks,
     executing the real `rustc`-compiled branching `rv64_sv39_pte_is_valid_leaf` machine words
     (12 insns, 2 conditional branches, 3 return paths) returns cleanly with `a0 = 1#64` iff
-    `pteValid pte && !pteReservedRW pte && pteIsLeaf pte = true` (matching `LeanOS.Sv39Mmu`!). -/
+    `pteValid pte && !pteReservedRW pte && pteIsLeaf pte = true` (matching `PhysProofISA.Sv39Mmu`!). -/
 theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = pte) :
     let st' := execRv64Func 16 (mkRv64CallState rv64_sv39_pte_is_valid_leaf_words regs)
@@ -1747,7 +1747,7 @@ theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte 
 /-- **Theorem 10 (`rustc_sv39_pte_is_wx_safe_valid`):**
     For ALL `pte : BitVec 64` (all $2^{64}$ page-table entries!) and ALL caller register banks,
     executing the real `rustc`-compiled `rv64_sv39_pte_is_wx_safe` machine words (4 insns)
-    returns cleanly with `a0 = 1#64` iff `pteWxSafe pte = true` (matching `LeanOS.Sv39Mmu.pteWxSafe`!). -/
+    returns cleanly with `a0 = 1#64` iff `pteWxSafe pte = true` (matching `PhysProofISA.Sv39Mmu.pteWxSafe`!). -/
 theorem rustc_sv39_pte_is_wx_safe_valid (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = pte) :
     let st' := execRv64Func 8 (mkRv64CallState rv64_sv39_pte_is_wx_safe_words regs)
@@ -1817,4 +1817,4 @@ theorem rustc_stage1_contract_end_to_end (regs : BitVec 5 → BitVec 64)
   · rw [hA2]; decide
   · rw [hA3]; decide
 
-end LeanOS.RustcValidation
+end PhysProofOS.RustcValidation

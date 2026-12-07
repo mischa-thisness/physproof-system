@@ -9,33 +9,46 @@ Unified, zero-Mathlib, MIT-licensed Lean 4 (`leanprover/lean4:v4.36.0`) formal v
   - **Layers 5 & 7 (`nanoda_lib` Wasm Kernel & Observatory, MIT):** [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live)
 - **Release History:** [CHANGELOG.md](CHANGELOG.md)
 
-## Repository Layout (Wave 1 Consolidation)
+## Repository Layout (Wave 2 Strict Diamond Split)
 
 ```text
 physproof-system/
-├── lean-toolchain               # Pinned leanprover/lean4:v4.36.0 (CI-checked parity across packages)
+├── lean-toolchain               # Pinned leanprover/lean4:v4.36.0 (CI-checked plain-text parity across all 5 packages)
 ├── physproof-system.code-workspace
-├── .github/workflows/           # Path-filtered, SHA-pinned CI (ci-os.yml, ci-silicon.yml)
-├── os/                          # Layer 3–4: RV64GC ISA, Stage-1..3 Boot ROMs & Sv39 Microkernel,
-│                                #   F_{2^61-1} ITS MACs, Aeneas Rust refinement, rustc 1.100.0 TV, QEMU virt
-└── silicon/                     # Layer 1–2: PhysProofSoC RtlIr -> Verilog-2005, 9/9 killed HW mutants,
-                                 #   Yosys ECP5 + 8/8 equiv, crates/soc-wasm, SKY130A LibreLane 3.0.17
+├── .github/workflows/           # Path-filtered, SHA-pinned CI (ci-os.yml, ci-silicon.yml, ci-proofs.yml)
+├── scripts/
+│   ├── export_proofs.py         # Reproducible lean4export 3.1.0 + nanoda_lib 0.4.33 export/verify/R2 publisher (23 closures)
+│   └── nanoda-verify/           # Native Rust verifier pinned to upstream nanoda_lib 0.4.33
+├── isa/                         # Layer 3 (`PhysProofISA`, zero deps): Rv64Isa, pure Sv39Mmu, Stage3Isa, ItsCrypto
+├── os/                          # Layer 4 (`PhysProofOS`, depends ONLY on ../isa): BootProof, SecurityProof, Microkernel,
+│                                #   Stage3Sv39Ipc, P61Rv64Mac, RustcValidation, #![no_std] firmware, QEMU virt ROMs
+├── os-aeneas/                   # Isolated Aeneas refinement package (`PhysProofOSAeneas`, depends on ../isa + aeneas):
+│                                #   PhysProofOS.Firmware & PhysProofOS.FirmwareRefinement (13 theorems)
+├── silicon/                     # Layer 1–2 (`PhysProofSoC`, depends ONLY on ../isa — ZERO os/ dep): RtlIr -> Verilog-2005,
+│                                #   Mac61Tile, LandauerTile, SocCore, RefinementProof, SiliconScopeLedger, 9/9 killed mutants,
+│                                #   Yosys ECP5 + 8/8 equiv, crates/soc-wasm, SKY130A LibreLane 3.0.17
+└── integration/                 # Cross-layer bridge (`PhysProofSystem`, depends on ../isa, ../os, ../silicon):
+                                 #   BootVerification (all 10 ROMs on RTL) & emit_soc Verilog/manifest emitter
 ```
 
-> **Wave 2 Roadmap:** Decouple `silicon/PhysProofSoC/RefinementProof.lean` and `Mutant08` from Stage-3 OS constants, split `os/` and `silicon/` into a strict 4-package diamond (`isa/` [`PhysProofISA`] ← `{os/ [PhysProofOS], silicon/ [PhysProofSoC]}` ← `integration/` [`PhysProofSystem`] + isolated `os-aeneas/`), and gate the clean `PhysProofISA.*` + `PhysProofOS.*` rename behind automated CI `lean4export 3.1.0` + `nanoda_lib 0.4.33` R2 proof regeneration.
-
-## Local Build & Verification (Zero-Mathlib, Fast Local Builds)
+## Local Build & Verification (Zero-Mathlib Core Diamond)
 
 ```bash
-# Layer 3–4: OS & Firmware (135 core axioms + 13 Aeneas + 8 QEMU ROMs + rustc parity)
-cd os
-lake build
-cargo test --manifest-path firmware/Cargo.toml
+# Layer 3: Pure ISA & ITS Crypto (zero deps)
+(cd isa && lake build)
 
-# Layer 1–2: Silicon RTL & SoC (31 axioms + 9/9 mutants + Verilog + soc-wasm + Yosys)
-cd ../silicon
-lake build
-cargo test --manifest-path crates/soc-wasm/Cargo.toml
+# Layer 4: OS & Firmware (135 core axioms + 8 QEMU ROMs + rustc 1.100.0 TV)
+(cd os && lake build && cargo test --manifest-path firmware/Cargo.toml)
+
+# Layer 4 (Isolated): Aeneas Rust->Lean Firmware Refinement (13 theorems)
+(cd os-aeneas && lake build)
+
+# Layer 1–2: Silicon RTL & SoC (zero os/ dep, 24 SoC + 7 integration = 31 axioms, 9/9 killed mutants)
+(cd silicon && lake build && cargo test --manifest-path crates/soc-wasm/Cargo.toml)
+(cd integration && lake build)
+
+# Reproducible Independent Kernel Export (23 ISA/OS/SoC closures via lean4export 3.1.0 + nanoda_lib 0.4.33)
+python3 scripts/export_proofs.py --out-dir build/proofs
 ```
 
 ## License

@@ -1,32 +1,27 @@
 name = "PhysProofSoC"
 version = "0.2.0"
 defaultTargets = [
+  "PhysProofSoC",
   "PhysProofSoC.RtlIr",
   "PhysProofSoC.Mac61Tile",
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
-  "PhysProofSoC.BootVerification",
-  "PhysProofSoC.SiliconScopeLedger",
-  "emit_soc"
+  "PhysProofSoC.SiliconScopeLedger"
 ]
 
 [[require]]
-name = "LeanOS"
-path = "../os"
+name = "PhysProofISA"
+path = "../isa"
 
 [[lean_lib]]
 name = "PhysProofSoC"
 roots = [
+  "PhysProofSoC",
   "PhysProofSoC.RtlIr",
   "PhysProofSoC.Mac61Tile",
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
-  "PhysProofSoC.BootVerification",
   "PhysProofSoC.SiliconScopeLedger"
 ]
-
-[[lean_exe]]
-name = "emit_soc"
-root = "PhysProofSoC.EmitMain"

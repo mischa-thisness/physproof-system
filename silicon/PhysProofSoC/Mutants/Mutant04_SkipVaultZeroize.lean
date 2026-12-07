@@ -10,7 +10,7 @@ The Lean 4 kernel MUST reject `mutant04_zeroize_clears_slot`!
 
 namespace PhysProofSoC.Mutants.Mutant04
 
-open LeanOS.Rv64
+open PhysProofISA.Rv64
 open PhysProofSoC.LandauerTile
 open PhysProofSoC.SocCore
 

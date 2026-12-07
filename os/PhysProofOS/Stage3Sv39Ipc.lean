@@ -1,13 +1,13 @@
-import LeanOS.Rv64Isa
-import LeanOS.Sv39Mmu
-import LeanOS.ItsCrypto
-import LeanOS.Stage3Isa
+import PhysProofISA.Rv64Isa
+import PhysProofISA.Sv39Mmu
+import PhysProofISA.ItsCrypto
+import PhysProofISA.Stage3Isa
 
 /-!
-# LeanOS.Stage3Sv39Ipc — Stage-3 Live Sv39 Virtual Memory, Two-Domain ASID Context Switch & Bare-Metal `F_{2^61 - 1}` Wegman–Carter Authenticated IPC
+# PhysProofOS.Stage3Sv39Ipc — Stage-3 Live Sv39 Virtual Memory, Two-Domain ASID Context Switch & Bare-Metal `F_{2^61 - 1}` Wegman–Carter Authenticated IPC
 
-Mechanically verifies **Stage-3** on top of `LeanOS.Stage3Isa` (8-entry hardware-locked PMP +
-live 3-level Sv39 MMU + RV64M/W) and `LeanOS.ItsCrypto` (Pocklington-certified Mersenne prime
+Mechanically verifies **Stage-3** on top of `PhysProofISA.Stage3Isa` (8-entry hardware-locked PMP +
+live 3-level Sv39 MMU + RV64M/W) and `PhysProofISA.ItsCrypto` (Pocklington-certified Mersenne prime
 `P61 = 2^61 - 1` Wegman–Carter MAC) with **0 `sorry`**, **0 `Lean.ofReduceBool`**, and
 **0 custom axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`):
 
@@ -33,17 +33,17 @@ live 3-level Sv39 MMU + RV64M/W) and `LeanOS.ItsCrypto` (Pocklington-certified M
 3. **Baseline vs. Superoptimized Stage-3 ROMs & Universal Theorems:**
    - `bootStage3BaselineRom` (275 insns / 1100 B) and `bootStage3SuperoptRom` (193 insns / 772 B, `-29.8%` size).
    - `rv64m_mersenne61_mac_exact`: universal algebraic proof that the RV64M `mul`/`mulhu` Mersenne-61 fold
-     matches `LeanOS.ItsCrypto.wcMac61` for ALL `k1, k2, m : Fin P61`.
+     matches `PhysProofISA.ItsCrypto.wcMac61` for ALL `k1, k2, m : Fin P61`.
    - `stage3_sv39_cross_domain_page_fault`: universal proof over all 4,096 byte addresses `0x3000..0x3FFF`.
    - `stage3_pmp_blocks_adversarial_vault_pte`: universal proof over all 4,096 byte addresses `0x1000..0x1FFF`.
 -/
 
-namespace LeanOS.Stage3Sv39Ipc
+namespace PhysProofOS.Stage3Sv39Ipc
 
-open LeanOS.Rv64
-open LeanOS.Sv39Mmu
-open LeanOS.ItsCrypto
-open LeanOS.Stage3Isa
+open PhysProofISA.Rv64
+open PhysProofISA.Sv39Mmu
+open PhysProofISA.ItsCrypto
+open PhysProofISA.Stage3Isa
 
 /-! ### Section 1: Stage-3 Vault, Sv39 `satp`, PTE & Syscall Constants -/
 
@@ -1397,7 +1397,7 @@ private theorem stage3_superopt_contract_ok :
     verifies authentic MAC (`"MAC_"`), rejects 1-bit tamper (`"REJ_"`), traps cross-domain Sv39
     Load Page Fault (`mcause = 13`, `"MMU_"`), traps adversarial Vault PTE at PMP1 (`mcause = 5`,
     `mtval = 0x1000`, `"OK\n"`), and halts cleanly at WFI with `mmuWalks = 23`, Vault canary `0xA5`,
-    and stored mailbox tag matching `LeanOS.ItsCrypto.wcMac61`. -/
+    and stored mailbox tag matching `PhysProofISA.ItsCrypto.wcMac61`. -/
 theorem stage3_baseline_boots_ok :
     let st := runStage3 STAGE3_FUEL (mkStage3State bootStage3BaselineRom domAPayload domBPayload)
     passesStage3Contract bootStage3BaselineRom 328 = true ∧
@@ -1510,4 +1510,4 @@ theorem stage3_booted_pmp_blocks_adversarial_vault_pte (va : BitVec 64) (width :
     stage3_superopt_boots_ok.2.2.2.2.2.2.2.2.1
     va width hWidth acc hLo hHi
 
-end LeanOS.Stage3Sv39Ipc
+end PhysProofOS.Stage3Sv39Ipc

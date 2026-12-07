@@ -1,33 +1,37 @@
-import LeanOS.Rv64Isa
-import LeanOS.BootProof
-import LeanOS.Microkernel
-import LeanOS.Stage3Isa
-import LeanOS.Stage3Sv39Ipc
+import PhysProofISA.Rv64Isa
+import PhysProofOS.BootProof
+import PhysProofOS.Microkernel
+import PhysProofISA.Stage3Isa
+import PhysProofOS.Stage3Sv39Ipc
 import PhysProofSoC.SocCore
 import PhysProofSoC.RefinementProof
 
 /-!
-# PhysProofSoC.BootVerification — End-to-End 4-Phase RTL Boot Proofs (All 10 Verified ROMs)
+# PhysProofSystem.BootVerification — End-to-End 4-Phase RTL Boot Proofs (All 10 Verified ROMs)
 
 Mechanically verifies in pure Lean 4 kernel (`0 sorryAx`, `0 Lean.ofReduceBool`, `0` custom axioms)
-that ALL EIGHT verified `lean-os` Stage-1/2/3 ROMs (Phase-1 Baseline/Superopt, Stage-1 Isolation
+that ALL EIGHT verified `PhysProofOS` Stage-1/2/3 ROMs (Phase-1 Baseline/Superopt, Stage-1 Isolation
 Baseline/Superopt, Stage-2 Microkernel Baseline/Superopt, Stage-3 Live-Sv39 + 8-PMP + IPC
 Baseline/Superopt) AND BOTH native `PhysProof-SoC` hardware integration ROMs (`socTileSelfTestRom`
 and `v0.2` `custom0SelfTestRom` exercising `pp.mac61`, M-mode `pp.zeroize`, RV64M/W, and U-mode
-`pp.zeroize` Illegal Instruction trap) boot byte-identically on the 4-phase synchronous RTL core.
+`pp.zeroize` Illegal Instruction trap) boot byte-identically on the 4-phase synchronous RTL core,
+and instantiates `PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault`
+specifically on the OS Domain-B Sv39 page-table layout (`SATP_DOMB`, `stage3DomBPtValid`).
 -/
 
-namespace PhysProofSoC.BootVerification
+namespace PhysProofSystem.BootVerification
 
-open LeanOS.Rv64
-open LeanOS.ItsCrypto
-open LeanOS.BootProof
-open LeanOS.Microkernel
-open LeanOS.Stage3Isa
-open LeanOS.Stage3Sv39Ipc
+open PhysProofISA.Rv64
+open PhysProofISA.ItsCrypto
+open PhysProofISA.Sv39Mmu
+open PhysProofOS.BootProof
+open PhysProofOS.Microkernel
+open PhysProofISA.Stage3Isa
+open PhysProofOS.Stage3Sv39Ipc
 open PhysProofSoC.Mac61Tile
 open PhysProofSoC.LandauerTile
 open PhysProofSoC.SocCore
+open PhysProofSoC.RefinementProof
 
 set_option maxRecDepth 131072
 set_option maxHeartbeats 4000000
@@ -447,4 +451,49 @@ theorem rtl_custom0_rom_passes :
   rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14⟩
 
-end PhysProofSoC.BootVerification
+/-! ### Part 7: OS Domain-B Sv39 + PMP Separation Instantiation (`SATP_DOMB`, `stage3DomBPtValid`) -/
+
+/-- Instantiates the hardware-generic `PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault`
+    theorem directly on the `PhysProofOS.Stage3Sv39Ipc` Domain-B page-table layout (`SATP_DOMB`). -/
+theorem rtl_domB_sv39_separates_page_fault_from_vault_pmp_fault (s : SocState)
+    (hPhase : s.phase = .fetch)
+    (hH : (s.arch.halted || s.arch.trapped) = false)
+    (hPmp : stage3PmpActive s.arch)
+    (hPt : stage3DomBPtValid s.arch)
+    (hU : s.arch.privMode = PRIV_U)
+    (hSatp : s.arch.satp = SATP_DOMB) :
+    (0x3000#64 ≤ s.arch.pc → s.arch.pc ≤ 0x3FFF#64 →
+      (rtlRun 4 s).arch.mcause = CAUSE_FETCH_PAGE_FAULT ∧ (rtlRun 4 s).arch.mtval = s.arch.pc) ∧
+    (∀ pcPa rd rs1 imm12,
+      translateStage3 s.arch s.arch.pc 4 .exec = .ok pcPa → inDramRange pcPa 4 = true →
+      decodeSoc (readU32 s.arch.mem pcPa) = .stage3 (.base (.ld rd rs1 imm12)) →
+      let va := readReg3 s.arch rs1 + imm12.signExtend 64
+      0x3000#64 ≤ va → va ≤ 0x3FFF#64 →
+      (rtlRun 4 s).arch.mcause = CAUSE_LOAD_PAGE_FAULT ∧ (rtlRun 4 s).arch.mtval = va) ∧
+    (∀ pcPa rs1 rs2 imm12,
+      translateStage3 s.arch s.arch.pc 4 .exec = .ok pcPa → inDramRange pcPa 4 = true →
+      decodeSoc (readU32 s.arch.mem pcPa) = .stage3 (.base (.sd rs1 rs2 imm12)) →
+      let va := readReg3 s.arch rs1 + imm12.signExtend 64
+      0x3000#64 ≤ va → va ≤ 0x3FFF#64 →
+      (rtlRun 4 s).arch.mcause = CAUSE_STORE_PAGE_FAULT ∧ (rtlRun 4 s).arch.mtval = va) ∧
+    (∀ pcPa rd rs1 imm12,
+      translateStage3 s.arch s.arch.pc 4 .exec = .ok pcPa → inDramRange pcPa 4 = true →
+      decodeSoc (readU32 s.arch.mem pcPa) = .stage3 (.base (.ld rd rs1 imm12)) →
+      let va := readReg3 s.arch rs1 + imm12.signExtend 64
+      0x1000#64 ≤ va → va ≤ 0x1FFF#64 →
+      (rtlRun 4 s).arch.mcause = CAUSE_LOAD_FAULT ∧ (rtlRun 4 s).arch.mtval = va) ∧
+    (∀ k : Fin 4,
+      let sig := (rtlRun (k.val + 1) s).lastSignals
+      sig.vaultCe = false ∧ sig.vaultWe = false ∧ sig.vaultRdataBus = 0#64 ∧ sig.vaultZeroize = false) := by
+  have hHwPt : hwSv39VaultTestPt s.arch 0x8000B#44 0x8000C#44 0x8000D#44 := by
+    rcases hPt with ⟨hl2, hl1, hl0v, hl0u⟩
+    refine ⟨?_, ?_, by decide, by decide, by decide, ?_, ?_, ?_, ?_⟩
+    · rw [hSatp]; decide
+    · rw [hSatp]; decide
+    · exact hl2
+    · exact hl1
+    · exact hl0v
+    · exact hl0u
+  exact rtl_sv39_separates_page_fault_from_vault_pmp_fault s 0x8000B#44 0x8000C#44 0x8000D#44 hPhase hH hPmp hHwPt hU
+
+end PhysProofSystem.BootVerification

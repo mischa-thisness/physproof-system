@@ -1,0 +1,19 @@
+name = "PhysProofISA"
+version = "0.5.0"
+defaultTargets = [
+  "PhysProofISA",
+  "PhysProofISA.Rv64Isa",
+  "PhysProofISA.Sv39Mmu",
+  "PhysProofISA.Stage3Isa",
+  "PhysProofISA.ItsCrypto"
+]
+
+[[lean_lib]]
+name = "PhysProofISA"
+roots = [
+  "PhysProofISA",
+  "PhysProofISA.Rv64Isa",
+  "PhysProofISA.Sv39Mmu",
+  "PhysProofISA.Stage3Isa",
+  "PhysProofISA.ItsCrypto"
+]

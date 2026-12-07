@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/mathlib-initiative/formalization.yaml/main/schema/formalization.schema.json
 version: v0.4
 project:
-  name: lean-os
-  description: Zero-Mathlib Lean 4 formalization of a Stage-1 to Stage-3 RV64GC bare-metal microkernel with hardware-locked NAPOT PMP, live 3-level Sv39 MMU, P=NP/P=BQP-invariant noninterference, constant-time F_{2^61-1} Wegman-Carter MACs, Charon+Aeneas Rust refinement, and real rustc RV64GC machine-code translation validation.
+  name: physproof-os
+  description: Zero-Mathlib Lean 4 formalization of a Stage-1 to Stage-3 RV64GC bare-metal microkernel (PhysProofOS, building on PhysProofISA) with hardware-locked NAPOT PMP, live 3-level Sv39 MMU, P=NP/P=BQP-invariant noninterference, constant-time F_{2^61-1} Wegman-Carter MACs, Charon+Aeneas Rust refinement, and real rustc RV64GC machine-code translation validation.
   authors: [Mischa]
   responsible_maintainers: [Mischa]
   license: MIT
@@ -30,7 +30,7 @@ sources:
     author_endorsement: n/a
   - title: "lean-os Stage-1 to Stage-3 Verified RV64GC Microkernel and rustc Translation Validation"
     authors: [Mischa]
-    id: https://physproof.thisness.us/#riscv
+    id: https://physproof.thisness.us/#os
     type: original-proof
     relationship: formalizes
     author_endorsement: participated
@@ -38,12 +38,12 @@ related_formalizations:
   - id: https://github.com/mischa-thisness/PhysProof
     relationship: other
     note: Parent mathematical physics and metatheory library motivating P=NP-invariant isolation and certified superoptimization.
-  - id: https://github.com/mischa-thisness/physproof-soc
-    relationship: other
-    note: Downstream Proof-to-Transistor RTL SoC refining LeanOS.Rv64.stepSecure and LeanOS.ItsCrypto.wcMac61 to Verilog-2005 and SKY130A silicon.
+  - id: https://github.com/mischa-thisness/physproof-system
+    relationship: part-of
+    note: Unified zero-Mathlib MIT 4-package diamond repository (isa/ PhysProofISA, os/ PhysProofOS, os-aeneas/, silicon/ PhysProofSoC, integration/ PhysProofSystem).
   - id: https://github.com/AeneasVerif/aeneas
     relationship: builds-on
-    note: Charon + Aeneas Rust-to-Lean 4 extraction backend used via lakefile-aeneas.toml for Firmware.lean and FirmwareRefinement.lean.
+    note: Charon + Aeneas Rust-to-Lean 4 extraction backend isolated in os-aeneas/ for PhysProofOS.Firmware and PhysProofOS.FirmwareRefinement.
 classification:
   arxiv: [cs.LO, cs.CR, cs.OS, cs.AR, cs.PL]
   msc2020: ["68V20", "68N30", "94A60", "11A51"]
@@ -62,16 +62,16 @@ status:
   sorry_in_definitions: 0
   axioms: [propext, Classical.choice, Quot.sound]
   main_results:
-    - {declaration: LeanOS.Stage3Sv39Ipc.stage3_superopt_boots_ok, file: LeanOS/Stage3Sv39Ipc.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte, file: LeanOS/Stage3Sv39Ipc.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.P61Rv64Mac.wcMac61Routine_universal_unique_key, file: LeanOS/P61Rv64Mac.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.RustcValidation.rustc_stage1_contract_end_to_end, file: LeanOS/RustcValidation.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.Microkernel.roundtrip_ecall_noninterference, file: LeanOS/Microkernel.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.Sv39Mmu.sv39_vault_unmapped_pmp_layered, file: LeanOS/Sv39Mmu.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.ItsCrypto.wcPolyMac61_forgery_keys_le, file: LeanOS/ItsCrypto.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.ItsCrypto.p61_prime, file: LeanOS/ItsCrypto.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.SecurityProof.umode_secret_noninterference, file: LeanOS/SecurityProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
-    - {declaration: LeanOS.FirmwareRefinement.rust_wc_mac_block_refines_wcMac61, file: LeanOS/FirmwareRefinement.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok, file: PhysProofOS/Stage3Sv39Ipc.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte, file: PhysProofOS/Stage3Sv39Ipc.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.P61Rv64Mac.wcMac61Routine_universal_unique_key, file: PhysProofOS/P61Rv64Mac.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end, file: PhysProofOS/RustcValidation.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.Microkernel.roundtrip_ecall_noninterference, file: PhysProofOS/Microkernel.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.SecurityProof.sv39_vault_unmapped_pmp_layered, file: PhysProofOS/SecurityProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofISA.ItsCrypto.wcPolyMac61_forgery_keys_le, file: ../isa/PhysProofISA/ItsCrypto.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofISA.ItsCrypto.p61_prime, file: ../isa/PhysProofISA/ItsCrypto.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.SecurityProof.umode_secret_noninterference, file: PhysProofOS/SecurityProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.FirmwareRefinement.rust_wc_mac_block_refines_wcMac61, file: ../os-aeneas/PhysProofOS/FirmwareRefinement.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
 fidelity:
   divergences: "Architectural ISA-level operational model (SecureState/Stage3State): microarchitectural cache/power/EM side channels lie outside the ISA model (though P61Rv64Mac proves pure constant-time branchless ALU execution). rustc 1.100.0 translation validation covers the 10 exported pure firmware helpers (90 insns / 360 B) rather than full trap-vector LLVM codegen; scripts/emit_roms.py adds minimal ELF64 headers for QEMU -kernel."
 review:
@@ -79,11 +79,11 @@ review:
   notes: "CI (.github/workflows/ci.yml) enforces lake build, 135 standalone + 13 Aeneas #print axioms gates (0 sorryAx, 0 Lean.ofReduceBool), cargo test, live rustc 1.100.0 RV64GC parity, 8-ROM QEMU virt boots, and 19-candidate superopt checks; 12 headline theorems are independently re-checked in nanoda_lib 0.4.33 Wasm."
 alignment:
   statements:
-    - {source: "RISC-V Priv v1.12 §3.7 (Locked PMP & W^X)", lean: LeanOS.SecurityProof.umode_secret_noninterference, module: LeanOS.SecurityProof, status: proved, note: "Universal over arbitrary U-mode code; proof_key leanos_noninterference."}
-    - {source: "RISC-V Priv v1.12 §4.4 (3-Level Sv39 + PMP)", lean: LeanOS.Sv39Mmu.sv39_vault_unmapped_pmp_layered, module: LeanOS.Sv39Mmu, status: proved, note: "Blocks Vault/ROM under adversarial S-mode PTEs; proof_key leanos_sv39_pmp."}
-    - {source: "Pocklington (1914) primality of P61 = 2^61 - 1", lean: LeanOS.ItsCrypto.p61_prime, module: LeanOS.ItsCrypto, status: proved, note: "Zero-Mathlib kernel certificate; proof_key leanos_p61_prime."}
-    - {source: "Wegman-Carter (1981) multi-block polynomial MAC", lean: LeanOS.ItsCrypto.wcPolyMac61_forgery_keys_le, module: LeanOS.ItsCrypto, status: proved, note: "Unconditional <= d/(2^61-1) bound; proof_key leanos_wc_poly_bound."}
-    - {source: "Stage-3 Sv39 + 2-domain auth-IPC + RV64M MAC", lean: LeanOS.Stage3Sv39Ipc.stage3_superopt_boots_ok, module: LeanOS.Stage3Sv39Ipc, status: proved, note: "193-insn superopt ROM, 23 Sv39 walks; proof_key leanos_stage3_sv39_opt."}
-    - {source: "rustc 1.100.0 RV64GC binary contract (10 fns)", lean: LeanOS.RustcValidation.rustc_stage1_contract_end_to_end, module: LeanOS.RustcValidation, status: proved, note: "Universal machine-code equivalence; proof_key leanos_rustc_validation."}
-    - {source: "Charon + Aeneas Rust firmware refinement (13 thms)", lean: LeanOS.FirmwareRefinement.rust_wc_mac_block_refines_wcMac61, module: LeanOS.FirmwareRefinement, status: proved, note: "CI-gated via lakefile-aeneas.toml."}
+    - {source: "RISC-V Priv v1.12 §3.7 (Locked PMP & W^X)", lean: PhysProofOS.SecurityProof.umode_secret_noninterference, module: PhysProofOS.SecurityProof, status: proved, note: "Universal over arbitrary U-mode code; proof_key leanos_noninterference."}
+    - {source: "RISC-V Priv v1.12 §4.4 (3-Level Sv39 + PMP)", lean: PhysProofOS.SecurityProof.sv39_vault_unmapped_pmp_layered, module: PhysProofOS.SecurityProof, status: proved, note: "Blocks Vault/ROM under adversarial S-mode PTEs; proof_key leanos_sv39_pmp."}
+    - {source: "Pocklington (1914) primality of P61 = 2^61 - 1", lean: PhysProofISA.ItsCrypto.p61_prime, module: PhysProofISA.ItsCrypto, status: proved, note: "Zero-Mathlib kernel certificate; proof_key leanos_p61_prime."}
+    - {source: "Wegman-Carter (1981) multi-block polynomial MAC", lean: PhysProofISA.ItsCrypto.wcPolyMac61_forgery_keys_le, module: PhysProofISA.ItsCrypto, status: proved, note: "Unconditional <= d/(2^61-1) bound; proof_key leanos_wc_poly_bound."}
+    - {source: "Stage-3 Sv39 + 2-domain auth-IPC + RV64M MAC", lean: PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok, module: PhysProofOS.Stage3Sv39Ipc, status: proved, note: "193-insn superopt ROM, 23 Sv39 walks; proof_key leanos_stage3_sv39_opt."}
+    - {source: "rustc 1.100.0 RV64GC binary contract (10 fns)", lean: PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end, module: PhysProofOS.RustcValidation, status: proved, note: "Universal machine-code equivalence; proof_key leanos_rustc_validation."}
+    - {source: "Charon + Aeneas Rust firmware refinement (13 thms)", lean: PhysProofOS.FirmwareRefinement.rust_wc_mac_block_refines_wcMac61, module: PhysProofOS.FirmwareRefinement, status: proved, note: "Isolated in os-aeneas/."}
 acknowledgements: "Built with Lean 4 (v4.36.0), Charon and Aeneas (AeneasVerif), Rust rustc riscv64gc-unknown-none-elf, QEMU virt, lean4export, and nanoda_lib."

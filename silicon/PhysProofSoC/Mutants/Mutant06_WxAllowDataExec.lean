@@ -10,7 +10,7 @@ The Lean 4 kernel MUST reject `mutant06_wx_enforced`!
 
 namespace PhysProofSoC.Mutants.Mutant06
 
-open LeanOS.Rv64
+open PhysProofISA.Rv64
 open PhysProofSoC.SocCore
 
 def mutantFetchAllowed (st : SecureState) : Bool :=

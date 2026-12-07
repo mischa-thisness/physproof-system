@@ -1,7 +1,6 @@
-import LeanOS.Rv64Isa
-import LeanOS.SecurityProof
-import LeanOS.Sv39Mmu
-import LeanOS.Stage3Isa
+import PhysProofISA.Rv64Isa
+import PhysProofISA.Sv39Mmu
+import PhysProofISA.Stage3Isa
 import PhysProofSoC.Mac61Tile
 import PhysProofSoC.LandauerTile
 
@@ -11,8 +10,8 @@ import PhysProofSoC.LandauerTile
 Cycle-accurate, strictly non-speculative, cacheless System-on-Chip synchronous FSM (`rtlStep`)
 for `PhysProof-SoC v0.2`:
 - **4-Phase Synchronous FSM (`fetch -> decode -> exec -> wb`):** Zero speculation, zero shared
-  caches, fixed 4-cycle instruction retirement refining `LeanOS.Stage3Isa.stepStage3` (and
-  backward-compatible with `LeanOS.Rv64.stepSecure`).
+  caches, fixed 4-cycle instruction retirement refining `PhysProofISA.Stage3Isa.stepStage3` (and
+  backward-compatible with `PhysProofISA.Rv64.stepSecure`).
 - **Full RV64I + RV64M (`mul`/`mulh`/`mulhsu`/`mulhu`/`div*`/`rem*` + `*w`) + RV64W
   (`addiw`/`slliw`/`srliw`/`sraiw`/`addw`/`subw`/`sllw`/`srlw`/`sraw`) + Zicsr + S-Mode CSRs
   (`sstatus`/`stvec`/`sscratch`/`sepc`/`scause`/`stval`/`satp`/`sret`/`sfence.vma`).**
@@ -34,10 +33,9 @@ for `PhysProof-SoC v0.2`:
 
 namespace PhysProofSoC.SocCore
 
-open LeanOS.Rv64
-open LeanOS.SecurityProof
-open LeanOS.Sv39Mmu
-open LeanOS.Stage3Isa
+open PhysProofISA.Rv64
+open PhysProofISA.Sv39Mmu
+open PhysProofISA.Stage3Isa
 open PhysProofSoC.Mac61Tile
 open PhysProofSoC.LandauerTile
 
@@ -84,7 +82,7 @@ def isSmodeExtCsr (csr : BitVec 12) : Bool :=
   csr == CSR_SSTATUS || csr == CSR_STVEC || csr == CSR_SSCRATCH ||
   csr == CSR_SEPC || csr == CSR_SCAUSE || csr == CSR_STVAL
 
-/-- Predicate identifying any SoC extension CSR not handled by `LeanOS.Stage3Isa.readCsr3/writeCsr3`. -/
+/-- Predicate identifying any SoC extension CSR not handled by `PhysProofISA.Stage3Isa.readCsr3/writeCsr3`. -/
 def isSocExtensionCsr (csr : BitVec 12) : Bool :=
   isSocTelemetryCsr csr || isSmodeExtCsr csr
 
@@ -120,7 +118,7 @@ def encRemuw  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0111011#7 0b111#3 
 /-- Supervisor trap return `SRET` (`0x1020_0073`, RISC-V Privileged Spec §3.3.2). -/
 def encSret : BitVec 32 := 0x10200073#32
 
-/-- Complete `PhysProof-SoC v0.2` decoded instruction AST extending `LeanOS.Stage3Isa.Stage3Instr`. -/
+/-- Complete `PhysProof-SoC v0.2` decoded instruction AST extending `PhysProofISA.Stage3Isa.Stage3Instr`. -/
 inductive SocInstr where
   | stage3    (i : Stage3Instr)
   -- Extended RV64M (completing the full RISC-V M standard extension alongside Stage3Isa)
@@ -140,7 +138,7 @@ inductive SocInstr where
   | ppZeroize (rd rs1 : BitVec 5)
   deriving DecidableEq, Repr
 
-/-- Exact 32-bit `PhysProof-SoC v0.2` decoder extending `LeanOS.Stage3Isa.decodeStage3`.
+/-- Exact 32-bit `PhysProof-SoC v0.2` decoder extending `PhysProofISA.Stage3Isa.decodeStage3`.
     All valid `Stage3Isa` instructions decode cleanly as `.stage3 (decodeStage3 w)`. -/
 def decodeSoc (w : BitVec 32) : SocInstr :=
   let opcode := w.extractLsb' 0 7
@@ -319,7 +317,7 @@ def mkStage3SocState (mRom domACode domBCode : List (BitVec 32)) : SocState :=
   let base := mkStage3State mRom domACode domBCode
   { arch := base, pendingArch := base }
 
-/-! ### Cycle-Level Execution Helpers (Matching `LeanOS.Stage3Isa.stepStage3` + SoC Extensions) -/
+/-! ### Cycle-Level Execution Helpers (Matching `PhysProofISA.Stage3Isa.stepStage3` + SoC Extensions) -/
 
 /-- Read a CSR including Landauer telemetry CSRs (`merasure = 0xBC0`, `mtoggle = 0xBC1`)
     and Supervisor CSRs (`sstatus`, `stvec`, `sscratch`, `sepc`, `scause`, `stval`). -/
@@ -533,7 +531,7 @@ def hwDoStore (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       else mkOutcome s (trap3 stw CAUSE_STORE_FAULT va)
     | _ => mkOutcome s (trap3 stw CAUSE_STORE_FAULT va)
 
-/-- Execute a base RV64I + Zicsr + M-priv instruction (`LeanOS.Rv64.Instr`). -/
+/-- Execute a base RV64I + Zicsr + M-priv instruction (`PhysProofISA.Rv64.Instr`). -/
 def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
     (word : BitVec 32) (insn : Instr) : ExecOutcome :=
   let pc := s.arch.pc
@@ -709,7 +707,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   | .illegal _ =>
     mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
 
-/-- Execute a `LeanOS.Stage3Isa.Stage3Instr` instruction (`RV64I + M-subset + W + fence + sfence.vma`). -/
+/-- Execute a `PhysProofISA.Stage3Isa.Stage3Instr` instruction (`RV64I + M-subset + W + fence + sfence.vma`). -/
 def execStage3Insn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
     (word : BitVec 32) (insn : Stage3Instr) : ExecOutcome :=
   match insn with

@@ -1,5 +1,5 @@
 /-!
-# LeanOS.ItsCrypto — Information-Theoretic Cryptography (Zero Computational Assumptions)
+# PhysProofISA.ItsCrypto — Information-Theoretic Cryptography (Zero Computational Assumptions)
 
 Mechanically verifies **P=NP- and P=BQP-invariant** cryptographic primitives in pure Lean 4 core
 with **0 `sorry`**, **0 custom axioms**, **0 `ofReduceBool`**, and **0 computational hardness
@@ -30,7 +30,7 @@ assumptions** (no factoring, no discrete log, no LWE, no random oracle):
      and `wc_mac_poly` in `firmware/src/lib.rs`.
 -/
 
-namespace LeanOS.ItsCrypto
+namespace PhysProofISA.ItsCrypto
 
 /-- Self-contained bijectivity predicate using Lean core `Function.Injective` and `Function.Surjective`. -/
 def Bijective {α β : Sort _} (f : α → β) : Prop :=
@@ -1595,4 +1595,4 @@ theorem wcPolyMacLen61_forgery_keys_le
     kps.length ≤ max m1.length m2.length + 1 :=
   wcPolyMacLen_forgery_keys_le P61 p61_prime m1 m2 h1lt h2lt hne t1 t2 kps hnodup hmatch
 
-end LeanOS.ItsCrypto
+end PhysProofISA.ItsCrypto

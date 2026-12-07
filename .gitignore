@@ -1,6 +1,5 @@
 # Package-scoped ignores (never unanchored `build/`, because os/build/ tracks verified ROM binaries & manifests)
 os/.lake/
-os/lake-manifest.json
 os/build/*.elf
 os/firmware/target/
 os/firmware/Cargo.lock
@@ -14,6 +13,8 @@ silicon/crates/soc-wasm/target/
 isa/.lake/
 integration/.lake/
 os-aeneas/.lake/
+scripts/nanoda-verify/target/
+build/proofs/
 
 **/__pycache__/
 *.pyc

@@ -50,7 +50,7 @@ def v01Ledger : List LedgerEntry :=
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61"
     , toolGate := "Lean 4.36 kernel + nanoda_lib Wasm"
-    , honestScope := "Bit-exact against LeanOS.ItsCrypto.wcMac61 and Pocklington primality of 2^61 - 1" }
+    , honestScope := "Bit-exact against PhysProofISA.ItsCrypto.wcMac61 and Pocklington primality of 2^61 - 1" }
   , { id := "SOC-004"
     , layer := "Landauer Tile"
     , claim := "Hardware bit-erasure counter satisfies erasure <= toggle <= 64, idle = 0, zeroize = popcount(secret)"
@@ -60,7 +60,7 @@ def v01Ledger : List LedgerEntry :=
     , honestScope := "Exact architectural flip-flop transition count; physical CMOS energy exceeds k_B T ln 2 floor" }
   , { id := "SOC-005"
     , layer := "Core FSM"
-    , claim := "4-phase synchronous RTL (fetch->decode->exec->wb) refines LeanOS.Stage3Isa.stepStage3 (RV64IMW + Zicsr + S-mode/Sv39 + 8-PMP) and boots all 10 verified ROMs"
+    , claim := "4-phase synchronous RTL (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 (RV64IMW + Zicsr + S-mode/Sv39 + 8-PMP) and boots all 10 verified ROMs"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3"
     , toolGate := "Lean 4.36 kernel + Verilator + soc.wasm + QEMU virt"
@@ -88,7 +88,7 @@ def v01Ledger : List LedgerEntry :=
     , honestScope := "Not proved by Lean; empirically validated on real FPGA / SKY130 silicon" }
   , { id := "SOC-009"
     , layer := "Verified custom-0 ISA"
-    , claim := "custom-0 (0x0B) pp.mac61 equals LeanOS.ItsCrypto.wcMac61 in 1 instruction; pp.zeroize is M-mode-only with exact Landauer popcount and unconditionally traps mcause=2 with zeroize_en=0 in U/S-mode"
+    , claim := "custom-0 (0x0B) pp.mac61 equals PhysProofISA.ItsCrypto.wcMac61 in 1 instruction; pp.zeroize is M-mode-only with exact Landauer popcount and unconditionally traps mcause=2 with zeroize_en=0 in U/S-mode"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode"
     , toolGate := "Lean 4.36 kernel + pp_custom0_dec Verilog AST + Mutant09 + nanoda_lib Wasm"
@@ -113,9 +113,9 @@ theorem ledger_count_exact : v01Ledger.length = 10 := by
 
 /-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (13 Edges) -/
 
-/-- Single audited edge tracing a `PhysProof` theory module through `LeanOS` and a
-    kernel-verified `PhysProofSoC` theorem to a synthesized hardware RTL block.
-    Serialized by `PhysProofSoC.EmitMain` into `build/ledger.json` and embedded verbatim
+/-- Single audited edge tracing a `PhysProof` theory module through `PhysProofISA` / `PhysProofOS`
+    and a kernel-verified `PhysProofSoC` / `PhysProofSystem` theorem to a synthesized hardware RTL block.
+    Serialized by `PhysProofSystem.EmitMain` into `build/ledger.json` and embedded verbatim
     into `soc.json` (`theorem_to_silicon_chain`) for `physproof.thisness.us`. -/
 structure SiliconChainEdge where
   leanTheorem     : String
@@ -155,7 +155,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_vault_gate"
     , physproofModule := "PhysProof.Foundations.ItFromBit.HardwareInTheLoop"
-    , leanosModule    := "LeanOS.SecurityProof"
+    , leanosModule    := "PhysProofOS.SecurityProof"
     , ppTag           := none
     , primary         := true }
   , { leanTheorem     := "PhysProofSoC.RtlIr.ir_pmp_lock_byte_immutable"
@@ -164,7 +164,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_pmp_lock"
     , physproofModule := "PhysProof.Foundations.ItFromBit.CertifiedSuperoptimization"
-    , leanosModule    := "LeanOS.Stage3Isa"
+    , leanosModule    := "PhysProofISA.Stage3Isa"
     , ppTag           := none
     , primary         := true }
   , { leanTheorem     := "PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61"
@@ -173,7 +173,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_mac61_eq"
     , physproofModule := "PhysProof.Foundations.Metatheory.PvsNPCompiled"
-    , leanosModule    := "LeanOS.ItsCrypto"
+    , leanosModule    := "PhysProofISA.ItsCrypto"
     , ppTag           := none
     , primary         := true }
   , { leanTheorem     := "PhysProofSoC.LandauerTile.bitErasures_zeroize_exact"
@@ -182,7 +182,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_landauer_zeroize"
     , physproofModule := "PhysProof.Foundations.InformationThermodynamics.LandauerErasure"
-    , leanosModule    := "LeanOS.Microkernel"
+    , leanosModule    := "PhysProofOS.Microkernel"
     , ppTag           := none
     , primary         := true }
   , { leanTheorem     := "PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3"
@@ -191,7 +191,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_stage3_refines"
     , physproofModule := "PhysProof.Targets.DigitalPhysicsBootstrap"
-    , leanosModule    := "LeanOS.Stage3Isa"
+    , leanosModule    := "PhysProofISA.Stage3Isa"
     , ppTag           := some "PP-0016"
     , primary         := true }
   , { leanTheorem     := "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"
@@ -200,17 +200,17 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_cycle_ni"
     , physproofModule := "PhysProof.Foundations.InformationThermodynamics.QuantumLandauerErasure"
-    , leanosModule    := "LeanOS.Stage3Sv39Ipc"
+    , leanosModule    := "PhysProofOS.Stage3Sv39Ipc"
     , ppTag           := none
     , primary         := true }
     -- Extended 7 theory-grounding edges covering all 13 PhysProof silicon modules
-  , { leanTheorem     := "PhysProofSoC.BootVerification.rtl_stage3_superopt_boots_ok"
+  , { leanTheorem     := "PhysProofSystem.BootVerification.rtl_stage3_superopt_boots_ok"
     , block           := "uart0_mmio"
     , label           := "Stage-3 RTL Boot FSM"
     , tier            := .leanKernelProved
     , proofKey        := "soc_stage3_refines"
     , physproofModule := "PhysProof.Foundations.ItFromBit.ItFromBit"
-    , leanosModule    := "LeanOS.Stage3Sv39Ipc"
+    , leanosModule    := "PhysProofOS.Stage3Sv39Ipc"
     , ppTag           := some "PP-0015"
     , primary         := false }
   , { leanTheorem     := "PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode"
@@ -219,7 +219,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_custom0_zeroize_trap"
     , physproofModule := "PhysProof.Foundations.Metatheory.Lean4LeanContextErasureBoundary"
-    , leanosModule    := "LeanOS.Stage3Isa"
+    , leanosModule    := "PhysProofISA.Stage3Isa"
     , ppTag           := none
     , primary         := false }
   , { leanTheorem     := "PhysProofSoC.LandauerTile.bitErasures_le_bitToggles"
@@ -228,7 +228,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_landauer_zeroize"
     , physproofModule := "PhysProof.Foundations.InformationThermodynamics.QuantumLandauerFullRank"
-    , leanosModule    := "LeanOS.Microkernel"
+    , leanosModule    := "PhysProofOS.Microkernel"
     , ppTag           := none
     , primary         := false }
   , { leanTheorem     := "PhysProofSoC.LandauerTile.bitErasures_le_64"
@@ -237,7 +237,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_landauer_zeroize"
     , physproofModule := "PhysProof.Foundations.InformationThermodynamics.ThermoTriangle"
-    , leanosModule    := "LeanOS.Microkernel"
+    , leanosModule    := "PhysProofOS.Microkernel"
     , ppTag           := none
     , primary         := false }
   , { leanTheorem     := "PhysProofSoC.LandauerTile.bitToggles_le_64"
@@ -246,7 +246,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_landauer_zeroize"
     , physproofModule := "PhysProof.Foundations.InformationThermodynamics.UltimateLaptop"
-    , leanosModule    := "LeanOS.Microkernel"
+    , leanosModule    := "PhysProofOS.Microkernel"
     , ppTag           := none
     , primary         := false }
   , { leanTheorem     := "PhysProofSoC.LandauerTile.bitErasures_self"
@@ -255,16 +255,16 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , tier            := .leanKernelProved
     , proofKey        := "soc_landauer_zeroize"
     , physproofModule := "PhysProof.Foundations.InformationThermodynamics.MargolusLevitin"
-    , leanosModule    := "LeanOS.Microkernel"
+    , leanosModule    := "PhysProofOS.Microkernel"
     , ppTag           := none
     , primary         := false }
-  , { leanTheorem     := "PhysProofSoC.BootVerification.rtl_soc_tile_selftest_passes"
+  , { leanTheorem     := "PhysProofSystem.BootVerification.rtl_soc_tile_selftest_passes"
     , block           := "pp_landauer_counter"
     , label           := "Landauer Tile"
     , tier            := .leanKernelProved
     , proofKey        := "soc_landauer_zeroize"
     , physproofModule := "PhysProof.Validation.LandauerTest"
-    , leanosModule    := "LeanOS.Microkernel"
+    , leanosModule    := "PhysProofOS.Microkernel"
     , ppTag           := none
     , primary         := false }
   ]

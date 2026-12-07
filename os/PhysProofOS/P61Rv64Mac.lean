@@ -1,13 +1,13 @@
-import LeanOS.Rv64Isa
-import LeanOS.Stage3Isa
-import LeanOS.ItsCrypto
+import PhysProofISA.Rv64Isa
+import PhysProofISA.Stage3Isa
+import PhysProofISA.ItsCrypto
 
 /-!
-# LeanOS.P61Rv64Mac — Bare-Metal $\mathbb{F}_{2^{61}-1}$ Wegman–Carter MAC in RV64GC
+# PhysProofOS.P61Rv64Mac — Bare-Metal $\mathbb{F}_{2^{61}-1}$ Wegman–Carter MAC in RV64GC
 
 Mechanically verifies **pure, branchless, constant-time bare-metal RV64GC (RV64I + RV64M)** machine
 code for Mersenne-prime field multiplication and Wegman–Carter information-theoretic authentication
-over $\mathbb{F}_{2^{61}-1}$ (`P61 = 2^61 - 1`) executing directly on the `LeanOS.Stage3Isa`
+over $\mathbb{F}_{2^{61}-1}$ (`P61 = 2^61 - 1`) executing directly on the `PhysProofISA.Stage3Isa`
 hardware model (`Stage3State` / `stepStage3` / `runStage3`) with **0 `sorry`**, **0 `Lean.ofReduceBool`**,
 and **0 custom axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`):
 
@@ -33,7 +33,7 @@ and **0 custom axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`)
    `runStage3 21 st` lands at `st.pc + 84` with `a0 = wcMac61 k1 k2 msg`.
 4. `wcVerify61Routine_accepts_authentic`: Authentic `(k1, k2, msg, tag)` ALWAYS returns `a0 = 1#64`.
 5. `wcVerify61Routine_rejects_any_tamper`: Any distinct message `msg2 ≠ msg1` under nonzero `k1`
-   ALWAYS returns `a0 = 0#64` (unconditional via `LeanOS.ItsCrypto.p61_prime`).
+   ALWAYS returns `a0 = 0#64` (unconditional via `PhysProofISA.ItsCrypto.p61_prime`).
 6. `wcVerify61Routine_rejects_single_bit_flip`: Flipping ANY bit `bit < 60` in any `< 2^60` message
    under `0 < k1 < P61` ALWAYS returns `a0 = 0#64`.
 7. `wcMac61Routine_is_branchless`: Structural constant-time theorem — zero conditional branches
@@ -41,12 +41,12 @@ and **0 custom axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`)
    `wcVerify61Routine`.
 -/
 
-namespace LeanOS.P61Rv64Mac
+namespace PhysProofOS.P61Rv64Mac
 
-open LeanOS.Rv64
-open LeanOS.Sv39Mmu
-open LeanOS.Stage3Isa
-open LeanOS.ItsCrypto
+open PhysProofISA.Rv64
+open PhysProofISA.Sv39Mmu
+open PhysProofISA.Stage3Isa
+open PhysProofISA.ItsCrypto
 
 /-! ### Part 1: Register ABI & Bare-Metal Branchless RV64GC Routines -/
 
@@ -346,11 +346,11 @@ theorem p61Mul_math_exact (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat <
     p61MulBv a b = BitVec.ofNat 64 ((a.toNat * b.toNat) % P61) :=
   p61Mul_math_exact_le a b (Nat.le_of_lt ha) (Nat.le_of_lt hb)
 
-/-- Exact arithmetic theorem for `wcMac61Bv`: matches `LeanOS.ItsCrypto.wcMac61` for ALL `k1, k2, msg < P61`. -/
+/-- Exact arithmetic theorem for `wcMac61Bv`: matches `PhysProofISA.ItsCrypto.wcMac61` for ALL `k1, k2, msg < P61`. -/
 theorem wcMac61_math_exact (k1 k2 msg : BitVec 64)
     (hk1 : k1.toNat < P61) (hk2 : k2.toNat < P61) (hmsg : msg.toNat < P61) :
     wcMac61Bv k1 msg k2 =
-      BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val := by
+      BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val := by
   unfold wcMac61Bv
   rw [p61Mul_math_exact k1 msg hk1 hmsg]
   have hprod_lt : (k1.toNat * msg.toNat) % P61 < P61 := Nat.mod_lt _ (by decide)
@@ -1104,7 +1104,7 @@ theorem p61MulRoutine_exec_exact (st : Stage3State) (a b : BitVec 64)
     st'.halted = false ∧
     st'.trapped = false ∧
     st'.mem = st.mem ∧
-    readReg3 st' 10#5 = BitVec.ofNat 64 (LeanOS.ItsCrypto.fpMul P61 ⟨a.toNat, ha⟩ ⟨b.toNat, hb⟩).val ∧
+    readReg3 st' 10#5 = BitVec.ofNat 64 (PhysProofISA.ItsCrypto.fpMul P61 ⟨a.toNat, ha⟩ ⟨b.toNat, hb⟩).val ∧
     readReg3 st' 28#5 = P61_BV ∧
     ∀ r, r ≠ 5#5 → r ≠ 6#5 → r ≠ 7#5 → r ≠ 10#5 → r ≠ 28#5 → readReg3 st' r = readReg3 st r := by
   rcases runAluWords_p61Mul st.regs with ⟨regs', hrun, ha0', ht3', hframe⟩
@@ -1127,7 +1127,7 @@ theorem p61MulRoutine_exec_exact (st : Stage3State) (a b : BitVec 64)
     For ALL `k1 k2 msg : BitVec 64` (`< P61`) and ANY M-mode ROM-ready `Stage3State` with
     `a0 = k1`, `a1 = msg`, `a2 = k2`, executing `wcMac61Routine` (`21` cycles, `84` bytes)
     advances `pc` by `84` bytes and computes the exact information-theoretic tag
-    `LeanOS.ItsCrypto.wcMac61 ⟨k1, hk1⟩ ⟨k2, hk2⟩ ⟨msg, hmsg⟩` in `a0` (`10#5`). -/
+    `PhysProofISA.ItsCrypto.wcMac61 ⟨k1, hk1⟩ ⟨k2, hk2⟩ ⟨msg, hmsg⟩` in `a0` (`10#5`). -/
 theorem wcMac61Routine_exec_exact (st : Stage3State) (k1 k2 msg : BitVec 64)
     (hk1 : k1.toNat < P61) (hk2 : k2.toNat < P61) (hmsg : msg.toNat < P61)
     (hReady : MModeRomExecReady st wcMac61Routine)
@@ -1140,7 +1140,7 @@ theorem wcMac61Routine_exec_exact (st : Stage3State) (k1 k2 msg : BitVec 64)
     st'.trapped = false ∧
     st'.mem = st.mem ∧
     readReg3 st' 10#5 =
-      BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val ∧
+      BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val ∧
     ∀ r, r ≠ 5#5 → r ≠ 6#5 → r ≠ 7#5 → r ≠ 10#5 → r ≠ 28#5 → readReg3 st' r = readReg3 st r := by
   rcases runAluWords_p61Mul st.regs with ⟨regs1, hrun1, ha0_1, ht3_1, hframe1⟩
   rcases runAluWords_wcMac61AddTail regs1 ht3_1 with ⟨regs2, hrun2, ha0_2, hframe2⟩
@@ -1180,7 +1180,7 @@ theorem wcVerify61Routine_exec_exact (st : Stage3State) (k1 k2 msg expectedTag :
     st'.trapped = false ∧
     st'.mem = st.mem ∧
     readReg3 st' 10#5 =
-      (if BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val ==
+      (if BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val ==
             expectedTag
        then 1#64 else 0#64) ∧
     ∀ r, r ≠ 5#5 → r ≠ 6#5 → r ≠ 7#5 → r ≠ 10#5 → r ≠ 28#5 → readReg3 st' r = readReg3 st r := by
@@ -1207,7 +1207,7 @@ theorem wcVerify61Routine_exec_exact (st : Stage3State) (k1 k2 msg expectedTag :
     have ha0' : regGet st.regs REG_A0 = k1 := ha0
     have ha1' : regGet st.regs REG_A1 = msg := ha1
     have htag : regGet regs2 REG_A0 =
-        BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val := by
+        BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val := by
       rw [ha0_2, ha0_1, ha2_1, ha0', ha1']
       exact wcMac61_math_exact k1 k2 msg hk1 hk2 hmsg
     rw [ha0_3, htag, ha3_2]
@@ -1224,16 +1224,16 @@ theorem wcVerify61Routine_accepts_authentic (st : Stage3State) (k1 k2 msg : BitV
     (hReady : MModeRomExecReady st wcVerify61Routine)
     (ha0 : readReg3 st 10#5 = k1) (ha1 : readReg3 st 11#5 = msg) (ha2 : readReg3 st 12#5 = k2)
     (ha3 : readReg3 st 13#5 =
-      BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val) :
+      BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val) :
     readReg3 (runStage3 wcVerify61Routine.length st) 10#5 = 1#64 := by
   have hexec := wcVerify61Routine_exec_exact st k1 k2 msg _ hk1 hk2 hmsg hReady ha0 ha1 ha2 ha3
   rw [hexec.2.2.2.2.2.2.1]
   simp
 
-/-- Prime-field cancellation lemma over $\mathbb{F}_{2^{61}-1}$ via `LeanOS.ItsCrypto.p61_prime`:
+/-- Prime-field cancellation lemma over $\mathbb{F}_{2^{61}-1}$ via `PhysProofISA.ItsCrypto.p61_prime`:
     for any nonzero `k1 < P61`, the map `m ↦ wcMac61 k1 k2 m` is strictly injective on `Fin P61`. -/
 theorem wcMac61_injective_in_msg {k1 k2 m1 m2 : Fin P61} (hk1 : k1.val ≠ 0)
-    (heq : LeanOS.ItsCrypto.wcMac61 k1 k2 m1 = LeanOS.ItsCrypto.wcMac61 k1 k2 m2) :
+    (heq : PhysProofISA.ItsCrypto.wcMac61 k1 k2 m1 = PhysProofISA.ItsCrypto.wcMac61 k1 k2 m2) :
     m1 = m2 := by
   have hval : ((k1.val * m1.val) % P61 + k2.val) % P61 =
               ((k1.val * m2.val) % P61 + k2.val) % P61 := congrArg Fin.val heq
@@ -1267,7 +1267,7 @@ theorem wcMac61_injective_in_msg {k1 k2 m1 m2 : Fin P61} (hk1 : k1.val ≠ 0)
         rw [Nat.mul_sub]
         omega
       rw [hdiff, Nat.mul_mod_right]
-    rcases (LeanOS.ItsCrypto.mul_mod_prime_eq_zero_iff LeanOS.ItsCrypto.p61_prime k1.val (y.val - x.val)).mp hsub_mod with hk | hd
+    rcases (PhysProofISA.ItsCrypto.mul_mod_prime_eq_zero_iff PhysProofISA.ItsCrypto.p61_prime k1.val (y.val - x.val)).mp hsub_mod with hk | hd
     · rw [Nat.mod_eq_of_lt k1.isLt] at hk
       exact hk1 hk
     · have hylt : y.val < P61 := y.isLt
@@ -1283,7 +1283,7 @@ theorem wcMac61_injective_in_msg {k1 k2 m1 m2 : Fin P61} (hk1 : k1.val ≠ 0)
 /-- **Unconditional Tamper Rejection (`wcVerify61Routine_rejects_any_tamper`)**:
     For ALL `k1 k2 msg1 msg2 : BitVec 64` (`< P61`) with `k1.toNat ≠ 0` and `msg1 ≠ msg2`,
     executing `wcVerify61Routine` on tampered message `msg2` against `msg1`'s authentic tag
-    ALWAYS returns `a0 = 0#64` — unconditionally via `LeanOS.ItsCrypto.p61_prime`, with zero
+    ALWAYS returns `a0 = 0#64` — unconditionally via `PhysProofISA.ItsCrypto.p61_prime`, with zero
     computational hardness assumptions. -/
 theorem wcVerify61Routine_rejects_any_tamper (st : Stage3State) (k1 k2 msg1 msg2 : BitVec 64)
     (hk1 : k1.toNat < P61) (hk1_nz : k1.toNat ≠ 0)
@@ -1292,12 +1292,12 @@ theorem wcVerify61Routine_rejects_any_tamper (st : Stage3State) (k1 k2 msg1 msg2
     (hReady : MModeRomExecReady st wcVerify61Routine)
     (ha0 : readReg3 st 10#5 = k1) (ha1 : readReg3 st 11#5 = msg2) (ha2 : readReg3 st 12#5 = k2)
     (ha3 : readReg3 st 13#5 =
-      BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg1.toNat, hmsg1⟩).val) :
+      BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg1.toNat, hmsg1⟩).val) :
     readReg3 (runStage3 wcVerify61Routine.length st) 10#5 = 0#64 := by
   have hexec := wcVerify61Routine_exec_exact st k1 k2 msg2 _ hk1 hk2 hmsg2 hReady ha0 ha1 ha2 ha3
   rw [hexec.2.2.2.2.2.2.1]
-  let t1 := LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg1.toNat, hmsg1⟩
-  let t2 := LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg2.toNat, hmsg2⟩
+  let t1 := PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg1.toNat, hmsg1⟩
+  let t2 := PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg2.toNat, hmsg2⟩
   have htag_ne : BitVec.ofNat 64 t2.val ≠ BitVec.ofNat 64 t1.val := by
     intro hbv
     have hnat : t2.val = t1.val := by
@@ -1353,7 +1353,7 @@ theorem wcVerify61Routine_rejects_single_bit_flip (st : Stage3State) (k1 k2 msg 
     (ha1 : readReg3 st 11#5 = msg ^^^ (1#64 <<< bit))
     (ha2 : readReg3 st 12#5 = k2)
     (ha3 : readReg3 st 13#5 =
-      BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 ⟨k1.toNat, hk1_lt⟩ ⟨k2.toNat, hk2⟩
+      BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1_lt⟩ ⟨k2.toNat, hk2⟩
         ⟨msg.toNat, Nat.lt_trans hmsg (by decide : 2 ^ 60 < P61)⟩).val) :
     readReg3 (runStage3 wcVerify61Routine.length st) 10#5 = 0#64 := by
   have ⟨hflip_lt60, hne⟩ := bit_flip_lt60_props msg bit hmsg hbit
@@ -1364,7 +1364,7 @@ theorem wcVerify61Routine_rejects_single_bit_flip (st : Stage3State) (k1 k2 msg 
     hk1_lt (by omega) hk2 hmsg_lt hflip_lt hne hReady ha0 ha1 ha2 ha3
 
 /-- **Bare-Metal RV64GC Strongly Universal₂ Key-Uniqueness Lift (`wcMac61Routine_universal_unique_key`)**:
-    Lifts `LeanOS.ItsCrypto.wcMac61_universal_unique_key` directly to bare-metal `Stage3State`
+    Lifts `PhysProofISA.ItsCrypto.wcMac61_universal_unique_key` directly to bare-metal `Stage3State`
     execution of `wcMac61Routine`: for ANY two distinct messages `m1 ≠ m2 : Fin P61` and ANY
     target tags `t1 t2 : Fin P61`, there exists a **UNIQUE** key pair `(k1, k2) : Fin P61 × Fin P61`
     under which `wcMac61Routine` produces `BitVec.ofNat 64 t1.val` on `m1` and
@@ -1396,7 +1396,7 @@ theorem wcMac61Routine_universal_unique_key (m1 m2 t1 t2 : Fin P61) (hne : m1 �
           readReg3 (runStage3 wcMac61Routine.length st1) 10#5 = BitVec.ofNat 64 t1.val ∧
           readReg3 (runStage3 wcMac61Routine.length st2) 10#5 = BitVec.ofNat 64 t2.val) →
         k' = k := by
-  rcases LeanOS.ItsCrypto.wcMac61_universal_unique_key m1 m2 t1 t2 hne with ⟨k, ⟨hk1_eq, hk2_eq⟩, huniq⟩
+  rcases PhysProofISA.ItsCrypto.wcMac61_universal_unique_key m1 m2 t1 t2 hne with ⟨k, ⟨hk1_eq, hk2_eq⟩, huniq⟩
   have finBvToNat : ∀ x : Fin P61, (BitVec.ofNat 64 x.val).toNat = x.val := fun x => by
     simp only [BitVec.toNat_ofNat]
     exact Nat.mod_eq_of_lt (Nat.lt_trans x.isLt p61_lt_2p64)
@@ -1444,20 +1444,20 @@ theorem wcMac61Routine_universal_unique_key (m1 m2 t1 t2 : Fin P61) (hne : m1 �
     have hfk2 : (⟨(BitVec.ofNat 64 k'.2.val).toNat, hk2_lt⟩ : Fin P61) = k'.2 := Fin.ext (finBvToNat k'.2)
     have hfm1 : (⟨(BitVec.ofNat 64 m1.val).toNat, hm1_lt⟩ : Fin P61) = m1 := Fin.ext (finBvToNat m1)
     have hfm2 : (⟨(BitVec.ofNat 64 m2.val).toNat, hm2_lt⟩ : Fin P61) = m2 := Fin.ext (finBvToNat m2)
-    have hbv1 : BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 k'.1 k'.2 m1).val = BitVec.ofNat 64 t1.val := by
+    have hbv1 : BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 k'.1 k'.2 m1).val = BitVec.ofNat 64 t1.val := by
       have h := he1.2.2.2.2.2.2.1.symm.trans ht1_eq
       rwa [hfk1, hfk2, hfm1] at h
-    have hbv2 : BitVec.ofNat 64 (LeanOS.ItsCrypto.wcMac61 k'.1 k'.2 m2).val = BitVec.ofNat 64 t2.val := by
+    have hbv2 : BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 k'.1 k'.2 m2).val = BitVec.ofNat 64 t2.val := by
       have h := he2.2.2.2.2.2.2.1.symm.trans ht2_eq
       rwa [hfk1, hfk2, hfm2] at h
-    have heq1 : LeanOS.ItsCrypto.wcMac61 k'.1 k'.2 m1 = t1 := by
+    have heq1 : PhysProofISA.ItsCrypto.wcMac61 k'.1 k'.2 m1 = t1 := by
       apply Fin.ext
       have h := congrArg BitVec.toNat hbv1
       rwa [finBvToNat, finBvToNat] at h
-    have heq2 : LeanOS.ItsCrypto.wcMac61 k'.1 k'.2 m2 = t2 := by
+    have heq2 : PhysProofISA.ItsCrypto.wcMac61 k'.1 k'.2 m2 = t2 := by
       apply Fin.ext
       have h := congrArg BitVec.toNat hbv2
       rwa [finBvToNat, finBvToNat] at h
     exact huniq k' ⟨heq1, heq2⟩
 
-end LeanOS.P61Rv64Mac
+end PhysProofOS.P61Rv64Mac

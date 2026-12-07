@@ -11,8 +11,8 @@ The Lean 4 kernel MUST reject `mutant07_pmp8_high_lock_immutable`!
 
 namespace PhysProofSoC.Mutants.Mutant07
 
-open LeanOS.Rv64
-open LeanOS.Stage3Isa
+open PhysProofISA.Rv64
+open PhysProofISA.Stage3Isa
 open PhysProofSoC.SocCore
 
 def writePmpCfg0LockedMutant (oldCfg newCfg : BitVec 64) : BitVec 64 :=

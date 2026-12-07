@@ -1,25 +1,25 @@
 import Aeneas
-import LeanOS.Firmware
-import LeanOS.Rv64Isa
-import LeanOS.ItsCrypto
+import PhysProofOS.Firmware
+import PhysProofISA.Rv64Isa
+import PhysProofISA.ItsCrypto
 
 /-!
-# LeanOS.FirmwareRefinement — Rust → Lean 4 Aeneas Functional Refinement Proofs
+# PhysProofOS.FirmwareRefinement — Rust → Lean 4 Aeneas Functional Refinement Proofs
 
 Mechanically closes the `#![no_std]` Rust (`firmware/src/lib.rs`) → Lean 4 specification
 trust boundary by proving direct functional refinement theorems connecting the Charon + Aeneas
-extracted definitions in `LeanOS.Firmware` (`lean_os_firmware.*`) to:
-- `LeanOS.Rv64Isa` (`STAGE1_PMPCFG0`, `STAGE1_PMPADDR0..3`, hardware W^X + Lock contract), and
-- `LeanOS.ItsCrypto` (`P61 = 2^61 - 1`, `otpEncrypt`, `wcMac61`),
+extracted definitions in `PhysProofOS.Firmware` (`lean_os_firmware.*`) to:
+- `PhysProofISA.Rv64Isa` (`STAGE1_PMPCFG0`, `STAGE1_PMPADDR0..3`, hardware W^X + Lock contract), and
+- `PhysProofISA.ItsCrypto` (`P61 = 2^61 - 1`, `otpEncrypt`, `wcMac61`),
 plus Stage-2 microkernel capability & Sv39 PTE guards — with **0 `sorry`**, **0 custom axioms**,
 and **0 `ofReduceBool`**.
 -/
 
-namespace LeanOS.FirmwareRefinement
+namespace PhysProofOS.FirmwareRefinement
 
 open Aeneas Aeneas.Std Result
-open LeanOS.Rv64
-open LeanOS.ItsCrypto
+open PhysProofISA.Rv64
+open PhysProofISA.ItsCrypto
 
 set_option maxHeartbeats 400000
 
@@ -255,4 +255,4 @@ theorem rust_sv39_smep_enforced (sum : Bool) (pte : Std.U64)
   · step*
     simp_all [lean_os_firmware.PMP_X]
 
-end LeanOS.FirmwareRefinement
+end PhysProofOS.FirmwareRefinement

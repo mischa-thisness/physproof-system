@@ -1,10 +1,10 @@
-import LeanOS.Rv64Isa
-import LeanOS.Sv39Mmu
+import PhysProofISA.Rv64Isa
+import PhysProofISA.Sv39Mmu
 
 /-!
-# LeanOS.Stage3Isa — RV64GC (RV64I + M + W + Zicsr + 8-Entry Locked PMP + Live Sv39 MMU)
+# PhysProofISA.Stage3Isa — RV64GC (RV64I + M + W + Zicsr + 8-Entry Locked PMP + Live Sv39 MMU)
 
-Self-contained Stage-3 operational semantics extending `LeanOS.Rv64` without modifying any
+Self-contained Stage-3 operational semantics extending `PhysProofISA.Rv64` without modifying any
 Phase-1 / Stage-1 / Stage-2 definitions or proofs:
 
 - **RV64I + RV64M (`mul`, `mulhu`, `divu`, `remu`) + RV64W (`addiw`/`slliw`/`srliw`/`sraiw`/
@@ -21,10 +21,10 @@ Phase-1 / Stage-1 / Stage-2 definitions or proofs:
   byte-for-byte.
 -/
 
-namespace LeanOS.Stage3Isa
+namespace PhysProofISA.Stage3Isa
 
-open LeanOS.Rv64
-open LeanOS.Sv39Mmu
+open PhysProofISA.Rv64
+open PhysProofISA.Sv39Mmu
 
 /-! ### Stage-3 CSR & Exception Constants -/
 
@@ -120,7 +120,7 @@ inductive Stage3Instr where
   | fence
   deriving DecidableEq, Repr
 
-/-- Exact 32-bit Stage-3 RV64GC decoder extending `LeanOS.Rv64.decode`. -/
+/-- Exact 32-bit Stage-3 RV64GC decoder extending `PhysProofISA.Rv64.decode`. -/
 def decodeStage3 (w : BitVec 32) : Stage3Instr :=
   let opcode := w.extractLsb' 0 7
   let rd     := w.extractLsb' 7 5
@@ -945,4 +945,52 @@ theorem translateStage3_denies_rom_and_vault (st : Stage3State)
   rcases hWidth with rfl | rfl | rfl | rfl <;>
     simp [pmpAllow8Range, hDenyByte] at hAllow
 
-end LeanOS.Stage3Isa
+/-- Stage-3 Hardware Page-Table Arena Read Permission: under `stage3PmpActive`, any byte inside
+    the 32 KB Sv39 Page-Table Arena (`0x8000_8000..0x8000_FFFF`, `pmp6 = 0x99`) is readable (`PMP_R`)
+    by every privilege mode (including the hardware S-mode PTW). -/
+theorem stage3_pt_arena_read_ok (st : Stage3State) (priv : BitVec 2)
+    (hPmp : stage3PmpActive st) (a : BitVec 64) (hPt : inStage3Pt a = true) :
+    pmpAllow8 st priv a PMP_R = true := by
+  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
+  unfold pmpAllow8 pmpAllow8Raw
+  rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]
+  dsimp only
+  have hPtNat : 0x80008000 ≤ a.toNat ∧ a.toNat ≤ 0x8000FFFF := by
+    unfold inStage3Pt at hPt
+    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at hPt
+    omega
+  have hm0 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 0 8) 0#64 STAGE3_PMPADDR0 a = false := by
+    change napotMatch STAGE1_PMPADDR0 a = false
+    rw [stage1_napot0_iff]; unfold inMModeRom
+    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  have hm1 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 8 8) STAGE3_PMPADDR0 STAGE3_PMPADDR1 a = false := by
+    change napotMatch STAGE1_PMPADDR1 a = false
+    rw [stage1_napot1_iff]; unfold inVault
+    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  have hm2 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 16 8) STAGE3_PMPADDR1 STAGE3_PMPADDR2 a = false := by
+    change napotMatch STAGE1_PMPADDR2 a = false
+    rw [stage1_napot2_iff]; unfold inUCode
+    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  have hm3 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 24 8) STAGE3_PMPADDR2 STAGE3_PMPADDR3 a = false := by
+    change napotMatch STAGE1_PMPADDR3 a = false
+    rw [stage1_napot3_iff]; unfold inUData
+    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  have hm4 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 32 8) STAGE3_PMPADDR3 STAGE3_PMPADDR4 a = false := by
+    change napotMatch STAGE3_PMPADDR4 a = false
+    rw [stage3_napot4_iff]; unfold inDomBCode
+    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  have hm5 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 40 8) STAGE3_PMPADDR4 STAGE3_PMPADDR5 a = false := by
+    change napotMatch STAGE3_PMPADDR5 a = false
+    rw [stage3_napot5_iff]; unfold inDomBData
+    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
+  have hm6 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 48 8) STAGE3_PMPADDR5 STAGE3_PMPADDR6 a = true := by
+    change napotMatch STAGE3_PMPADDR6 a = true
+    rw [stage3_napot6_iff]; exact hPt
+  rw [hm0, hm1, hm2, hm3, hm4, hm5, hm6]
+  simp only [Bool.false_eq_true, ite_false, ite_true]
+  unfold pmpCheckCfg
+  have hLock : (((STAGE3_PMPCFG0.extractLsb' 48 8) &&& PMP_L) == 0#8) = false := by decide
+  rw [hLock, Bool.and_false]
+  decide
+
+end PhysProofISA.Stage3Isa
