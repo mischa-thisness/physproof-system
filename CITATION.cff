@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+title: PhysProof System
+message: "If you use or reference PhysProof System, please cite it using the metadata below."
+type: software
+authors:
+  - name: Mischa
+repository-code: "https://github.com/mischa-thisness/physproof-system"
+url: "https://physproof.thisness.us/#os"
+license: MIT
+keywords:
+  - lean4
+  - formal-verification
+  - risc-v
+  - rv64gc
+  - sv39
+  - microkernel
+  - rtl
+  - verilog
+  - sky130
+  - yosys
+  - aeneas
+  - translation-validation
+  - information-theoretic-security
+  - landauer
+  - physproof
+abstract: >-
+  Unified zero-Mathlib Lean 4 (v4.36.0) formal verification stack covering
+  PhysProof Layers 1-4: pure RV64IMW + 8-entry PMP + 3-level Sv39 ISA and
+  F_{2^61-1} information-theoretic cryptography (PhysProofISA), dual-verified
+  #![no_std] Rust firmware (Charon+Aeneas refinement and live rustc 1.100.0
+  RV64GC translation validation) and Stage-3 Sv39 microkernel (PhysProofOS),
+  non-speculative 4-phase Proof-to-Transistor SoC RTL with physically CE-gated
+  Secret Vault SRAM, verified custom-0 opcodes, Landauer erasure telemetry CSRs,
+  9/9 killed adversarial hardware mutants, Verilog-2005, Yosys 8/8 formal
+  equivalence, LibreLane 3.0.17 SKY130A GDSII (PhysProofSoC), cross-layer
+  10-ROM integration (PhysProofSystem), and 23 reproducibly exported
+  lean4export 3.1.0 proof closures independently typechecked by nanoda_lib 0.4.33.

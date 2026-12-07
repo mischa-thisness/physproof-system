@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a reproducible proof, firmware, RTL, EDA, or CI issue
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: package
+    attributes:
+      label: Affected Package / Layer
+      options:
+        - isa/ (PhysProofISA — Layer 3)
+        - os/ (PhysProofOS & Rust firmware — Layer 4)
+        - os-aeneas/ (Charon + Aeneas refinement)
+        - silicon/ (PhysProofSoC, RTL, Mutants, soc-wasm, SKY130A — Layers 1–2)
+        - integration/ (PhysProofSystem — 10-ROM RTL boot & emit_soc)
+        - scripts/ (lean4export 3.1.0 + nanoda_lib 0.4.33 export pipeline)
+        - CI / Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Concise summary of the bug or unexpected verification failure.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce & environment
+      description: Include commit SHA, Lean/Rust/EDA versions, and sanitized logs (never include secrets or local paths).

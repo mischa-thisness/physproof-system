@@ -1,0 +1,17 @@
+name: Feature Request
+description: Propose a new theorem, ISA/OS capability, RTL block, mutant, or EDA gate
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the proposed capability, target package(s), and verification goal.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed design & epistemic boundaries
+      description: Note diamond-isolation impact (zero Mathlib in core, zero os/ dep in silicon/), axiom footprint, and whether a corresponding adversarial mutant or nanoda_lib closure should be added.

@@ -1,0 +1,98 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/mathlib-initiative/formalization.yaml/main/schema/formalization.schema.json
+version: v0.4
+project:
+  name: physproof-system
+  description: "Unified zero-Mathlib MIT-licensed Lean 4 (v4.36.0) 4-package diamond formal verification stack covering PhysProof Layers 1-4: pure RV64IMW + 8-entry PMP + Sv39 ISA & F_{2^61-1} ITS cryptography (isa/ PhysProofISA), dual-verified #![no_std] Rust firmware (Charon+Aeneas in os-aeneas/ + live rustc 1.100.0 ELF64 validation) & Stage-3 Sv39 microkernel (os/ PhysProofOS), non-speculative 4-phase Proof-to-Transistor SoC RTL + CE-gated Secret Vault + custom-0 opcodes + Landauer CSRs + SKY130A GDSII (silicon/ PhysProofSoC, zero os/ dep), 10-ROM integration (integration/ PhysProofSystem), and 23 lean4export 3.1.0 + nanoda_lib 0.4.33 independent proof closures."
+  authors: [Mischa]
+  responsible_maintainers: [Mischa]
+  license: MIT
+sources:
+  - title: "The RISC-V Instruction Set Manual, Volume II: Privileged Architecture (v1.12)"
+    authors: [Andrew Waterman, Krste Asanovic, John Hauser]
+    id: https://riscv.org/technical/specifications/
+    type: specification
+    location: "Section 3.7 (8-Entry Physical Memory Protection) and Section 4.4 (Sv39 3-Level Virtual Memory)"
+    relationship: formalizes
+    author_endorsement: n/a
+  - title: New Hash Functions and Their Use in Authentication and Set Equality
+    authors: [Mark N. Wegman, J. Lawrence Carter]
+    id: doi:10.1016/0022-0000(81)90033-7
+    type: article
+    location: "J. Comput. Syst. Sci. 22(3) (1981), pp. 265-279"
+    relationship: formalizes
+    author_endorsement: not-contacted
+  - title: The Determination of the Prime or Composite Nature of Large Numbers by Fermat's Theorem
+    authors: [Henry Cabourn Pocklington]
+    id: "Proc. Cambridge Philos. Soc. 18 (1914), pp. 29-30"
+    type: article
+    location: "Pocklington primality certificate for Mersenne prime P61 = 2^61 - 1"
+    relationship: formalizes
+    author_endorsement: n/a
+  - title: Irreversibility and Heat Generation in the Computing Process
+    authors: [Rolf Landauer]
+    id: doi:10.1147/rd.53.0183
+    type: article
+    location: "IBM Journal of Research and Development 5(3) (1961), pp. 183-191"
+    relationship: adapts
+    note: Architectural 1->0 bit-erasure (merasure CSR 0xBC0) and toggle (mtoggle CSR 0xBC1) counters; bridged into Layer-6 PhysProof.Foundations.InformationThermodynamics.LandauerSiliconBridge (PP-0027).
+    author_endorsement: n/a
+  - title: "PhysProof System Layers 1-4: Verified RISC-V ISA, Stage-3 Microkernel, Proof-to-Transistor SoC RTL & Open-Silicon Signoff"
+    authors: [Mischa]
+    id: https://physproof.thisness.us/#soc
+    type: original-proof
+    relationship: formalizes
+    author_endorsement: participated
+related_formalizations:
+  - id: https://github.com/mischa-thisness/PhysProof
+    relationship: other
+    note: Upstream Layer-6 Lean 4 + Mathlib mathematical physics library directly importing isa/ (PhysProofISA) and silicon/ (PhysProofSoC) via versioned Lake [[require]] for PP-0027 and PP-0028 bridges.
+  - id: https://github.com/mischa-thisness/physproof-live
+    relationship: other
+    note: Layers 5 & 7 live bare-metal observatory (https://physproof.thisness.us) hosting #os, #soc, and in-browser nanoda_lib 0.4.33 Wasm proof verification over the 23 closures exported here.
+  - id: https://github.com/AeneasVerif/aeneas
+    relationship: builds-on
+    note: Charon + Aeneas Rust-to-Lean 4 extraction backend isolated in os-aeneas/ so core isa/, os/, silicon/, and integration/ packages remain zero-Mathlib.
+classification:
+  arxiv: [cs.LO, cs.AR, cs.OS, cs.CR, cs.PL, quant-ph]
+  msc2020: ["68V20", "68M07", "68N30", "94A60", "94A17", "11A51"]
+automation:
+  methods:
+    - method: agent
+      models: [Gemini]
+      framework: Google Antigravity
+      tool_setup: "Zero-Mathlib Lean 4 (v4.36.0), Charon + Aeneas, rustc 1.100.0 riscv64gc, QEMU virt, Verilator, Icarus Verilog, Yosys ECP5 + 8/8 equiv, LibreLane 3.0.17 SKY130A, lean4export 3.1.0, nanoda_lib 0.4.33"
+    - method: manual
+      prompting_notes: "Mischa directs the 4-package diamond architecture, Stage-1/2/3 microkernel, non-speculative 4-phase RTL core, CE-gated Vault, custom-0 ISA extensions, SiliconScopeLedger honesty tiers, and adversarial mutant gates."
+  notes: Three SHA-pinned path-filtered CI workflows (ci-os.yml, ci-silicon.yml, ci-proofs.yml) verify all 5 packages, 179 CI axiom gates, 9/9 killed HW mutants, 8-ROM QEMU boots, 8/8 Yosys equiv, SKY130A GDSII, and 23 nanoda_lib 0.4.33 closures.
+status:
+  scope: 20 core Lean 4 modules (585 core theorems across isa/, os/, os-aeneas/, silicon/, integration/), 179 CI #print axioms-gated headline theorems (57 ISA + 78 OS + 13 Aeneas + 24 SoC + 7 Integration), 9 mandatory failing HW mutants, 10 RTL-verified ROMs (8 QEMU virt ROMs), 16-edge compile-time SiliconScopeLedger chain, and 23 independently verified lean4export 3.1.0 + nanoda_lib 0.4.33 closures.
+  sorry_count: 0
+  sorry_in_definitions: 0
+  axioms: [propext, Classical.choice, Quot.sound]
+  main_results:
+    - {declaration: PhysProofISA.ItsCrypto.p61_prime, file: isa/PhysProofISA/ItsCrypto.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofISA.ItsCrypto.wcPolyMac61_forgery_keys_le, file: isa/PhysProofISA/ItsCrypto.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.SecurityProof.umode_secret_noninterference, file: os/PhysProofOS/SecurityProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.Microkernel.roundtrip_ecall_noninterference, file: os/PhysProofOS/Microkernel.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.P61Rv64Mac.wcMac61Routine_universal_unique_key, file: os/PhysProofOS/P61Rv64Mac.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end, file: os/PhysProofOS/RustcValidation.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok, file: os/PhysProofOS/Stage3Sv39Ipc.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte, file: os/PhysProofOS/Stage3Sv39Ipc.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofOS.FirmwareRefinement.rust_wc_mac_block_refines_wcMac61, file: os-aeneas/PhysProofOS/FirmwareRefinement.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode, file: silicon/PhysProofSoC/RtlIr.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.RtlIr.ir_pmp_lock_byte_immutable, file: silicon/PhysProofSoC/RtlIr.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61, file: silicon/PhysProofSoC/Mac61Tile.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.LandauerTile.bitErasures_zeroize_exact, file: silicon/PhysProofSoC/LandauerTile.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3, file: silicon/PhysProofSoC/RefinementProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault, file: silicon/PhysProofSoC/RefinementProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode, file: silicon/PhysProofSoC/RefinementProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference, file: silicon/PhysProofSoC/RefinementProof.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSystem.BootVerification.rtl_stage3_superopt_boots_ok, file: integration/PhysProofSystem/BootVerification.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSystem.BootVerification.rtl_custom0_rom_passes, file: integration/PhysProofSystem/BootVerification.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
+    - {declaration: PhysProofSoC.SiliconScopeLedger.chain_count_exact, file: silicon/PhysProofSoC/SiliconScopeLedger.lean, sorry_count: 0, axioms: []}
+fidelity:
+  divergences: "Three-tier epistemic boundary: Tier 1 (Lean 4 kernel proved, 0 sorryAx, 0 ofReduceBool, 23 nanoda_lib closures) covers ISA/OS semantics, Charon+Aeneas firmware refinement, live rustc 1.100.0 translation validation of 10 pure helpers (90 insns / 360 B), emitted RTL IR ASTs, 4-phase RTL refinement, wire-level Vault noninterference, and 10 RTL-verified ROMs; Tier 2 (SOC-007) checks Verilog-2005 vs synthesized gate netlists via Yosys SAT equivalence (8/8 modules, outside Lean); Tier 3 (SOC-008) places OpenROAD/LibreLane PnR, foundry lithography, analog TRNG entropy, analog EM/DPA side channels, full trap-vector LLVM codegen, and QEMU static ELF64 loader wrappers explicitly outside formal proof."
+review:
+  status: agent-reviewed
+  notes: "CI enforces 5-package lean-toolchain parity, strict zero-os/ diamond isolation in silicon/, 179 #print axioms checks (135 core + 13 Aeneas + 31 SoC/integration), 9/9 killed HW mutants, live rustc 1.100.0 parity, 8-ROM QEMU virt boots, Verilator/Icarus/Yosys 8/8 equiv, LibreLane 3.0.17 SKY130A DRC/LVS signoff, and 23 lean4export 3.1.0 + nanoda_lib 0.4.33 closures."
+acknowledgements: "Built with Lean 4 (v4.36.0), Charon and Aeneas (AeneasVerif), Rust rustc riscv64gc-unknown-none-elf, QEMU virt, Verilator, Icarus Verilog, Yosys, LibreLane/OpenROAD (SKY130A), lean4export, and nanoda_lib."

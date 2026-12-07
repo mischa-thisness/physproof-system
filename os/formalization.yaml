@@ -76,7 +76,7 @@ fidelity:
   divergences: "Architectural ISA-level operational model (SecureState/Stage3State): microarchitectural cache/power/EM side channels lie outside the ISA model (though P61Rv64Mac proves pure constant-time branchless ALU execution). rustc 1.100.0 translation validation covers the 10 exported pure firmware helpers (90 insns / 360 B) rather than full trap-vector LLVM codegen; scripts/emit_roms.py adds minimal ELF64 headers for QEMU -kernel."
 review:
   status: agent-reviewed
-  notes: "CI (.github/workflows/ci.yml) enforces lake build, 135 standalone + 13 Aeneas #print axioms gates (0 sorryAx, 0 Lean.ofReduceBool), cargo test, live rustc 1.100.0 RV64GC parity, 8-ROM QEMU virt boots, and 19-candidate superopt checks; 12 headline theorems are independently re-checked in nanoda_lib 0.4.33 Wasm."
+  notes: "CI (.github/workflows/ci-os.yml) enforces lake build, 135 standalone + 13 Aeneas #print axioms gates (0 sorryAx, 0 Lean.ofReduceBool), cargo test, live rustc 1.100.0 RV64GC parity, 8-ROM QEMU virt boots, and 19-candidate superopt checks; 12 headline theorems are independently re-checked in nanoda_lib 0.4.33 Wasm."
 alignment:
   statements:
     - {source: "RISC-V Priv v1.12 §3.7 (Locked PMP & W^X)", lean: PhysProofOS.SecurityProof.umode_secret_noninterference, module: PhysProofOS.SecurityProof, status: proved, note: "Universal over arbitrary U-mode code; proof_key leanos_noninterference."}
