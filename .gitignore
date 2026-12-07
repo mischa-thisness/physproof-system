@@ -14,6 +14,7 @@ isa/.lake/
 integration/.lake/
 os-aeneas/.lake/
 scripts/nanoda-verify/target/
+scripts/nanoda-wasm/target/
 build/proofs/
 
 **/__pycache__/

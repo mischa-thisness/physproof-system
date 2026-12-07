@@ -7,6 +7,7 @@ defaultTargets = [
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
+  "PhysProofSoC.RtlConstTime",
   "PhysProofSoC.SiliconScopeLedger"
 ]
 
@@ -23,5 +24,6 @@ roots = [
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
+  "PhysProofSoC.RtlConstTime",
   "PhysProofSoC.SiliconScopeLedger"
 ]

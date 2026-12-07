@@ -3,4 +3,5 @@ import PhysProofSoC.Mac61Tile
 import PhysProofSoC.LandauerTile
 import PhysProofSoC.SocCore
 import PhysProofSoC.RefinementProof
+import PhysProofSoC.RtlConstTime
 import PhysProofSoC.SiliconScopeLedger

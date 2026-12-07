@@ -642,7 +642,7 @@ private def regSet (regs : BitVec 5 → BitVec 64) (rd : BitVec 5) (v : BitVec 6
   if rd == 0#5 then regs else fun k => if k == rd then v else regs k
 
 /-- Pure single-instruction ALU/M-ext register transformer for straight-line RV64GC code. -/
-private def stepAluWord (w : BitVec 32) (regs : BitVec 5 → BitVec 64) :
+def stepAluWord (w : BitVec 32) (regs : BitVec 5 → BitVec 64) :
     Option (BitVec 5 → BitVec 64) :=
   match decodeStage3 w with
   | .mul rd rs1 rs2 =>
@@ -685,7 +685,7 @@ private theorem writeReg3_eq_regSet (st : Stage3State) (rd : BitVec 5) (v : BitV
   unfold writeReg3 regSet
   by_cases h : rd == 0#5 <;> simp [h]
 
-private theorem stepStage3_eq_of_stepAluWord (st : Stage3State) (w : BitVec 32)
+theorem stepStage3_eq_of_stepAluWord (st : Stage3State) (w : BitVec 32)
     (regs' : BitVec 5 → BitVec 64)
     (hPriv : st.privMode = PRIV_M)
     (hHalted : st.halted = false) (hTrapped : st.trapped = false)

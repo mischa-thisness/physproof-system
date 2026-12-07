@@ -222,7 +222,7 @@ def syscallAuthorizedSpec (caps : BitVec 8) (sid : BitVec 64) : Bool :=
 
 /-! ### Section 3: Flat ABI Register-File & Fast Symbolic Stepping Lemmas -/
 
-private def withAbiRegs (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) :
+def withAbiRegs (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) :
     BitVec 5 → BitVec 64 :=
   fun r =>
     if r == 1#5 then ra
@@ -233,7 +233,7 @@ private def withAbiRegs (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : Bit
     else if r == 14#5 then a4
     else base r
 
-private theorem regs_eq_withAbiRegs (regs : BitVec 5 → BitVec 64) :
+theorem regs_eq_withAbiRegs (regs : BitVec 5 → BitVec 64) :
     regs = withAbiRegs regs (regs 1#5) (regs 10#5) (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
   funext r
   unfold withAbiRegs
@@ -324,82 +324,82 @@ private theorem withAbiRegs_upd_a4 (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 
             · simp [beq_false_of_ne h1, beq_false_of_ne h10, beq_false_of_ne h11,
                     beq_false_of_ne h12, beq_false_of_ne h13, beq_false_of_ne h14]
 
-private theorem readReg3_0_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
+theorem readReg3_0_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
     (r : BitVec 5 → BitVec 64) (c : Nat) :
     readReg3 { mem := m, pc := p, regs := r, mcycle := c } 0#5 = 0#64 := rfl
 
-private theorem readReg3_1_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
+theorem readReg3_1_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) (c : Nat) :
     readReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 1#5 = ra := by
   simp [readReg3, withAbiRegs]
 
-private theorem readReg3_10_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
+theorem readReg3_10_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) (c : Nat) :
     readReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 10#5 = a0 := by
   simp [readReg3, withAbiRegs]
 
-private theorem readReg3_11_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
+theorem readReg3_11_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) (c : Nat) :
     readReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 11#5 = a1 := by
   simp [readReg3, withAbiRegs]
 
-private theorem readReg3_12_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
+theorem readReg3_12_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) (c : Nat) :
     readReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 12#5 = a2 := by
   simp [readReg3, withAbiRegs]
 
-private theorem readReg3_13_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
+theorem readReg3_13_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) (c : Nat) :
     readReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 13#5 = a3 := by
   simp [readReg3, withAbiRegs]
 
-private theorem readReg3_14_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
+theorem readReg3_14_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 : BitVec 64) (c : Nat) :
     readReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 14#5 = a4 := by
   simp [readReg3, withAbiRegs]
 
-private theorem writeReg3_10_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
+theorem writeReg3_10_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 v : BitVec 64) (c : Nat) :
     { writeReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 10#5 v with pc := p' } =
       { mem := m, pc := p', regs := withAbiRegs base ra v a1 a2 a3 a4, mcycle := c } := by
   have hne : (10#5 == 0#5) = false := by decide
   simp only [writeReg3, hne, Bool.false_eq_true, ↓reduceIte, withAbiRegs_upd_a0]
 
-private theorem writeReg3_11_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
+theorem writeReg3_11_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 v : BitVec 64) (c : Nat) :
     { writeReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 11#5 v with pc := p' } =
       { mem := m, pc := p', regs := withAbiRegs base ra a0 v a2 a3 a4, mcycle := c } := by
   have hne : (11#5 == 0#5) = false := by decide
   simp only [writeReg3, hne, Bool.false_eq_true, ↓reduceIte, withAbiRegs_upd_a1]
 
-private theorem writeReg3_12_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
+theorem writeReg3_12_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 v : BitVec 64) (c : Nat) :
     { writeReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 12#5 v with pc := p' } =
       { mem := m, pc := p', regs := withAbiRegs base ra a0 a1 v a3 a4, mcycle := c } := by
   have hne : (12#5 == 0#5) = false := by decide
   simp only [writeReg3, hne, Bool.false_eq_true, ↓reduceIte, withAbiRegs_upd_a2]
 
-private theorem writeReg3_13_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
+theorem writeReg3_13_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 v : BitVec 64) (c : Nat) :
     { writeReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 13#5 v with pc := p' } =
       { mem := m, pc := p', regs := withAbiRegs base ra a0 a1 a2 v a4, mcycle := c } := by
   have hne : (13#5 == 0#5) = false := by decide
   simp only [writeReg3, hne, Bool.false_eq_true, ↓reduceIte, withAbiRegs_upd_a3]
 
-private theorem writeReg3_14_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
+theorem writeReg3_14_bare (m : BitVec 64 → BitVec 8) (p p' : BitVec 64)
     (base : BitVec 5 → BitVec 64) (ra a0 a1 a2 a3 a4 v : BitVec 64) (c : Nat) :
     { writeReg3 { mem := m, pc := p, regs := withAbiRegs base ra a0 a1 a2 a3 a4, mcycle := c } 14#5 v with pc := p' } =
       { mem := m, pc := p', regs := withAbiRegs base ra a0 a1 a2 a3 v, mcycle := c } := by
   have hne : (14#5 == 0#5) = false := by decide
   simp only [writeReg3, hne, Bool.false_eq_true, ↓reduceIte, withAbiRegs_upd_a4]
 
-private theorem execRv64Func_at_ret (n : Nat) (st : Stage3State) (h : st.pc = RET_ADDR) :
+theorem execRv64Func_at_ret (n : Nat) (st : Stage3State) (h : st.pc = RET_ADDR) :
     execRv64Func n st = st := by
   induction n with
   | zero => rfl
   | succ k _ => simp [execRv64Func, h]
 
-private theorem execRv64Func_bare_step {n : Nat} {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem execRv64Func_bare_step {n : Nat} {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (hne : (p == RET_ADDR) = false) :
     execRv64Func (n + 1) { mem := m, pc := p, regs := r, mcycle := c } =
       execRv64Func n (stepStage3 { mem := m, pc := p, regs := r, mcycle := c }) := by
@@ -445,7 +445,7 @@ private theorem bumpWalk_bare (m : BitVec 64 → BitVec 8) (p : BitVec 64)
   unfold bumpWalk
   simp [PRIV_M]
 
-private theorem stepStage3_bare_lui {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_lui {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd : BitVec 5) (imm20 : BitVec 20)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.lui rd imm20)) :
@@ -456,7 +456,7 @@ private theorem stepStage3_bare_lui {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_addi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_addi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 : BitVec 5) (imm12 : BitVec 12)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.addi rd rs1 imm12)) :
@@ -468,7 +468,7 @@ private theorem stepStage3_bare_addi {m : BitVec 64 → BitVec 8} {p : BitVec 64
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_sltiu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_sltiu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 : BitVec 5) (imm12 : BitVec 12)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.sltiu rd rs1 imm12)) :
@@ -481,7 +481,31 @@ private theorem stepStage3_bare_sltiu {m : BitVec 64 → BitVec 8} {p : BitVec 6
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_andi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_xori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+    {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+    (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
+    (hDec : decodeStage3 w = .base (.xori rd rs1 imm12)) :
+    stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
+      { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
+          (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 ^^^ imm12.signExtend 64) with
+        pc := p + 4#64 } := by
+  unfold stepStage3
+  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+             translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
+
+theorem stepStage3_bare_ori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+    {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+    (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
+    (hDec : decodeStage3 w = .base (.ori rd rs1 imm12)) :
+    stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
+      { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
+          (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 ||| imm12.signExtend 64) with
+        pc := p + 4#64 } := by
+  unfold stepStage3
+  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+             translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
+
+theorem stepStage3_bare_andi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 : BitVec 5) (imm12 : BitVec 12)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.andi rd rs1 imm12)) :
@@ -493,7 +517,7 @@ private theorem stepStage3_bare_andi {m : BitVec 64 → BitVec 8} {p : BitVec 64
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_slli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_slli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 : BitVec 5) (shamt : BitVec 6)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.slli rd rs1 shamt)) :
@@ -505,7 +529,7 @@ private theorem stepStage3_bare_slli {m : BitVec 64 → BitVec 8} {p : BitVec 64
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_srli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_srli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 : BitVec 5) (shamt : BitVec 6)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.srli rd rs1 shamt)) :
@@ -517,7 +541,20 @@ private theorem stepStage3_bare_srli {m : BitVec 64 → BitVec 8} {p : BitVec 64
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_sub {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_sll {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+    {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
+    (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
+    (hDec : decodeStage3 w = .base (.sll rd rs1 rs2)) :
+    stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
+      { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
+          (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 <<<
+           ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2).extractLsb' 0 6).toNat) with
+        pc := p + 4#64 } := by
+  unfold stepStage3
+  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+             translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
+
+theorem stepStage3_bare_sub {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.sub rd rs1 rs2)) :
@@ -530,7 +567,7 @@ private theorem stepStage3_bare_sub {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_sltu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_sltu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.sltu rd rs1 rs2)) :
@@ -545,7 +582,7 @@ private theorem stepStage3_bare_sltu {m : BitVec 64 → BitVec 8} {p : BitVec 64
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_xor {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_xor {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.xor rd rs1 rs2)) :
@@ -558,7 +595,7 @@ private theorem stepStage3_bare_xor {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_srl {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_srl {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.srl rd rs1 rs2)) :
@@ -571,7 +608,7 @@ private theorem stepStage3_bare_srl {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_or {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_or {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.or rd rs1 rs2)) :
@@ -584,7 +621,7 @@ private theorem stepStage3_bare_or {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_and {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_and {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.and rd rs1 rs2)) :
@@ -597,7 +634,7 @@ private theorem stepStage3_bare_and {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_srlw {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_srlw {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rd rs1 rs2 : BitVec 5)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .srlw rd rs1 rs2) :
@@ -610,7 +647,7 @@ private theorem stepStage3_bare_srlw {m : BitVec 64 → BitVec 8} {p : BitVec 64
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rs1 rs2 : BitVec 5) (off : BitVec 13)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
     (hDec : decodeStage3 w = .base (.bne rs1 rs2 off)) :
@@ -623,7 +660,7 @@ private theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
-private theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
+theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat}
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = 0x00008067#32) :
     stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
@@ -634,6 +671,21 @@ private theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, writeReg3]
   rfl
+
+theorem readReg3_withAbiRegs_preserved (base : BitVec 5 → BitVec 64)
+    (a0 a1 a2 a3 a4 : BitVec 64) (hRa : base 1#5 = RET_ADDR)
+    (r : BitVec 5) (hr : r ≠ 10#5 ∧ r ≠ 11#5 ∧ r ≠ 12#5 ∧ r ≠ 13#5 ∧ r ≠ 14#5) :
+    (if r == 0#5 then 0#64 else withAbiRegs base RET_ADDR a0 a1 a2 a3 a4 r) =
+    (if r == 0#5 then 0#64 else base r) := by
+  by_cases h0 : r = 0#5
+  · subst h0; rfl
+  · have h0f : (r == 0#5) = false := beq_false_of_ne h0
+    simp only [h0f, Bool.false_eq_true, ↓reduceIte, withAbiRegs]
+    by_cases h1 : r = 1#5
+    · subst h1; simp [hRa]
+    · simp only [beq_false_of_ne h1, beq_false_of_ne hr.1, beq_false_of_ne hr.2.1,
+                 beq_false_of_ne hr.2.2.1, beq_false_of_ne hr.2.2.2.1, beq_false_of_ne hr.2.2.2.2,
+                 Bool.false_eq_true, ↓reduceIte]
 
 local macro "rv_step" t:term : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
@@ -1287,28 +1339,74 @@ theorem rustc_stage1_pmpcfg0_valid (regs : BitVec 5 → BitVec 64)
     For ALL `base : BitVec 64` (all $2^{64}$ physical addresses) and ALL caller register banks,
     executing the real `rustc`-compiled `rv64_encode_pmp_napot_4k` machine words (6 insns,
     including LLVM's non-trivial `lui + srli + srli + and + addi` synthesis) returns cleanly
-    with `a0 = (((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64`. -/
-theorem rustc_encode_pmp_napot_4k_valid (regs : BitVec 5 → BitVec 64) (base : BitVec 64)
+    with `a0 = (((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64`
+    while preserving data memory and all registers outside `{a0..a4}`. -/
+theorem rustc_encode_pmp_napot_4k_valid_frame (regs : BitVec 5 → BitVec 64) (base : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = base) :
-    let st' := execRv64Func 12 (mkRv64CallState rv64_encode_pmp_napot_4k_words regs)
+    let init := mkRv64CallState rv64_encode_pmp_napot_4k_words regs
+    let st' := execRv64Func 12 init
     st'.pc = RET_ADDR ∧
     st'.trapped = false ∧
     st'.halted = false ∧
-    readReg3 st' 10#5 = (((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64 := by
+    readReg3 st' 10#5 = (((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64 ∧
+    st'.mem = init.mem ∧
+    (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      readReg3 st' r = readReg3 init r) := by
   dsimp only [mkRv64CallState]
-  rw [regs_eq_withAbiRegs regs, hRa, hA0]
+  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
+      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      (if r == 0#5 then 0#64 else withAbiRegs regs RET_ADDR a0 a1 a2 a3 a4 r) =
+      (if r == 0#5 then 0#64 else regs r) :=
+    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
+      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
+  suffices hExec :
+      let initW : Stage3State :=
+        { pc := MROM_BASE,
+          regs := withAbiRegs regs RET_ADDR base (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5),
+          mem := initStage3Mem rv64_encode_pmp_napot_4k_words [] [] }
+      let st' := execRv64Func 12 initW
+      st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+      readReg3 st' 10#5 = (((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64 ∧
+      st'.mem = initStage3Mem rv64_encode_pmp_napot_4k_words [] [] ∧
+      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
+    have hEqR : regs = withAbiRegs regs RET_ADDR base (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
+      rw [← hRa, ← hA0]; exact regs_eq_withAbiRegs regs
+    dsimp only at hExec ⊢
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [hEqR]; exact hExec.1
+    · rw [hEqR]; exact hExec.2.1
+    · rw [hEqR]; exact hExec.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.2.1
+    · intro r h10 h11 h12 h13 h14
+      change readReg3 (execRv64Func 12 { pc := MROM_BASE, regs := regs, mem := initStage3Mem rv64_encode_pmp_napot_4k_words [] [] }) r =
+             (if r == 0#5 then 0#64 else regs r)
+      conv => lhs; rw [hEqR]
+      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+  dsimp only
   rv_step stepStage3_bare_lui 0xFFF005B7#32 11#5 0xFFF00#20
   rv_step stepStage3_bare_srli 0x00255513#32 10#5 10#5 2#6
   rv_step stepStage3_bare_srli 0x00A5D593#32 11#5 11#5 10#6
   rv_step stepStage3_bare_and 0x00B57533#32 10#5 10#5 11#5
   rv_step stepStage3_bare_addi 0x1FF50513#32 10#5 10#5 0x1FF#12
   rv_ret
-  refine ⟨rfl, rfl, rfl, ?_⟩
+  refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
   rw [readReg3_10_bare]
   have hm1 : ((0xFFF00#20 ++ 0#12).signExtend 64 >>> (10#6).toNat) = 0x003FFFFFFFFFFC00#64 := by decide
   have hm2 : (0x1FF#12).signExtend 64 = 0x01FF#64 := by decide
   rw [hm1, hm2]
   exact bv64_napot_4k_equiv base
+
+theorem rustc_encode_pmp_napot_4k_valid (regs : BitVec 5 → BitVec 64) (base : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = base) :
+    let st' := execRv64Func 12 (mkRv64CallState rv64_encode_pmp_napot_4k_words regs)
+    st'.pc = RET_ADDR ∧
+    st'.trapped = false ∧
+    st'.halted = false ∧
+    readReg3 st' 10#5 = (((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64 :=
+  let h := rustc_encode_pmp_napot_4k_valid_frame regs base hRa hA0
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 
 /-- **Theorem 3 (`rustc_is_wx_safe_valid`):**
     For ALL `cfg : BitVec 8` and ALL caller register banks, executing the real `rustc`-compiled
@@ -1372,16 +1470,52 @@ theorem rustc_encode_pmp_cfg_valid (regs : BitVec 5 → BitVec 64) (r w x napot 
     For ALL `pmpcfg0 : BitVec 64` (all $2^{64}$ CSR words!) and ALL caller register banks,
     executing the real `rustc`-compiled 25-instruction branchless `rv64_stage1_pmpcfg0_is_wx_locked`
     returns cleanly with `a0 = 1#64` iff `stage1Pmpcfg0IsWxLockedSpec pmpcfg0 = true`
-    (all 4 regions W^X, PMP0/PMP1 M-mode-only, PMP2/PMP3 hardware-locked `L=1`). -/
-theorem rustc_stage1_pmpcfg0_is_wx_locked_valid (regs : BitVec 5 → BitVec 64) (p : BitVec 64)
+    (all 4 regions W^X, PMP0/PMP1 M-mode-only, PMP2/PMP3 hardware-locked `L=1`),
+    while preserving data memory and all registers outside `{a0..a4}`. -/
+theorem rustc_stage1_pmpcfg0_is_wx_locked_valid_frame (regs : BitVec 5 → BitVec 64) (p : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = p) :
-    let st' := execRv64Func 32 (mkRv64CallState rv64_stage1_pmpcfg0_is_wx_locked_words regs)
+    let init := mkRv64CallState rv64_stage1_pmpcfg0_is_wx_locked_words regs
+    let st' := execRv64Func 32 init
     st'.pc = RET_ADDR ∧
     st'.trapped = false ∧
     st'.halted = false ∧
-    readReg3 st' 10#5 = boolToBv64 (stage1Pmpcfg0IsWxLockedSpec p) := by
+    readReg3 st' 10#5 = boolToBv64 (stage1Pmpcfg0IsWxLockedSpec p) ∧
+    st'.mem = init.mem ∧
+    (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      readReg3 st' r = readReg3 init r) := by
   dsimp only [mkRv64CallState]
-  rw [regs_eq_withAbiRegs regs, hRa, hA0]
+  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
+      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      (if r == 0#5 then 0#64 else withAbiRegs regs RET_ADDR a0 a1 a2 a3 a4 r) =
+      (if r == 0#5 then 0#64 else regs r) :=
+    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
+      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
+  suffices hExec :
+      let initW : Stage3State :=
+        { pc := MROM_BASE,
+          regs := withAbiRegs regs RET_ADDR p (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5),
+          mem := initStage3Mem rv64_stage1_pmpcfg0_is_wx_locked_words [] [] }
+      let st' := execRv64Func 32 initW
+      st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+      readReg3 st' 10#5 = boolToBv64 (stage1Pmpcfg0IsWxLockedSpec p) ∧
+      st'.mem = initStage3Mem rv64_stage1_pmpcfg0_is_wx_locked_words [] [] ∧
+      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
+    have hEqR : regs = withAbiRegs regs RET_ADDR p (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
+      rw [← hRa, ← hA0]; exact regs_eq_withAbiRegs regs
+    dsimp only at hExec ⊢
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [hEqR]; exact hExec.1
+    · rw [hEqR]; exact hExec.2.1
+    · rw [hEqR]; exact hExec.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.2.1
+    · intro r h10 h11 h12 h13 h14
+      change readReg3 (execRv64Func 32 { pc := MROM_BASE, regs := regs, mem := initStage3Mem rv64_stage1_pmpcfg0_is_wx_locked_words [] [] }) r =
+             (if r == 0#5 then 0#64 else regs r)
+      conv => lhs; rw [hEqR]
+      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+  dsimp only
   -- +00..+10: mask/offset setup
   rv_step stepStage3_bare_lui 0x000605B7#32 11#5 0x00060#20
   have hk_60 : (0x00060#20 ++ 0#12).signExtend 64 = 0x60000#64 := by decide
@@ -1435,7 +1569,7 @@ theorem rustc_stage1_pmpcfg0_is_wx_locked_valid (regs : BitVec 5 → BitVec 64) 
   rv_step stepStage3_bare_and 0x00C57533#32 10#5 10#5 12#5
   rv_step stepStage3_bare_and 0x00B57533#32 10#5 10#5 11#5
   rv_ret
-  refine ⟨rfl, rfl, rfl, ?_⟩
+  refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
   rw [readReg3_10_bare]
   have hs23 : (23#6).toNat = 23 := by decide
   have hs31 : (31#6).toNat = 31 := by decide
@@ -1461,6 +1595,16 @@ theorem rustc_stage1_pmpcfg0_is_wx_locked_valid (regs : BitVec 5 → BitVec 64) 
   generalize ((p.extractLsb' 24 8 &&& PMP_L) != 0#8) = l3
   cases b0 <;> cases b1 <;> cases b2 <;> cases b3 <;>
   cases m0 <;> cases m1 <;> cases l2 <;> cases l3 <;> rfl
+
+theorem rustc_stage1_pmpcfg0_is_wx_locked_valid (regs : BitVec 5 → BitVec 64) (p : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = p) :
+    let st' := execRv64Func 32 (mkRv64CallState rv64_stage1_pmpcfg0_is_wx_locked_words regs)
+    st'.pc = RET_ADDR ∧
+    st'.trapped = false ∧
+    st'.halted = false ∧
+    readReg3 st' 10#5 = boolToBv64 (stage1Pmpcfg0IsWxLockedSpec p) :=
+  let h := rustc_stage1_pmpcfg0_is_wx_locked_valid_frame regs p hRa hA0
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 
 /-- **Theorem 6 (`rustc_cap_allows_valid`):**
     For ALL `caps req : BitVec 8` and ALL caller register banks, executing the real
@@ -1490,16 +1634,52 @@ theorem rustc_cap_allows_valid (regs : BitVec 5 → BitVec 64) (caps req : BitVe
     For ALL `sid : BitVec 64` (all $2^{64}$ syscall numbers!) and ALL caller register banks,
     executing the real `rustc`-compiled `rv64_syscall_required_cap` machine words (9 insns,
     exercising LLVM's packed lookup table + RV64W `srlw`!) returns cleanly with
-    `a0 = (syscallRequiredCapSpec sid).zeroExtend 64`. -/
-theorem rustc_syscall_required_cap_valid (regs : BitVec 5 → BitVec 64) (sid : BitVec 64)
+    `a0 = (syscallRequiredCapSpec sid).zeroExtend 64`,
+    while preserving data memory and all registers outside `{a0..a4}`. -/
+theorem rustc_syscall_required_cap_valid_frame (regs : BitVec 5 → BitVec 64) (sid : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = sid) :
-    let st' := execRv64Func 16 (mkRv64CallState rv64_syscall_required_cap_words regs)
+    let init := mkRv64CallState rv64_syscall_required_cap_words regs
+    let st' := execRv64Func 16 init
     st'.pc = RET_ADDR ∧
     st'.trapped = false ∧
     st'.halted = false ∧
-    readReg3 st' 10#5 = (syscallRequiredCapSpec sid).zeroExtend 64 := by
+    readReg3 st' 10#5 = (syscallRequiredCapSpec sid).zeroExtend 64 ∧
+    st'.mem = init.mem ∧
+    (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      readReg3 st' r = readReg3 init r) := by
   dsimp only [mkRv64CallState]
-  rw [regs_eq_withAbiRegs regs, hRa, hA0]
+  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
+      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      (if r == 0#5 then 0#64 else withAbiRegs regs RET_ADDR a0 a1 a2 a3 a4 r) =
+      (if r == 0#5 then 0#64 else regs r) :=
+    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
+      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
+  suffices hExec :
+      let initW : Stage3State :=
+        { pc := MROM_BASE,
+          regs := withAbiRegs regs RET_ADDR sid (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5),
+          mem := initStage3Mem rv64_syscall_required_cap_words [] [] }
+      let st' := execRv64Func 16 initW
+      st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+      readReg3 st' 10#5 = (syscallRequiredCapSpec sid).zeroExtend 64 ∧
+      st'.mem = initStage3Mem rv64_syscall_required_cap_words [] [] ∧
+      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
+    have hEqR : regs = withAbiRegs regs RET_ADDR sid (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
+      rw [← hRa, ← hA0]; exact regs_eq_withAbiRegs regs
+    dsimp only at hExec ⊢
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [hEqR]; exact hExec.1
+    · rw [hEqR]; exact hExec.2.1
+    · rw [hEqR]; exact hExec.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.2.1
+    · intro r h10 h11 h12 h13 h14
+      change readReg3 (execRv64Func 16 { pc := MROM_BASE, regs := regs, mem := initStage3Mem rv64_syscall_required_cap_words [] [] }) r =
+             (if r == 0#5 then 0#64 else regs r)
+      conv => lhs; rw [hEqR]
+      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+  dsimp only
   rv_step stepStage3_bare_lui 0x040205B7#32 11#5 0x04020#20
   rv_step stepStage3_bare_sltiu 0x00453613#32 12#5 10#5 4#12
   rv_step stepStage3_bare_slli 0x00351513#32 10#5 10#5 3#6
@@ -1509,7 +1689,7 @@ theorem rustc_syscall_required_cap_valid (regs : BitVec 5 → BitVec 64) (sid : 
   rv_step stepStage3_bare_or 0x00A66533#32 10#5 12#5 10#5
   rv_step stepStage3_bare_andi 0x0FF57513#32 10#5 10#5 0x0FF#12
   rv_ret
-  refine ⟨rfl, rfl, rfl, ?_⟩
+  refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
   rw [readReg3_10_bare]
   by_cases hlt : sid.toNat < 4
   · have hcases : sid = 0#64 ∨ sid = 1#64 ∨ sid = 2#64 ∨ sid = 3#64 := by
@@ -1544,23 +1724,64 @@ theorem rustc_syscall_required_cap_valid (regs : BitVec 5 → BitVec 64) (sid : 
       rw [this, Nat.testBit_two_pow_sub_one]; exact decide_eq_true hi
     simp [hall]
 
-/-- **Theorem 8 (`rustc_syscall_authorized_valid`):**
-    For ALL `caps : BitVec 8`, ALL `sid : BitVec 64` (all $2^{72}$ pairs!), and ALL caller
-    register banks, executing the real `rustc`-compiled 12-instruction branchless
-    `rv64_syscall_authorized` (using LLVM's inverted capability bit-table `0x00FBFDFE`) returns
-    cleanly with `a0 = 1#64` iff `syscallAuthorizedSpec caps sid = true`. -/
-theorem rustc_syscall_authorized_valid (regs : BitVec 5 → BitVec 64)
+theorem rustc_syscall_required_cap_valid (regs : BitVec 5 → BitVec 64) (sid : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = sid) :
+    let st' := execRv64Func 16 (mkRv64CallState rv64_syscall_required_cap_words regs)
+    st'.pc = RET_ADDR ∧
+    st'.trapped = false ∧
+    st'.halted = false ∧
+    readReg3 st' 10#5 = (syscallRequiredCapSpec sid).zeroExtend 64 :=
+  let h := rustc_syscall_required_cap_valid_frame regs sid hRa hA0
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
+
+/-- Frame-preserving version of `rustc_syscall_authorized_valid`. -/
+theorem rustc_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
     (caps : BitVec 8) (sid : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR)
     (hA0 : regs 10#5 = caps.zeroExtend 64)
     (hA1 : regs 11#5 = sid) :
-    let st' := execRv64Func 16 (mkRv64CallState rv64_syscall_authorized_words regs)
+    let init := mkRv64CallState rv64_syscall_authorized_words regs
+    let st' := execRv64Func 16 init
     st'.pc = RET_ADDR ∧
     st'.trapped = false ∧
     st'.halted = false ∧
-    readReg3 st' 10#5 = boolToBv64 (syscallAuthorizedSpec caps sid) := by
+    readReg3 st' 10#5 = boolToBv64 (syscallAuthorizedSpec caps sid) ∧
+    st'.mem = init.mem ∧
+    (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      readReg3 st' r = readReg3 init r) := by
   dsimp only [mkRv64CallState]
-  rw [regs_eq_withAbiRegs regs, hRa, hA0, hA1]
+  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
+      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      (if r == 0#5 then 0#64 else withAbiRegs regs RET_ADDR a0 a1 a2 a3 a4 r) =
+      (if r == 0#5 then 0#64 else regs r) :=
+    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
+      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
+  suffices hExec :
+      let initW : Stage3State :=
+        { pc := MROM_BASE,
+          regs := withAbiRegs regs RET_ADDR (caps.zeroExtend 64) sid (regs 12#5) (regs 13#5) (regs 14#5),
+          mem := initStage3Mem rv64_syscall_authorized_words [] [] }
+      let st' := execRv64Func 16 initW
+      st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+      readReg3 st' 10#5 = boolToBv64 (syscallAuthorizedSpec caps sid) ∧
+      st'.mem = initStage3Mem rv64_syscall_authorized_words [] [] ∧
+      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
+    have hEqR : regs = withAbiRegs regs RET_ADDR (caps.zeroExtend 64) sid (regs 12#5) (regs 13#5) (regs 14#5) := by
+      rw [← hRa, ← hA0, ← hA1]; exact regs_eq_withAbiRegs regs
+    dsimp only at hExec ⊢
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [hEqR]; exact hExec.1
+    · rw [hEqR]; exact hExec.2.1
+    · rw [hEqR]; exact hExec.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.2.1
+    · intro r h10 h11 h12 h13 h14
+      change readReg3 (execRv64Func 16 { pc := MROM_BASE, regs := regs, mem := initStage3Mem rv64_syscall_authorized_words [] [] }) r =
+             (if r == 0#5 then 0#64 else regs r)
+      conv => lhs; rw [hEqR]
+      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+  dsimp only
   rv_step stepStage3_bare_addi 0xFFF58593#32 11#5 11#5 0xFFF#12
   rv_step stepStage3_bare_lui 0x00FC0637#32 12#5 0x00FC0#20
   rv_step stepStage3_bare_slli 0x00359693#32 13#5 11#5 3#6
@@ -1573,7 +1794,7 @@ theorem rustc_syscall_authorized_valid (regs : BitVec 5 → BitVec 64)
   rv_step stepStage3_bare_sltiu 0x00153513#32 10#5 10#5 1#12
   rv_step stepStage3_bare_and 0x00A5F533#32 10#5 11#5 10#5
   rv_ret
-  refine ⟨rfl, rfl, rfl, ?_⟩
+  refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
   rw [readReg3_10_bare]
   by_cases h1 : sid = 1#64
   · subst h1
@@ -1672,20 +1893,66 @@ theorem rustc_syscall_authorized_valid (regs : BitVec 5 → BitVec 64)
                    hne1, hne2, hne3, beq_self_eq_true, boolToBv64]
         exact BitVec.zero_and
 
-/-- **Theorem 9 (`rustc_sv39_pte_is_valid_leaf_valid`):**
-    For ALL `pte : BitVec 64` (all $2^{64}$ page-table entries!) and ALL caller register banks,
-    executing the real `rustc`-compiled branching `rv64_sv39_pte_is_valid_leaf` machine words
-    (12 insns, 2 conditional branches, 3 return paths) returns cleanly with `a0 = 1#64` iff
-    `pteValid pte && !pteReservedRW pte && pteIsLeaf pte = true` (matching `PhysProofISA.Sv39Mmu`!). -/
-theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
-    (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = pte) :
-    let st' := execRv64Func 16 (mkRv64CallState rv64_sv39_pte_is_valid_leaf_words regs)
+theorem rustc_syscall_authorized_valid (regs : BitVec 5 → BitVec 64)
+    (caps : BitVec 8) (sid : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR)
+    (hA0 : regs 10#5 = caps.zeroExtend 64)
+    (hA1 : regs 11#5 = sid) :
+    let st' := execRv64Func 16 (mkRv64CallState rv64_syscall_authorized_words regs)
     st'.pc = RET_ADDR ∧
     st'.trapped = false ∧
     st'.halted = false ∧
-    readReg3 st' 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) := by
+    readReg3 st' 10#5 = boolToBv64 (syscallAuthorizedSpec caps sid) :=
+  let h := rustc_syscall_authorized_valid_frame regs caps sid hRa hA0 hA1
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
+
+/-- Frame-preserving version of `rustc_sv39_pte_is_valid_leaf_valid`: additionally proves exact
+    memory invariance (`st'.mem = init.mem`) and register preservation for all registers outside
+    `{a0..a4}` (covering `ra, sp, s0..s11`). -/
+theorem rustc_sv39_pte_is_valid_leaf_valid_frame (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = pte) :
+    let init := mkRv64CallState rv64_sv39_pte_is_valid_leaf_words regs
+    let st' := execRv64Func 16 init
+    st'.pc = RET_ADDR ∧
+    st'.trapped = false ∧
+    st'.halted = false ∧
+    readReg3 st' 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) ∧
+    st'.mem = init.mem ∧
+    (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      readReg3 st' r = readReg3 init r) := by
   dsimp only [mkRv64CallState]
-  rw [regs_eq_withAbiRegs regs, hRa, hA0]
+  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
+      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      (if r == 0#5 then 0#64 else withAbiRegs regs RET_ADDR a0 a1 a2 a3 a4 r) =
+      (if r == 0#5 then 0#64 else regs r) :=
+    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
+      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
+  suffices hExec :
+      let initW : Stage3State :=
+        { pc := MROM_BASE,
+          regs := withAbiRegs regs RET_ADDR pte (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5),
+          mem := initStage3Mem rv64_sv39_pte_is_valid_leaf_words [] [] }
+      let st' := execRv64Func 16 initW
+      st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+      readReg3 st' 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) ∧
+      st'.mem = initStage3Mem rv64_sv39_pte_is_valid_leaf_words [] [] ∧
+      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
+    have hEqR : regs = withAbiRegs regs RET_ADDR pte (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
+      rw [← hRa, ← hA0]; exact regs_eq_withAbiRegs regs
+    dsimp only at hExec ⊢
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [hEqR]; exact hExec.1
+    · rw [hEqR]; exact hExec.2.1
+    · rw [hEqR]; exact hExec.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.2.1
+    · intro r h10 h11 h12 h13 h14
+      change readReg3 (execRv64Func 16 { pc := MROM_BASE, regs := regs, mem := initStage3Mem rv64_sv39_pte_is_valid_leaf_words [] [] }) r =
+             (if r == 0#5 then 0#64 else regs r)
+      conv => lhs; rw [hEqR]
+      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+  dsimp only
   -- +00: andi a1, a0, 1
   rv_step stepStage3_bare_andi 0x00157593#32 11#5 10#5 1#12
   have hk1 : (1#12).signExtend 64 = 1#64 := by decide
@@ -1699,7 +1966,7 @@ theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte 
     simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and]
     rv_step stepStage3_bare_addi 0x00000513#32 10#5 0#5 0#12
     rv_ret
-    refine ⟨rfl, rfl, rfl, ?_⟩
+    refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
     rw [readReg3_10_bare]
     decide
   · -- V = true: branch taken to +10
@@ -1720,7 +1987,7 @@ theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte 
       rv_step stepStage3_bare_andi 0x00A57513#32 10#5 10#5 10#12
       rv_step stepStage3_bare_sltu 0x00A03533#32 10#5 0#5 10#5
       rv_ret
-      refine ⟨rfl, rfl, rfl, ?_⟩
+      refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
       rw [readReg3_10_bare]
       have hk10 : (10#12).signExtend 64 = 10#64 := by decide
       rw [hk10, bv64_snez_eq_boolToBv64, bv64_and_maskA_bne_zero]
@@ -1734,7 +2001,7 @@ theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte 
       rv_step stepStage3_bare_andi 0x00257513#32 10#5 10#5 2#12
       rv_step stepStage3_bare_sltu 0x00A03533#32 10#5 0#5 10#5
       rv_ret
-      refine ⟨rfl, rfl, rfl, ?_⟩
+      refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
       rw [readReg3_10_bare]
       have hk2 : (2#12).signExtend 64 = 2#64 := by decide
       rw [hk2, bv64_snez_eq_boolToBv64]
@@ -1743,6 +2010,21 @@ theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte 
       unfold pteIsLeaf pteReservedRW
       rw [hW]
       cases pteR pte <;> cases pteX pte <;> rfl
+
+/-- **Theorem 9 (`rustc_sv39_pte_is_valid_leaf_valid`):**
+    For ALL `pte : BitVec 64` (all $2^{64}$ page-table entries!) and ALL caller register banks,
+    executing the real `rustc`-compiled branching `rv64_sv39_pte_is_valid_leaf` machine words
+    (12 insns, 2 conditional branches, 3 return paths) returns cleanly with `a0 = 1#64` iff
+    `pteValid pte && !pteReservedRW pte && pteIsLeaf pte = true` (matching `PhysProofISA.Sv39Mmu`!). -/
+theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = pte) :
+    let st' := execRv64Func 16 (mkRv64CallState rv64_sv39_pte_is_valid_leaf_words regs)
+    st'.pc = RET_ADDR ∧
+    st'.trapped = false ∧
+    st'.halted = false ∧
+    readReg3 st' 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) :=
+  let h := rustc_sv39_pte_is_valid_leaf_valid_frame regs pte hRa hA0
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 
 /-- **Theorem 10 (`rustc_sv39_pte_is_wx_safe_valid`):**
     For ALL `pte : BitVec 64` (all $2^{64}$ page-table entries!) and ALL caller register banks,

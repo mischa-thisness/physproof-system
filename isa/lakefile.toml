@@ -5,7 +5,8 @@ defaultTargets = [
   "PhysProofISA.Rv64Isa",
   "PhysProofISA.Sv39Mmu",
   "PhysProofISA.Stage3Isa",
-  "PhysProofISA.ItsCrypto"
+  "PhysProofISA.ItsCrypto",
+  "PhysProofISA.ConstTime"
 ]
 
 [[lean_lib]]
@@ -15,5 +16,6 @@ roots = [
   "PhysProofISA.Rv64Isa",
   "PhysProofISA.Sv39Mmu",
   "PhysProofISA.Stage3Isa",
-  "PhysProofISA.ItsCrypto"
+  "PhysProofISA.ItsCrypto",
+  "PhysProofISA.ConstTime"
 ]

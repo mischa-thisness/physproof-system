@@ -2,7 +2,7 @@ import PhysProofISA.Rv64Isa
 import PhysProofISA.Sv39Mmu
 import PhysProofISA.Stage3Isa
 import PhysProofISA.ItsCrypto
-import PhysProofOS.ConstTime
+import PhysProofISA.ConstTime
 import PhysProofOS.P61Rv64Mac
 import PhysProofOS.RustcValidation
 import PhysProofOS.RustcCryptoValidation
@@ -45,39 +45,585 @@ open PhysProofISA.Rv64
 open PhysProofISA.Sv39Mmu
 open PhysProofISA.Stage3Isa
 open PhysProofISA.ItsCrypto
-open PhysProofOS.ConstTime
+open PhysProofISA.ConstTime
 open PhysProofOS.P61Rv64Mac
 open PhysProofOS.RustcValidation
 open PhysProofOS.RustcCryptoValidation
 
-/-! ### Section 1: Deterministic Equivalence & Constant-Time Templates -/
+/-! ### Section 1: Strengthened C-ABI Frame-Preserving Equivalence & CT-Composable Templates -/
 
-/-- Template 1 (`LeafFuncEquiv`): two bare-metal RV64GC leaf functions return identical `outReg`
-    values for every caller register bank satisfying precondition `Pre`. -/
+/-- RISC-V LP64 psABI preserved register set: return address `ra` (`x1`), stack pointer `sp`
+    (`x2`), global/thread pointers `gp`/`tp` (`x3`/`x4`), `s0`/`fp` (`x8`), `s1` (`x9`),
+    and `s2..s11` (`x18..x27`). -/
+def isCalleeSavedReg (r : BitVec 5) : Bool :=
+  r == 1#5 || r == 2#5 || r == 3#5 || r == 4#5 || r == 8#5 || r == 9#5 ||
+  (18#5 <= r && r <= 27#5)
+
+/-- Empty write footprint (`fun _ => false`): asserts exact byte-for-byte memory invariance
+    across the entire 64-bit address space. -/
+def NoMemWrites : BitVec 64 → Bool := fun _ => false
+
+/-- Data-memory frame invariance outside an explicitly declared byte write footprint. -/
+def MemPreservedOutside (writeFootprint : BitVec 64 → Bool)
+    (mem0 mem1 : BitVec 64 → BitVec 8) : Prop :=
+  ∀ a : BitVec 64, writeFootprint a = false → mem1 a = mem0 a
+
+/-- Template 1 (`LeafFuncEquiv` / `LeafFuncAbiEquiv`): two bare-metal RV64GC leaf functions
+    return cleanly to `RET_ADDR` (`trapped = false`, `halted = false`), agree on `outReg`,
+    preserve all LP64 psABI preserved registers (`ra, sp, gp, tp, s0..s11`), and preserve data
+    memory outside `writeFootprint` for every caller register bank satisfying `Pre`.
+    Note: non-DRAM peripherals (`uartTx`) and privileged CSRs are additionally forbidden on
+    constant-time targets by `LeafFuncAbiCtEquiv` (`checkBlockCtOk` rejects stores/CSRs). -/
 def LeafFuncEquiv (progA progB : List (BitVec 32)) (fuelA fuelB : Nat)
-    (outReg : BitVec 5) (Pre : (BitVec 5 → BitVec 64) → Prop) : Prop :=
+    (outReg : BitVec 5) (Pre : (BitVec 5 → BitVec 64) → Prop)
+    (writeFootprint : BitVec 64 → Bool := NoMemWrites) : Prop :=
   ∀ regs : BitVec 5 → BitVec 64, Pre regs →
-    let stA := execRv64Func fuelA (mkRv64CallState progA regs)
-    let stB := execRv64Func fuelB (mkRv64CallState progB regs)
+    let initA := mkRv64CallState progA regs
+    let initB := mkRv64CallState progB regs
+    let stA := execRv64Func fuelA initA
+    let stB := execRv64Func fuelB initB
     stA.pc = RustcValidation.RET_ADDR ∧ stB.pc = RustcValidation.RET_ADDR ∧
     stA.trapped = false ∧ stB.trapped = false ∧
-    readReg3 stA outReg = readReg3 stB outReg
+    stA.halted = false ∧ stB.halted = false ∧
+    readReg3 stA outReg = readReg3 stB outReg ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true →
+      readReg3 stA r = readReg3 initA r ∧ readReg3 stB r = readReg3 initB r) ∧
+    MemPreservedOutside writeFootprint initA.mem stA.mem ∧
+    MemPreservedOutside writeFootprint initB.mem stB.mem
 
-/-- Template 2 (`StraightLineEquiv`): two straight-line M-mode ROM routines executing via
-    `runStage3` agree on `outReg` for all initial states satisfying precondition `Pre`. -/
+/-- Alias emphasizing full C-ABI callee-saved & memory frame preservation. -/
+abbrev LeafFuncAbiEquiv := @LeafFuncEquiv
+
+/-- Template 2 (`StraightLineEquiv` / `StraightLineFrameEquiv`): two straight-line M-mode ROM
+    routines executing via `runStage3` do not trap/halt, agree on `outReg`, preserve all C-ABI
+    callee-saved registers (`ra, sp, s0..s11`), and preserve data memory outside `writeFootprint`. -/
 def StraightLineEquiv (progA progB : List (BitVec 32)) (outReg : BitVec 5)
-    (Pre : Stage3State → Prop) : Prop :=
+    (Pre : Stage3State → Prop)
+    (writeFootprint : BitVec 64 → Bool := NoMemWrites) : Prop :=
   ∀ stA stB : Stage3State,
     Pre stA → Pre stB →
     MModeRomExecReady stA progA → MModeRomExecReady stB progB →
     (∀ r, readReg3 stA r = readReg3 stB r) →
-    readReg3 (runStage3 progA.length stA) outReg =
-    readReg3 (runStage3 progB.length stB) outReg
+    let endA := runStage3 progA.length stA
+    let endB := runStage3 progB.length stB
+    endA.trapped = false ∧ endB.trapped = false ∧
+    endA.halted = false ∧ endB.halted = false ∧
+    readReg3 endA outReg = readReg3 endB outReg ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true →
+      readReg3 endA r = readReg3 stA r ∧ readReg3 endB r = readReg3 stB r) ∧
+    MemPreservedOutside writeFootprint stA.mem endA.mem ∧
+    MemPreservedOutside writeFootprint stB.mem endB.mem
+
+/-- Alias emphasizing full C-ABI callee-saved & memory frame preservation. -/
+abbrev StraightLineFrameEquiv := @StraightLineEquiv
 
 /-- Template 3 (`LoopStepCtCert`): a single-entry, single-exit public-control-flow loop
     `(preBody, backBranch)` maintains constant-time taint fixpoint `mInv` starting from `mInit`. -/
 def LoopStepCtCert (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBranch : BitVec 32) : Prop :=
   checkLoopCt mInit mInv preBody backBranch = true
+
+/-- Template 4 (`LeafFuncAbiCtEquiv`): composes full C-ABI frame-preserving `LeafFuncEquiv`
+    with static `ConstTime.checkBlockCtOk` and dynamic `collectCtTrace` noninterference for `progB`. -/
+def LeafFuncAbiCtEquiv (progA progB : List (BitVec 32)) (fuelA fuelB : Nat)
+    (outReg : BitVec 5) (secretMask : TaintMask)
+    (Pre : (BitVec 5 → BitVec 64) → Prop)
+    (writeFootprint : BitVec 64 → Bool := NoMemWrites) : Prop :=
+  LeafFuncEquiv progA progB fuelA fuelB outReg Pre writeFootprint ∧
+  checkBlockCtOk progB secretMask = true ∧
+  (∀ st1 st2 : Stage3State,
+    RegLowEquiv secretMask st1 st2 →
+    st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
+    0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * progB.length ≤ 0x80001000 →
+    st1.pmpcfg0 = 0#64 → st2.pmpcfg0 = 0#64 →
+    ctCodeAt st1.mem st1.pc progB → ctCodeAt st2.mem st2.pc progB →
+    collectCtTrace progB.length st1 = collectCtTrace progB.length st2)
+
+/-- Template 5 (`StraightLineFrameCtEquiv`): composes full C-ABI frame-preserving
+    `StraightLineEquiv` with static `ConstTime.checkBlockCtOk` and dynamic `collectCtTrace`
+    noninterference for `progB`. -/
+def StraightLineFrameCtEquiv (progA progB : List (BitVec 32)) (outReg : BitVec 5)
+    (secretMask : TaintMask) (Pre : Stage3State → Prop)
+    (writeFootprint : BitVec 64 → Bool := NoMemWrites) : Prop :=
+  StraightLineEquiv progA progB outReg Pre writeFootprint ∧
+  checkBlockCtOk progB secretMask = true ∧
+  (∀ st1 st2 : Stage3State,
+    RegLowEquiv secretMask st1 st2 →
+    st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
+    0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * progB.length ≤ 0x80001000 →
+    st1.pmpcfg0 = 0#64 → st2.pmpcfg0 = 0#64 →
+    ctCodeAt st1.mem st1.pc progB → ctCodeAt st2.mem st2.pc progB →
+    collectCtTrace progB.length st1 = collectCtTrace progB.length st2)
+
+/-! ### Section 1b: Reflective Pure-ABI Frame Preservation Soundness (Zero-Bloat Frame Proofs) -/
+
+/-- True iff `w` is a pure constant-time register-only RV64I/M/W ALU instruction
+    (`!isCalleeSavedReg rd`) that advances `pc := pc + 4` with zero memory/CSR/trap/halt
+    side effects. -/
+def isPureStraightLineAbiInstr (w : BitVec 32) : Bool :=
+  match decodeStage3 w with
+  | .mul rd _ _ | .mulhu rd _ _
+  | .addiw rd _ _ | .slliw rd _ _ | .srliw rd _ _ | .sraiw rd _ _
+  | .addw rd _ _ | .subw rd _ _ | .sllw rd _ _ | .srlw rd _ _ | .sraw rd _ _
+  | .base (.lui rd _) | .base (.auipc rd _)
+  | .base (.addi rd _ _) | .base (.slti rd _ _) | .base (.sltiu rd _ _)
+  | .base (.xori rd _ _) | .base (.ori rd _ _) | .base (.andi rd _ _)
+  | .base (.slli rd _ _) | .base (.srli rd _ _) | .base (.srai rd _ _)
+  | .base (.add rd _ _) | .base (.sub rd _ _) | .base (.sll rd _ _)
+  | .base (.slt rd _ _) | .base (.sltu rd _ _) | .base (.xor rd _ _)
+  | .base (.srl rd _ _) | .base (.sra rd _ _) | .base (.or rd _ _) | .base (.and rd _ _) =>
+    !isCalleeSavedReg rd
+  | _ => false
+
+/-- True iff `w` is a pure register-only RV64I/M/W instruction, conditional branch, or `ret`
+    (`0x00008067 = jalr x0, x1, 0`) that NEVER modifies memory, NEVER halts, NEVER changes
+    privilege/PMP, and NEVER writes to any C-ABI callee-saved register (`ra, sp, s0..s11`). -/
+def isPureAbiFrameInstr (w : BitVec 32) : Bool :=
+  if w == 0x00008067#32 then true
+  else if isPureStraightLineAbiInstr w then true
+  else
+    match decodeStage3 w with
+    | .base (.beq _ _ _) | .base (.bne _ _ _)
+    | .base (.blt _ _ _) | .base (.bge _ _ _)
+    | .base (.bltu _ _ _) | .base (.bgeu _ _ _) => true
+    | _ => false
+
+private def pureAbiFrameTargetOk (wordsLen idx : Nat) (w : BitVec 32) : Bool :=
+  if !isPureAbiFrameInstr w then false
+  else if idx + 1 == wordsLen && w != 0x00008067#32 then false
+  else
+    match decodeStage3 w with
+    | .base (.beq _ _ off) | .base (.bne _ _ off)
+    | .base (.blt _ _ off) | .base (.bge _ _ off)
+    | .base (.bltu _ _ off) | .base (.bgeu _ _ off) =>
+      let cur : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * idx)
+      let tgt : BitVec 64 := cur + off.signExtend 64
+      MROM_BASE <= tgt && tgt < MROM_BASE + BitVec.ofNat 64 (4 * wordsLen) &&
+      ((tgt - MROM_BASE).toNat % 4 == 0)
+    | _ => true
+
+/-- Check that every word in a non-empty `ret`-terminated leaf program `words` is pure
+    register/branch/`ret` with in-bounds 4-byte-aligned branch targets and zero callee-saved
+    or memory clobbers. -/
+def checkLeafAbiFrame (words : List (BitVec 32)) : Bool :=
+  (0 < words.length) && (4 * words.length <= 0x0F00) &&
+  (List.range words.length).all fun i =>
+    match words[i]? with
+    | none => false
+    | some w => pureAbiFrameTargetOk words.length i w
+
+private theorem writeReg3_preserves_calleeSaved (st : Stage3State) (rd : BitVec 5) (v : BitVec 64)
+    (hNotCs : isCalleeSavedReg rd = false) (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
+    readReg3 (writeReg3 st rd v) r = readReg3 st r := by
+  unfold readReg3 writeReg3
+  by_cases hrd0 : (rd == 0#5) = true
+  · simp [hrd0]
+  · simp only [hrd0, Bool.false_eq_true, ↓reduceIte]
+    by_cases hr0 : (r == 0#5) = true
+    · simp [hr0]
+    · simp only [hr0, Bool.false_eq_true, ↓reduceIte]
+      have hne : (r == rd) = false := by
+        cases h : (r == rd)
+        · rfl
+        · have heq := beq_iff_eq.mp h; subst heq; rw [hNotCs] at hr; cases hr
+      simp [hne]
+
+private theorem of_not_eq_true {b : Bool} (h : (!b) = true) : b = false := by
+  cases b
+  · rfl
+  · cases h
+
+private theorem evalCtAluStep_of_pureStraightLineAbi (st : Stage3State) (w : BitVec 32)
+    (hPure : isPureStraightLineAbiInstr w = true) :
+    ∃ rd v, isCalleeSavedReg rd = false ∧ evalCtAluStep st (decodeStage3 w) = some (rd, v) := by
+  unfold isPureStraightLineAbiInstr at hPure
+  unfold evalCtAluStep
+  generalize decodeStage3 w = ins at hPure ⊢
+  cases ins with
+  | mul rd _ _ | mulhu rd _ _
+  | addiw rd _ _ | slliw rd _ _ | srliw rd _ _ | sraiw rd _ _
+  | addw rd _ _ | subw rd _ _ | sllw rd _ _ | srlw rd _ _ | sraw rd _ _ =>
+    exact ⟨rd, _, of_not_eq_true hPure, rfl⟩
+  | divu _ _ _ | remu _ _ _ | sfenceVma _ _ | fence => cases hPure
+  | base b =>
+    cases b with
+    | lui rd _ | auipc rd _
+    | addi rd _ _ | slti rd _ _ | sltiu rd _ _ | xori rd _ _ | ori rd _ _ | andi rd _ _
+    | slli rd _ _ | srli rd _ _ | srai rd _ _
+    | add rd _ _ | sub rd _ _ | sll rd _ _ | slt rd _ _ | sltu rd _ _ | xor rd _ _
+    | srl rd _ _ | sra rd _ _ | or rd _ _ | and rd _ _ =>
+      exact ⟨rd, _, of_not_eq_true hPure, rfl⟩
+    | _ => cases hPure
+
+private theorem stepStage3_straightLine_eq_writeReg3 (st : Stage3State) (w : BitVec 32)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
+    (hPmpAllow : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
+    (hW : readU32 st.mem st.pc = w)
+    (hPure : isPureStraightLineAbiInstr w = true) :
+    ∃ rd v, isCalleeSavedReg rd = false ∧
+      stepStage3 st = { writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 } := by
+  rcases evalCtAluStep_of_pureStraightLineAbi st w hPure with ⟨rd, v, hNotCs, hEval⟩
+  exact ⟨rd, v, hNotCs, stepStage3_eq_of_evalCtAluStep_pmpAllow st w rd v hPriv hH hT hLo hHi hPmpAllow hW hEval⟩
+
+private theorem stepStage3_straightLine_abiFrame (st : Stage3State) (w : BitVec 32)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
+    (hPmpAllow : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
+    (hW : readU32 st.mem st.pc = w)
+    (hPure : isPureStraightLineAbiInstr w = true) :
+    (stepStage3 st).pc = st.pc + 4#64 ∧
+    (stepStage3 st).mem = st.mem ∧
+    (stepStage3 st).privMode = PRIV_M ∧
+    (stepStage3 st).pmpcfg0 = st.pmpcfg0 ∧
+    (stepStage3 st).halted = false ∧
+    (stepStage3 st).trapped = false ∧
+    (∀ a, inMModeRom a = true → pmpAllow8 (stepStage3 st) PRIV_M a PMP_X = true) ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 (stepStage3 st) r = readReg3 st r) := by
+  rcases stepStage3_straightLine_eq_writeReg3 st w hPriv hH hT hLo hHi hPmpAllow hW hPure with ⟨rd, v, hNotCs, hEq⟩
+  rw [hEq]
+  have hMeta : ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).mem = st.mem ∧
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).privMode = st.privMode ∧
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).pmpcfg0 = st.pmpcfg0 ∧
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).halted = st.halted ∧
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).trapped = st.trapped ∧
+      (∀ a, pmpAllow8 { writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 } PRIV_M a PMP_X =
+            pmpAllow8 st PRIV_M a PMP_X) := by
+    unfold writeReg3 pmpAllow8; by_cases h : rd == 0#5 <;> simp [h]
+  refine ⟨rfl, hMeta.1, hMeta.2.1.trans hPriv, hMeta.2.2.1, hMeta.2.2.2.1.trans hH, hMeta.2.2.2.2.1.trans hT,
+          fun a ha => (hMeta.2.2.2.2.2 a).trans (hPmpAllow a ha), ?_⟩
+  intro r hr
+  have hr1 : readReg3 { writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 } r =
+             readReg3 (writeReg3 st rd v) r := by
+    unfold readReg3 writeReg3; by_cases h : rd == 0#5 <;> simp [h]
+  rw [hr1]
+  exact writeReg3_preserves_calleeSaved st rd v hNotCs r hr
+
+/-- Pure-kernel C-ABI frame preservation for straight-line M-mode ROM routines executing via
+    `runStage3`: preserves `trapped = false`, `halted = false`, all 14 callee-saved registers
+    (`ra, sp, s0..s11`), and exact data-memory invariance (`MemPreservedOutside NoMemWrites`). -/
+theorem runStage3_preserves_abiFrame (words : List (BitVec 32)) :
+    ∀ (st : Stage3State),
+      MModeRomExecReady st words →
+      words.all isPureStraightLineAbiInstr = true →
+      let endSt := runStage3 words.length st
+      endSt.trapped = false ∧ endSt.halted = false ∧
+      (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 endSt r = readReg3 st r) ∧
+      MemPreservedOutside NoMemWrites st.mem endSt.mem := by
+  induction words with
+  | nil =>
+    intro st hReady _
+    exact ⟨hReady.2.2.1, hReady.2.1, fun _ _ => rfl, fun _ _ => rfl⟩
+  | cons w rest ih =>
+    intro st hReady hAll
+    rcases hReady with ⟨hP, hH, hT, hLo, hHi, hPmp, hCode⟩
+    simp only [List.all_cons, Bool.and_eq_true] at hAll
+    have hW : readU32 st.mem st.pc = w := by simpa using hCode 0 w rfl
+    have hStep := stepStage3_straightLine_abiFrame st w hP hH hT hLo (by simp at hHi; omega) hPmp hW hAll.1
+    have hPc1 : (stepStage3 st).pc.toNat = st.pc.toNat + 4 := by
+      rw [hStep.1]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; simp at hHi; omega
+    have hCodeRest : codeLoadedAt (stepStage3 st).mem (stepStage3 st).pc rest := by
+      rw [hStep.2.1, hStep.1]
+      intro i wi hwi
+      have haddr : st.pc + 4#64 + BitVec.ofNat 64 (4 * i) = st.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
+        apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+      rw [haddr]; exact hCode (i + 1) wi hwi
+    have hReadyRest : MModeRomExecReady (stepStage3 st) rest :=
+      ⟨hStep.2.2.1, hStep.2.2.2.2.1, hStep.2.2.2.2.2.1, by omega, by simp at hHi; omega,
+       hStep.2.2.2.2.2.2.1, hCodeRest⟩
+    have hRec := ih (stepStage3 st) hReadyRest hAll.2
+    refine ⟨hRec.1, hRec.2.1,
+            fun r hr => (hRec.2.2.1 r hr).trans (hStep.2.2.2.2.2.2.2 r hr),
+            fun a ha => (hRec.2.2.2 a ha).trans (congrFun hStep.2.1 a)⟩
+
+private theorem dec_ret_abi : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+private theorem ret_addr_aligned_abi :
+    (RustcValidation.RET_ADDR + (0#12).signExtend 64) &&& ~~~1#64 = RustcValidation.RET_ADDR := by decide
+
+private theorem stepStage3_branch_abiFrame (st : Stage3State) (w : BitVec 32) (off : BitVec 13)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPmp : st.pmpcfg0 = 0#64)
+    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
+    (hW : readU32 st.mem st.pc = w)
+    (hBr : (∃ rs1 rs2, decodeStage3 w = .base (.beq rs1 rs2 off)) ∨
+           (∃ rs1 rs2, decodeStage3 w = .base (.bne rs1 rs2 off)) ∨
+           (∃ rs1 rs2, decodeStage3 w = .base (.blt rs1 rs2 off)) ∨
+           (∃ rs1 rs2, decodeStage3 w = .base (.bge rs1 rs2 off)) ∨
+           (∃ rs1 rs2, decodeStage3 w = .base (.bltu rs1 rs2 off)) ∨
+           (∃ rs1 rs2, decodeStage3 w = .base (.bgeu rs1 rs2 off))) :
+    let st' := stepStage3 st
+    st'.mem = st.mem ∧ st'.privMode = PRIV_M ∧ st'.pmpcfg0 = 0#64 ∧
+    st'.halted = false ∧ st'.trapped = false ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 st' r = readReg3 st r) ∧
+    (st'.pc = st.pc + 4#64 ∨ st'.pc = st.pc + off.signExtend 64) := by
+  have hEq : ∃ take : Bool,
+      stepStage3 st = { st with mcycle := st.mcycle + 1, pc := if take then st.pc + off.signExtend 64 else st.pc + 4#64 } := by
+    have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpOff st hPriv hLo hHi hPmp
+    have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
+    unfold stepStage3
+    simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hW]
+    rcases hBr with ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩ |
+                    ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩
+    all_goals (rw [hdec]; exact ⟨_, rfl⟩)
+  rcases hEq with ⟨take, hSt⟩
+  dsimp only; rw [hSt]
+  refine ⟨rfl, hPriv, hPmp, hH, hT, fun _ _ => rfl, ?_⟩
+  cases take
+  · exact Or.inl rfl
+  · exact Or.inr rfl
+
+private theorem stepStage3_ret_abiFrame (st : Stage3State)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPmp : st.pmpcfg0 = 0#64)
+    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
+    (hRa : readReg3 st 1#5 = RustcValidation.RET_ADDR)
+    (hW : readU32 st.mem st.pc = 0x00008067#32) :
+    stepStage3 st = { st with mcycle := st.mcycle + 1, pc := RustcValidation.RET_ADDR } := by
+  have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpOff st hPriv hLo hHi hPmp
+  have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
+  unfold stepStage3
+  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hW, dec_ret_abi]
+  have hr1 : readReg3 { st with mcycle := st.mcycle + 1 } 1#5 = RustcValidation.RET_ADDR := hRa
+  rw [hr1, ret_addr_aligned_abi]
+  unfold writeReg3; simp
+
+private theorem pureAbiFrame_extract_branch (w : BitVec 32)
+    (hPure : isPureAbiFrameInstr w = true)
+    (hRet : w ≠ 0x00008067#32)
+    (hSL : isPureStraightLineAbiInstr w ≠ true) :
+    ∃ off : BitVec 13,
+      ((∃ rs1 rs2, decodeStage3 w = .base (.beq rs1 rs2 off)) ∨
+       (∃ rs1 rs2, decodeStage3 w = .base (.bne rs1 rs2 off)) ∨
+       (∃ rs1 rs2, decodeStage3 w = .base (.blt rs1 rs2 off)) ∨
+       (∃ rs1 rs2, decodeStage3 w = .base (.bge rs1 rs2 off)) ∨
+       (∃ rs1 rs2, decodeStage3 w = .base (.bltu rs1 rs2 off)) ∨
+       (∃ rs1 rs2, decodeStage3 w = .base (.bgeu rs1 rs2 off))) ∧
+      (∀ (wordsLen idx : Nat),
+        pureAbiFrameTargetOk wordsLen idx w = true →
+        (MROM_BASE <= MROM_BASE + BitVec.ofNat 64 (4 * idx) + off.signExtend 64 &&
+         MROM_BASE + BitVec.ofNat 64 (4 * idx) + off.signExtend 64 < MROM_BASE + BitVec.ofNat 64 (4 * wordsLen) &&
+         ((MROM_BASE + BitVec.ofNat 64 (4 * idx) + off.signExtend 64 - MROM_BASE).toNat % 4 == 0)) = true) := by
+  have hPure' := hPure
+  unfold isPureAbiFrameInstr at hPure'
+  have hRetF : (w == 0x00008067#32) = false := beq_false_of_ne hRet
+  have hSLF : isPureStraightLineAbiInstr w = false := Bool.eq_false_iff.mpr hSL
+  simp only [hRetF, hSLF, Bool.false_eq_true, ↓reduceIte] at hPure'
+  have hOkHelper : ∀ (wordsLen idx : Nat), pureAbiFrameTargetOk wordsLen idx w = true →
+      (match decodeStage3 w with
+       | .base (.beq _ _ off) | .base (.bne _ _ off)
+       | .base (.blt _ _ off) | .base (.bge _ _ off)
+       | .base (.bltu _ _ off) | .base (.bgeu _ _ off) =>
+         let cur : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * idx)
+         let tgt : BitVec 64 := cur + off.signExtend 64
+         MROM_BASE <= tgt && tgt < MROM_BASE + BitVec.ofNat 64 (4 * wordsLen) &&
+         ((tgt - MROM_BASE).toNat % 4 == 0)
+       | _ => true) = true := by
+    intro wordsLen idx hOk
+    unfold pureAbiFrameTargetOk at hOk
+    simp only [hPure, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOk
+    split at hOk
+    · cases hOk
+    · exact hOk
+  cases hdec : decodeStage3 w with
+  | base b =>
+    rw [hdec] at hPure'
+    cases b with
+    | beq r1 r2 off =>
+      refine ⟨off, Or.inl ⟨r1, r2, rfl⟩, fun wl idx h => ?_⟩
+      have h' := hOkHelper wl idx h; rw [hdec] at h'; exact h'
+    | bne r1 r2 off =>
+      refine ⟨off, Or.inr (Or.inl ⟨r1, r2, rfl⟩), fun wl idx h => ?_⟩
+      have h' := hOkHelper wl idx h; rw [hdec] at h'; exact h'
+    | blt r1 r2 off =>
+      refine ⟨off, Or.inr (Or.inr (Or.inl ⟨r1, r2, rfl⟩)), fun wl idx h => ?_⟩
+      have h' := hOkHelper wl idx h; rw [hdec] at h'; exact h'
+    | bge r1 r2 off =>
+      refine ⟨off, Or.inr (Or.inr (Or.inr (Or.inl ⟨r1, r2, rfl⟩))), fun wl idx h => ?_⟩
+      have h' := hOkHelper wl idx h; rw [hdec] at h'; exact h'
+    | bltu r1 r2 off =>
+      refine ⟨off, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨r1, r2, rfl⟩)))), fun wl idx h => ?_⟩
+      have h' := hOkHelper wl idx h; rw [hdec] at h'; exact h'
+    | bgeu r1 r2 off =>
+      refine ⟨off, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨r1, r2, rfl⟩)))), fun wl idx h => ?_⟩
+      have h' := hOkHelper wl idx h; rw [hdec] at h'; exact h'
+    | _ => simp at hPure'
+  | _ => rw [hdec] at hPure'; cases hPure'
+
+private theorem pmpAllow8_mmode_of_pmpcfg0_zero (st : Stage3State) (hPmp : st.pmpcfg0 = 0#64)
+    (a : BitVec 64) : pmpAllow8 st PRIV_M a PMP_X = true := by
+  unfold pmpAllow8 pmpAllow8Raw; simp [hPmp, pmpEntryMatch, PRIV_M]
+
+private theorem mrom_branch_target_align (tgt : BitVec 64) (n : Nat) (hLen : 4 * n ≤ 3840)
+    (hGe : MROM_BASE ≤ tgt)
+    (hLt : tgt < MROM_BASE + BitVec.ofNat 64 (4 * n))
+    (hMod4 : (tgt - MROM_BASE).toNat % 4 = 0) :
+    (tgt - MROM_BASE).toNat / 4 < n ∧
+    tgt = MROM_BASE + BitVec.ofNat 64 (4 * ((tgt - MROM_BASE).toNat / 4)) := by
+  have hBaseN : MROM_BASE.toNat = 0x80000000 := rfl
+  have hGeN : 0x80000000 ≤ tgt.toNat := hBaseN ▸ BitVec.le_def.mp hGe
+  have hLtN : tgt.toNat < (MROM_BASE + BitVec.ofNat 64 (4 * n)).toNat := BitVec.lt_def.mp hLt
+  have hPow : (2 : Nat) ^ 64 = 18446744073709551616 := rfl
+  have hHiN : (MROM_BASE + BitVec.ofNat 64 (4 * n)).toNat = 0x80000000 + 4 * n := by
+    rw [BitVec.toNat_add, hBaseN, BitVec.toNat_ofNat, hPow]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  have hDiff : (tgt - MROM_BASE).toNat = tgt.toNat - 0x80000000 := by
+    rw [BitVec.toNat_sub_of_le hGe, hBaseN]
+  rw [hDiff] at hMod4 ⊢
+  refine ⟨by omega, ?_⟩
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_add, hBaseN, BitVec.toNat_ofNat, hPow]
+  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
+
+private theorem stepStage3_leaf_abiFrame_inv (words : List (BitVec 32)) (st : Stage3State)
+    (hFrame : checkLeafAbiFrame words = true)
+    (hMem : st.mem = initStage3Mem words [] [])
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPmp : st.pmpcfg0 = 0#64)
+    (hRa : readReg3 st 1#5 = RustcValidation.RET_ADDR)
+    (i : Nat) (hi : i < words.length) (hpc : st.pc = MROM_BASE + BitVec.ofNat 64 (4 * i)) :
+    let st' := stepStage3 st
+    st'.mem = st.mem ∧ st'.privMode = PRIV_M ∧ st'.pmpcfg0 = 0#64 ∧
+    st'.halted = false ∧ st'.trapped = false ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 st' r = readReg3 st r) ∧
+    (st'.pc = RustcValidation.RET_ADDR ∨ ∃ j < words.length, st'.pc = MROM_BASE + BitVec.ofNat 64 (4 * j)) := by
+  unfold checkLeafAbiFrame at hFrame
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hFrame
+  rcases hFrame with ⟨⟨hPos, hLen⟩, hAllIdx⟩
+  have hiMem : i ∈ List.range words.length := List.mem_range.mpr hi
+  have hAtI := List.all_eq_true.mp hAllIdx i hiMem
+  cases hw : words[i]? with
+  | none => exact absurd (List.getElem?_eq_none_iff.mp hw) (by omega)
+  | some w =>
+    rw [hw] at hAtI
+    have hCode := codeLoadedAt_initStage3Mem words [] [] (by omega)
+    have hW : readU32 st.mem st.pc = w := by rw [hMem, hpc]; exact hCode i w hw
+    have hPcToNat : st.pc.toNat = 0x80000000 + 4 * i := by
+      rw [hpc]; simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    have hLo : 0x80000000 ≤ st.pc.toNat := by omega
+    have hHi : st.pc.toNat + 4 ≤ 0x80001000 := by omega
+    have hAtICopy := hAtI
+    unfold pureAbiFrameTargetOk at hAtICopy
+    have hPure : isPureAbiFrameInstr w = true := by
+      cases hp : isPureAbiFrameInstr w
+      · simp [hp] at hAtICopy
+      · rfl
+    have hEndBad : ((i + 1 == words.length) && (w != 0x00008067#32)) = false := by
+      cases he : ((i + 1 == words.length) && (w != 0x00008067#32))
+      · rfl
+      · simp [hPure, he] at hAtICopy
+    by_cases hRet : w = 0x00008067#32
+    · subst hRet
+      have hStepRet := stepStage3_ret_abiFrame st hPriv hH hT hPmp hLo hHi hRa hW
+      dsimp only; rw [hStepRet]
+      exact ⟨rfl, hPriv, hPmp, hH, hT, fun _ _ => rfl, Or.inl rfl⟩
+    · have hNotLast : i + 1 < words.length := by
+        cases Nat.lt_or_ge (i + 1) words.length with
+        | inl hlt => exact hlt
+        | inr hge =>
+          have heq : i + 1 = words.length := by omega
+          have hne : (w != 0x00008067#32) = true := bne_iff_ne.mpr hRet
+          simp [heq, hne] at hEndBad
+      have hNextIn : st.pc + 4#64 = MROM_BASE + BitVec.ofNat 64 (4 * (i + 1)) := by
+        rw [hpc]; apply BitVec.eq_of_toNat_eq
+        simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+      by_cases hSL : isPureStraightLineAbiInstr w = true
+      · have hPmpA : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true :=
+          fun a _ => pmpAllow8_mmode_of_pmpcfg0_zero st hPmp a
+        have hS := stepStage3_straightLine_abiFrame st w hPriv hH hT hLo hHi hPmpA hW hSL
+        exact ⟨hS.2.1, hS.2.2.1, hS.2.2.2.1.trans hPmp, hS.2.2.2.2.1, hS.2.2.2.2.2.1, hS.2.2.2.2.2.2.2,
+               Or.inr ⟨i + 1, hNotLast, hS.1.trans hNextIn⟩⟩
+      · have ⟨off, hBr, hOkFn⟩ := pureAbiFrame_extract_branch w hPure hRet hSL
+        have hOk := hOkFn words.length i hAtI
+        have hB := stepStage3_branch_abiFrame st w off hPriv hH hT hPmp hLo hHi hW hBr
+        refine ⟨hB.1, hB.2.1, hB.2.2.1, hB.2.2.2.1, hB.2.2.2.2.1, hB.2.2.2.2.2.1, Or.inr ?_⟩
+        rcases hB.2.2.2.2.2.2 with hFall | hTaken
+        · exact ⟨i + 1, hNotLast, hFall.trans hNextIn⟩
+        · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hOk
+          rcases hOk with ⟨⟨hGe, hLt⟩, hMod4⟩
+          have ⟨hIdxLt, hEq⟩ := mrom_branch_target_align _ words.length hLen hGe hLt hMod4
+          exact ⟨_, hIdxLt, hTaken.trans (hpc ▸ hEq)⟩
+
+/-- Generic pure-kernel C-ABI frame preservation theorem for `execRv64Func`:
+    if EVERY instruction in `words` is a pure register ALU/M/W instruction, conditional branch
+    with in-bounds 4-byte-aligned target, or `ret` (`0x00008067`, required as final word) checked
+    by `checkLeafAbiFrame`, then for ANY `fuel : Nat` and ANY caller register bank with
+    `regs 1#5 = RET_ADDR`, `execRv64Func fuel (mkRv64CallState words regs)` preserves ALL 14 C-ABI
+    callee-saved registers (`ra, sp, s0..s11`), leaves `trapped = false` and `halted = false`,
+    and leaves data memory byte-for-byte identical (`MemPreservedOutside NoMemWrites`)! -/
+theorem execRv64Func_preserves_abiFrame (words : List (BitVec 32)) (fuel : Nat)
+    (regs : BitVec 5 → BitVec 64)
+    (hFrame : checkLeafAbiFrame words = true)
+    (hRa : regs 1#5 = RustcValidation.RET_ADDR) :
+    let init := mkRv64CallState words regs
+    let st' := execRv64Func fuel init
+    st'.trapped = false ∧ st'.halted = false ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 st' r = readReg3 init r) ∧
+    MemPreservedOutside NoMemWrites init.mem st'.mem := by
+  have hPos : 0 < words.length := by
+    unfold checkLeafAbiFrame at hFrame
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hFrame
+    exact hFrame.1.1
+  suffices hGen : ∀ (n : Nat) (st : Stage3State),
+      st.mem = initStage3Mem words [] [] →
+      st.privMode = PRIV_M → st.pmpcfg0 = 0#64 → st.halted = false → st.trapped = false →
+      readReg3 st 1#5 = RustcValidation.RET_ADDR →
+      (st.pc = RustcValidation.RET_ADDR ∨ ∃ i < words.length, st.pc = MROM_BASE + BitVec.ofNat 64 (4 * i)) →
+      let st' := execRv64Func n st
+      st'.trapped = false ∧ st'.halted = false ∧
+      (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 st' r = readReg3 st r) ∧
+      MemPreservedOutside NoMemWrites st.mem st'.mem by
+    exact hGen fuel (mkRv64CallState words regs) rfl rfl rfl rfl rfl hRa
+      (Or.inr ⟨0, hPos, by simp [mkRv64CallState]⟩)
+  intro n
+  induction n with
+  | zero =>
+    intro st _ _ _ hH hT _ _
+    exact ⟨hT, hH, fun _ _ => rfl, fun _ _ => rfl⟩
+  | succ k ih =>
+    intro st hMem hP hPmp hH hT hRaSt hPc
+    dsimp only
+    unfold execRv64Func
+    split
+    · exact ⟨hT, hH, fun _ _ => rfl, fun _ _ => rfl⟩
+    · rename_i hDone
+      have hNotRet : st.pc ≠ RustcValidation.RET_ADDR := fun hEq => hDone (beq_iff_eq.mpr hEq)
+      rcases hPc with hEq | ⟨i, hi, hpc⟩
+      · exact absurd hEq hNotRet
+      · have hStep := stepStage3_leaf_abiFrame_inv words st hFrame hMem hP hH hT hPmp hRaSt i hi hpc
+        have hRaNext : readReg3 (stepStage3 st) 1#5 = RustcValidation.RET_ADDR :=
+          (hStep.2.2.2.2.2.1 1#5 (by decide)).trans hRaSt
+        have hRec := ih (stepStage3 st) (hStep.1.trans hMem) hStep.2.1 hStep.2.2.1
+          hStep.2.2.2.1 hStep.2.2.2.2.1 hRaNext hStep.2.2.2.2.2.2
+        refine ⟨hRec.1, hRec.2.1,
+                fun r hr => (hRec.2.2.1 r hr).trans (hStep.2.2.2.2.2.1 r hr),
+                fun a ha => (hRec.2.2.2 a ha).trans (congrFun hStep.1 a)⟩
+
+private theorem execCryptoFunc_eq_execRv64Func (n : Nat) (st : Stage3State) :
+    execCryptoFunc n st = execRv64Func n st := by
+  induction n generalizing st with
+  | zero => rfl
+  | succ k ih =>
+    unfold execCryptoFunc execRv64Func
+    have hEqRet : RustcCryptoValidation.RET_ADDR = RustcValidation.RET_ADDR := rfl
+    rw [hEqRet]
+    split
+    · rfl
+    · exact ih (stepStage3 st)
+
+/-- Companion pure-kernel C-ABI frame preservation theorem for `execCryptoFunc`. -/
+theorem execCryptoFunc_preserves_abiFrame (words : List (BitVec 32)) (fuel : Nat)
+    (regs : BitVec 5 → BitVec 64)
+    (hFrame : checkLeafAbiFrame words = true)
+    (hRa : regs 1#5 = RustcCryptoValidation.RET_ADDR) :
+    let init := mkCryptoCallState words regs
+    let st' := execCryptoFunc fuel init
+    st'.trapped = false ∧ st'.halted = false ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 st' r = readReg3 init r) ∧
+    MemPreservedOutside NoMemWrites init.mem st'.mem := by
+  dsimp only
+  have hInit : mkCryptoCallState words regs = mkRv64CallState words regs := rfl
+  rw [hInit, execCryptoFunc_eq_execRv64Func]
+  exact execRv64Func_preserves_abiFrame words fuel regs hFrame hRa
 
 /-! ### Section 2: Universal Equivalence 1 — `rustc` 48-Insn `wc_mac_block` ≡ 21-Insn `P61Rv64Mac` -/
 
@@ -87,6 +633,18 @@ def LoopStepCtCert (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBr
     state for superoptimized `P61Rv64Mac.wcMac61Routine` (21 insns, ABI `(a0=k1, a1=msg, a2=k2)`),
     both bare-metal RV64GC binaries produce the BIT-IDENTICAL 64-bit $\mathbb{F}_{2^{61}-1}$
     Wegman–Carter MAC tag while reducing code size by `-56.25%` (`192 B → 84 B`). -/
+private theorem calleeSaved_not_arg (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
+    r < 10#5 ∨ 17#5 < r := by
+  revert r hr; decide
+
+private theorem calleeSaved_not_p61_scratch (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
+    r ≠ 5#5 ∧ r ≠ 6#5 ∧ r ≠ 7#5 ∧ r ≠ 10#5 ∧ r ≠ 28#5 := by
+  revert r hr; decide
+
+private theorem calleeSaved_not_a0_a4 (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
+    r ≠ 10#5 ∧ r ≠ 11#5 ∧ r ≠ 12#5 ∧ r ≠ 13#5 ∧ r ≠ 14#5 := by
+  revert r hr; decide
+
 theorem rustc_wc_mac_block_equiv_p61_routine
     (regs : BitVec 5 → BitVec 64) (st : Stage3State) (k1 k2 msg : Fin P61)
     (hRa : regs 1#5 = RustcCryptoValidation.RET_ADDR)
@@ -97,8 +655,16 @@ theorem rustc_wc_mac_block_equiv_p61_routine
     (ha0 : readReg3 st 10#5 = BitVec.ofNat 64 k1.val)
     (ha1 : readReg3 st 11#5 = BitVec.ofNat 64 msg.val)
     (ha2 : readReg3 st 12#5 = BitVec.ofNat 64 k2.val) :
-    readReg3 (execCryptoFunc 48 (mkCryptoCallState rv64_wc_mac_block_words regs)) 10#5 =
-      readReg3 (runStage3 wcMac61Routine.length st) 10#5 ∧
+    let initR := mkCryptoCallState rv64_wc_mac_block_words regs
+    let endR  := execCryptoFunc 48 initR
+    let endS  := runStage3 wcMac61Routine.length st
+    readReg3 endR 10#5 = readReg3 endS 10#5 ∧
+    endR.trapped = false ∧ endR.halted = false ∧
+    endS.trapped = false ∧ endS.halted = false ∧
+    (∀ r : BitVec 5, isCalleeSavedReg r = true →
+      readReg3 endR r = readReg3 initR r ∧ readReg3 endS r = readReg3 st r) ∧
+    MemPreservedOutside NoMemWrites initR.mem endR.mem ∧
+    MemPreservedOutside NoMemWrites st.mem endS.mem ∧
     wcMac61Routine.length = 21 ∧
     rv64_wc_mac_block_words.length = 48 ∧
     wcMac61Routine.length < rv64_wc_mac_block_words.length := by
@@ -112,7 +678,17 @@ theorem rustc_wc_mac_block_equiv_p61_routine
   have hk1_lt : (BitVec.ofNat 64 k1.val).toNat < P61 := by rw [hk1_toNat]; exact k1.isLt
   have hk2_lt : (BitVec.ofNat 64 k2.val).toNat < P61 := by rw [hk2_toNat]; exact k2.isLt
   have hm_lt  : (BitVec.ofNat 64 msg.val).toNat < P61 := by rw [hm_toNat]; exact msg.isLt
-  have hRustc := rustc_wc_mac_block_valid_fin regs k1 k2 msg hRa hR0 hR1 hR2
+  have hRustc := rustc_wc_mac_block_valid_frame regs _ _ _ hRa hR0 hR1 hR2
+  have hRustcTag : readReg3 (execCryptoFunc 48 (mkCryptoCallState rv64_wc_mac_block_words regs)) 10#5 =
+      BitVec.ofNat 64 (wcMac61 k1 k2 msg).val := by
+    have hfk1 : (⟨(BitVec.ofNat 64 k1.val).toNat % P61, Nat.mod_lt _ (by decide)⟩ : Fin P61) = k1 :=
+      Fin.ext (show (BitVec.ofNat 64 k1.val).toNat % P61 = k1.val by rw [hk1_toNat, Nat.mod_eq_of_lt k1.isLt])
+    have hfk2 : (⟨(BitVec.ofNat 64 k2.val).toNat % P61, Nat.mod_lt _ (by decide)⟩ : Fin P61) = k2 :=
+      Fin.ext (show (BitVec.ofNat 64 k2.val).toNat % P61 = k2.val by rw [hk2_toNat, Nat.mod_eq_of_lt k2.isLt])
+    have hfm  : (⟨(BitVec.ofNat 64 msg.val).toNat % P61, Nat.mod_lt _ (by decide)⟩ : Fin P61) = msg :=
+      Fin.ext (show (BitVec.ofNat 64 msg.val).toNat % P61 = msg.val by rw [hm_toNat, Nat.mod_eq_of_lt msg.isLt])
+    have h := hRustc.2.2.2.1
+    rwa [hfk1, hfk2, hfm] at h
   have hSw := wcMac61Routine_exec_exact st _ _ _ hk1_lt hk2_lt hm_lt hReady ha0 ha1 ha2
   have hSwTag : readReg3 (runStage3 wcMac61Routine.length st) 10#5 =
       BitVec.ofNat 64 (wcMac61 k1 k2 msg).val := by
@@ -121,7 +697,15 @@ theorem rustc_wc_mac_block_equiv_p61_routine
     have hfm  : (⟨(BitVec.ofNat 64 msg.val).toNat, hm_lt⟩ : Fin P61) = msg := Fin.ext hm_toNat
     have h := hSw.2.2.2.2.2.2.1
     rwa [hfk1, hfk2, hfm] at h
-  exact ⟨hRustc.2.2.2.trans hSwTag.symm, rfl, rfl, by decide⟩
+  exact ⟨hRustcTag.trans hSwTag.symm,
+         hRustc.2.1, hRustc.2.2.1, hSw.2.2.2.2.1, hSw.2.2.2.1,
+         fun r hr =>
+           ⟨hRustc.2.2.2.2.2 r (calleeSaved_not_arg r hr),
+            have hns := calleeSaved_not_p61_scratch r hr
+            hSw.2.2.2.2.2.2.2 r hns.1 hns.2.1 hns.2.2.1 hns.2.2.2.1 hns.2.2.2.2⟩,
+         fun a _ => congrFun hRustc.2.2.2.2.1 a,
+         fun a _ => congrFun hSw.2.2.2.2.2.1 a,
+         rfl, rfl, by decide⟩
 
 /-! ### Section 3: Universal Equivalence 2 — Branchless Constant-Time Sv39 PTE Leaf (`12 → 6` insns) -/
 
@@ -275,11 +859,14 @@ private theorem sv39Mem_w5 : readU32 sv39Mem 0x80000014#64 = 0x00008067#32 := by
     For ALL $2^{64}$ `pte : BitVec 64` and ALL caller register banks (`ra = RET_ADDR`, `a0 = pte`),
     the 6-instruction branchless bit-table routine returns cleanly in 6 cycles with
     `a0 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte)`. -/
-theorem sv39_pte_is_valid_leaf_branchless_valid (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
+theorem sv39_pte_is_valid_leaf_branchless_valid_frame (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
     (hRa : regs 1#5 = RustcValidation.RET_ADDR) (hA0 : regs 10#5 = pte) :
-    let st' := execRv64Func 8 (mkRv64CallState sv39_pte_is_valid_leaf_branchless_words regs)
+    let init := mkRv64CallState sv39_pte_is_valid_leaf_branchless_words regs
+    let st' := execRv64Func 8 init
     st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
-    readReg3 st' 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) := by
+    readReg3 st' 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) ∧
+    st'.mem = init.mem ∧
+    (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → readReg3 st' r = readReg3 init r) := by
   let st0 : Stage3State := { mem := sv39Mem, pc := 0x80000000#64, regs := regs }
   have hStep0 : stepStage3 st0 =
       { st0 with mcycle := 1, pc := 0x80000004#64,
@@ -365,12 +952,26 @@ theorem sv39_pte_is_valid_leaf_branchless_valid (regs : BitVec 5 → BitVec 64) 
   change (execRv64Func 8 st0).pc = RustcValidation.RET_ADDR ∧
          (execRv64Func 8 st0).trapped = false ∧
          (execRv64Func 8 st0).halted = false ∧
-         readReg3 (execRv64Func 8 st0) 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte)
+         readReg3 (execRv64Func 8 st0) 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) ∧
+         (execRv64Func 8 st0).mem = st0.mem ∧
+         (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → readReg3 (execRv64Func 8 st0) r = readReg3 st0 r)
   rw [hExec]
-  refine ⟨rfl, rfl, rfl, ?_⟩
-  simp only [readReg3, st5, r5, beq_self_eq_true, ↓reduceIte, res, shv]
-  rw [sv39_and15_eq_low4, sv39_spec_eq_low4]
-  exact sv39_bittable_exact (pte.extractLsb' 0 4)
+  refine ⟨rfl, rfl, rfl, ?_, rfl, ?_⟩
+  · simp only [readReg3, st5, r5, beq_self_eq_true, ↓reduceIte, res, shv]
+    rw [sv39_and15_eq_low4, sv39_spec_eq_low4]
+    exact sv39_bittable_exact (pte.extractLsb' 0 4)
+  · intro r hr10 hr11
+    have h10f : (r == 10#5) = false := beq_false_of_ne hr10
+    have h11f : (r == 11#5) = false := beq_false_of_ne hr11
+    simp only [readReg3, st5, st0, r5, r4, r3, r2, r1, h10f, h11f, Bool.false_eq_true, ↓reduceIte]
+
+theorem sv39_pte_is_valid_leaf_branchless_valid (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
+    (hRa : regs 1#5 = RustcValidation.RET_ADDR) (hA0 : regs 10#5 = pte) :
+    let st' := execRv64Func 8 (mkRv64CallState sv39_pte_is_valid_leaf_branchless_words regs)
+    st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+    readReg3 st' 10#5 = boolToBv64 (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) :=
+  let h := sv39_pte_is_valid_leaf_branchless_valid_frame regs pte hRa hA0
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 
 /-- **Theorem 2b (`sv39_pte_leaf_branchless_superopt_equiv`):**
     Complete universal superoptimization & constant-time upgrade certificate for Sv39 PTE leaf
@@ -389,10 +990,17 @@ theorem sv39_pte_leaf_branchless_superopt_equiv :
     checkBlockCtOk rv64_sv39_pte_is_valid_leaf_words (taintMaskOf [10#5]) = false := by
   refine ⟨?_, rfl, rfl, by decide, by decide⟩
   intro regs hRa
-  have hRustc := rustc_sv39_pte_is_valid_leaf_valid regs (regs 10#5) hRa rfl
-  have hOpt := sv39_pte_is_valid_leaf_branchless_valid regs (regs 10#5) hRa rfl
+  have hRustc := rustc_sv39_pte_is_valid_leaf_valid_frame regs (regs 10#5) hRa rfl
+  have hOpt := sv39_pte_is_valid_leaf_branchless_valid_frame regs (regs 10#5) hRa rfl
   dsimp only at hRustc hOpt ⊢
-  exact ⟨hRustc.1, hOpt.1, hRustc.2.1, hOpt.2.1, hRustc.2.2.2.trans hOpt.2.2.2.symm⟩
+  exact ⟨hRustc.1, hOpt.1, hRustc.2.1, hOpt.2.1, hRustc.2.2.1, hOpt.2.2.1,
+         hRustc.2.2.2.1.trans hOpt.2.2.2.1.symm,
+         fun r hr =>
+           have hna := calleeSaved_not_a0_a4 r hr
+           ⟨hRustc.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2,
+            hOpt.2.2.2.2.2 r hna.1 hna.2.1⟩,
+         fun a _ => congrFun hRustc.2.2.2.2.1 a,
+         fun a _ => congrFun hOpt.2.2.2.2.1 a⟩
 
 /-! ### Section 4: Constant-Time Certification of Crypto Binaries & Public-Loop Horner MAC -/
 
@@ -414,6 +1022,17 @@ theorem sv39_pte_leaf_branchless_ct_trace_equiv (st1 st2 : Stage3State)
   exact (checkLeafCt_trace_sound pre 0x00008067#32 0#5 1#5 0#12 (taintMaskOf [10#5])
     (taintMaskOf [10#5]) st1 st2 hLow hPriv hH hT hLo hHi hPmp1 hPmp2 hCode1 hCode2
     (by decide) (by decide) (by decide)).1
+
+/-- **Theorem 2c (`sv39_pte_leaf_branchless_abi_ct_equiv`):**
+    Full composable `LeafFuncAbiCtEquiv` certificate uniting C-ABI frame-preserving equivalence
+    (`ra, sp, s0..s11`, `halted = false`, exact memory invariance) with static `checkBlockCtOk`
+    and dynamic 6-cycle `collectCtTrace` noninterference under secret `a0` (`pte`). -/
+theorem sv39_pte_leaf_branchless_abi_ct_equiv :
+    LeafFuncAbiCtEquiv rv64_sv39_pte_is_valid_leaf_words sv39_pte_is_valid_leaf_branchless_words
+      16 8 10#5 (taintMaskOf [10#5]) (fun regs => regs 1#5 = RustcValidation.RET_ADDR) :=
+  ⟨sv39_pte_leaf_branchless_superopt_equiv.1,
+   sv39_pte_leaf_branchless_superopt_equiv.2.2.2.1,
+   sv39_pte_leaf_branchless_ct_trace_equiv⟩
 
 /-- `rv64_vault_otp_seal_byte_words` (2 insns) is constant-time under secret `(a0=msg, a1=key)`
     and public return address `ra`. -/
@@ -623,7 +1242,7 @@ theorem mutant_sv39_reserved_rw_rejected :
   intro hEq
   let regs : BitVec 5 → BitVec 64 := fun r =>
     if r == 1#5 then RustcValidation.RET_ADDR else if r == 10#5 then 5#64 else 0#64
-  have h := (hEq regs rfl).2.2.2.2
+  have h := (hEq regs rfl).2.2.2.2.2.2.1
   have hRustc : readReg3 (execRv64Func 16 (mkRv64CallState rv64_sv39_pte_is_valid_leaf_words regs)) 10#5 = 0#64 := by
     have hV := (rustc_sv39_pte_is_valid_leaf_valid regs 5#64 rfl rfl).2.2.2
     rw [hV]; decide
@@ -695,7 +1314,7 @@ theorem mutant_otp_skip_xor_rejected :
   intro hEq
   let regs : BitVec 5 → BitVec 64 := fun r =>
     if r == 1#5 then RustcValidation.RET_ADDR else if r == 10#5 then 0x42#64 else if r == 11#5 then 0x5A#64 else 0#64
-  have h := (hEq regs rfl).2.2.2.2
+  have h := (hEq regs rfl).2.2.2.2.2.2.1
   have hne : readReg3 (execRv64Func 4 (mkRv64CallState rv64_vault_otp_seal_byte_words regs)) 10#5 ≠
              readReg3 (execRv64Func 4 (mkRv64CallState mutant_otp_skip_xor_words regs)) 10#5 := by
     decide
@@ -750,24 +1369,22 @@ private theorem runStage3_eq_fastRunAlu_state (words : List (BitVec 32)) :
     | some r1 =>
       rw [hs] at hA
       have hw0 : readU32 st.mem st.pc = w := by simpa using hCode 0 w rfl
-      have ⟨hb, ht, hd, hw⟩ := sv39_step_bare st w hP hH hT hLo (by simp at hHi; omega) hPmp hw0
       have hStep : stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := r1 } := by
-        have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
-        have hwr : ∀ rd v, { writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 } =
-            { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := fastRegSet st.regs rd v } := by
-          intro rd v; unfold writeReg3 fastRegSet; by_cases h : rd == 0#5 <;> simp [h]
-        unfold stepStage3
-        simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw]
-        unfold fastStepAlu at hs
-        cases hdec : decodeStage3 w with
-        | mul rd _ _ | mulhu rd _ _ => rw [hdec] at hs; cases hs; exact hwr rd _
-        | base b =>
-          rw [hdec] at hs
-          cases b with
-          | addi rd _ _ | slli rd _ _ | srli rd _ _ | add rd _ _ | sub rd _ _ | sltu rd _ _ | and rd _ _ | or rd _ _ =>
-            cases hs; exact hwr rd _
-          | _ => simp at hs
-        | _ => rw [hdec] at hs; simp at hs
+        have hAluW : stepAluWord w st.regs = some r1 := by
+          unfold fastStepAlu at hs
+          unfold stepAluWord
+          clear hw0 hP hH hT hPmp hLo hHi hCode hA ih rOut ws
+          generalize decodeStage3 w = ins at hs ⊢
+          cases ins with
+          | mul _ _ _ | mulhu _ _ _ => exact hs
+          | base b =>
+            cases b with
+            | addi _ _ _ | slli _ _ _ | srli _ _ _ | add _ _ _ | sub _ _ _ | sltu _ _ _ | and _ _ _ | or _ _ _ =>
+              exact hs
+            | _ => cases hs
+          | _ => cases hs
+        exact stepStage3_eq_of_stepAluWord st w r1 hP hH hT hLo (by simp at hHi; omega)
+          (fun a _ => pmpAllow8_mmode_of_pmpcfg0_zero st hPmp a) hw0 hAluW
       have hCodeRest : codeLoadedAt st.mem (st.pc + 4#64) ws := by
         intro i wi hwi
         have haddr : st.pc + 4#64 + BitVec.ofNat 64 (4 * i) = st.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
@@ -1663,7 +2280,7 @@ private theorem straightLine_reject_witness {wA wB : List (BitVec 32)} {outReg :
     (hA : readReg3 (runStage3 wA.length stA) outReg = vA)
     (hB : readReg3 (runStage3 wB.length stB) outReg = vB)
     (hne : vA ≠ vB) : False := by
-  have h := hEq stA stB hPA hPB hRA hRB hRegs
+  have h := (hEq stA stB hPA hPB hRA hRB hRegs).2.2.2.2.1
   rw [hA, hB] at h
   exact hne h
 
@@ -1769,11 +2386,67 @@ theorem mutant_mac61_drop_mulhu_rejected :
     ⟨by rw [hB0]; exact h232lt, by rw [hB1]; exact h232lt, by rw [hB2]; exact h0lt⟩
     hRA hRB (readReg3_withRegs_eq _ _ regs) hAVal hBVal (by decide)
 
+/-- Mutant 5 (C-ABI Callee-Saved Violation): computes the EXACT right `a0` for all `2^64` PTEs,
+    is branchless & constant-time, never traps/halts, and never touches memory — EXCEPT it
+    clobbers callee-saved register `s0` (`x8`) via `addi s0, s0, 1` before returning! -/
+def mutant_sv39_clobber_s0_words : List (BitVec 32) := [
+  encAndi 10#5 10#5 15#12,
+  encLui  11#5 0x9#20,
+  encAddi 11#5 11#5 (BitVec.ofInt 12 (-1400)),
+  encSrl  10#5 11#5 10#5,
+  encAndi 10#5 10#5 1#12,
+  encAddi 8#5  8#5  1#12,   -- BUG: clobbers callee-saved s0 (x8)!
+  0x00008067#32
+]
+
+/-- Mutant 5 REJECTED in pure kernel: strengthened C-ABI `LeafFuncEquiv` catches the callee-saved
+    `s0` (`x8`) clobber even though `a0`, `pc = RET_ADDR`, `trapped`, `halted`, and `mem` all match! -/
+theorem mutant_sv39_clobber_s0_rejected :
+    ¬ LeafFuncEquiv rv64_sv39_pte_is_valid_leaf_words mutant_sv39_clobber_s0_words 16 10 10#5
+        (fun regs => regs 1#5 = RustcValidation.RET_ADDR) := by
+  intro hEq
+  let regs : BitVec 5 → BitVec 64 := fun r =>
+    if r == 1#5 then RustcValidation.RET_ADDR else 0#64
+  have hS0 := ((hEq regs rfl).2.2.2.2.2.2.2.1 8#5 (by decide)).2
+  have hne : readReg3 (execRv64Func 10 (mkRv64CallState mutant_sv39_clobber_s0_words regs)) 8#5 ≠
+             readReg3 (mkRv64CallState mutant_sv39_clobber_s0_words regs) 8#5 := by
+    decide
+  exact hne hS0
+
+/-- Mutant 6 (Unannounced Data-Memory Clobber): computes the EXACT right `a0` and preserves all
+    callee-saved registers — EXCEPT it writes `0xFF` to DRAM address `0x8000_0F80` outside
+    `NoMemWrites`! -/
+def mutant_sv39_mem_clobber_words : List (BitVec 32) := [
+  encAndi 10#5 10#5 15#12,
+  encLui  11#5 0x9#20,
+  encAddi 11#5 11#5 (BitVec.ofInt 12 (-1400)),
+  encSrl  10#5 11#5 10#5,
+  encAndi 10#5 10#5 1#12,
+  encAddi 11#5 0#5  255#12,  -- a1 := 0xFF
+  encSb   1#5  11#5 128#12,  -- BUG: writes 0xFF to mem[ra + 0x80 = 0x8000_0F80]!
+  0x00008067#32
+]
+
+/-- Mutant 6 REJECTED in pure kernel: strengthened `LeafFuncEquiv` (`MemPreservedOutside NoMemWrites`)
+    catches the unannounced byte store at `0x8000_0F80` even though `a0` and all callee-saved
+    registers match! -/
+theorem mutant_sv39_mem_clobber_rejected :
+    ¬ LeafFuncEquiv rv64_sv39_pte_is_valid_leaf_words mutant_sv39_mem_clobber_words 16 10 10#5
+        (fun regs => regs 1#5 = RustcValidation.RET_ADDR) := by
+  intro hEq
+  let regs : BitVec 5 → BitVec 64 := fun r =>
+    if r == 1#5 then RustcValidation.RET_ADDR else 0#64
+  have hMem := (hEq regs rfl).2.2.2.2.2.2.2.2.2 0x80000F80#64 rfl
+  have hne : (execRv64Func 10 (mkRv64CallState mutant_sv39_mem_clobber_words regs)).mem 0x80000F80#64 ≠
+             (mkRv64CallState mutant_sv39_mem_clobber_words regs).mem 0x80000F80#64 := by
+    decide
+  exact hne hMem
+
 /-- **Headline Constant-Time & Superopt Summary Bundle (`superopt_ct_headline_bundle`):**
     Single browser-verifiable `nanoda_lib` closure uniting:
-    - Universal 12→6 branchless Sv39 PTE leaf superoptimization & CT upgrade (`sv39_pte_leaf_branchless_superopt_equiv`),
+    - Universal 12→6 branchless Sv39 PTE leaf C-ABI frame-preserving superoptimization & CT upgrade,
     - Constant-time certification of live `rustc` OTP + 48-insn `wc_mac_block` + multi-block Horner loop,
-    - 4/4 kernel-verified rejected equivalence mutants. -/
+    - 6/6 kernel-verified rejected equivalence, C-ABI callee-saved, and memory-clobber mutants. -/
 theorem superopt_ct_headline_bundle :
     (LeafFuncEquiv rv64_sv39_pte_is_valid_leaf_words sv39_pte_is_valid_leaf_branchless_words 16 8 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
@@ -1788,7 +2461,9 @@ theorem superopt_ct_headline_bundle :
     ¬ LeafFuncEquiv rv64_sv39_pte_is_valid_leaf_words mutant_sv39_reserved_rw_words 16 8 10#5 (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     ¬ LeafFuncEquiv rv64_vault_otp_seal_byte_words mutant_otp_skip_xor_words 4 4 10#5 (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     ¬ StraightLineEquiv wcMac61Routine mutant_mac61_drop_k2_words 10#5 (fun st => (readReg3 st 10#5).toNat < P61 ∧ (readReg3 st 11#5).toNat < P61 ∧ (readReg3 st 12#5).toNat < P61) ∧
-    ¬ StraightLineEquiv wcMac61Routine mutant_mac61_drop_mulhu_words 10#5 (fun st => (readReg3 st 10#5).toNat < P61 ∧ (readReg3 st 11#5).toNat < P61 ∧ (readReg3 st 12#5).toNat < P61) :=
+    ¬ StraightLineEquiv wcMac61Routine mutant_mac61_drop_mulhu_words 10#5 (fun st => (readReg3 st 10#5).toNat < P61 ∧ (readReg3 st 11#5).toNat < P61 ∧ (readReg3 st 12#5).toNat < P61) ∧
+    ¬ LeafFuncEquiv rv64_sv39_pte_is_valid_leaf_words mutant_sv39_clobber_s0_words 16 10 10#5 (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
+    ¬ LeafFuncEquiv rv64_sv39_pte_is_valid_leaf_words mutant_sv39_mem_clobber_words 16 10 10#5 (fun regs => regs 1#5 = RustcValidation.RET_ADDR) :=
   ⟨sv39_pte_leaf_branchless_superopt_equiv,
    rustc_vault_otp_ct_certified,
    rustc_wc_mac_block_ct_certified,
@@ -1796,6 +2471,8 @@ theorem superopt_ct_headline_bundle :
    mutant_sv39_reserved_rw_rejected,
    mutant_otp_skip_xor_rejected,
    mutant_mac61_drop_k2_rejected,
-   mutant_mac61_drop_mulhu_rejected⟩
+   mutant_mac61_drop_mulhu_rejected,
+   mutant_sv39_clobber_s0_rejected,
+   mutant_sv39_mem_clobber_rejected⟩
 
 end PhysProofOS.SuperoptEquiv

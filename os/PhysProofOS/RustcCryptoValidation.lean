@@ -596,7 +596,8 @@ private theorem execCryptoFunc_body_ret (body : List (BitVec 32)) (regs regs' : 
     (hAlu : runAlu body regs = some regs')
     (hRaKeep : regGet regs' 1#5 = regGet regs 1#5) :
     let st' := execCryptoFunc (body.length + 1) (mkCryptoCallState (body ++ [0x00008067#32]) regs)
-    st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧ st'.regs = regs' := by
+    st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧ st'.regs = regs' ∧
+    st'.mem = (mkCryptoCallState (body ++ [0x00008067#32]) regs).mem := by
   have hLoaded := romLoadedAt_initStage3Mem (body ++ [0x00008067#32]) (by simp; omega)
   have hRunBody : ∀ (ws : List (BitVec 32)) (st : Stage3State) (rOut : BitVec 5 → BitVec 64) (extra : Nat),
       st.privMode = PRIV_M → st.halted = false → st.trapped = false → st.pmpcfg0 = 0#64 →
@@ -679,11 +680,13 @@ private theorem execCryptoFunc_body_ret (body : List (BitVec 32)) (regs regs' : 
     change regGet regs' 1#5 = RET_ADDR
     rw [hRaKeep]; exact hRa
   have hMaskRet : RET_ADDR &&& (~~~1#64) = RET_ADDR := by decide
-  change let st' := execCryptoFunc 1 stMid; st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧ st'.regs = regs'
+  change let st' := execCryptoFunc 1 stMid
+         st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧ st'.regs = regs' ∧
+         st'.mem = (mkCryptoCallState (body ++ [0x00008067#32]) regs).mem
   dsimp only
   unfold execCryptoFunc
   simp only [hNotRetMid, Bool.false_eq_true, ↓reduceIte, hRetStep, hRaMid, hMaskRet]
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### Section 3: Theorem 1 — `rustc_vault_otp_seal_byte_valid` (2 insns / 8 B) -/
 
@@ -722,7 +725,7 @@ theorem rustc_vault_otp_seal_byte_valid (regs : BitVec 5 → BitVec 64) (msg key
   have hA0Eq : readReg3 (execCryptoFunc 2 (mkCryptoCallState ([0x00A5C533#32] ++ [0x00008067#32]) regs)) 10#5 =
       (otpEncrypt msg key).zeroExtend 64 := by
     change regGet (execCryptoFunc ([0x00A5C533#32].length + 1) (mkCryptoCallState ([0x00A5C533#32] ++ [0x00008067#32]) regs)).regs 10#5 = _
-    rw [hEx.2.2.2, ← hAg' 10#5 (by decide)]
+    rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]
     change regs 11#5 ^^^ regs 10#5 = (msg ^^^ key).zeroExtend 64
     rw [hA0, hA1, BitVec.xor_comm]
     apply BitVec.eq_of_getLsbD_eq
@@ -1207,12 +1210,62 @@ theorem rustc_wc_mac_block_valid (regs : BitVec 5 → BitVec 64) (k1 k2 msg : Bi
          (execCryptoFunc (rv64_wc_mac_block_body.length + 1) (mkCryptoCallState (rv64_wc_mac_block_body ++ [0x00008067#32]) regs)).halted = false ∧
          regGet (execCryptoFunc (rv64_wc_mac_block_body.length + 1) (mkCryptoCallState (rv64_wc_mac_block_body ++ [0x00008067#32]) regs)).regs 10#5 = _
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_⟩
-  rw [hEx.2.2.2, ← hAg' 10#5 (by decide)]
+  rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]
   change r'.a0 = _
   rw [hA0']
   change evalWcMacBlockReg8 (regs 10#5) (regs 11#5) (regs 12#5) = _
   rw [hA0, hA1, hA2]
   exact evalWcMacBlockReg8_exact k1 k2 msg
+
+/-- Frame-preserving refinement of `rustc_wc_mac_block_valid`: additionally proves exact
+    data-memory invariance (`st'.mem = init.mem`) and register preservation for every
+    non-argument register (`r ∉ {a0..a7}`, covering all C-ABI callee-saved `ra, sp, s0..s11`). -/
+theorem rustc_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 msg : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR)
+    (hA0 : regs 10#5 = k1)
+    (hA1 : regs 11#5 = k2)
+    (hA2 : regs 12#5 = msg) :
+    let init := mkCryptoCallState rv64_wc_mac_block_words regs
+    let st' := execCryptoFunc 48 init
+    st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+    readReg3 st' 10#5 =
+      BitVec.ofNat 64 (wcMac61 ⟨k1.toNat % P61, Nat.mod_lt _ (by decide)⟩
+                               ⟨k2.toNat % P61, Nat.mod_lt _ (by decide)⟩
+                               ⟨msg.toNat % P61, Nat.mod_lt _ (by decide)⟩).val ∧
+    st'.mem = init.mem ∧
+    (∀ r : BitVec 5, (r < 10#5 ∨ 17#5 < r) → readReg3 st' r = readReg3 init r) := by
+  let r0 : Reg8 := ⟨regs 10#5, regs 11#5, regs 12#5, regs 13#5, regs 14#5, regs 15#5, regs 16#5, regs 17#5⟩
+  have hAg0 : Reg8Agrees r0 regs := by
+    intro k hk; unfold isAreg at hk; simp only [Bool.or_eq_true, beq_iff_eq] at hk
+    rcases hk with (((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) <;> rfl
+  rcases runReg8_wc_mac_block_body r0 with ⟨r', hRun, hA0'⟩
+  rcases runReg8_refines rv64_wc_mac_block_body r0 r' regs hAg0 hRun with ⟨regs', hAlu, hAg', hFr⟩
+  have hEx := execCryptoFunc_body_ret rv64_wc_mac_block_body regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  dsimp only at hEx ⊢
+  rw [rv64_wc_mac_block_words_eq]
+  refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2, ?_⟩
+  · change regGet (execCryptoFunc (rv64_wc_mac_block_body.length + 1) (mkCryptoCallState (rv64_wc_mac_block_body ++ [0x00008067#32]) regs)).regs 10#5 = _
+    rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]
+    change r'.a0 = _
+    rw [hA0']
+    change evalWcMacBlockReg8 (regs 10#5) (regs 11#5) (regs 12#5) = _
+    rw [hA0, hA1, hA2]
+    exact evalWcMacBlockReg8_exact k1 k2 msg
+  · intro r hr
+    change regGet (execCryptoFunc (rv64_wc_mac_block_body.length + 1) (mkCryptoCallState (rv64_wc_mac_block_body ++ [0x00008067#32]) regs)).regs r = regGet regs r
+    rw [hEx.2.2.2.1]
+    have hNotA : isAreg r = false := by
+      unfold isAreg
+      have hne : ∀ k : BitVec 5, (10#5 ≤ k ∧ k ≤ 17#5) → (r == k) = false := fun k hk => by
+        apply beq_false_of_ne; intro heq; subst heq
+        rcases hr with hlt | hgt
+        · have := BitVec.lt_def.mp hlt; have := BitVec.le_def.mp hk.1; omega
+        · have := BitVec.lt_def.mp hgt; have := BitVec.le_def.mp hk.2; omega
+      simp only [hne 10#5 ⟨by decide, by decide⟩, hne 11#5 ⟨by decide, by decide⟩,
+                 hne 12#5 ⟨by decide, by decide⟩, hne 13#5 ⟨by decide, by decide⟩,
+                 hne 14#5 ⟨by decide, by decide⟩, hne 15#5 ⟨by decide, by decide⟩,
+                 hne 16#5 ⟨by decide, by decide⟩, hne 17#5 ⟨by decide, by decide⟩, Bool.or_self]
+    exact hFr r hNotA
 
 /-- **Canonical-Field Specialization (`rustc_wc_mac_block_valid_fin`):**
     When `k1, k2, msg : Fin P61`, `rv64_wc_mac_block_words` computes the exact field tag

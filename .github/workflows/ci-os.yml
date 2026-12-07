@@ -40,7 +40,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify lean-toolchain parity across root and all 5 packages & ConstTime.lean ISA-only hygiene
+      - name: Verify lean-toolchain parity across root and all 5 packages & hoisted PhysProofISA.ConstTime hygiene
         working-directory: .
         run: |
           for pkg in isa os os-aeneas silicon integration; do
@@ -48,12 +48,19 @@ jobs:
           done
           python3 - <<'PY'
           import pathlib, re
-          ct = pathlib.Path("os/PhysProofOS/ConstTime.lean").read_text(encoding="utf-8")
-          imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", ct, re.M)
-          assert imports, "ConstTime.lean must declare explicit PhysProofISA imports"
-          bad = [m for m in imports if not m.startswith("PhysProofISA.")]
-          assert not bad, f"ConstTime.lean must import strictly PhysProofISA.*, found: {bad}"
-          print(f"ConstTime.lean hoistability gate PASSED: imports={imports}")
+          isa_ct = pathlib.Path("isa/PhysProofISA/ConstTime.lean").read_text(encoding="utf-8")
+          isa_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", isa_ct, re.M)
+          assert isa_imports, "isa/PhysProofISA/ConstTime.lean must declare explicit PhysProofISA imports"
+          bad_isa = [m for m in isa_imports if not m.startswith("PhysProofISA.")]
+          assert not bad_isa, f"isa/PhysProofISA/ConstTime.lean must import strictly PhysProofISA.*, found: {bad_isa}"
+          os_ct = pathlib.Path("os/PhysProofOS/ConstTime.lean").read_text(encoding="utf-8")
+          os_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", os_ct, re.M)
+          assert os_imports == ["PhysProofISA.ConstTime"], f"os/PhysProofOS/ConstTime.lean shim must import only PhysProofISA.ConstTime, found: {os_imports}"
+          for pkg in ("isa", "os", "silicon", "integration"):
+              lm = pathlib.Path(pkg) / "lake-manifest.json"
+              if lm.is_file():
+                  assert "mathlib" not in lm.read_text(encoding="utf-8").lower(), f"Zero-Mathlib core violated in {lm}"
+          print(f"Hoisted ConstTime hygiene + zero-Mathlib manifest gate PASSED: isa={isa_imports}, os_shim={os_imports}")
           PY
           python3 scripts/check_trust_surface.py --self-test
 
@@ -81,7 +88,7 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 176-theorem core axiom gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
+      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 204-theorem core axiom gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
           (cd ../isa && lake build)
           lake build
@@ -90,6 +97,7 @@ jobs:
           import PhysProofISA.ItsCrypto
           import PhysProofISA.Sv39Mmu
           import PhysProofISA.Stage3Isa
+          import PhysProofISA.ConstTime
           import PhysProofOS.BootProof
           import PhysProofOS.SecurityProof
           import PhysProofOS.Microkernel
@@ -98,6 +106,7 @@ jobs:
           import PhysProofOS.RustcCryptoValidation
           import PhysProofOS.ConstTime
           import PhysProofOS.SuperoptEquiv
+          import PhysProofOS.SuperoptCerts
           import PhysProofOS.Stage3Sv39Ipc
 
           -- PhysProofISA.Rv64Isa (10)
@@ -229,16 +238,21 @@ jobs:
           #print axioms PhysProofOS.P61Rv64Mac.routines_are_pure_constant_time_alu
           #print axioms PhysProofOS.P61Rv64Mac.wcMac61Routine_universal_unique_key
 
-          -- PhysProofOS.RustcValidation (11: real rustc 1.100.0 RV64GC machine-code translation validation)
+          -- PhysProofOS.RustcValidation (16: real rustc 1.100.0 RV64GC machine-code translation validation + C-ABI frame proofs)
           #print axioms PhysProofOS.RustcValidation.rustc_stage1_pmpcfg0_valid
           #print axioms PhysProofOS.RustcValidation.rustc_encode_pmp_napot_4k_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_encode_pmp_napot_4k_valid_frame
           #print axioms PhysProofOS.RustcValidation.rustc_is_wx_safe_valid
           #print axioms PhysProofOS.RustcValidation.rustc_encode_pmp_cfg_valid
           #print axioms PhysProofOS.RustcValidation.rustc_stage1_pmpcfg0_is_wx_locked_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_stage1_pmpcfg0_is_wx_locked_valid_frame
           #print axioms PhysProofOS.RustcValidation.rustc_cap_allows_valid
           #print axioms PhysProofOS.RustcValidation.rustc_syscall_required_cap_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_syscall_required_cap_valid_frame
           #print axioms PhysProofOS.RustcValidation.rustc_syscall_authorized_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_syscall_authorized_valid_frame
           #print axioms PhysProofOS.RustcValidation.rustc_sv39_pte_is_valid_leaf_valid
+          #print axioms PhysProofOS.RustcValidation.rustc_sv39_pte_is_valid_leaf_valid_frame
           #print axioms PhysProofOS.RustcValidation.rustc_sv39_pte_is_wx_safe_valid
           #print axioms PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end
 
@@ -255,38 +269,43 @@ jobs:
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_cross_domain_page_fault
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte
 
-          -- PhysProofOS.RustcCryptoValidation (4: live rustc 1.100.0 RV64GC crypto translation validation)
+          -- PhysProofOS.RustcCryptoValidation (5: live rustc 1.100.0 RV64GC crypto translation validation + C-ABI frame proof)
           #print axioms PhysProofOS.RustcCryptoValidation.rustc_vault_otp_seal_byte_valid
           #print axioms PhysProofOS.RustcCryptoValidation.rustc_wc_mac_block_valid
+          #print axioms PhysProofOS.RustcCryptoValidation.rustc_wc_mac_block_valid_frame
           #print axioms PhysProofOS.RustcCryptoValidation.rustc_wc_mac_block_valid_fin
           #print axioms PhysProofOS.RustcCryptoValidation.rustc_crypto_bundle_valid
 
-          -- PhysProofOS.ConstTime (19: architectural constant-time taint verifier, leaf/loop dynamic trace soundness & 8 rejected mutants)
-          #print axioms PhysProofOS.ConstTime.regLowEquiv_mono
-          #print axioms PhysProofOS.ConstTime.checkInstrCt_event_sound
-          #print axioms PhysProofOS.ConstTime.checkInstrCt_step_alu_sound
-          #print axioms PhysProofOS.ConstTime.checkBlockCt_append_step
-          #print axioms PhysProofOS.ConstTime.checkBlockCt_trace_sound
-          #print axioms PhysProofOS.ConstTime.checkInstrCt_step_load_sound
-          #print axioms PhysProofOS.ConstTime.checkInstrCt_step_jalr_sound
-          #print axioms PhysProofOS.ConstTime.checkLeafCt_trace_sound
-          #print axioms PhysProofOS.ConstTime.checkInstrCt_step_branch_sound
-          #print axioms PhysProofOS.ConstTime.checkLoopCt_sound
-          #print axioms PhysProofOS.ConstTime.mutant_secret_branch_rejected
-          #print axioms PhysProofOS.ConstTime.mutant_secret_load_addr_rejected
-          #print axioms PhysProofOS.ConstTime.mutant_secret_store_addr_rejected
-          #print axioms PhysProofOS.ConstTime.mutant_secret_divu_rejected
-          #print axioms PhysProofOS.ConstTime.mutant_secret_remu_rejected
-          #print axioms PhysProofOS.ConstTime.mutant_secret_jalr_rejected
-          #print axioms PhysProofOS.ConstTime.mutant_transitive_taint_branch_rejected
-          #print axioms PhysProofOS.ConstTime.mutant_internal_branch_skip_untaint_rejected
-          #print axioms PhysProofOS.ConstTime.public_loop_branch_and_ret_accepted
+          -- PhysProofISA.ConstTime (19: hoisted architectural constant-time taint verifier, leaf/loop dynamic trace soundness & 8 rejected mutants)
+          #print axioms PhysProofISA.ConstTime.regLowEquiv_mono
+          #print axioms PhysProofISA.ConstTime.checkInstrCt_event_sound
+          #print axioms PhysProofISA.ConstTime.checkInstrCt_step_alu_sound
+          #print axioms PhysProofISA.ConstTime.checkBlockCt_append_step
+          #print axioms PhysProofISA.ConstTime.checkBlockCt_trace_sound
+          #print axioms PhysProofISA.ConstTime.checkInstrCt_step_load_sound
+          #print axioms PhysProofISA.ConstTime.checkInstrCt_step_jalr_sound
+          #print axioms PhysProofISA.ConstTime.checkLeafCt_trace_sound
+          #print axioms PhysProofISA.ConstTime.checkInstrCt_step_branch_sound
+          #print axioms PhysProofISA.ConstTime.checkLoopCt_sound
+          #print axioms PhysProofISA.ConstTime.mutant_secret_branch_rejected
+          #print axioms PhysProofISA.ConstTime.mutant_secret_load_addr_rejected
+          #print axioms PhysProofISA.ConstTime.mutant_secret_store_addr_rejected
+          #print axioms PhysProofISA.ConstTime.mutant_secret_divu_rejected
+          #print axioms PhysProofISA.ConstTime.mutant_secret_remu_rejected
+          #print axioms PhysProofISA.ConstTime.mutant_secret_jalr_rejected
+          #print axioms PhysProofISA.ConstTime.mutant_transitive_taint_branch_rejected
+          #print axioms PhysProofISA.ConstTime.mutant_internal_branch_skip_untaint_rejected
+          #print axioms PhysProofISA.ConstTime.public_loop_branch_and_ret_accepted
 
-          -- PhysProofOS.SuperoptEquiv (18: universal RV64 superopt equivalence, leaf & Horner wcPolyHash dynamic CT traces & 4 rejected mutants)
+          -- PhysProofOS.SuperoptEquiv (24: strengthened C-ABI frame-preserving RV64 superopt equivalence, leaf & Horner wcPolyHash dynamic CT traces & 6 rejected mutants)
+          #print axioms PhysProofOS.SuperoptEquiv.runStage3_preserves_abiFrame
+          #print axioms PhysProofOS.SuperoptEquiv.execRv64Func_preserves_abiFrame
+          #print axioms PhysProofOS.SuperoptEquiv.execCryptoFunc_preserves_abiFrame
           #print axioms PhysProofOS.SuperoptEquiv.rustc_wc_mac_block_equiv_p61_routine
           #print axioms PhysProofOS.SuperoptEquiv.sv39_pte_is_valid_leaf_branchless_valid
           #print axioms PhysProofOS.SuperoptEquiv.sv39_pte_leaf_branchless_superopt_equiv
           #print axioms PhysProofOS.SuperoptEquiv.sv39_pte_leaf_branchless_ct_trace_equiv
+          #print axioms PhysProofOS.SuperoptEquiv.sv39_pte_leaf_branchless_abi_ct_equiv
           #print axioms PhysProofOS.SuperoptEquiv.rustc_vault_otp_ct_certified
           #print axioms PhysProofOS.SuperoptEquiv.rustc_vault_otp_ct_trace_equiv
           #print axioms PhysProofOS.SuperoptEquiv.wcMac61Routine_ct_trace_equiv
@@ -300,7 +319,27 @@ jobs:
           #print axioms PhysProofOS.SuperoptEquiv.mutant_otp_skip_xor_rejected
           #print axioms PhysProofOS.SuperoptEquiv.mutant_mac61_drop_k2_rejected
           #print axioms PhysProofOS.SuperoptEquiv.mutant_mac61_drop_mulhu_rejected
+          #print axioms PhysProofOS.SuperoptEquiv.mutant_sv39_clobber_s0_rejected
+          #print axioms PhysProofOS.SuperoptEquiv.mutant_sv39_mem_clobber_rejected
           #print axioms PhysProofOS.SuperoptEquiv.superopt_ct_headline_bundle
+
+          -- PhysProofOS.SuperoptCerts (16: deterministic offline RV64IM superoptimizer pure-Lean 4 certificates & 3 kernel-killed mutants)
+          #print axioms PhysProofOS.SuperoptCerts.opt_encode_pmp_napot_4k_valid_frame
+          #print axioms PhysProofOS.SuperoptCerts.opt_encode_pmp_napot_4k_abi_equiv
+          #print axioms PhysProofOS.SuperoptCerts.opt_encode_pmp_napot_4k_abi_ct_equiv
+          #print axioms PhysProofOS.SuperoptCerts.opt_syscall_authorized_valid_frame
+          #print axioms PhysProofOS.SuperoptCerts.opt_syscall_authorized_abi_equiv
+          #print axioms PhysProofOS.SuperoptCerts.opt_syscall_authorized_abi_ct_equiv
+          #print axioms PhysProofOS.SuperoptCerts.opt_syscall_required_cap_valid_frame
+          #print axioms PhysProofOS.SuperoptCerts.opt_syscall_required_cap_abi_equiv
+          #print axioms PhysProofOS.SuperoptCerts.opt_syscall_required_cap_abi_ct_equiv
+          #print axioms PhysProofOS.SuperoptCerts.opt_stage1_pmpcfg0_is_wx_locked_valid_frame
+          #print axioms PhysProofOS.SuperoptCerts.opt_stage1_pmpcfg0_is_wx_locked_abi_equiv
+          #print axioms PhysProofOS.SuperoptCerts.opt_stage1_pmpcfg0_is_wx_locked_abi_ct_equiv
+          #print axioms PhysProofOS.SuperoptCerts.mutant_napot_wrong_shift_rejected
+          #print axioms PhysProofOS.SuperoptCerts.mutant_syscall_auth_no_bounds_rejected
+          #print axioms PhysProofOS.SuperoptCerts.mutant_napot_clobber_s1_rejected
+          #print axioms PhysProofOS.SuperoptCerts.superopt_certs_headline_bundle
           EOF
           OUT=$(lake env lean /tmp/ci_axioms.lean)
           echo "$OUT"
@@ -309,13 +348,13 @@ jobs:
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           text = os.environ["CI_AXIOMS_OUT"]
           blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-          assert len(blocks) == 176, f"Expected 176 axiom blocks, got {len(blocks)}"
+          assert len(blocks) == 204, f"Expected 204 axiom blocks, got {len(blocks)}"
           for name, raw in blocks:
               axs = [a.strip() for a in raw.split(",") if a.strip()]
               bad = [a for a in axs if a not in allowed]
               if bad:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
-          print(f"Axiom gate PASSED: {len(blocks)}/176 theorems strictly within {sorted(allowed)}")
+          print(f"Axiom gate PASSED: {len(blocks)}/204 theorems strictly within {sorted(allowed)}")
           PY
 
       - name: Test #![no_std] Rust firmware crate & verify live rustc 1.100.0 RV64GC binary parity (12/12 functions)
@@ -325,12 +364,14 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --target riscv64gc-unknown-none-elf
           RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean --verify-against PhysProofOS/RustcCryptoValidation.lean
 
-      - name: Install QEMU RISC-V and verify byte-identical boot of all 8 ROMs
+      - name: Install QEMU RISC-V and verify byte-identical boot of all 9 ROMs (8 core + superopt certs)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-riscv || sudo apt-get install -y -qq qemu-system-misc
           qemu-system-riscv64 --version
           python3 scripts/emit_roms.py
+          python3 scripts/test_rv64_superopt_search.py
+          python3 scripts/rv64_superopt_search.py --check-lean PhysProofOS/SuperoptCerts.lean --emit-qemu-elf build/boot_superopt_certs.elf
           for rom in boot_baseline boot_superopt; do
             OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
             echo "${rom}: [${OUT}]"
@@ -351,6 +392,9 @@ jobs:
             echo "${rom}: [${OUT}]"
             test "$OUT" = "IPC_MAC_REJ_MMU_OK"
           done
+          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_certs.elf" | tr -d '\r\n' || true)
+          echo "boot_superopt_certs: [${OUT}]"
+          test "$OUT" = "SOPT_OK"
 
       - name: Run autonomous verification & superopt loop & sync live to physproof.thisness.us
         env:

@@ -6,4 +6,5 @@ import PhysProofOS.RustcValidation
 import PhysProofOS.RustcCryptoValidation
 import PhysProofOS.ConstTime
 import PhysProofOS.SuperoptEquiv
+import PhysProofOS.SuperoptCerts
 import PhysProofOS.Stage3Sv39Ipc

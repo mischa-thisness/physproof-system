@@ -59,13 +59,23 @@ jobs:
           for lean_file in Path("silicon/PhysProofSoC").rglob("*.lean"):
               txt = lean_file.read_text(encoding="utf-8")
               assert "import PhysProofOS" not in txt and "import LeanOS" not in txt, f"OS import leaked into {lean_file}"
-          ct_path = Path("os/PhysProofOS/ConstTime.lean")
-          assert ct_path.is_file(), "Missing os/PhysProofOS/ConstTime.lean"
-          for line in ct_path.read_text(encoding="utf-8").splitlines():
+          isa_ct = Path("isa/PhysProofISA/ConstTime.lean")
+          assert isa_ct.is_file(), "Missing isa/PhysProofISA/ConstTime.lean"
+          isa_imports = [ln.strip() for ln in isa_ct.read_text(encoding="utf-8").splitlines() if ln.strip().startswith("import ")]
+          assert isa_imports, "isa/PhysProofISA/ConstTime.lean must declare explicit PhysProofISA imports"
+          for s in isa_imports:
+              assert s.startswith("import PhysProofISA."), f"isa/PhysProofISA/ConstTime.lean must import only PhysProofISA.*, got: {s}"
+          os_ct = Path("os/PhysProofOS/ConstTime.lean")
+          assert os_ct.is_file(), "Missing os/PhysProofOS/ConstTime.lean shim"
+          for line in os_ct.read_text(encoding="utf-8").splitlines():
               s = line.strip()
               if s.startswith("import "):
-                  assert s.startswith("import PhysProofISA."), f"ConstTime.lean must import only PhysProofISA.*, got: {s}"
-          print("Diamond isolation + ConstTime hoistability gates PASSED")
+                  assert s == "import PhysProofISA.ConstTime", f"os/PhysProofOS/ConstTime.lean shim must import only PhysProofISA.ConstTime, got: {s}"
+          for pkg in ("isa", "os", "silicon", "integration"):
+              lm = Path(pkg) / "lake-manifest.json"
+              if lm.is_file():
+                  assert "mathlib" not in lm.read_text(encoding="utf-8").lower(), f"Zero-Mathlib core violated in {lm}"
+          print("Diamond isolation + zero-Mathlib manifest + hoisted PhysProofISA.ConstTime gates PASSED")
           PY
           python3 scripts/check_trust_surface.py --self-test
 
@@ -137,6 +147,16 @@ jobs:
             fi
           fi
           python3 scripts/soc_loop.py $FLAGS
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          doc = json.loads(Path("build/soc.json").read_text(encoding="utf-8"))
+          mut = doc["mutant_kill_feed"]
+          ax = doc["axiom_audit"]
+          assert mut["passed"] and mut["killed_count"] >= 10 and mut["killed_count"] == mut["total_count"], f"Expected >=10/10 killed HW mutants, got {mut}"
+          assert ax["passed"] and ax["theorem_count"] == 39, f"Expected 39 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
+          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/39 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed")
+          PY
           cat build/soc.json
 
       - name: Verify PhysProofSystem.Custom0Lowering (4 integration lowering theorems, 0 sorryAx, 0 ofReduceBool)

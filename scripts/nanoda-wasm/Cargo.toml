@@ -1,0 +1,21 @@
+[package]
+name = "nanoda-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Hermetic wasm32-unknown-unknown Lean 4 independent kernel wrapping upstream nanoda_lib 0.4.33 (matching physproof-live kernel.wasm) for CI 3-axis proof-size/RAM/latency gating"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nanoda_lib = { git = "https://github.com/ammkrn/nanoda_lib.git", rev = "7aa17cf6d5aca6a298db935f5a317076db2d1e25" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

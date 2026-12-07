@@ -10,7 +10,10 @@ on:
       - 'silicon/**'
       - 'integration/**'
       - 'scripts/export_proofs.py'
+      - 'scripts/wasm_verify_gate.mjs'
+      - 'scripts/test_export_proofs_gate.py'
       - 'scripts/nanoda-verify/**'
+      - 'scripts/nanoda-wasm/**'
       - 'lean-toolchain'
       - '.github/workflows/ci-proofs.yml'
   pull_request:
@@ -20,17 +23,20 @@ on:
       - 'silicon/**'
       - 'integration/**'
       - 'scripts/export_proofs.py'
+      - 'scripts/wasm_verify_gate.mjs'
+      - 'scripts/test_export_proofs_gate.py'
       - 'scripts/nanoda-verify/**'
+      - 'scripts/nanoda-wasm/**'
       - 'lean-toolchain'
       - '.github/workflows/ci-proofs.yml'
   workflow_dispatch:
     inputs:
       publish_r2:
-        description: "Publish all 27 verified .ndjson.gz closures + 30-proof proofs/manifest.json to R2"
+        description: "Publish all 29 verified .ndjson.gz closures + 32-proof proofs/manifest.json to R2"
         type: boolean
         default: true
       publish_release:
-        description: "Create/update a GitHub Release with all 27 verified .ndjson.gz proof bundles"
+        description: "Create/update a GitHub Release with all 29 verified .ndjson.gz proof bundles"
         type: boolean
         default: false
       release_tag:
@@ -61,13 +67,17 @@ jobs:
             diff -u lean-toolchain "${pkg}/lean-toolchain"
           done
 
-      - name: Install Rust stable toolchain
+      - name: Install Rust stable toolchain + wasm32-unknown-unknown
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: wasm32-unknown-unknown
 
-      - name: Cache Rust nanoda-verify (nanoda_lib 0.4.33) crate
+      - name: Cache Rust nanoda-verify & nanoda-wasm (nanoda_lib 0.4.33) crates
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: scripts/nanoda-verify
+          workspaces: |
+            scripts/nanoda-verify
+            scripts/nanoda-wasm
 
       - name: Cache Lean 4 toolchain & Lake build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -90,11 +100,13 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Export, nanoda_lib 0.4.33 verify & optionally publish all 27 proof closures
+      - name: Export, native + 1T kernel.wasm 3-axis gate & optionally publish all proof closures
         env:
           PHYSPROOF_SYNC_TOKEN: ${{ secrets.PHYSPROOF_SYNC_TOKEN }}
           PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
         run: |
+          node --version
+          python3 scripts/test_export_proofs_gate.py
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL
           FLAGS="--out-dir build/proofs"
@@ -110,7 +122,7 @@ jobs:
           python3 scripts/export_proofs.py $FLAGS
           cat build/proofs/SHA256SUMS.txt
 
-      - name: Upload 27 verified lean4export 3.1.0 + nanoda_lib 0.4.33 proof closures
+      - name: Upload verified lean4export 3.1.0 + nanoda_lib 0.4.33 proof closures & 3-axis Wasm gate report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: physproof-system-proofs-v3.1.0
@@ -118,6 +130,7 @@ jobs:
             build/proofs/*.ndjson.gz
             build/proofs/system-proofs.json
             build/proofs/proofs.json
+            build/proofs/wasm-gate-report.json
             build/proofs/SHA256SUMS.txt
 
   publish-release:
@@ -145,5 +158,5 @@ jobs:
             gh release create "$TAG" release-assets/* \
               --repo "${{ github.repository }}" \
               --title "PhysProof System ${TAG} — Verified Proof Closures (lean4export 3.1.0 + nanoda_lib 0.4.33)" \
-              --notes "Reproducibly exported via Lean v4.36.0 built-in \`leanexport\` (\`lean4export 3.1.0\`) and independently typechecked by upstream \`nanoda_lib 0.4.33\` (27 ISA/OS/SoC/Integration closures, 0 sorryAx, 0 ofReduceBool, strictly \`[propext, Classical.choice, Quot.sound]\`)."
+              --notes "Reproducibly exported via Lean v4.36.0 built-in \`leanexport\` (\`lean4export 3.1.0\`) and independently typechecked by upstream \`nanoda_lib 0.4.33\` (29 ISA/OS/SoC/Integration closures, 1T kernel.wasm 3-axis gated, 0 sorryAx, 0 ofReduceBool, strictly \`[propext, Classical.choice, Quot.sound]\`)."
           fi

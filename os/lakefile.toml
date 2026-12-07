@@ -10,6 +10,7 @@ defaultTargets = [
   "PhysProofOS.RustcCryptoValidation",
   "PhysProofOS.ConstTime",
   "PhysProofOS.SuperoptEquiv",
+  "PhysProofOS.SuperoptCerts",
   "PhysProofOS.Stage3Sv39Ipc"
 ]
 
@@ -29,5 +30,6 @@ roots = [
   "PhysProofOS.RustcCryptoValidation",
   "PhysProofOS.ConstTime",
   "PhysProofOS.SuperoptEquiv",
+  "PhysProofOS.SuperoptCerts",
   "PhysProofOS.Stage3Sv39Ipc"
 ]

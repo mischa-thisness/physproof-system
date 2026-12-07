@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Reproducible lean4export 3.1.0 + nanoda_lib 0.4.33 proof closure exporter & R2 publisher.
 
-Exports all 27 PhysProof System (isa/ + os/ + silicon/ + integration/) headline theorem proof closures via
+Exports all 29 PhysProof System (isa/ + os/ + silicon/ + integration/) headline theorem proof closures via
 Lean v4.36.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
-typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify`),
+typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify` + 1T `kernel.wasm`),
 compresses deterministically (`mtime=0`, gzip level 9), writes `system-proofs.json` and
-`SHA256SUMS.txt`, and optionally publishes verified closures + merged 30-proof `proofs/manifest.json`
+`SHA256SUMS.txt`, and optionally publishes verified closures + merged 32-proof `proofs/manifest.json`
 directly to `physproof.thisness.us` R2.
 """
 from __future__ import annotations
@@ -26,12 +26,55 @@ from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_ENDPOINT = "https://physproof.thisness.us"
-USER_AGENT = "physproof-system-export/0.5"
+USER_AGENT = "physproof-system-export/0.6"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
-# Canonical 27 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json.
+# Council-approved single-threaded browser `kernel.wasm` (`nanoda_lib 0.4.33`) 3-axis gate:
+#   1. Raw NDJSON size <= 25 MiB (emit warning above 22 MiB)
+#   2. Peak 1T Wasm linear memory <= 256 MB
+#   3. Single-threaded Wasm verification latency <= 5,000 ms
+RAW_WARN_BYTES = 22 * 1024 * 1024       # 22 MiB (23,068,672 B)
+RAW_MAX_BYTES = 25 * 1024 * 1024        # 25 MiB (26,214,400 B)
+WASM_RAM_MAX_BYTES = 256 * 1000 * 1000  # 256 MB (strictly < 256 MiB as well)
+WASM_TIME_MAX_MS = 5000.0               # 5,000 ms single-threaded Wasm verify budget
+
+# Pinned-baseline ceilings strictly for 4 pre-Phase-1 legacy closures that predated the
+# CNL-20261207-3370 3-axis budget (`by decide` Stage-2/3 full-ROM boots + v0.2 soc_cycle_ni).
+# Every other existing closure and ALL Phase 1/2/future closures are strictly subject to the
+# default 25 MiB / 256 MB / 5,000 ms hard caps above, and even legacy entries fail CI if
+# they regress past their pinned ceilings.
+LEGACY_WASM_CEILINGS: dict[str, dict[str, Any]] = {
+    "leanos_stage3_sv39_opt": {
+        "max_raw_bytes": RAW_MAX_BYTES,
+        "max_ram_bytes": 3650 * 1024 * 1024,
+        "max_verify_ms": 60000.0,
+        "reason": "legacy Stage-3 302-cycle `by decide` ROM boot",
+    },
+    "leanos_stage3_vault_pmp": {
+        "max_raw_bytes": RAW_MAX_BYTES,
+        "max_ram_bytes": 3650 * 1024 * 1024,
+        "max_verify_ms": 60000.0,
+        "reason": "legacy Stage-3 defense-in-depth `by decide` ROM boot",
+    },
+    "leanos_microkernel_opt": {
+        "max_raw_bytes": RAW_MAX_BYTES,
+        "max_ram_bytes": 340 * 1024 * 1024,
+        "max_verify_ms": WASM_TIME_MAX_MS,
+        "reason": "legacy Stage-2 `by decide` microkernel ROM boot",
+    },
+    "soc_cycle_ni": {
+        "max_raw_bytes": int(28.5 * 1024 * 1024),
+        "max_ram_bytes": WASM_RAM_MAX_BYTES,
+        "max_verify_ms": WASM_TIME_MAX_MS,
+        "reason": "legacy v0.2 full cycle-accurate Vault NI closure (27.84 MiB raw)",
+    },
+}
+
+WASM_ISA_FEATURES = "+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext"
+
+# Canonical 29 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json.
 SYSTEM_PROOFS: list[dict[str, str]] = [
-    # --- Layer 4: PhysProofOS (12 proofs) + Layer 3: PhysProofISA (3 proofs) ---
+    # --- Layer 4: PhysProofOS (13 proofs) + Layer 3: PhysProofISA (3 proofs) ---
     {
         "key": "leanos_stage3_sv39_opt",
         "pkg": "os",
@@ -74,11 +117,11 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
     },
     {
         "key": "leanos_const_time",
-        "pkg": "os",
-        "tier": "PhysProof OS · Constant-Time",
-        "module": "PhysProofOS.ConstTime",
-        "decl": "PhysProofOS.ConstTime.checkBlockCt_trace_sound",
-        "summary": "Architectural constant-time taint verifier over PhysProofISA.Stage3Isa: secret-independent control flow, memory addresses, div/rem operands, and indirect jumps across straight-line and public-bound loops.",
+        "pkg": "isa",
+        "tier": "PhysProof ISA · Constant-Time",
+        "module": "PhysProofISA.ConstTime",
+        "decl": "PhysProofISA.ConstTime.checkBlockCt_trace_sound",
+        "summary": "Architectural constant-time taint verifier hoisted to PhysProofISA.ConstTime over Stage3Isa: secret-independent control flow, memory addresses, div/rem operands, and indirect jumps across straight-line blocks, leaf functions, and public-bound loops.",
     },
     {
         "key": "leanos_superopt_equiv",
@@ -86,7 +129,15 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "tier": "PhysProof OS · Superopt & CT",
         "module": "PhysProofOS.SuperoptEquiv",
         "decl": "PhysProofOS.SuperoptEquiv.superopt_ct_headline_bundle",
-        "summary": "Universal RV64GC superopt & CT bundle: 12->6 branchless Sv39 PTE leaf (-50% size, CT upgrade over rustc 1.100.0), CT certification of OTP/wc_mac_block/Horner loop, and 4/4 kernel-rejected mutants.",
+        "summary": "Universal C-ABI frame-preserving RV64GC superopt & CT bundle: 12->6 branchless Sv39 PTE leaf (-50% size, CT upgrade over rustc 1.100.0), callee-saved/memory-invariance proofs, CT certification of OTP/wc_mac_block/Horner loop, and 6/6 kernel-rejected mutants.",
+    },
+    {
+        "key": "leanos_superopt_certs",
+        "pkg": "os",
+        "tier": "PhysProof OS · Superopt & CT",
+        "module": "PhysProofOS.SuperoptCerts",
+        "decl": "PhysProofOS.SuperoptCerts.superopt_certs_headline_bundle",
+        "summary": "Offline template-guided RV64I superoptimizer pure-Lean 4 certificates: 4 synthesized branchless CT kernels (encode_pmp_napot_4k 6->5, syscall_authorized 12->5, syscall_required_cap 9->7, stage1_pmpcfg0_is_wx_locked 25->12; 64->35 total, -45.3%) under LeafFuncEquiv + static checkBlockCtOk + 3 kernel-killed mutants (full dynamic LeafFuncAbiCtEquiv CI-gated).",
     },
     {
         "key": "leanos_microkernel_opt",
@@ -152,7 +203,7 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "decl": "PhysProofOS.BootProof.isolation_superopt_traps_and_boots_ok",
         "summary": "44-insn superopt Stage-1 locked-PMP ROM (-24.1% size, -23.7% cyc) trapping U-mode vault exfiltration -> PMP_OK.",
     },
-    # --- Layers 1-2: PhysProofSoC (11 proofs, zero OS dependency) ---
+    # --- Layers 1-2: PhysProofSoC (12 proofs, zero OS dependency) ---
     {
         "key": "soc_vault_gate",
         "pkg": "silicon",
@@ -241,6 +292,14 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "decl": "PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode",
         "summary": "Verified custom-0 pp.zeroize instruction unconditionally traps Illegal Instruction (mcause=2) with vault_zeroize_en=0 and unchanged Vault memory in U/S-mode.",
     },
+    {
+        "key": "soc_rtl_const_time",
+        "pkg": "silicon",
+        "tier": "PhysProof-SoC · RTL CT",
+        "module": "PhysProofSoC.RtlConstTime",
+        "decl": "PhysProofSoC.RtlConstTime.rtl_ct_wasm_bundle",
+        "summary": "Cycle-accurate RTL constant-time bridge (PhysProofISA.ConstTime -> RefinementProof -> SocCore): 4-cycle custom-0 pp.mac61 noninterference across all digital control/address wires + fixed-latency RTL vs early-exit multiplier mutant counterexample.",
+    },
     # --- Layer 5: PhysProofSystem Integration (1 proof) ---
     {
         "key": "system_custom0_lowering",
@@ -317,6 +376,136 @@ def ensure_nanoda_verify(cargo: str) -> pathlib.Path:
     return bin_path
 
 
+def ensure_nanoda_wasm(cargo: str) -> pathlib.Path:
+    crate_dir = REPO_ROOT / "scripts" / "nanoda-wasm"
+    wasm_path = crate_dir / "target" / "wasm32-unknown-unknown" / "release" / "nanoda_wasm.wasm"
+    if not wasm_path.is_file():
+        print("[nanoda-wasm] Building single-threaded wasm32 nanoda_lib 0.4.33 kernel...", flush=True)
+        env = dict(os.environ)
+        env["RUSTFLAGS"] = f"-C target-feature={WASM_ISA_FEATURES} -C link-arg=-zstack-size=8388608"
+        res = subprocess.run(
+            [cargo, "build", "--target", "wasm32-unknown-unknown", "--release"],
+            cwd=str(crate_dir),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if res.returncode != 0:
+            sys.stderr.write(res.stdout)
+            raise RuntimeError("Failed to build scripts/nanoda-wasm (ensure `rustup target add wasm32-unknown-unknown`)")
+        wasm_opt = shutil.which("wasm-opt") or (
+            str(pathlib.Path.home() / ".local" / "bin" / ("wasm-opt.exe" if os.name == "nt" else "wasm-opt"))
+            if (pathlib.Path.home() / ".local" / "bin" / ("wasm-opt.exe" if os.name == "nt" else "wasm-opt")).is_file()
+            else None
+        )
+        if wasm_opt:
+            tmp_opt = wasm_path.with_suffix(".opt.wasm")
+            opt_res = subprocess.run(
+                [
+                    wasm_opt,
+                    "-Oz",
+                    "--enable-simd",
+                    "--enable-bulk-memory",
+                    "--enable-nontrapping-float-to-int",
+                    "--enable-sign-ext",
+                    "--enable-mutable-globals",
+                    "--strip-debug",
+                    "--strip-producers",
+                    str(wasm_path),
+                    "-o",
+                    str(tmp_opt),
+                ],
+                cwd=str(crate_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if opt_res.returncode == 0 and tmp_opt.is_file():
+                tmp_opt.replace(wasm_path)
+            else:
+                tmp_opt.unlink(missing_ok=True)
+    return wasm_path
+
+
+def evaluate_wasm_gate(
+    key: str,
+    raw_bytes: int,
+    peak_ram_bytes: int,
+    verify_ms: float,
+    *,
+    max_raw_bytes: int = RAW_MAX_BYTES,
+    warn_raw_bytes: int = RAW_WARN_BYTES,
+    max_ram_bytes: int = WASM_RAM_MAX_BYTES,
+    max_verify_ms: float = WASM_TIME_MAX_MS,
+) -> dict[str, Any]:
+    """Evaluate a single proof closure against the 3-axis browser Wasm gate."""
+    legacy = LEGACY_WASM_CEILINGS.get(key)
+    eff_raw = legacy["max_raw_bytes"] if legacy else max_raw_bytes
+    eff_ram = legacy["max_ram_bytes"] if legacy else max_ram_bytes
+    eff_ms = legacy["max_verify_ms"] if legacy else max_verify_ms
+
+    warnings: list[str] = []
+    failures: list[str] = []
+    if raw_bytes > warn_raw_bytes:
+        warnings.append(f"raw {raw_bytes / 1048576:.2f} MiB > 22.00 MiB warn threshold")
+    if raw_bytes > eff_raw:
+        failures.append(f"raw {raw_bytes / 1048576:.2f} MiB > {eff_raw / 1048576:.2f} MiB limit")
+    if peak_ram_bytes > eff_ram:
+        failures.append(f"peak 1T Wasm RAM {peak_ram_bytes / 1_000_000:.1f} MB > {eff_ram / 1_000_000:.1f} MB limit")
+    if verify_ms > eff_ms:
+        failures.append(f"1T Wasm verify {verify_ms:.0f} ms > {eff_ms:.0f} ms limit")
+
+    if failures:
+        status = "FAIL"
+    elif legacy:
+        status = "LEGACY_PIN"
+    elif warnings:
+        status = "WARN"
+    else:
+        status = "PASS"
+
+    return {
+        "key": key,
+        "status": status,
+        "raw_bytes": raw_bytes,
+        "raw_mib": round(raw_bytes / 1048576, 2),
+        "peak_ram_bytes": peak_ram_bytes,
+        "peak_ram_mb": round(peak_ram_bytes / 1_000_000, 1),
+        "verify_ms": round(verify_ms, 1),
+        "legacy_pin": bool(legacy),
+        "legacy_reason": legacy["reason"] if legacy else None,
+        "warnings": warnings,
+        "failures": failures,
+    }
+
+
+def format_wasm_telemetry_markdown(rows: list[dict[str, Any]]) -> str:
+    """Render a compact Markdown 3-axis telemetry table for CI logs and $GITHUB_STEP_SUMMARY."""
+    lines = [
+        "### Single-Threaded `kernel.wasm` (`nanoda_lib 0.4.33`) 3-Axis Proof-Size Gate",
+        "",
+        "| Proof Key | Raw (MiB) | Gz (MiB) | Peak 1T Wasm RAM (MB) | 1T Verify (ms) | Status |",
+        "| :--- | ---: | ---: | ---: | ---: | :---: |",
+    ]
+    for r in rows:
+        gz_mib = r.get("gz_bytes", 0) / 1048576
+        note = f" ({r['legacy_reason']})" if r.get("legacy_reason") else ""
+        lines.append(
+            f"| `{r['key']}` | {r['raw_mib']:.2f} | {gz_mib:.2f} | {r['peak_ram_mb']:.1f} | {r['verify_ms']:.0f} | **{r['status']}**{note} |"
+        )
+    passed = sum(1 for r in rows if r["status"] in ("PASS", "WARN", "LEGACY_PIN"))
+    warns = sum(1 for r in rows if r["status"] == "WARN")
+    fails = sum(1 for r in rows if r["status"] == "FAIL")
+    legacy_n = sum(1 for r in rows if r["status"] == "LEGACY_PIN")
+    lines.append("")
+    lines.append(
+        f"**Budget:** Raw `<= 25.00 MiB` (warn `> 22.00 MiB`) · Peak 1T Wasm RAM `<= 256.0 MB` · 1T Verify `<= 5,000 ms` — "
+        f"**{passed}/{len(rows)} cleared** (`{warns}` warn, `{legacy_n}` legacy pin, `{fails}` fail)."
+    )
+    return "\n".join(lines) + "\n"
+
+
 def resolve_leanexport(lake: str, pkg_dir: pathlib.Path) -> str:
     res = subprocess.run(
         [lake, "env", "printenv", "LEAN_SYSROOT"],
@@ -391,15 +580,22 @@ def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: s
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Export & nanoda_lib-verify all 27 physproof-system proof closures")
+    ap = argparse.ArgumentParser(description="Export, native-verify & 3-axis kernel.wasm-gate all physproof-system proof closures")
     ap.add_argument("--out-dir", type=pathlib.Path, default=REPO_ROOT / "build" / "proofs")
     ap.add_argument("--keys", type=str, default="", help="Optional comma-separated subset of proof keys")
     ap.add_argument("--skip-build", action="store_true", help="Skip `lake build` before exporting")
+    ap.add_argument("--skip-wasm-gate", action="store_true", help="Skip single-threaded kernel.wasm 3-axis verification gate (not permitted in CI)")
+    ap.add_argument("--wasm-path", type=pathlib.Path, default=None, help="Optional prebuilt nanoda_lib 0.4.33 kernel.wasm binary")
+    ap.add_argument("--wasm-max-ms", type=float, default=WASM_TIME_MAX_MS, help="Override 1T Wasm verify ceiling in ms (default: 5000)")
+    ap.add_argument("--summary-md", type=pathlib.Path, default=None, help="Optional Markdown file to append 3-axis telemetry table (also auto-appends to $GITHUB_STEP_SUMMARY)")
     ap.add_argument("--merge-manifest", type=pathlib.Path, default=None, help="Existing proofs.json to merge with (writes merged proofs.json to --out-dir and updates --write-manifest if set)")
-    ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged 30-proof proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
-    ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2")
+    ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
+    ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2 (blocked if 3-axis Wasm gate fails)")
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     args = ap.parse_args()
+
+    if args.publish and args.skip_wasm_gate:
+        raise SystemExit("ERROR: --publish cannot be combined with --skip-wasm-gate (3-axis Wasm gate is mandatory for R2 publish)")
 
     lake = find_bin("lake", [pathlib.Path.home() / ".elan" / "bin"])
     cargo_extra = [pathlib.Path.home() / ".cargo" / "bin"]
@@ -424,10 +620,25 @@ def main() -> int:
 
     nanoda_bin = ensure_nanoda_verify(cargo)
     leanexport_bin = resolve_leanexport(lake, REPO_ROOT / "isa")
-    print(f"[export] Using leanexport={leanexport_bin} and nanoda_verify={nanoda_bin}", flush=True)
+    node_bin: str | None = None
+    wasm_bin: pathlib.Path | None = None
+    wasm_runner = REPO_ROOT / "scripts" / "wasm_verify_gate.mjs"
+    if not args.skip_wasm_gate:
+        node_bin = find_bin("node")
+        wasm_bin = args.wasm_path.resolve() if args.wasm_path else ensure_nanoda_wasm(cargo)
+        if not wasm_bin.is_file():
+            raise FileNotFoundError(f"Wasm kernel binary not found: {wasm_bin}")
+        print(
+            f"[export] Using leanexport={leanexport_bin}, nanoda_verify={nanoda_bin}, kernel_wasm={wasm_bin}",
+            flush=True,
+        )
+    else:
+        print(f"[export] Using leanexport={leanexport_bin} and nanoda_verify={nanoda_bin} (Wasm gate skipped)", flush=True)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     exported_entries: list[dict[str, Any]] = []
+    wasm_rows: list[dict[str, Any]] = []
+    gate_failures: list[str] = []
     checksums: list[str] = []
     t_all = time.monotonic()
 
@@ -475,13 +686,49 @@ def main() -> int:
         if bad_ax:
             raise RuntimeError(f"Disallowed axioms in {key}: {bad_ax}")
 
+        wasm_note = ""
+        if node_bin and wasm_bin:
+            wproc = subprocess.run(
+                [node_bin, str(wasm_runner), "--wasm", str(wasm_bin), "--input", str(out_gz), "--target", decl],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if wproc.returncode != 0:
+                sys.stderr.write(wproc.stdout + "\n" + wproc.stderr + "\n")
+                raise RuntimeError(f"kernel.wasm (nanoda_lib 0.4.33) REJECTED {key} ({decl})")
+            wrep = json.loads(wproc.stdout.strip())
+            if not (wrep.get("ok") and wrep.get("target_found") and wrep.get("target_is_proof") and wrep.get("standard_axioms_only")):
+                raise RuntimeError(f"kernel.wasm audit failed for {key}: {wrep}")
+            bad_wax = [a for a in wrep.get("axioms", []) if a not in ALLOWED_AXIOMS]
+            if bad_wax:
+                raise RuntimeError(f"kernel.wasm disallowed axioms in {key}: {bad_wax}")
+            eval_row = evaluate_wasm_gate(
+                key,
+                len(raw),
+                int(wrep["peak_wasm_ram_bytes"]),
+                float(wrep["verify_ms"]),
+                max_verify_ms=args.wasm_max_ms,
+            )
+            eval_row["gz_bytes"] = len(gz)
+            eval_row["decls_checked"] = int(wrep.get("decls_checked", vrep["decls_checked"]))
+            wasm_rows.append(eval_row)
+            for wmsg in eval_row["warnings"]:
+                print(f"  [WARN] {key}: {wmsg}", flush=True)
+            for fmsg in eval_row["failures"]:
+                gate_failures.append(f"{key}: {fmsg}")
+                print(f"  [GATE FAIL] {key}: {fmsg}", file=sys.stderr, flush=True)
+            wasm_note = (
+                f" | wasm1T={eval_row['peak_ram_mb']:.1f} MB, {eval_row['verify_ms']:.0f} ms [{eval_row['status']}]"
+            )
+
         sha = hashlib.sha256(gz).hexdigest()
         checksums.append(f"{sha}  {key}.ndjson.gz")
         dt = round(time.monotonic() - t0, 2)
         print(
             f"  [{idx:02d}/{len(selected):02d}] VERIFIED {key} ({decl}): "
             f"{vrep['decls_checked']} decls, axioms={vrep['axioms']}, "
-            f"{len(gz):,} B gz / {len(raw):,} B raw ({dt}s)",
+            f"{len(gz):,} B gz / {len(raw):,} B raw ({dt}s){wasm_note}",
             flush=True,
         )
         exported_entries.append(
@@ -500,7 +747,7 @@ def main() -> int:
     toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8").strip().replace("leanprover/lean4:", "")
     sys_manifest = {
         "schema": "ppl-system-proofs-v1",
-        "engine": "nanoda_lib 0.4.33 (native)",
+        "engine": "nanoda_lib 0.4.33 (native + wasm32)" if wasm_rows else "nanoda_lib 0.4.33 (native)",
         "exporter": f"lean4export 3.1.0 (Lean {toolchain})",
         "proof_count": len(exported_entries),
         "proofs": exported_entries,
@@ -508,7 +755,40 @@ def main() -> int:
     (args.out_dir / "system-proofs.json").write_text(json.dumps(sys_manifest, indent=2) + "\n", encoding="utf-8")
     (args.out_dir / "SHA256SUMS.txt").write_text("\n".join(checksums) + "\n", encoding="utf-8")
 
-    # Build merged 30-proof manifest when all 27 closures were exported.
+    if wasm_rows:
+        gate_report = {
+            "schema": "ppl-wasm-gate-v1",
+            "engine": "nanoda_lib 0.4.33 (wasm32 1T)",
+            "budgets": {
+                "raw_warn_bytes": RAW_WARN_BYTES,
+                "raw_max_bytes": RAW_MAX_BYTES,
+                "peak_wasm_ram_max_bytes": WASM_RAM_MAX_BYTES,
+                "verify_max_ms": args.wasm_max_ms,
+            },
+            "passed": len(gate_failures) == 0,
+            "failures": gate_failures,
+            "proofs": wasm_rows,
+        }
+        (args.out_dir / "wasm-gate-report.json").write_text(
+            json.dumps(gate_report, indent=2) + "\n", encoding="utf-8"
+        )
+        table_md = format_wasm_telemetry_markdown(wasm_rows)
+        print("\n" + table_md, flush=True)
+        if args.summary_md:
+            args.summary_md.parent.mkdir(parents=True, exist_ok=True)
+            with args.summary_md.open("a", encoding="utf-8") as fh:
+                fh.write("\n" + table_md)
+        gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if gh_summary:
+            with open(gh_summary, "a", encoding="utf-8") as fh:
+                fh.write("\n" + table_md)
+        if gate_failures:
+            print("ERROR: 3-axis browser Wasm proof-size gate FAILED (blocking R2 publish):", file=sys.stderr)
+            for msg in gate_failures:
+                print(f"  - {msg}", file=sys.stderr)
+            return 1
+
+    # Build merged manifest when all system closures were exported.
     merged_manifest: dict[str, Any] | None = None
     if len(exported_entries) == len(SYSTEM_PROOFS):
         base_entries = load_base_physproof_entries(args.merge_manifest, args.endpoint)

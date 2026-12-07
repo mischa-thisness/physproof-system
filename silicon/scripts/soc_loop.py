@@ -3,7 +3,7 @@
 
 Executes the deterministic hardware verification conveyor:
   1. Lean 4 kernel build (`lake build`) + strict `#print axioms` audit (0 sorryAx, 0 ofReduceBool)
-  2. Mandatory adversarial hardware mutant suite (9/9 mutants MUST fail Lean compilation)
+  2. Mandatory adversarial hardware mutant suite (10/10 mutants MUST fail Lean compilation)
   3. Deterministic Verilog-2005 & ROM emission (`lake exe emit_soc`)
   4. Cycle-accurate `#![no_std]` Rust/Wasm twin verification (`cargo test` + `wasm32`)
   5. Linux EDA (when available on Colab / GitHub Actions): Verilator lint, Icarus Verilog TB,
@@ -59,6 +59,14 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_vault_zeroize_clears_slot"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_mac61_mmio_refines_itscrypto"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.decodeSoc_eq_stage3_of_not_illegal"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_checkBlockCt_trace_sound"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_checkLeafCt_trace_sound"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_custom0_mac61_ct_trace_sound"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_early_exit_mul_mutant_breaks_ct"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_ct_wasm_bundle"),
 ]
 
 INTEGRATION_THEOREMS = [
