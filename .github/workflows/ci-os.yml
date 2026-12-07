@@ -1,27 +1,66 @@
-name: CI — Lean 4 Stage-3 Proofs, rustc RV64GC Validation, Aeneas & QEMU virt Verification
+name: CI — OS & Firmware (RV64GC Proofs, rustc Validation, Aeneas & QEMU virt)
 
 on:
   push:
     branches: [main]
+    paths:
+      - 'os/**'
+      - 'lean-toolchain'
+      - '.github/workflows/ci-os.yml'
   pull_request:
+    paths:
+      - 'os/**'
+      - 'lean-toolchain'
+      - '.github/workflows/ci-os.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-os-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  verify:
+  verify-os:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: os
     steps:
-      - name: Checkout lean-os
+      - name: Checkout physproof-system
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Verify lean-toolchain parity across root, os/, and silicon/
+        working-directory: .
+        run: |
+          diff -u lean-toolchain os/lean-toolchain
+          diff -u lean-toolchain silicon/lean-toolchain
+
+      - name: Cache Lean 4 toolchain & os/.lake build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.elan
+            os/.lake
+          key: lean-os-${{ runner.os }}-${{ hashFiles('os/lean-toolchain', 'os/lakefile.toml', 'os/LeanOS/*.lean') }}
+          restore-keys: |
+            lean-os-${{ runner.os }}-${{ hashFiles('os/lean-toolchain', 'os/lakefile.toml') }}-
+            lean-os-${{ runner.os }}-
+
+      - name: Cache Rust firmware crate
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: os/firmware
+
       - name: Install elan & Lean 4 toolchain
         run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Verify all 10 LeanOS modules & enforce strict 135-theorem core axiom gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
@@ -248,10 +287,12 @@ jobs:
         env:
           PHYSPROOF_SYNC_TOKEN: ${{ secrets.PHYSPROOF_SYNC_TOKEN }}
           PHYSPROOF_LIVE_TOKEN: ${{ secrets.PHYSPROOF_LIVE_TOKEN }}
-          PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us/' }}
+          PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
         run: |
+          PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
+          export PHYSPROOF_SYNC_URL
           FLAGS="--out build/lean-os.json"
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             if [ -n "$PHYSPROOF_LIVE_TOKEN" ]; then
               FLAGS="$FLAGS --stream"
             fi
@@ -264,8 +305,11 @@ jobs:
   verify-aeneas:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: os
     steps:
-      - name: Checkout lean-os
+      - name: Checkout physproof-system
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -13,8 +13,7 @@ defaultTargets = [
 
 [[require]]
 name = "LeanOS"
-git = "https://github.com/mischa-thisness/lean-os.git"
-rev = "a395053b8402963b35f2036cee4550eddd860498"
+path = "../os"
 
 [[lean_lib]]
 name = "PhysProofSoC"
