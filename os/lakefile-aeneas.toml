@@ -1,0 +1,39 @@
+name = "LeanOS"
+version = "0.4.0"
+defaultTargets = [
+  "LeanOS.Rv64Isa",
+  "LeanOS.BootProof",
+  "LeanOS.SecurityProof",
+  "LeanOS.ItsCrypto",
+  "LeanOS.Sv39Mmu",
+  "LeanOS.Microkernel",
+  "LeanOS.Stage3Isa",
+  "LeanOS.P61Rv64Mac",
+  "LeanOS.RustcValidation",
+  "LeanOS.Stage3Sv39Ipc",
+  "LeanOS.Firmware",
+  "LeanOS.FirmwareRefinement"
+]
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+subDir = "backends/lean"
+rev = "7d2dc3990a5947c7769da8ef5e16c028fc49b592"
+
+[[lean_lib]]
+name = "LeanOS"
+roots = [
+  "LeanOS.Rv64Isa",
+  "LeanOS.BootProof",
+  "LeanOS.SecurityProof",
+  "LeanOS.ItsCrypto",
+  "LeanOS.Sv39Mmu",
+  "LeanOS.Microkernel",
+  "LeanOS.Stage3Isa",
+  "LeanOS.P61Rv64Mac",
+  "LeanOS.RustcValidation",
+  "LeanOS.Stage3Sv39Ipc",
+  "LeanOS.Firmware",
+  "LeanOS.FirmwareRefinement"
+]

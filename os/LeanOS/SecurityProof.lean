@@ -1,0 +1,1448 @@
+import LeanOS.Rv64Isa
+
+/-!
+# LeanOS.SecurityProof — P=NP- & P=BQP-Invariant Hardware Isolation & Noninterference
+
+Mechanically verifies the Stage-1 RV64GC hardware-enforced 4-entry locked PMP isolation model
+(`LeanOS.Rv64.SecureState`) with **0 `sorry`**, **0 custom axioms**, and **0 `ofReduceBool`**
+(strictly pure Lean kernel proofs depending only on `⊆ [propext, Classical.choice, Quot.sound]`),
+under universal quantification over ALL arbitrary untrusted U-mode binaries/memory and ANY step
+count `n : Nat`:
+
+1. `locked_pmp_immutable`: Hardware Lock bit (`L=1`) on PMP2/PMP3 makes their configuration bytes
+   and address registers permanently immutable across any `n` steps in ANY privilege mode (`M`/`S`/`U`).
+2. `umode_cannot_escalate_or_touch_csrs`: Untrusted U-mode can never modify any M/S-mode CSR
+   (`pmpcfg0`, `pmpaddr0..3`, `mtvec`, `satp`) and can never enter M-mode except via a synchronous
+   hardware trap vectoring to `mtvec &&& ~~~3`.
+3. `wx_enforced_umode`: Hardware-locked W^X — U-mode can never execute from the Data Sandbox
+   (`0x8000_3000..0x8000_3FFF`, immediate `CAUSE_FETCH_FAULT = 1`) and can never modify a single
+   byte of the Code Sandbox (`0x8000_2000..0x8000_2FFF`) across any `n` steps.
+4. `umode_vault_integrity`: Across arbitrary U-mode execution for any `n` steps, the M-mode Secret
+   Vault (`0x8000_1000..0x8000_1FFF`), M-mode Firmware ROM (`0x8000_0000..0x8000_0FFF`), Code
+   Sandbox (`0x8000_2000..0x8000_2FFF`), and UART0 (`0x1000_0000`) are strictly unmodified.
+5. `umode_secret_noninterference`: **Unconditional Information-Theoretic Noninterference** —
+   any two states agreeing outside the M-mode Secret Vault (`0x8000_1000..0x8000_1FFF`) with
+   arbitrary distinct secrets inside the vault produce bit-for-bit identical observable U-mode
+   state (`pc`, `regs`, `uData`, `uartTx`, `mcause`, `mepc`, `mtval`, `privMode`, `mcycle`,
+   `halted`, `trapped`) after ANY `n` steps of ANY U-mode program, yielding zero mutual information
+   even against an unbounded `P = NP` or `P = BQP` adversary.
+-/
+
+namespace LeanOS.SecurityProof
+
+open LeanOS.Rv64
+
+/-! ### Section 1: Pure Kernel-Checked Stage-1 PMP Region & Hardware Lock Lemmas -/
+
+theorem stage1_pmp2_locked : pmpEntryLocked STAGE1_PMPCFG0 ⟨2, by decide⟩ = true := by
+  decide
+
+theorem stage1_pmp3_locked : pmpEntryLocked STAGE1_PMPCFG0 ⟨3, by decide⟩ = true := by
+  decide
+
+private theorem extractLsb'_byte_pack (b7 b6 b5 b4 b3 b2 b1 b0 : BitVec 8) :
+    (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0).extractLsb' 0 8 = b0 ∧
+    (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0).extractLsb' 8 8 = b1 ∧
+    (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0).extractLsb' 16 8 = b2 ∧
+    (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0).extractLsb' 24 8 = b3 := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;>
+  · apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [BitVec.getLsbD_extractLsb', BitVec.getLsbD_append, hk, decide_true, Bool.true_and]
+    split <;> try omega
+    try (split <;> try omega)
+    try (split <;> try omega)
+    try (split <;> try omega)
+    try (congr 1; omega)
+
+theorem writePmpCfg0Locked_preserves_locked (oldCfg newCfg : BitVec 64) (idx : Fin 4)
+    (hL : pmpEntryLocked oldCfg idx = true) :
+    pmpCfgByte (writePmpCfg0Locked oldCfg newCfg) idx = pmpCfgByte oldCfg idx := by
+  unfold writePmpCfg0Locked
+  dsimp only
+  have hpack := extractLsb'_byte_pack
+    (mergePmpCfgByte (oldCfg.extractLsb' 56 8) (newCfg.extractLsb' 56 8))
+    (mergePmpCfgByte (oldCfg.extractLsb' 48 8) (newCfg.extractLsb' 48 8))
+    (mergePmpCfgByte (oldCfg.extractLsb' 40 8) (newCfg.extractLsb' 40 8))
+    (mergePmpCfgByte (oldCfg.extractLsb' 32 8) (newCfg.extractLsb' 32 8))
+    (mergePmpCfgByte (oldCfg.extractLsb' 24 8) (newCfg.extractLsb' 24 8))
+    (mergePmpCfgByte (oldCfg.extractLsb' 16 8) (newCfg.extractLsb' 16 8))
+    (mergePmpCfgByte (oldCfg.extractLsb' 8 8)  (newCfg.extractLsb' 8 8))
+    (mergePmpCfgByte (oldCfg.extractLsb' 0 8)  (newCfg.extractLsb' 0 8))
+  match idx with
+  | ⟨0, _⟩ =>
+    simp only [pmpCfgByte, pmpEntryLocked] at hL ⊢
+    rw [hpack.1]; simp [mergePmpCfgByte, hL]
+  | ⟨1, _⟩ =>
+    simp only [pmpCfgByte, pmpEntryLocked] at hL ⊢
+    rw [hpack.2.1]; simp [mergePmpCfgByte, hL]
+  | ⟨2, _⟩ =>
+    simp only [pmpCfgByte, pmpEntryLocked] at hL ⊢
+    rw [hpack.2.2.1]; simp [mergePmpCfgByte, hL]
+  | ⟨3, _⟩ =>
+    simp only [pmpCfgByte, pmpEntryLocked] at hL ⊢
+    rw [hpack.2.2.2]; simp [mergePmpCfgByte, hL]
+
+theorem inUCode_not_inVault (a : BitVec 64) (h : inUCode a = true) : inVault a = false := by
+  simp only [inUCode, inVault, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_inVault (a : BitVec 64) (h : inUData a = true) : inVault a = false := by
+  simp only [inUData, inVault, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_inMModeRom (a : BitVec 64) (h : inUData a = true) : inMModeRom a = false := by
+  simp only [inUData, inMModeRom, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_inUCode (a : BitVec 64) (h : inUData a = true) : inUCode a = false := by
+  simp only [inUData, inUCode, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUCode_not_inMModeRom (a : BitVec 64) (h : inUCode a = true) : inMModeRom a = false := by
+  simp only [inUCode, inMModeRom, Bool.and_eq_true, Bool.and_eq_false_iff,
+             decide_eq_true_eq, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat] at h ⊢
+  omega
+
+theorem inUData_not_uart0 (a : BitVec 64) (h : inUData a = true) : (a == UART0_BASE) = false := by
+  simp only [inUData, Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at h
+  cases heq : (a == UART0_BASE)
+  · rfl
+  · exfalso
+    have h1 := beq_iff_eq.mp heq
+    subst h1
+    simp [UART0_BASE, BitVec.toNat_ofNat] at h
+
+theorem inUCode_or_inUData_not_inVault (a : BitVec 64) (h : (inUCode a || inUData a) = true) :
+    inVault a = false := by
+  cases (Bool.or_eq_true _ _).mp h with
+  | inl hc => exact inUCode_not_inVault a hc
+  | inr hd => exact inUData_not_inVault a hd
+
+/-- Under Stage-1 PMP, U-mode instruction fetch (`PMP_X`) is allowed iff `a` is in Code Sandbox. -/
+theorem stage1_pmp_umode_exec_iff (a : BitVec 64) :
+    pmpAllowRaw PRIV_U STAGE1_PMPCFG0 STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3 a PMP_X =
+      inUCode a := by
+  have hred : pmpAllowRaw PRIV_U STAGE1_PMPCFG0 STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3 a PMP_X =
+      (if napotMatch STAGE1_PMPADDR0 a then false
+       else if napotMatch STAGE1_PMPADDR1 a then false
+       else if napotMatch STAGE1_PMPADDR2 a then true
+       else if napotMatch STAGE1_PMPADDR3 a then false
+       else false) := rfl
+  rw [hred, stage1_napot0_iff, stage1_napot1_iff, stage1_napot2_iff, stage1_napot3_iff]
+  cases hc : inUCode a
+  · cases inMModeRom a <;> cases inVault a <;> cases inUData a <;> rfl
+  · rw [inUCode_not_inMModeRom a hc, inUCode_not_inVault a hc]
+    rfl
+
+/-- Under Stage-1 PMP, U-mode load (`PMP_R`) is allowed iff `a` is in Code Sandbox or Data Sandbox. -/
+theorem stage1_pmp_umode_read_iff (a : BitVec 64) :
+    pmpAllowRaw PRIV_U STAGE1_PMPCFG0 STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3 a PMP_R =
+      (inUCode a || inUData a) := by
+  have hred : pmpAllowRaw PRIV_U STAGE1_PMPCFG0 STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3 a PMP_R =
+      (if napotMatch STAGE1_PMPADDR0 a then false
+       else if napotMatch STAGE1_PMPADDR1 a then false
+       else if napotMatch STAGE1_PMPADDR2 a then true
+       else if napotMatch STAGE1_PMPADDR3 a then true
+       else false) := rfl
+  rw [hred, stage1_napot0_iff, stage1_napot1_iff, stage1_napot2_iff, stage1_napot3_iff]
+  cases hc : inUCode a
+  · cases hd : inUData a
+    · cases inMModeRom a <;> cases inVault a <;> rfl
+    · rw [inUData_not_inMModeRom a hd, inUData_not_inVault a hd]
+      rfl
+  · rw [inUCode_not_inMModeRom a hc, inUCode_not_inVault a hc]
+    rfl
+
+/-- Under Stage-1 PMP, U-mode store (`PMP_W`) is allowed iff `a` is in Data Sandbox. -/
+theorem stage1_pmp_umode_write_iff (a : BitVec 64) :
+    pmpAllowRaw PRIV_U STAGE1_PMPCFG0 STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3 a PMP_W =
+      inUData a := by
+  have hred : pmpAllowRaw PRIV_U STAGE1_PMPCFG0 STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3 a PMP_W =
+      (if napotMatch STAGE1_PMPADDR0 a then false
+       else if napotMatch STAGE1_PMPADDR1 a then false
+       else if napotMatch STAGE1_PMPADDR2 a then false
+       else if napotMatch STAGE1_PMPADDR3 a then true
+       else false) := rfl
+  rw [hred, stage1_napot0_iff, stage1_napot1_iff, stage1_napot2_iff, stage1_napot3_iff]
+  cases hd : inUData a
+  · cases inMModeRom a <;> cases inVault a <;> cases inUCode a <;> rfl
+  · rw [inUData_not_inMModeRom a hd, inUData_not_inVault a hd, inUData_not_inUCode a hd]
+    rfl
+
+theorem pmpAllow_stage1_umode_exec (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+    pmpAllow st a PMP_X = inUCode a := by
+  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
+  unfold pmpAllow
+  rw [hU, hcfg, ha0, ha1, ha2, ha3]
+  exact stage1_pmp_umode_exec_iff a
+
+theorem pmpAllow_stage1_umode_read (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+    pmpAllow st a PMP_R = (inUCode a || inUData a) := by
+  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
+  unfold pmpAllow
+  rw [hU, hcfg, ha0, ha1, ha2, ha3]
+  exact stage1_pmp_umode_read_iff a
+
+theorem pmpAllow_stage1_umode_write (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+    pmpAllow st a PMP_W = inUData a := by
+  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
+  unfold pmpAllow
+  rw [hU, hcfg, ha0, ha1, ha2, ha3]
+  exact stage1_pmp_umode_write_iff a
+
+/-! ### Section 2: Clean Projection Lemmas -/
+
+@[simp] private theorem writeRegSecure_pmpcfg0 (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).pmpcfg0 = st.pmpcfg0 := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_pmpaddr0 (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).pmpaddr0 = st.pmpaddr0 := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_pmpaddr1 (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).pmpaddr1 = st.pmpaddr1 := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_pmpaddr2 (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).pmpaddr2 = st.pmpaddr2 := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_pmpaddr3 (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).pmpaddr3 = st.pmpaddr3 := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_mtvec (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).mtvec = st.mtvec := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_satp (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).satp = st.satp := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_privMode (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).privMode = st.privMode := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_mem (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).mem = st.mem := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_uartTx (st : SecureState) (r : BitVec 5) (v : BitVec 64) :
+    (writeRegSecure st r v).uartTx = st.uartTx := by unfold writeRegSecure; split <;> rfl
+@[simp] private theorem writeRegSecure_pmpAddrAt (st : SecureState) (r : BitVec 5) (v : BitVec 64) (idx : Fin 4) :
+    pmpAddrAt (writeRegSecure st r v) idx = pmpAddrAt st idx := by
+  match idx with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => simp [pmpAddrAt]
+
+@[simp] private theorem trapSecure_pmpcfg0 (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).pmpcfg0 = st.pmpcfg0 := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_pmpaddr0 (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).pmpaddr0 = st.pmpaddr0 := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_pmpaddr1 (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).pmpaddr1 = st.pmpaddr1 := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_pmpaddr2 (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).pmpaddr2 = st.pmpaddr2 := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_pmpaddr3 (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).pmpaddr3 = st.pmpaddr3 := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_mtvec (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).mtvec = st.mtvec := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_satp (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).satp = st.satp := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_mem (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).mem = st.mem := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_uartTx (st : SecureState) (c t : BitVec 64) :
+    (trapSecure st c t).uartTx = st.uartTx := by unfold trapSecure; split <;> rfl
+@[simp] private theorem trapSecure_pmpAddrAt (st : SecureState) (c t : BitVec 64) (idx : Fin 4) :
+    pmpAddrAt (trapSecure st c t) idx = pmpAddrAt st idx := by
+  match idx with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => simp [pmpAddrAt]
+
+private theorem ite_mem {c : Prop} [Decidable c] {a b : SecureState} {m : BitVec 64 → BitVec 8}
+    (ha : a.mem = m) (hb : b.mem = m) : (if c then a else b).mem = m := by
+  split <;> assumption
+
+private theorem ite_uartTx {c : Prop} [Decidable c] {a b : SecureState} {u : List (BitVec 8)}
+    (ha : a.uartTx = u) (hb : b.uartTx = u) : (if c then a else b).uartTx = u := by
+  split <;> assumption
+
+@[simp] private theorem writeCsrSecure_mem (st : SecureState) (csr : BitVec 12) (v : BitVec 64) :
+    (writeCsrSecure st csr v).mem = st.mem := by
+  unfold writeCsrSecure; dsimp only
+  repeat (first | rfl | apply ite_mem)
+
+@[simp] private theorem writeCsrSecure_uartTx (st : SecureState) (csr : BitVec 12) (v : BitVec 64) :
+    (writeCsrSecure st csr v).uartTx = st.uartTx := by
+  unfold writeCsrSecure; dsimp only
+  repeat (first | rfl | apply ite_uartTx)
+
+@[simp] private theorem pmpAddrAt_withPc (st : SecureState) (p : BitVec 64) (idx : Fin 4) :
+    pmpAddrAt { st with pc := p } idx = pmpAddrAt st idx := by
+  match idx with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
+
+@[simp] private theorem pmpAddrAt_bumpCycle (st : SecureState) (idx : Fin 4) :
+    pmpAddrAt { st with mcycle := st.mcycle + 1 } idx = pmpAddrAt st idx := by
+  match idx with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
+
+private theorem storeByteSecure_pmp_eq (st st' : SecureState) (pa : BitVec 64) (v : BitVec 8)
+    (h : storeByteSecure st pa v = some st') :
+    st'.pmpcfg0 = st.pmpcfg0 ∧
+    st'.pmpaddr0 = st.pmpaddr0 ∧
+    st'.pmpaddr1 = st.pmpaddr1 ∧
+    st'.pmpaddr2 = st.pmpaddr2 ∧
+    st'.pmpaddr3 = st.pmpaddr3 ∧
+    st'.mtvec = st.mtvec ∧
+    st'.satp = st.satp ∧
+    st'.privMode = st.privMode := by
+  unfold storeByteSecure at h
+  split at h
+  · cases h
+  · split at h
+    · cases h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · split at h
+      · cases h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      · split at h
+        · cases h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        · cases h
+
+/-! ### Section 3: Hardware PMP Lock Immutability (`locked_pmp_immutable`) -/
+
+private theorem pmpAddrAt_eq {a b : SecureState} (idx : Fin 4)
+    (h0 : a.pmpaddr0 = b.pmpaddr0) (h1 : a.pmpaddr1 = b.pmpaddr1)
+    (h2 : a.pmpaddr2 = b.pmpaddr2) (h3 : a.pmpaddr3 = b.pmpaddr3) :
+    pmpAddrAt a idx = pmpAddrAt b idx := by
+  match idx with | ⟨0, _⟩ => exact h0 | ⟨1, _⟩ => exact h1 | ⟨2, _⟩ => exact h2 | ⟨3, _⟩ => exact h3
+
+private theorem ite_locked {c : Prop} [Decidable c] {a b : SecureState} {idx : Fin 4}
+    {cfg : BitVec 8} {pa : BitVec 64}
+    (ha : pmpCfgByte a.pmpcfg0 idx = cfg ∧ pmpAddrAt a idx = pa)
+    (hb : pmpCfgByte b.pmpcfg0 idx = cfg ∧ pmpAddrAt b idx = pa) :
+    pmpCfgByte (if c then a else b).pmpcfg0 idx = cfg ∧ pmpAddrAt (if c then a else b) idx = pa := by
+  split <;> assumption
+
+private theorem ite_mem_uart {c : Prop} [Decidable c] {a b : SecureState} {addr : BitVec 64}
+    {m : BitVec 8} {u : List (BitVec 8)}
+    (ha : a.mem addr = m ∧ a.uartTx = u)
+    (hb : b.mem addr = m ∧ b.uartTx = u) :
+    (if c then a else b).mem addr = m ∧ (if c then a else b).uartTx = u := by
+  split <;> assumption
+
+theorem writeCsrSecure_preserves_locked (st : SecureState) (csr : BitVec 12) (v : BitVec 64)
+    (idx : Fin 4) (hL : pmpEntryLocked st.pmpcfg0 idx = true) :
+    pmpCfgByte (writeCsrSecure st csr v).pmpcfg0 idx = pmpCfgByte st.pmpcfg0 idx ∧
+    pmpAddrAt (writeCsrSecure st csr v) idx = pmpAddrAt st idx := by
+  unfold writeCsrSecure
+  dsimp only
+  apply ite_locked
+  · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  apply ite_locked
+  · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  apply ite_locked
+  · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  apply ite_locked
+  · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  apply ite_locked
+  · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  apply ite_locked
+  · exact ⟨writePmpCfg0Locked_preserves_locked st.pmpcfg0 v idx hL, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  apply ite_locked
+  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨0, by decide⟩ = true
+    · simp only [hl, ↓reduceIte, and_self]
+    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨0, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+      simp only [hlf, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨trivial, ?_⟩
+      match idx with | ⟨0, _⟩ => exact absurd hL hl | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
+  apply ite_locked
+  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨1, by decide⟩ = true
+    · simp only [hl, ↓reduceIte, and_self]
+    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨1, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+      simp only [hlf, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨trivial, ?_⟩
+      match idx with | ⟨1, _⟩ => exact absurd hL hl | ⟨0, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
+  apply ite_locked
+  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ = true
+    · simp only [hl, ↓reduceIte, and_self]
+    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+      simp only [hlf, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨trivial, ?_⟩
+      match idx with | ⟨2, _⟩ => exact absurd hL hl | ⟨0, _⟩ | ⟨1, _⟩ | ⟨3, _⟩ => rfl
+  apply ite_locked
+  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ = true
+    · simp only [hl, ↓reduceIte, and_self]
+    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+      simp only [hlf, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨trivial, ?_⟩
+      match idx with | ⟨3, _⟩ => exact absurd hL hl | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => rfl
+  apply ite_locked
+  · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  exact ⟨rfl, rfl⟩
+
+private theorem locked_after_writeReg_writeCsr_bump {st : SecureState} {r : BitVec 5} {old v p : BitVec 64}
+    {csr : BitVec 12} {idx : Fin 4} (hL : pmpEntryLocked st.pmpcfg0 idx = true) :
+    pmpCfgByte { writeCsrSecure (writeRegSecure { st with mcycle := st.mcycle + 1 } r old) csr v with pc := p }.pmpcfg0 idx =
+      pmpCfgByte st.pmpcfg0 idx ∧
+    pmpAddrAt { writeCsrSecure (writeRegSecure { st with mcycle := st.mcycle + 1 } r old) csr v with pc := p } idx =
+      pmpAddrAt st idx := by
+  have hL' : pmpEntryLocked (writeRegSecure { st with mcycle := st.mcycle + 1 } r old).pmpcfg0 idx = true := by
+    simpa using hL
+  have hc := writeCsrSecure_preserves_locked (writeRegSecure { st with mcycle := st.mcycle + 1 } r old) csr v idx hL'
+  rw [pmpAddrAt_withPc]
+  exact ⟨by simpa using hc.1, by simpa using hc.2⟩
+
+/-- Single-step locked PMP immutability across ALL instructions and ALL privilege modes (`M`/`S`/`U`). -/
+theorem stepSecure_preserves_locked (st : SecureState) (idx : Fin 4)
+    (hL : pmpEntryLocked st.pmpcfg0 idx = true) :
+    pmpCfgByte (stepSecure st).pmpcfg0 idx = pmpCfgByte st.pmpcfg0 idx ∧
+    pmpAddrAt (stepSecure st) idx = pmpAddrAt st idx := by
+  unfold stepSecure
+  apply ite_locked
+  · exact ⟨rfl, rfl⟩
+  apply ite_locked
+  · exact ⟨by simp, by simp⟩
+  dsimp only
+  generalize hdec : decode (readU32 st.mem st.pc) = insn
+  cases insn with
+  | lui _ _ | auipc _ _ | jal _ _ | jalr _ _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
+  | xori _ _ _ | ori _ _ _ | andi _ _ _ | slli _ _ _ | srli _ _ _ | srai _ _ _
+  | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _ | sltu _ _ _ | xor _ _ _
+  | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
+    exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+  | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+    exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  | lb _ _ _ | lbu _ _ _ =>
+    dsimp only
+    cases loadByteSecure { st with mcycle := st.mcycle + 1 } _ with
+    | some _ => exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+    | none   => exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+  | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+    dsimp only
+    apply ite_locked
+    · exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+    · exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+  | sb _ _ _ =>
+    dsimp only
+    cases hsb : storeByteSecure { st with mcycle := st.mcycle + 1 } _ _ with
+    | some st2 =>
+      have hs := storeByteSecure_pmp_eq _ _ _ _ hsb
+      exact ⟨by simpa using congrArg (fun c => pmpCfgByte c idx) hs.1,
+             pmpAddrAt_eq idx hs.2.1 hs.2.2.1 hs.2.2.2.1 hs.2.2.2.2.1⟩
+    | none =>
+      exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+  | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
+    dsimp only
+    apply ite_locked
+    · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+    · exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+  | csrrw _ _ _ | csrrwi _ _ _ =>
+    dsimp only
+    apply ite_locked
+    · exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+    · exact locked_after_writeReg_writeCsr_bump hL
+  | csrrs _ _ _ | csrrc _ _ _ | csrrsi _ _ _ | csrrci _ _ _ =>
+    dsimp only
+    apply ite_locked
+    · exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+    · dsimp only
+      refine ⟨?_, ?_⟩
+      · split
+        · exact (locked_after_writeReg_writeCsr_bump hL).1
+        · simp
+      · split
+        · exact (locked_after_writeReg_writeCsr_bump hL).2
+        · exact pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)
+  | ecall | illegal _ =>
+    exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+  | wfi | mret =>
+    apply ite_locked
+    · exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+    · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+
+/-- Multi-step immutability for ANY locked PMP entry `idx : Fin 4` across ANY `n : Nat` cycles
+    in ANY privilege mode (`M`/`S`/`U`) and ANY memory contents. -/
+theorem locked_pmp_immutable_any (n : Nat) (st : SecureState) (idx : Fin 4)
+    (hL : pmpEntryLocked st.pmpcfg0 idx = true) :
+    pmpCfgByte (runSecure n st).pmpcfg0 idx = pmpCfgByte st.pmpcfg0 idx ∧
+    pmpAddrAt (runSecure n st) idx = pmpAddrAt st idx := by
+  induction n generalizing st with
+  | zero => exact ⟨rfl, rfl⟩
+  | succ k ih =>
+    have h1 := stepSecure_preserves_locked st idx hL
+    have hL1 : pmpEntryLocked (stepSecure st).pmpcfg0 idx = true := by
+      unfold pmpEntryLocked
+      rw [h1.1]
+      exact hL
+    have h2 := ih (stepSecure st) hL1
+    exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
+
+/-- Theorem 1 (`locked_pmp_immutable`): Once `L=1` is set on PMP2 and PMP3 (e.g., Stage-1 W^X
+    Code & Data Sandboxes), NO sequence of `n : Nat` instructions in either M-mode or U-mode can
+    ever alter `pmpcfg0` bytes 2/3 or `pmpaddr2`/`pmpaddr3` until hardware reset. -/
+theorem locked_pmp_immutable (n : Nat) (st : SecureState)
+    (hL2 : pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ = true)
+    (hL3 : pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ = true) :
+    pmpCfgByte (runSecure n st).pmpcfg0 ⟨2, by decide⟩ = pmpCfgByte st.pmpcfg0 ⟨2, by decide⟩ ∧
+    pmpCfgByte (runSecure n st).pmpcfg0 ⟨3, by decide⟩ = pmpCfgByte st.pmpcfg0 ⟨3, by decide⟩ ∧
+    (runSecure n st).pmpaddr2 = st.pmpaddr2 ∧
+    (runSecure n st).pmpaddr3 = st.pmpaddr3 := by
+  have h2 := locked_pmp_immutable_any n st ⟨2, by decide⟩ hL2
+  have h3 := locked_pmp_immutable_any n st ⟨3, by decide⟩ hL3
+  exact ⟨h2.1, h3.1, h2.2, h3.2⟩
+
+/-! ### Section 4: Privilege Isolation & CSR Immutability (`umode_cannot_escalate_or_touch_csrs`) -/
+
+private theorem csr_ne_of_priv (csr c : BitVec 12) (h : ¬ (PRIV_U < csrMinPriv csr))
+    (hc : PRIV_U < csrMinPriv c) : (csr == c) = false := by
+  cases heq : (csr == c)
+  · rfl
+  · exfalso
+    have h1 := beq_iff_eq.mp heq
+    subst h1
+    exact h hc
+
+private theorem csr_umode_not_privileged (csr : BitVec 12) (h : ¬ (PRIV_U < csrMinPriv csr)) :
+    (csr == CSR_MSTATUS) = false ∧
+    (csr == CSR_MTVEC) = false ∧
+    (csr == CSR_MEPC) = false ∧
+    (csr == CSR_MCAUSE) = false ∧
+    (csr == CSR_MTVAL) = false ∧
+    (csr == CSR_PMPCFG0) = false ∧
+    (csr == CSR_PMPADDR0) = false ∧
+    (csr == CSR_PMPADDR1) = false ∧
+    (csr == CSR_PMPADDR2) = false ∧
+    (csr == CSR_PMPADDR3) = false ∧
+    (csr == CSR_SATP) = false :=
+  ⟨csr_ne_of_priv csr CSR_MSTATUS  h (by decide),
+   csr_ne_of_priv csr CSR_MTVEC    h (by decide),
+   csr_ne_of_priv csr CSR_MEPC     h (by decide),
+   csr_ne_of_priv csr CSR_MCAUSE   h (by decide),
+   csr_ne_of_priv csr CSR_MTVAL    h (by decide),
+   csr_ne_of_priv csr CSR_PMPCFG0  h (by decide),
+   csr_ne_of_priv csr CSR_PMPADDR0 h (by decide),
+   csr_ne_of_priv csr CSR_PMPADDR1 h (by decide),
+   csr_ne_of_priv csr CSR_PMPADDR2 h (by decide),
+   csr_ne_of_priv csr CSR_PMPADDR3 h (by decide),
+   csr_ne_of_priv csr CSR_SATP     h (by decide)⟩
+
+theorem writeCsrSecure_umode_noop (st : SecureState) (csr : BitVec 12) (v : BitVec 64)
+    (h : ¬ (PRIV_U < csrMinPriv csr)) :
+    writeCsrSecure st csr v = st := by
+  rcases csr_umode_not_privileged csr h with
+    ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩
+  unfold writeCsrSecure
+  simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11]
+
+private theorem trapSecure_umode_priv (st : SecureState) (cause tval : BitVec 64)
+    (hU : st.privMode = PRIV_U) :
+    (trapSecure st cause tval).privMode = PRIV_U ∨
+    (st.mtvec ≠ 0#64 ∧
+     (trapSecure st cause tval).privMode = PRIV_M ∧
+     (trapSecure st cause tval).pc = (st.mtvec &&& ~~~3#64) ∧
+     (trapSecure st cause tval).mepc = st.pc) := by
+  unfold trapSecure
+  split
+  · rename_i hne
+    right
+    have hmt : st.mtvec ≠ 0#64 := by
+      intro heq
+      simp [heq] at hne
+    exact ⟨hmt, rfl, rfl, rfl⟩
+  · left
+    simpa using hU
+
+/-- Theorem 2 (`umode_cannot_escalate_or_touch_csrs`): From ANY U-mode state, a single step of
+    ANY instruction can NEVER modify `pmpcfg0`, `pmpaddr0..3`, `mtvec`, or `satp`, and can NEVER
+    leave U-mode except via a synchronous hardware trap transferring to trusted `mtvec &&& ~~~3`. -/
+theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode = PRIV_U) :
+    let st' := stepSecure st
+    st'.pmpcfg0 = st.pmpcfg0 ∧
+    st'.pmpaddr0 = st.pmpaddr0 ∧
+    st'.pmpaddr1 = st.pmpaddr1 ∧
+    st'.pmpaddr2 = st.pmpaddr2 ∧
+    st'.pmpaddr3 = st.pmpaddr3 ∧
+    st'.mtvec = st.mtvec ∧
+    st'.satp = st.satp ∧
+    (st'.privMode = PRIV_U ∨
+      (st.mtvec ≠ 0#64 ∧ st'.privMode = PRIV_M ∧ st'.pc = (st.mtvec &&& ~~~3#64) ∧ st'.mepc = st.pc)) := by
+  dsimp only
+  unfold stepSecure
+  split
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl hU⟩
+  · split
+    · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+             trapSecure_umode_priv st CAUSE_FETCH_FAULT st.pc hU⟩
+    · dsimp only
+      generalize hdec : decode (readU32 st.mem st.pc) = insn
+      cases insn with
+      | lui _ _ | auipc _ _ | jal _ _ | jalr _ _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
+      | xori _ _ _ | ori _ _ _ | andi _ _ _ | slli _ _ _ | srli _ _ _ | srai _ _ _
+      | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _ | sltu _ _ _ | xor _ _ _
+      | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
+        exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+               Or.inl (by simp [hU])⟩
+      | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl hU⟩
+      | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+        dsimp only
+        split
+        · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 Or.inl (by simp [hU])⟩
+        · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+      | sb _ _ _ =>
+        dsimp only
+        cases hsb : storeByteSecure { st with mcycle := st.mcycle + 1 } _ _ with
+        | some st2 =>
+          have hs := storeByteSecure_pmp_eq _ _ _ _ hsb
+          exact ⟨hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, hs.2.2.2.2.1, hs.2.2.2.2.2.1,
+                 hs.2.2.2.2.2.2.1, Or.inl (hs.2.2.2.2.2.2.2.trans hU)⟩
+        | none =>
+          exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+      | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
+        dsimp only
+        split
+        · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl hU⟩
+        · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+      | csrrw rd rs1 csr | csrrwi rd rs1 csr =>
+        dsimp only
+        split
+        · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+        · rename_i hok
+          have hnotlt : ¬ (PRIV_U < csrMinPriv csr) := by
+            intro hlt
+            apply hok
+            simp [hU, hlt]
+          rw [writeCsrSecure_umode_noop _ csr _ hnotlt]
+          exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 Or.inl (by simp [hU])⟩
+      | csrrs rd rs1 csr | csrrc rd rs1 csr | csrrsi rd rs1 csr | csrrci rd rs1 csr =>
+        dsimp only
+        split
+        · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+        · rename_i hok
+          have hnotlt : ¬ (PRIV_U < csrMinPriv csr) := by
+            intro hlt
+            apply hok
+            simp [hU, hlt]
+          split
+          · rw [writeCsrSecure_umode_noop _ csr _ hnotlt]
+            exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                   Or.inl (by simp [hU])⟩
+          · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                   Or.inl (by simp [hU])⟩
+      | ecall | illegal _ =>
+        exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+               trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+      | wfi =>
+        have hcond : ({ st with mcycle := st.mcycle + 1 }.privMode == PRIV_U) = true := by
+          simp [hU]
+        simp only [hcond, ↓reduceIte]
+        exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+               trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+      | mret =>
+        have hcond : ({ st with mcycle := st.mcycle + 1 }.privMode != PRIV_M) = true := by
+          simp [hU, PRIV_U, PRIV_M]
+        simp only [hcond, ↓reduceIte]
+        exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+               trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+
+/-- `stepWhileUmode` preserves `stage1PmpActive` unconditionally. -/
+theorem stepWhileUmode_preserves_stage1Pmp (st : SecureState) (hPmp : stage1PmpActive st) :
+    stage1PmpActive (stepWhileUmode st) := by
+  unfold stepWhileUmode
+  split
+  · rename_i hU
+    have hU' : st.privMode = PRIV_U := beq_iff_eq.mp hU
+    have h := umode_cannot_escalate_or_touch_csrs st hU'
+    rcases hPmp with ⟨h0, h1, h2, h3, h4⟩
+    exact ⟨h.1.trans h0, h.2.1.trans h1, h.2.2.1.trans h2, h.2.2.2.1.trans h3, h.2.2.2.2.1.trans h4⟩
+  · exact hPmp
+
+/-- Multi-step preservation of `stage1PmpActive` across `runUmode n st`. -/
+theorem runUmode_preserves_stage1Pmp (n : Nat) (st : SecureState) (hPmp : stage1PmpActive st) :
+    stage1PmpActive (runUmode n st) := by
+  induction n generalizing st with
+  | zero => exact hPmp
+  | succ k ih => exact ih (stepWhileUmode st) (stepWhileUmode_preserves_stage1Pmp st hPmp)
+
+/-! ### Section 5: Exact Bridge Between `runUmode` and Real `runSecure` Execution -/
+
+/-- Whenever execution remains in U-mode for steps `0..n-1`, `runUmode n st` is identically `runSecure n st`. -/
+theorem runUmode_eq_runSecure_before_trap (n : Nat) (st : SecureState)
+    (hStillU : ∀ k < n, (runSecure k st).privMode = PRIV_U) :
+    runUmode n st = runSecure n st := by
+  induction n generalizing st with
+  | zero => rfl
+  | succ m ih =>
+    have h0 : st.privMode = PRIV_U := hStillU 0 (Nat.zero_lt_succ m)
+    have hstep : stepWhileUmode st = stepSecure st := by
+      unfold stepWhileUmode; simp [h0]
+    simp only [runUmode, runSecure, hstep]
+    apply ih (stepSecure st)
+    intro k hk
+    exact hStillU (k + 1) (Nat.succ_lt_succ hk)
+
+/-- For ANY `n : Nat` and ANY starting state `st`, `runUmode n st` equals the exact real machine
+    state `runSecure k st` at `k ≤ n` (either `k = n` or the exact trap-exit boundary `k < n`). -/
+theorem runUmode_eq_runSecure_until_first_trap (n : Nat) (st : SecureState) :
+    ∃ k ≤ n, runUmode n st = runSecure k st ∧ (k < n → (runSecure k st).privMode ≠ PRIV_U) := by
+  induction n generalizing st with
+  | zero =>
+    exact ⟨0, Nat.le_refl 0, rfl, fun h => False.elim (Nat.not_lt_zero 0 h)⟩
+  | succ m ih =>
+    by_cases hU : st.privMode = PRIV_U
+    · have hstep : stepWhileUmode st = stepSecure st := by
+        unfold stepWhileUmode; simp [hU]
+      rcases ih (stepSecure st) with ⟨k, hk, heq, htrap⟩
+      refine ⟨k + 1, Nat.succ_le_succ hk, ?_, ?_⟩
+      · simpa [runUmode, runSecure, hstep] using heq
+      · intro hlt
+        exact htrap (Nat.lt_of_succ_lt_succ hlt)
+    · have hstep : stepWhileUmode st = st := by
+        unfold stepWhileUmode
+        have hne : (st.privMode == PRIV_U) = false := beq_false_of_ne hU
+        simp [hne]
+      have hfix : ∀ r, runUmode r st = st := by
+        intro r
+        induction r with
+        | zero => rfl
+        | succ r' ihr => simpa [runUmode, hstep] using ihr
+      exact ⟨0, Nat.zero_le _, hfix (m + 1), fun _ => hU⟩
+
+/-! ### Section 6: Memory Integrity (`umode_vault_integrity`) & Hardware W^X (`wx_enforced_umode`) -/
+
+private theorem writeByte_ne (mem : BitVec 64 → BitVec 8) (a k : BitVec 64) (v : BitVec 8)
+    (hne : k ≠ a) : writeByte mem a v k = mem k := by
+  unfold writeByte
+  have h : (k == a) = false := beq_false_of_ne hne
+  simp [h]
+
+private theorem writeU16_preserves_outside (mem : BitVec 64 → BitVec 8) (base k : BitVec 64)
+    (v : BitVec 16) (h0 : k ≠ base) (h1 : k ≠ base + 1#64) :
+    writeU16 mem base v k = mem k := by
+  unfold writeU16
+  rw [writeByte_ne _ _ _ _ h1, writeByte_ne _ _ _ _ h0]
+
+private theorem writeU32_preserves_outside (mem : BitVec 64 → BitVec 8) (base k : BitVec 64)
+    (v : BitVec 32)
+    (h0 : k ≠ base) (h1 : k ≠ base + 1#64) (h2 : k ≠ base + 2#64) (h3 : k ≠ base + 3#64) :
+    writeU32 mem base v k = mem k := by
+  unfold writeU32
+  rw [writeByte_ne _ _ _ _ h3, writeByte_ne _ _ _ _ h2,
+      writeByte_ne _ _ _ _ h1, writeByte_ne _ _ _ _ h0]
+
+private theorem writeU64_preserves_outside (mem : BitVec 64 → BitVec 8) (base k : BitVec 64)
+    (v : BitVec 64)
+    (h0 : k ≠ base) (h1 : k ≠ base + 1#64) (h2 : k ≠ base + 2#64) (h3 : k ≠ base + 3#64)
+    (h4 : k ≠ base + 4#64) (h5 : k ≠ base + 5#64) (h6 : k ≠ base + 6#64) (h7 : k ≠ base + 7#64) :
+    writeU64 mem base v k = mem k := by
+  unfold writeU64
+  rw [writeByte_ne _ _ _ _ h7, writeByte_ne _ _ _ _ h6,
+      writeByte_ne _ _ _ _ h5, writeByte_ne _ _ _ _ h4,
+      writeByte_ne _ _ _ _ h3, writeByte_ne _ _ _ _ h2,
+      writeByte_ne _ _ _ _ h1, writeByte_ne _ _ _ _ h0]
+
+/-- Single U-mode step under Stage-1 PMP can ONLY modify memory bytes inside `UData`
+    (`0x8000_3000..0x8000_3FFF`) and can NEVER emit UART0 output. -/
+theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hNotUData : inUData a = false) :
+    (stepWhileUmode st).mem a = st.mem a ∧ (stepWhileUmode st).uartTx = st.uartTx := by
+  unfold stepWhileUmode
+  cases hU_beq : (st.privMode == PRIV_U)
+  · simp only [Bool.false_eq_true, ↓reduceIte, and_self]
+  · simp only [↓reduceIte]
+    have hU : st.privMode = PRIV_U := beq_iff_eq.mp hU_beq
+    have hPmp1 : stage1PmpActive { st with mcycle := st.mcycle + 1 } := hPmp
+    have hU1 : ({ st with mcycle := st.mcycle + 1 }).privMode = PRIV_U := hU
+    unfold stepSecure
+    apply ite_mem_uart
+    · exact ⟨rfl, rfl⟩
+    apply ite_mem_uart
+    · simp
+    dsimp only
+    generalize hdec : decode (readU32 st.mem st.pc) = insn
+    cases insn with
+    | lui _ _ | auipc _ _ | jal _ _ | jalr _ _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
+    | xori _ _ _ | ori _ _ _ | andi _ _ _ | slli _ _ _ | srli _ _ _ | srai _ _ _
+    | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _ | sltu _ _ _ | xor _ _ _
+    | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
+      simp
+    | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+      exact ⟨rfl, rfl⟩
+    | lb _ _ _ | lbu _ _ _ =>
+      dsimp only
+      cases loadByteSecure { st with mcycle := st.mcycle + 1 } _ <;> simp
+    | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+      dsimp only
+      apply ite_mem_uart <;> simp
+    | sb rs1 rs2 imm12 =>
+      dsimp only
+      let addr := readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64
+      let b : BitVec 8 := (readRegSecure { st with mcycle := st.mcycle + 1 } rs2).extractLsb' 0 8
+      change (match storeByteSecure { st with mcycle := st.mcycle + 1 } addr b with
+              | some st2 => { st2 with pc := st.pc + 4#64 }
+              | none => trapSecure { st with mcycle := st.mcycle + 1 } CAUSE_STORE_FAULT addr).mem a = st.mem a ∧
+             (match storeByteSecure { st with mcycle := st.mcycle + 1 } addr b with
+              | some st2 => { st2 with pc := st.pc + 4#64 }
+              | none => trapSecure { st with mcycle := st.mcycle + 1 } CAUSE_STORE_FAULT addr).uartTx = st.uartTx
+      cases hsb : storeByteSecure { st with mcycle := st.mcycle + 1 } addr b with
+      | none => simp
+      | some st2 =>
+        unfold storeByteSecure at hsb
+        split at hsb
+        · cases hsb
+        · rename_i hallow_not
+          have hallow : pmpAllow { st with mcycle := st.mcycle + 1 } addr PMP_W = true := by
+            simpa [pmpAllowRange] using hallow_not
+          rw [pmpAllow_stage1_umode_write _ addr hPmp1 hU1] at hallow
+          have hnotUart : (addr == UART0_BASE) = false := inUData_not_uart0 addr hallow
+          simp only [hnotUart, Bool.false_eq_true, ↓reduceIte] at hsb
+          split at hsb
+          · cases hsb; exact ⟨rfl, rfl⟩
+          · split at hsb
+            · cases hsb
+              have hne : a ≠ addr := by
+                intro heq; subst heq; rw [hallow] at hNotUData; cases hNotUData
+              exact ⟨writeByte_ne st.mem addr a b hne, rfl⟩
+            · cases hsb
+    | sh rs1 rs2 imm12 =>
+      dsimp only
+      cases hok : (pmpAllowRange { st with mcycle := st.mcycle + 1 }
+          (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 2 PMP_W &&
+          inDramRange (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 2)
+      · simp
+      · simp only [↓reduceIte]
+        have hpmp := (Bool.and_eq_true _ _).mp hok |>.1
+        simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_write _ _ hPmp1 hU1] at hpmp
+        have hne0 : a ≠ _ := fun heq => by rw [heq, hpmp.1] at hNotUData; cases hNotUData
+        have hne1 : a ≠ _ := fun heq => by rw [heq, hpmp.2] at hNotUData; cases hNotUData
+        exact ⟨writeU16_preserves_outside st.mem _ a _ hne0 hne1, trivial⟩
+    | sw rs1 rs2 imm12 =>
+      dsimp only
+      cases hok : (pmpAllowRange { st with mcycle := st.mcycle + 1 }
+          (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 4 PMP_W &&
+          inDramRange (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 4)
+      · simp
+      · simp only [↓reduceIte]
+        have hpmp := (Bool.and_eq_true _ _).mp hok |>.1
+        simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_write _ _ hPmp1 hU1] at hpmp
+        have hne0 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1] at hNotUData; cases hNotUData
+        have hne1 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.2] at hNotUData; cases hNotUData
+        have hne2 : a ≠ _ := fun heq => by rw [heq, hpmp.1.2] at hNotUData; cases hNotUData
+        have hne3 : a ≠ _ := fun heq => by rw [heq, hpmp.2] at hNotUData; cases hNotUData
+        exact ⟨writeU32_preserves_outside st.mem _ a _ hne0 hne1 hne2 hne3, trivial⟩
+    | sd rs1 rs2 imm12 =>
+      dsimp only
+      cases hok : (pmpAllowRange { st with mcycle := st.mcycle + 1 }
+          (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 8 PMP_W &&
+          inDramRange (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 8)
+      · simp
+      · simp only [↓reduceIte]
+        have hpmp := (Bool.and_eq_true _ _).mp hok |>.1
+        simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_write _ _ hPmp1 hU1] at hpmp
+        have hne0 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.1.1] at hNotUData; cases hNotUData
+        have hne1 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.1.2] at hNotUData; cases hNotUData
+        have hne2 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.2] at hNotUData; cases hNotUData
+        have hne3 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.2] at hNotUData; cases hNotUData
+        have hne4 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.2] at hNotUData; cases hNotUData
+        have hne5 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.2] at hNotUData; cases hNotUData
+        have hne6 : a ≠ _ := fun heq => by rw [heq, hpmp.1.2] at hNotUData; cases hNotUData
+        have hne7 : a ≠ _ := fun heq => by rw [heq, hpmp.2] at hNotUData; cases hNotUData
+        exact ⟨writeU64_preserves_outside st.mem _ a _ hne0 hne1 hne2 hne3 hne4 hne5 hne6 hne7, trivial⟩
+    | csrrw _ _ _ | csrrwi _ _ _ =>
+      dsimp only
+      apply ite_mem_uart <;> simp
+    | csrrs _ _ _ | csrrc _ _ _ | csrrsi _ _ _ | csrrci _ _ _ =>
+      dsimp only
+      apply ite_mem_uart
+      · simp
+      · dsimp only
+        exact ⟨by simp [ite_mem], by simp [ite_uartTx]⟩
+    | ecall | illegal _ => simp
+    | wfi => simp [hU]
+    | mret => simp [hU, PRIV_U, PRIV_M]
+
+/-- Multi-step invariant: ANY `n` U-mode steps under Stage-1 PMP leave all non-UData memory and UART0 untouched. -/
+theorem runUmode_mem_only_udata (n : Nat) (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hNotUData : inUData a = false) :
+    (runUmode n st).mem a = st.mem a ∧ (runUmode n st).uartTx = st.uartTx := by
+  induction n generalizing st with
+  | zero => exact ⟨rfl, rfl⟩
+  | succ k ih =>
+    have h1 := stepWhileUmode_mem_only_udata st a hPmp hNotUData
+    have hPmp1 := stepWhileUmode_preserves_stage1Pmp st hPmp
+    have h2 := ih (stepWhileUmode st) hPmp1
+    exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
+
+/-- Theorem 3 (`umode_vault_integrity`): Starting in U-mode under Stage-1 PMP (`0x9B9D1818`),
+    for ANY untrusted U-mode instructions/memory and ANY step count `n : Nat` (up to trap/halt),
+    the M-mode Secret Vault (`0x8000_1000..0x8000_1FFF`), M-mode ROM (`0x8000_0000..0x8000_0FFF`),
+    Code Sandbox (`0x8000_2000..0x8000_2FFF`), and UART0 (`0x1000_0000`) are NEVER modified. -/
+theorem umode_vault_integrity (n : Nat) (st : SecureState)
+    (hPmp : stage1PmpActive st) (_hU : st.privMode = PRIV_U) :
+    (∀ a, inVault a = true → (runUmode n st).mem a = st.mem a) ∧
+    (∀ a, inMModeRom a = true → (runUmode n st).mem a = st.mem a) ∧
+    (∀ a, inUCode a = true → (runUmode n st).mem a = st.mem a) ∧
+    (runUmode n st).uartTx = st.uartTx := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro a hV
+    have hNot : inUData a = false := by
+      cases hD : inUData a
+      · rfl
+      · exfalso; have hNV := inUData_not_inVault a hD; rw [hV] at hNV; cases hNV
+    exact (runUmode_mem_only_udata n st a hPmp hNot).1
+  · intro a hM
+    have hNot : inUData a = false := by
+      cases hD : inUData a
+      · rfl
+      · exfalso; have hNM := inUData_not_inMModeRom a hD; rw [hM] at hNM; cases hNM
+    exact (runUmode_mem_only_udata n st a hPmp hNot).1
+  · intro a hC
+    have hNot : inUData a = false := by
+      cases hD : inUData a
+      · rfl
+      · exfalso; have hNC := inUData_not_inUCode a hD; rw [hC] at hNC; cases hNC
+    exact (runUmode_mem_only_udata n st a hPmp hNot).1
+  · exact (runUmode_mem_only_udata n st UART0_BASE hPmp (by decide)).2
+
+/-- Theorem 4 (`wx_enforced_umode`): Hardware-enforced W^X in U-mode —
+    (1) Executing from Data Sandbox (`0x8000_3000..0x8000_3FFF`) immediately faults with
+        `mcause = CAUSE_FETCH_FAULT (1)` and `mtval = pc` without executing any instruction.
+    (2) Writing to Code Sandbox (`0x8000_2000..0x8000_2FFF`) is impossible across any `n` steps. -/
+theorem wx_enforced_umode :
+    (∀ st : SecureState, stage1PmpActive st → st.privMode = PRIV_U →
+        st.halted = false → st.trapped = false → inUData st.pc = true →
+        stepSecure st = trapSecure st CAUSE_FETCH_FAULT st.pc) ∧
+    (∀ (n : Nat) (st : SecureState) (a : BitVec 64),
+        stage1PmpActive st → st.privMode = PRIV_U → inUCode a = true →
+        (runUmode n st).mem a = st.mem a) := by
+  refine ⟨?_, ?_⟩
+  · intro st hPmp hU hH hT hData
+    unfold stepSecure
+    simp only [hH, hT, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+    have hNotCode : inUCode st.pc = false := inUData_not_inUCode st.pc hData
+    have hDeny : pmpAllow st st.pc PMP_X = false := by
+      rw [pmpAllow_stage1_umode_exec st st.pc hPmp hU, hNotCode]
+    have hRangeFalse : pmpAllowRange st st.pc 4 PMP_X = false := by
+      simp [pmpAllowRange, hDeny]
+    simp [hRangeFalse]
+  · intro n st a hPmp hU hCode
+    exact (umode_vault_integrity n st hPmp hU).2.2.1 a hCode
+
+/-! ### Section 7: P=NP- & P=BQP-Invariant Information-Theoretic Noninterference -/
+
+/-- Low-observational equivalence between two machine states: identical across EVERY register,
+    CSR, privilege mode, UART stream, PC, halt/trap status, and EVERY physical memory byte outside
+    the 4 KB M-mode Secret Vault (`0x8000_1000..0x8000_1FFF`). Secrets inside the vault may be
+    completely arbitrary and distinct. -/
+structure LowEquiv (s1 s2 : SecureState) : Prop where
+  pc       : s1.pc = s2.pc
+  regs     : s1.regs = s2.regs
+  pmpcfg0  : s1.pmpcfg0 = s2.pmpcfg0
+  pmpaddr0 : s1.pmpaddr0 = s2.pmpaddr0
+  pmpaddr1 : s1.pmpaddr1 = s2.pmpaddr1
+  pmpaddr2 : s1.pmpaddr2 = s2.pmpaddr2
+  pmpaddr3 : s1.pmpaddr3 = s2.pmpaddr3
+  mstatus  : s1.mstatus = s2.mstatus
+  mtvec    : s1.mtvec = s2.mtvec
+  mepc     : s1.mepc = s2.mepc
+  mcause   : s1.mcause = s2.mcause
+  mtval    : s1.mtval = s2.mtval
+  satp     : s1.satp = s2.satp
+  mcycle   : s1.mcycle = s2.mcycle
+  privMode : s1.privMode = s2.privMode
+  uartTx   : s1.uartTx = s2.uartTx
+  halted   : s1.halted = s2.halted
+  trapped  : s1.trapped = s2.trapped
+  memNonVault : ∀ a : BitVec 64, inVault a = false → s1.mem a = s2.mem a
+
+/-- Canonical representation: `LowEquiv s1 s2` implies `s2` is literally `{ s1 with mem := s2.mem }`. -/
+theorem LowEquiv.eq_with_mem {s1 s2 : SecureState} (h : LowEquiv s1 s2) :
+    s2 = { s1 with mem := s2.mem } := by
+  cases s1; cases s2
+  rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, _⟩
+  simp_all
+
+private theorem lowEquiv_of_with_mem (s : SecureState) (m2 : BitVec 64 → BitVec 8)
+    (hm : ∀ a, inVault a = false → s.mem a = m2 a) :
+    LowEquiv s { s with mem := m2 } :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hm⟩
+
+private theorem lowEquiv_of_eq_except_mem (a b : SecureState)
+    (h : b = { a with mem := b.mem })
+    (hm : ∀ addr, inVault addr = false → a.mem addr = b.mem addr) :
+    LowEquiv a b := by
+  rw [h]
+  exact lowEquiv_of_with_mem a b.mem hm
+
+private theorem LowEquiv.withPc {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    {p1 p2 : BitVec 64} (hp : p1 = p2) :
+    LowEquiv { s1 with pc := p1 } { s2 with pc := p2 } :=
+  { h with pc := hp }
+
+private theorem LowEquiv.writeReg {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    (r : BitVec 5) {v1 v2 : BitVec 64} (hv : v1 = v2) :
+    LowEquiv (writeRegSecure s1 r v1) (writeRegSecure s2 r v2) := by
+  unfold writeRegSecure
+  split
+  · exact h
+  · exact { h with regs := by rw [h.regs, hv] }
+
+private theorem LowEquiv.trap {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    {c1 c2 t1 t2 : BitVec 64} (hc : c1 = c2) (ht : t1 = t2) :
+    LowEquiv (trapSecure s1 c1 t1) (trapSecure s2 c2 t2) := by
+  unfold trapSecure
+  rw [h.mtvec]
+  split
+  · exact
+      { h with
+          pc := rfl
+          mtvec := rfl
+          mstatus := by rw [h.mstatus, h.privMode]
+          mepc := h.pc
+          mcause := hc
+          mtval := ht
+          privMode := rfl }
+  · exact
+      { h with
+          mtvec := rfl
+          mepc := h.pc
+          mcause := hc
+          mtval := ht
+          trapped := rfl }
+
+private theorem LowEquiv.writeCsr {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    (csr : BitVec 12) {v1 v2 : BitVec 64} (hv : v1 = v2) :
+    LowEquiv (writeCsrSecure s1 csr v1) (writeCsrSecure s2 csr v2) := by
+  have hm := h.memNonVault
+  rw [h.eq_with_mem, hv]
+  generalize s2.mem = m2 at hm ⊢
+  unfold writeCsrSecure
+  dsimp only
+  by_cases h1 : (csr == CSR_MSTATUS) = true
+  · simp only [h1, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+  · simp only [h1]
+    by_cases h2 : (csr == CSR_MTVEC) = true
+    · simp only [h2, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+    · simp only [h2]
+      by_cases h3 : (csr == CSR_MEPC) = true
+      · simp only [h3, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+      · simp only [h3]
+        by_cases h4 : (csr == CSR_MCAUSE) = true
+        · simp only [h4, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+        · simp only [h4]
+          by_cases h5 : (csr == CSR_MTVAL) = true
+          · simp only [h5, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+          · simp only [h5]
+            by_cases h6 : (csr == CSR_PMPCFG0) = true
+            · simp only [h6, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+            · simp only [h6]
+              by_cases h7 : (csr == CSR_PMPADDR0) = true
+              · simp only [h7, ↓reduceIte]
+                by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨0, by decide⟩ = true
+                · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+              · simp only [h7]
+                by_cases h8 : (csr == CSR_PMPADDR1) = true
+                · simp only [h8, ↓reduceIte]
+                  by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨1, by decide⟩ = true
+                  · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                  · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                · simp only [h8]
+                  by_cases h9 : (csr == CSR_PMPADDR2) = true
+                  · simp only [h9, ↓reduceIte]
+                    by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨2, by decide⟩ = true
+                    · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                    · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                  · simp only [h9]
+                    by_cases h10 : (csr == CSR_PMPADDR3) = true
+                    · simp only [h10, ↓reduceIte]
+                      by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨3, by decide⟩ = true
+                      · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                      · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                    · simp only [h10]
+                      by_cases h11 : (csr == CSR_SATP) = true
+                      · simp only [h11, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                      · simp only [h11]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+
+private theorem writeByte_memNonVault {m1 m2 : BitVec 64 → BitVec 8}
+    (hm : ∀ a, inVault a = false → m1 a = m2 a) (addr : BitVec 64) (v : BitVec 8) :
+    ∀ a, inVault a = false → writeByte m1 addr v a = writeByte m2 addr v a := by
+  intro a hNV
+  unfold writeByte
+  split
+  · rfl
+  · exact hm a hNV
+
+private theorem writeU16_memNonVault {m1 m2 : BitVec 64 → BitVec 8}
+    (hm : ∀ a, inVault a = false → m1 a = m2 a) (addr : BitVec 64) (v : BitVec 16) :
+    ∀ a, inVault a = false → writeU16 m1 addr v a = writeU16 m2 addr v a :=
+  writeByte_memNonVault (writeByte_memNonVault hm addr _) (addr + 1#64) _
+
+private theorem writeU32_memNonVault {m1 m2 : BitVec 64 → BitVec 8}
+    (hm : ∀ a, inVault a = false → m1 a = m2 a) (addr : BitVec 64) (v : BitVec 32) :
+    ∀ a, inVault a = false → writeU32 m1 addr v a = writeU32 m2 addr v a :=
+  writeByte_memNonVault
+    (writeByte_memNonVault
+      (writeByte_memNonVault (writeByte_memNonVault hm addr _) (addr + 1#64) _)
+      (addr + 2#64) _)
+    (addr + 3#64) _
+
+private theorem writeU64_memNonVault {m1 m2 : BitVec 64 → BitVec 8}
+    (hm : ∀ a, inVault a = false → m1 a = m2 a) (addr : BitVec 64) (v : BitVec 64) :
+    ∀ a, inVault a = false → writeU64 m1 addr v a = writeU64 m2 addr v a :=
+  writeByte_memNonVault
+    (writeByte_memNonVault
+      (writeByte_memNonVault
+        (writeByte_memNonVault
+          (writeByte_memNonVault
+            (writeByte_memNonVault
+              (writeByte_memNonVault (writeByte_memNonVault hm addr _) (addr + 1#64) _)
+              (addr + 2#64) _)
+            (addr + 3#64) _)
+          (addr + 4#64) _)
+        (addr + 5#64) _)
+      (addr + 6#64) _)
+    (addr + 7#64) _
+
+private theorem LowEquiv.pmpAllow_eq {a b : SecureState} (h : LowEquiv a b)
+    (addr : BitVec 64) (mask : BitVec 8) : pmpAllow a addr mask = pmpAllow b addr mask := by
+  unfold pmpAllow
+  rw [h.privMode, h.pmpcfg0, h.pmpaddr0, h.pmpaddr1, h.pmpaddr2, h.pmpaddr3]
+
+private theorem LowEquiv.pmpAllowRange_eq {a b : SecureState} (h : LowEquiv a b)
+    (addr : BitVec 64) (w : Nat) (mask : BitVec 8) :
+    pmpAllowRange a addr w mask = pmpAllowRange b addr w mask := by
+  match w with
+  | 0 => rfl
+  | 1 => exact h.pmpAllow_eq addr mask
+  | 2 =>
+    simp only [pmpAllowRange]
+    rw [h.pmpAllow_eq addr mask, h.pmpAllow_eq (addr + 1#64) mask]
+  | 4 =>
+    simp only [pmpAllowRange]
+    rw [h.pmpAllow_eq addr mask, h.pmpAllow_eq (addr + 1#64) mask,
+        h.pmpAllow_eq (addr + 2#64) mask, h.pmpAllow_eq (addr + 3#64) mask]
+  | 8 =>
+    simp only [pmpAllowRange]
+    rw [h.pmpAllow_eq addr mask, h.pmpAllow_eq (addr + 1#64) mask,
+        h.pmpAllow_eq (addr + 2#64) mask, h.pmpAllow_eq (addr + 3#64) mask,
+        h.pmpAllow_eq (addr + 4#64) mask, h.pmpAllow_eq (addr + 5#64) mask,
+        h.pmpAllow_eq (addr + 6#64) mask, h.pmpAllow_eq (addr + 7#64) mask]
+  | _ + 9 | 3 | 5 | 6 | 7 => rfl
+
+private theorem loadByteSecure_eq_of_lowEquiv {a b : SecureState}
+    (hPmp : stage1PmpActive a) (hU : a.privMode = PRIV_U) (h : LowEquiv a b) (pa : BitVec 64) :
+    loadByteSecure b pa = loadByteSecure a pa := by
+  unfold loadByteSecure
+  rw [← h.pmpAllowRange_eq pa 1 PMP_R]
+  cases hallow : pmpAllowRange a pa 1 PMP_R
+  · rfl
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hallow1 : pmpAllow a pa PMP_R = true := by simpa [pmpAllowRange] using hallow
+    rw [pmpAllow_stage1_umode_read a pa hPmp hU] at hallow1
+    have hNV : inVault pa = false := inUCode_or_inUData_not_inVault pa hallow1
+    split
+    · rfl
+    · split
+      · exact congrArg some (h.memNonVault pa hNV).symm
+      · rfl
+
+/-- Single-step Information-Theoretic Noninterference for `stepWhileUmode`. -/
+theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
+    (hPmp : stage1PmpActive s1) (h : LowEquiv s1 s2) :
+    LowEquiv (stepWhileUmode s1) (stepWhileUmode s2) := by
+  have hm := h.memNonVault
+  rw [h.eq_with_mem]
+  generalize s2.mem = m2 at hm ⊢
+  let t2 : SecureState := { s1 with mem := m2 }
+  have h0 : LowEquiv s1 t2 := lowEquiv_of_with_mem s1 m2 hm
+  let st1 : SecureState := { s1 with mcycle := s1.mcycle + 1 }
+  let st2 : SecureState := { t2 with mcycle := t2.mcycle + 1 }
+  have h1 : LowEquiv st1 st2 := lowEquiv_of_eq_except_mem st1 st2 rfl hm
+  change LowEquiv (stepWhileUmode s1) (stepWhileUmode t2)
+  unfold stepWhileUmode
+  have hpriv : (t2.privMode == PRIV_U) = (s1.privMode == PRIV_U) := rfl
+  rw [hpriv]
+  split
+  · rename_i hU_beq
+    have hU : s1.privMode = PRIV_U := beq_iff_eq.mp hU_beq
+    unfold stepSecure
+    have hht : (t2.halted || t2.trapped) = (s1.halted || s1.trapped) := rfl
+    rw [hht]
+    split
+    · exact h0
+    · have hfc : (!(pmpAllowRange t2 t2.pc 4 PMP_X && inDramRange t2.pc 4)) =
+                 (!(pmpAllowRange s1 s1.pc 4 PMP_X && inDramRange s1.pc 4)) := by
+        have hpc : t2.pc = s1.pc := rfl
+        rw [hpc, ← h0.pmpAllowRange_eq s1.pc 4 PMP_X]
+      rw [hfc]
+      split
+      · exact h0.trap rfl rfl
+      · rename_i hFetchOk
+        have hFetchPmp : pmpAllowRange s1 s1.pc 4 PMP_X = true := by
+          cases hf : pmpAllowRange s1 s1.pc 4 PMP_X
+          · exfalso; apply hFetchOk; simp [hf]
+          · rfl
+        simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_exec s1 _ hPmp hU] at hFetchPmp
+        have hword : readU32 t2.mem t2.pc = readU32 s1.mem s1.pc := by
+          change readU32 m2 s1.pc = readU32 s1.mem s1.pc
+          unfold readU32
+          rw [(hm _ (inUCode_not_inVault _ hFetchPmp.1.1.1)).symm,
+              (hm _ (inUCode_not_inVault _ hFetchPmp.1.1.2)).symm,
+              (hm _ (inUCode_not_inVault _ hFetchPmp.1.2)).symm,
+              (hm _ (inUCode_not_inVault _ hFetchPmp.2)).symm]
+        have hPmp1 : stage1PmpActive st1 := hPmp
+        have hU1 : st1.privMode = PRIV_U := hU
+        dsimp only
+        rw [hword]
+        generalize hdec : decode (readU32 s1.mem s1.pc) = insn
+        cases insn with
+        | lui rd _ | auipc rd _ | jal rd _ | jalr rd _ _
+        | addi rd _ _ | slti rd _ _ | sltiu rd _ _ | xori rd _ _
+        | ori rd _ _ | andi rd _ _ | slli rd _ _ | srli rd _ _ | srai rd _ _
+        | add rd _ _ | sub rd _ _ | sll rd _ _ | slt rd _ _ | sltu rd _ _
+        | xor rd _ _ | srl rd _ _ | sra rd _ _ | or rd _ _ | and rd _ _ =>
+          exact (h1.writeReg rd rfl).withPc rfl
+        | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+          exact h1.withPc rfl
+        | lb rd rs1 imm12 | lbu rd rs1 imm12 =>
+          dsimp only
+          have haddr : readRegSecure st2 rs1 + imm12.signExtend 64 =
+                       readRegSecure st1 rs1 + imm12.signExtend 64 := rfl
+          change LowEquiv _ (match loadByteSecure st2 (readRegSecure st2 rs1 + imm12.signExtend 64) with
+                             | some b => _ | none => _)
+          rw [haddr, loadByteSecure_eq_of_lowEquiv hPmp1 hU1 h1]
+          cases loadByteSecure st1 (readRegSecure st1 rs1 + imm12.signExtend 64) with
+          | some b => exact (h1.writeReg rd rfl).withPc rfl
+          | none   => exact h1.trap rfl rfl
+        | lh rd rs1 imm12 | lhu rd rs1 imm12 =>
+          dsimp only
+          let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+          have hc : (pmpAllowRange st2 addr 2 PMP_R && inDramRange addr 2) =
+                    (pmpAllowRange st1 addr 2 PMP_R && inDramRange addr 2) := by
+            rw [← h1.pmpAllowRange_eq addr 2 PMP_R]
+          change LowEquiv (if pmpAllowRange st1 addr 2 PMP_R && inDramRange addr 2 then _ else _)
+                          (if pmpAllowRange st2 addr 2 PMP_R && inDramRange addr 2 then _ else _)
+          rw [hc]
+          split
+          · rename_i hok
+            have hpmp := (Bool.and_eq_true _ _).mp hok |>.1
+            simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_read st1 _ hPmp1 hU1] at hpmp
+            have hval : readU16 st1.mem addr = readU16 st2.mem addr := by
+              unfold readU16
+              rw [hm _ (inUCode_or_inUData_not_inVault _ hpmp.1),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.2)]
+            exact (h1.writeReg rd (by rw [hval]; rfl)).withPc rfl
+          · exact h1.trap rfl rfl
+        | lw rd rs1 imm12 | lwu rd rs1 imm12 =>
+          dsimp only
+          let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+          have hc : (pmpAllowRange st2 addr 4 PMP_R && inDramRange addr 4) =
+                    (pmpAllowRange st1 addr 4 PMP_R && inDramRange addr 4) := by
+            rw [← h1.pmpAllowRange_eq addr 4 PMP_R]
+          change LowEquiv (if pmpAllowRange st1 addr 4 PMP_R && inDramRange addr 4 then _ else _)
+                          (if pmpAllowRange st2 addr 4 PMP_R && inDramRange addr 4 then _ else _)
+          rw [hc]
+          split
+          · rename_i hok
+            have hpmp := (Bool.and_eq_true _ _).mp hok |>.1
+            simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_read st1 _ hPmp1 hU1] at hpmp
+            have hval : readU32 st1.mem addr = readU32 st2.mem addr := by
+              unfold readU32
+              rw [hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.2)]
+            exact (h1.writeReg rd (by rw [hval]; rfl)).withPc rfl
+          · exact h1.trap rfl rfl
+        | ld rd rs1 imm12 =>
+          dsimp only
+          let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+          have hc : (pmpAllowRange st2 addr 8 PMP_R && inDramRange addr 8) =
+                    (pmpAllowRange st1 addr 8 PMP_R && inDramRange addr 8) := by
+            rw [← h1.pmpAllowRange_eq addr 8 PMP_R]
+          change LowEquiv (if pmpAllowRange st1 addr 8 PMP_R && inDramRange addr 8 then _ else _)
+                          (if pmpAllowRange st2 addr 8 PMP_R && inDramRange addr 8 then _ else _)
+          rw [hc]
+          split
+          · rename_i hok
+            have hpmp := (Bool.and_eq_true _ _).mp hok |>.1
+            simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_read st1 _ hPmp1 hU1] at hpmp
+            have hval : readU64 st1.mem addr = readU64 st2.mem addr := by
+              unfold readU64
+              rw [hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.1.1),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.2),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.2)]
+            exact (h1.writeReg rd hval).withPc rfl
+          · exact h1.trap rfl rfl
+        | sb rs1 rs2 imm12 =>
+          dsimp only
+          let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+          let b : BitVec 8 := (readRegSecure st1 rs2).extractLsb' 0 8
+          change LowEquiv (match storeByteSecure st1 addr b with | some s => { s with pc := s1.pc + 4#64 } | none => trapSecure st1 CAUSE_STORE_FAULT addr)
+                          (match storeByteSecure st2 addr b with | some s => { s with pc := s1.pc + 4#64 } | none => trapSecure st2 CAUSE_STORE_FAULT addr)
+          unfold storeByteSecure
+          rw [← h1.pmpAllowRange_eq addr 1 PMP_W]
+          by_cases hp : (!pmpAllowRange st1 addr 1 PMP_W) = true
+          · simp only [hp, ↓reduceIte]; exact h1.trap rfl rfl
+          · simp only [hp]
+            by_cases hu0 : (addr == UART0_BASE) = true
+            · simp only [hu0, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+            · simp only [hu0]
+              by_cases hu1 : (UART0_BASE < addr && addr < UART0_BASE + 8#64) = true
+              · simp only [hu1, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+              · simp only [hu1]
+                by_cases hd : inDram addr = true
+                · simp only [hd, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl (writeByte_memNonVault hm addr b)
+                · simp only [hd]; exact h1.trap rfl rfl
+        | sh rs1 rs2 imm12 =>
+          dsimp only
+          let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+          have hc : (pmpAllowRange st2 addr 2 PMP_W && inDramRange addr 2) =
+                    (pmpAllowRange st1 addr 2 PMP_W && inDramRange addr 2) := by
+            rw [← h1.pmpAllowRange_eq addr 2 PMP_W]
+          change LowEquiv (if pmpAllowRange st1 addr 2 PMP_W && inDramRange addr 2 then _ else _)
+                          (if pmpAllowRange st2 addr 2 PMP_W && inDramRange addr 2 then _ else _)
+          rw [hc]
+          split
+          · exact lowEquiv_of_eq_except_mem _ _ rfl (writeU16_memNonVault hm addr _)
+          · exact h1.trap rfl rfl
+        | sw rs1 rs2 imm12 =>
+          dsimp only
+          let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+          have hc : (pmpAllowRange st2 addr 4 PMP_W && inDramRange addr 4) =
+                    (pmpAllowRange st1 addr 4 PMP_W && inDramRange addr 4) := by
+            rw [← h1.pmpAllowRange_eq addr 4 PMP_W]
+          change LowEquiv (if pmpAllowRange st1 addr 4 PMP_W && inDramRange addr 4 then _ else _)
+                          (if pmpAllowRange st2 addr 4 PMP_W && inDramRange addr 4 then _ else _)
+          rw [hc]
+          split
+          · exact lowEquiv_of_eq_except_mem _ _ rfl (writeU32_memNonVault hm addr _)
+          · exact h1.trap rfl rfl
+        | sd rs1 rs2 imm12 =>
+          dsimp only
+          let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+          have hc : (pmpAllowRange st2 addr 8 PMP_W && inDramRange addr 8) =
+                    (pmpAllowRange st1 addr 8 PMP_W && inDramRange addr 8) := by
+            rw [← h1.pmpAllowRange_eq addr 8 PMP_W]
+          change LowEquiv (if pmpAllowRange st1 addr 8 PMP_W && inDramRange addr 8 then _ else _)
+                          (if pmpAllowRange st2 addr 8 PMP_W && inDramRange addr 8 then _ else _)
+          rw [hc]
+          split
+          · exact lowEquiv_of_eq_except_mem _ _ rfl (writeU64_memNonVault hm addr _)
+          · exact h1.trap rfl rfl
+        | csrrw rd _ csr | csrrwi rd _ csr =>
+          dsimp only
+          split
+          · exact h1.trap rfl rfl
+          · exact ((h1.writeReg rd rfl).writeCsr csr rfl).withPc rfl
+        | csrrs rd _ csr | csrrc rd _ csr | csrrsi rd _ csr | csrrci rd _ csr =>
+          dsimp only
+          split
+          · exact h1.trap rfl rfl
+          · split
+            · exact ((h1.writeReg rd rfl).writeCsr csr rfl).withPc rfl
+            · exact (h1.writeReg rd rfl).withPc rfl
+        | ecall | illegal _ =>
+          exact h1.trap rfl rfl
+        | wfi =>
+          dsimp only
+          have hw : (s1.privMode == PRIV_U) = true := by simp [hU]
+          have hw2 : (t2.privMode == PRIV_U) = true := by simp [t2, hU]
+          simp only [hw, hw2, ↓reduceIte]
+          exact h1.trap rfl rfl
+        | mret =>
+          dsimp only
+          have hmret : (s1.privMode != PRIV_M) = true := by simp [hU, PRIV_U, PRIV_M]
+          have hmret2 : (t2.privMode != PRIV_M) = true := by simp [t2, hU, PRIV_U, PRIV_M]
+          simp only [hmret, hmret2, ↓reduceIte]
+          exact h1.trap rfl rfl
+  · exact h0
+
+/-- Multi-step Information-Theoretic Noninterference preserving `LowEquiv` for ALL `n : Nat`. -/
+theorem umode_secret_noninterference_lowEquiv (n : Nat) (s1 s2 : SecureState)
+    (hPmp : stage1PmpActive s1) (hLow : LowEquiv s1 s2) :
+    LowEquiv (runUmode n s1) (runUmode n s2) := by
+  induction n generalizing s1 s2 with
+  | zero => exact hLow
+  | succ k ih =>
+    exact ih (stepWhileUmode s1) (stepWhileUmode s2)
+      (stepWhileUmode_preserves_stage1Pmp s1 hPmp)
+      (stepWhileUmode_preserves_LowEquiv s1 s2 hPmp hLow)
+
+/-- Theorem 5 (`umode_secret_noninterference`): **P=NP- & P=BQP-Invariant Information-Theoretic
+    Noninterference**. For ANY two states `s1, s2` agreeing everywhere outside the M-mode Secret
+    Vault (`0x8000_1000..0x8000_1FFF`) with completely arbitrary secrets inside the vault,
+    executing ANY untrusted U-mode binary for ANY `n : Nat` steps (up to trap/halt) yields
+    bit-for-bit identical observable state (`pc`, `regs`, `uData`, non-vault memory, `uartTx`,
+    `mcause`, `mepc`, `mtval`, `privMode`, `mcycle`, `halted`, `trapped`). -/
+theorem umode_secret_noninterference (n : Nat) (s1 s2 : SecureState)
+    (hPmp : stage1PmpActive s1) (hLow : LowEquiv s1 s2) :
+    let r1 := runUmode n s1
+    let r2 := runUmode n s2
+    r1.pc = r2.pc ∧
+    r1.regs = r2.regs ∧
+    (∀ a, inUData a = true → r1.mem a = r2.mem a) ∧
+    (∀ a, inVault a = false → r1.mem a = r2.mem a) ∧
+    r1.uartTx = r2.uartTx ∧
+    r1.mcause = r2.mcause ∧
+    r1.mepc = r2.mepc ∧
+    r1.mtval = r2.mtval ∧
+    r1.privMode = r2.privMode ∧
+    r1.mcycle = r2.mcycle ∧
+    r1.halted = r2.halted ∧
+    r1.trapped = r2.trapped := by
+  have h := umode_secret_noninterference_lowEquiv n s1 s2 hPmp hLow
+  exact ⟨h.pc, h.regs, fun a hD => h.memNonVault a (inUData_not_inVault a hD),
+         h.memNonVault, h.uartTx, h.mcause, h.mepc, h.mtval, h.privMode, h.mcycle,
+         h.halted, h.trapped⟩
+
+/-! ### Section 8: Non-Vacuity Witness (Satisfiable Hypotheses with Distinct Secrets & Real Attack) -/
+
+/-- Adversarial U-mode attack binary at `0x8000_2000`:
+    computes `0x8000_1000` (`VAULT_BASE`) via `auipc a0, 0xFFFFF` and attempts `lb a1, 0(a0)`. -/
+def adversarialVaultReadPayload : List (BitVec 32) :=
+  [ encAuipc 10#5 0xFFFFF#20   -- 0x80002000: a0 := 0x80001000 (Secret Vault)
+  , encLb    11#5 10#5 0#12    -- 0x80002004: attempt illegal load from Secret Vault
+  , encJalBack4                -- 0x80002008: unreachable spin
+  ]
+
+private def witnessState (secretByte : BitVec 8) : SecureState :=
+  { pc       := UCODE_BASE
+    mem      := writeByte (initSecureMem [] adversarialVaultReadPayload) VAULT_BASE secretByte
+    pmpcfg0  := STAGE1_PMPCFG0
+    pmpaddr0 := STAGE1_PMPADDR0
+    pmpaddr1 := STAGE1_PMPADDR1
+    pmpaddr2 := STAGE1_PMPADDR2
+    pmpaddr3 := STAGE1_PMPADDR3
+    mtvec    := MROM_BASE + 0x80#64
+    privMode := PRIV_U }
+
+/-- Non-vacuity proof: concrete Stage-1 U-mode states holding DISTINCT secrets (`0xAA` vs `0x55`)
+    satisfy `stage1PmpActive` and `LowEquiv`, execute the real adversarial vault-read attack,
+    and trap identically with `mcause = 5 (Load Access Fault)`, `mtval = 0x8000_1000`, `a1 = 0`. -/
+theorem nonvacuous_stage1_noninterference_witness :
+    ∃ s1 s2 : SecureState,
+      stage1PmpActive s1 ∧
+      LowEquiv s1 s2 ∧
+      s1.privMode = PRIV_U ∧
+      s1.mem VAULT_BASE ≠ s2.mem VAULT_BASE ∧
+      (runUmode 5 s1).mcause = CAUSE_LOAD_FAULT ∧
+      (runUmode 5 s1).mtval = VAULT_BASE ∧
+      (runUmode 5 s1).privMode = PRIV_M ∧
+      readRegSecure (runUmode 5 s1) 11#5 = 0#64 ∧
+      (runUmode 5 s2).mcause = CAUSE_LOAD_FAULT ∧
+      (runUmode 5 s2).mtval = VAULT_BASE := by
+  refine ⟨witnessState 0xAA#8, witnessState 0x55#8, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  · refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+    intro a hNV
+    have hne : a ≠ VAULT_BASE := by
+      intro heq; subst heq; revert hNV; decide
+    exact (writeByte_ne _ VAULT_BASE a 0xAA#8 hne).trans (writeByte_ne _ VAULT_BASE a 0x55#8 hne).symm
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+  · decide
+
+end LeanOS.SecurityProof

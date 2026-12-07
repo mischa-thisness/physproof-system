@@ -1,0 +1,1154 @@
+import Std.Tactic.BVDecide
+
+/-!
+# LeanOS.Rv64Isa — Formal RISC-V `rv64gc` (RV64I + Zicsr + 4-Entry Locked PMP + NS16550A UART)
+
+Bit-precise operational semantics over `BitVec 64` registers, CSRs (`pmpcfg0`, `pmpaddr0..3`,
+`mstatus`, `misa`, `mtvec`, `mepc`, `mcause`, `mtval`, `mcycle`, `minstret`, `satp`),
+M/S/U privilege modes, hardware-locked W^X 4-entry PMP (RISC-V Privileged Spec v1.12 §3.7.1),
+unified 64 KB physical DRAM, and QEMU `virt` NS16550A UART MMIO (`0x10000000`).
+
+Preserves the Phase-1 `MachineState` / `step` / `run` model for full backward compatibility with
+Phase-1 boot proofs while adding the full Stage-1 `SecureState` / `stepSecure` / `runSecure`
+hardware-isolation model. Designed for `bv_decide` / kernel verification with zero `sorry` and
+zero custom axioms.
+-/
+
+namespace LeanOS.Rv64
+
+/-- QEMU `virt` physical base address for reset vector ROM / DRAM. -/
+def RESET_PC : BitVec 64 := 0x80000000#64
+
+/-- Physical DRAM base address and size (64 KB: `0x8000_0000..0x8000_FFFF`). -/
+def DRAM_BASE : BitVec 64 := RESET_PC
+def DRAM_SIZE : BitVec 64 := 0x10000#64
+
+/-- Stage-1 4 KB physical memory region bases. -/
+def MROM_BASE  : BitVec 64 := 0x80000000#64
+def VAULT_BASE : BitVec 64 := 0x80001000#64
+def UCODE_BASE : BitVec 64 := 0x80002000#64
+def UDATA_BASE : BitVec 64 := 0x80003000#64
+
+/-- QEMU `virt` NS16550A UART0 MMIO base address (THR at offset +0, LSR at offset +5). -/
+def UART0_BASE : BitVec 64 := 0x10000000#64
+
+/-- Standard RISC-V CSR addresses (Privileged Spec v1.12). -/
+def CSR_SATP     : BitVec 12 := 0x180#12
+def CSR_MSTATUS  : BitVec 12 := 0x300#12
+def CSR_MISA     : BitVec 12 := 0x301#12
+def CSR_MTVEC    : BitVec 12 := 0x305#12
+def CSR_MEPC     : BitVec 12 := 0x341#12
+def CSR_MCAUSE   : BitVec 12 := 0x342#12
+def CSR_MTVAL    : BitVec 12 := 0x343#12
+def CSR_PMPCFG0  : BitVec 12 := 0x3A0#12
+def CSR_PMPADDR0 : BitVec 12 := 0x3B0#12
+def CSR_PMPADDR1 : BitVec 12 := 0x3B1#12
+def CSR_PMPADDR2 : BitVec 12 := 0x3B2#12
+def CSR_PMPADDR3 : BitVec 12 := 0x3B3#12
+def CSR_MCYCLE   : BitVec 12 := 0xB00#12
+def CSR_MINSTRET : BitVec 12 := 0xB02#12
+
+/-- RISC-V Privilege Modes (`mstatus.MPP` encoding). -/
+def PRIV_U : BitVec 2 := 0#2
+def PRIV_S : BitVec 2 := 1#2
+def PRIV_M : BitVec 2 := 3#2
+
+/-- RISC-V Synchronous Exception Cause Codes (`mcause`). -/
+def CAUSE_FETCH_FAULT  : BitVec 64 := 1#64
+def CAUSE_ILLEGAL_INSN : BitVec 64 := 2#64
+def CAUSE_LOAD_FAULT   : BitVec 64 := 5#64
+def CAUSE_STORE_FAULT  : BitVec 64 := 7#64
+def CAUSE_ECALL_U      : BitVec 64 := 8#64
+def CAUSE_ECALL_S      : BitVec 64 := 9#64
+def CAUSE_ECALL_M      : BitVec 64 := 11#64
+
+/-- RISC-V PMP configuration bitfield constants (Privileged Spec v1.12 §3.7.1). -/
+def PMP_R       : BitVec 8 := 0x01#8
+def PMP_W       : BitVec 8 := 0x02#8
+def PMP_X       : BitVec 8 := 0x04#8
+def PMP_A_OFF   : BitVec 8 := 0x00#8
+def PMP_A_TOR   : BitVec 8 := 0x08#8
+def PMP_A_NA4   : BitVec 8 := 0x10#8
+def PMP_A_NAPOT : BitVec 8 := 0x18#8
+def PMP_L       : BitVec 8 := 0x80#8
+
+/-- Stage-1 Hardware-Enforced 4-Entry PMP Configuration Contract:
+    - PMP0 (`0x8000_0000..0x8000_0FFF`, 4 KB): M-mode Firmware ROM + Trap Handler (`cfg0 = 0x18`)
+    - PMP1 (`0x8000_1000..0x8000_1FFF`, 4 KB): M-mode Secret/Key Vault RAM (`cfg1 = 0x18`)
+    - PMP2 (`0x8000_2000..0x8000_2FFF`, 4 KB): Locked W^X U-mode Code Sandbox (`cfg2 = 0x9D`)
+    - PMP3 (`0x8000_3000..0x8000_3FFF`, 4 KB): Locked W^X U-mode Data Sandbox (`cfg3 = 0x9B`) -/
+def STAGE1_PMPADDR0 : BitVec 64 := 0x200001FF#64
+def STAGE1_PMPADDR1 : BitVec 64 := 0x200005FF#64
+def STAGE1_PMPADDR2 : BitVec 64 := 0x200009FF#64
+def STAGE1_PMPADDR3 : BitVec 64 := 0x20000DFF#64
+def STAGE1_PMPCFG0  : BitVec 64 := 0x000000009B9D1818#64
+
+/-- Physical address range predicates for Stage-1 regions and 64 KB DRAM. -/
+def inDram (a : BitVec 64) : Bool :=
+  DRAM_BASE <= a && a < DRAM_BASE + DRAM_SIZE
+
+def inMModeRom (a : BitVec 64) : Bool :=
+  0x80000000#64 <= a && a <= 0x80000FFF#64
+
+def inVault (a : BitVec 64) : Bool :=
+  0x80001000#64 <= a && a <= 0x80001FFF#64
+
+def inUCode (a : BitVec 64) : Bool :=
+  0x80002000#64 <= a && a <= 0x80002FFF#64
+
+def inUData (a : BitVec 64) : Bool :=
+  0x80003000#64 <= a && a <= 0x80003FFF#64
+
+/-! ### Bit-Exact RV64I + Zicsr Instruction Encoders (Little-Endian 32-bit Words) -/
+
+def encLui (rd : BitVec 5) (imm20 : BitVec 20) : BitVec 32 :=
+  imm20 ++ rd ++ 0b0110111#7
+
+def encAuipc (rd : BitVec 5) (imm20 : BitVec 20) : BitVec 32 :=
+  imm20 ++ rd ++ 0b0010111#7
+
+def encJal (rd : BitVec 5) (offset : BitVec 21) : BitVec 32 :=
+  let b20    := offset.extractLsb' 20 1
+  let b10_1  := offset.extractLsb' 1 10
+  let b11    := offset.extractLsb' 11 1
+  let b19_12 := offset.extractLsb' 12 8
+  b20 ++ b10_1 ++ b11 ++ b19_12 ++ rd ++ 0b1101111#7
+
+/-- `JAL x0, -4` (tight 1-instruction loop back to previous word). -/
+def encJalBack4 : BitVec 32 := 0xFFDFF06F#32
+
+def encJalr (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ 0b000#3 ++ rd ++ 0b1100111#7
+
+private def encBranch (funct3 : BitVec 3) (rs1 rs2 : BitVec 5) (offset : BitVec 13) : BitVec 32 :=
+  let b12   := offset.extractLsb' 12 1
+  let b10_5 := offset.extractLsb' 5 6
+  let b4_1  := offset.extractLsb' 1 4
+  let b11   := offset.extractLsb' 11 1
+  b12 ++ b10_5 ++ rs2 ++ rs1 ++ funct3 ++ b4_1 ++ b11 ++ 0b1100011#7
+
+def encBeq  (rs1 rs2 : BitVec 5) (offset : BitVec 13) : BitVec 32 := encBranch 0b000#3 rs1 rs2 offset
+def encBne  (rs1 rs2 : BitVec 5) (offset : BitVec 13) : BitVec 32 := encBranch 0b001#3 rs1 rs2 offset
+def encBlt  (rs1 rs2 : BitVec 5) (offset : BitVec 13) : BitVec 32 := encBranch 0b100#3 rs1 rs2 offset
+def encBge  (rs1 rs2 : BitVec 5) (offset : BitVec 13) : BitVec 32 := encBranch 0b101#3 rs1 rs2 offset
+def encBltu (rs1 rs2 : BitVec 5) (offset : BitVec 13) : BitVec 32 := encBranch 0b110#3 rs1 rs2 offset
+def encBgeu (rs1 rs2 : BitVec 5) (offset : BitVec 13) : BitVec 32 := encBranch 0b111#3 rs1 rs2 offset
+
+private def encLoad (funct3 : BitVec 3) (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ funct3 ++ rd ++ 0b0000011#7
+
+def encLb  (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encLoad 0b000#3 rd rs1 imm12
+def encLh  (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encLoad 0b001#3 rd rs1 imm12
+def encLw  (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encLoad 0b010#3 rd rs1 imm12
+def encLd  (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encLoad 0b011#3 rd rs1 imm12
+def encLbu (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encLoad 0b100#3 rd rs1 imm12
+def encLhu (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encLoad 0b101#3 rd rs1 imm12
+def encLwu (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encLoad 0b110#3 rd rs1 imm12
+
+private def encStore (funct3 : BitVec 3) (rs1 rs2 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  let hi : BitVec 7 := imm12.extractLsb' 5 7
+  let lo : BitVec 5 := imm12.extractLsb' 0 5
+  hi ++ rs2 ++ rs1 ++ funct3 ++ lo ++ 0b0100011#7
+
+def encSb (rs1 rs2 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encStore 0b000#3 rs1 rs2 imm12
+def encSh (rs1 rs2 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encStore 0b001#3 rs1 rs2 imm12
+def encSw (rs1 rs2 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encStore 0b010#3 rs1 rs2 imm12
+def encSd (rs1 rs2 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 := encStore 0b011#3 rs1 rs2 imm12
+
+def encAddi (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ 0b000#3 ++ rd ++ 0b0010011#7
+
+def encSlti (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ 0b010#3 ++ rd ++ 0b0010011#7
+
+def encSltiu (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ 0b011#3 ++ rd ++ 0b0010011#7
+
+def encXori (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ 0b100#3 ++ rd ++ 0b0010011#7
+
+def encOri (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ 0b110#3 ++ rd ++ 0b0010011#7
+
+def encAndi (rd rs1 : BitVec 5) (imm12 : BitVec 12) : BitVec 32 :=
+  imm12 ++ rs1 ++ 0b111#3 ++ rd ++ 0b0010011#7
+
+def encSlli (rd rs1 : BitVec 5) (shamt : BitVec 6) : BitVec 32 :=
+  0b000000#6 ++ shamt ++ rs1 ++ 0b001#3 ++ rd ++ 0b0010011#7
+
+def encSrli (rd rs1 : BitVec 5) (shamt : BitVec 6) : BitVec 32 :=
+  0b000000#6 ++ shamt ++ rs1 ++ 0b101#3 ++ rd ++ 0b0010011#7
+
+def encSrai (rd rs1 : BitVec 5) (shamt : BitVec 6) : BitVec 32 :=
+  0b010000#6 ++ shamt ++ rs1 ++ 0b101#3 ++ rd ++ 0b0010011#7
+
+private def encOp (funct7 : BitVec 7) (funct3 : BitVec 3) (rd rs1 rs2 : BitVec 5) : BitVec 32 :=
+  funct7 ++ rs2 ++ rs1 ++ funct3 ++ rd ++ 0b0110011#7
+
+def encAdd  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b000#3 rd rs1 rs2
+def encSub  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0100000#7 0b000#3 rd rs1 rs2
+def encSll  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b001#3 rd rs1 rs2
+def encSlt  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b010#3 rd rs1 rs2
+def encSltu (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b011#3 rd rs1 rs2
+def encXor  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b100#3 rd rs1 rs2
+def encSrl  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b101#3 rd rs1 rs2
+def encSra  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0100000#7 0b101#3 rd rs1 rs2
+def encOr   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b110#3 rd rs1 rs2
+def encAnd  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp 0b0000000#7 0b111#3 rd rs1 rs2
+
+def encCsrrw (rd rs1 : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
+  csr ++ rs1 ++ 0b001#3 ++ rd ++ 0b1110011#7
+
+def encCsrrs (rd rs1 : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
+  csr ++ rs1 ++ 0b010#3 ++ rd ++ 0b1110011#7
+
+def encCsrrc (rd rs1 : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
+  csr ++ rs1 ++ 0b011#3 ++ rd ++ 0b1110011#7
+
+def encCsrrwi (rd : BitVec 5) (zimm : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
+  csr ++ zimm ++ 0b101#3 ++ rd ++ 0b1110011#7
+
+def encCsrrsi (rd : BitVec 5) (zimm : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
+  csr ++ zimm ++ 0b110#3 ++ rd ++ 0b1110011#7
+
+def encCsrrci (rd : BitVec 5) (zimm : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
+  csr ++ zimm ++ 0b111#3 ++ rd ++ 0b1110011#7
+
+/-- `ECALL` (Environment Call, RISC-V System Instruction). -/
+def encEcall : BitVec 32 := 0x00000073#32
+
+/-- `WFI` (Wait For Interrupt, RISC-V Privileged System Instruction). -/
+def encWfi : BitVec 32 := 0x10500073#32
+
+/-- `MRET` (Machine-Mode Exception Return, RISC-V Privileged System Instruction). -/
+def encMret : BitVec 32 := 0x30200073#32
+
+/-! ### Decoded RV64I + Zicsr Instruction AST & Exact 32-Bit Decoder -/
+
+inductive Instr where
+  | lui    (rd : BitVec 5) (imm20 : BitVec 20)
+  | auipc  (rd : BitVec 5) (imm20 : BitVec 20)
+  | jal    (rd : BitVec 5) (offset : BitVec 21)
+  | jalr   (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | beq    (rs1 rs2 : BitVec 5) (offset : BitVec 13)
+  | bne    (rs1 rs2 : BitVec 5) (offset : BitVec 13)
+  | blt    (rs1 rs2 : BitVec 5) (offset : BitVec 13)
+  | bge    (rs1 rs2 : BitVec 5) (offset : BitVec 13)
+  | bltu   (rs1 rs2 : BitVec 5) (offset : BitVec 13)
+  | bgeu   (rs1 rs2 : BitVec 5) (offset : BitVec 13)
+  | lb     (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | lh     (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | lw     (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | ld     (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | lbu    (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | lhu    (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | lwu    (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | sb     (rs1 rs2 : BitVec 5) (imm12 : BitVec 12)
+  | sh     (rs1 rs2 : BitVec 5) (imm12 : BitVec 12)
+  | sw     (rs1 rs2 : BitVec 5) (imm12 : BitVec 12)
+  | sd     (rs1 rs2 : BitVec 5) (imm12 : BitVec 12)
+  | addi   (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | slti   (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | sltiu  (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | xori   (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | ori    (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | andi   (rd rs1 : BitVec 5) (imm12 : BitVec 12)
+  | slli   (rd rs1 : BitVec 5) (shamt : BitVec 6)
+  | srli   (rd rs1 : BitVec 5) (shamt : BitVec 6)
+  | srai   (rd rs1 : BitVec 5) (shamt : BitVec 6)
+  | add    (rd rs1 rs2 : BitVec 5)
+  | sub    (rd rs1 rs2 : BitVec 5)
+  | sll    (rd rs1 rs2 : BitVec 5)
+  | slt    (rd rs1 rs2 : BitVec 5)
+  | sltu   (rd rs1 rs2 : BitVec 5)
+  | xor    (rd rs1 rs2 : BitVec 5)
+  | srl    (rd rs1 rs2 : BitVec 5)
+  | sra    (rd rs1 rs2 : BitVec 5)
+  | or     (rd rs1 rs2 : BitVec 5)
+  | and    (rd rs1 rs2 : BitVec 5)
+  | csrrw  (rd rs1 : BitVec 5) (csr : BitVec 12)
+  | csrrs  (rd rs1 : BitVec 5) (csr : BitVec 12)
+  | csrrc  (rd rs1 : BitVec 5) (csr : BitVec 12)
+  | csrrwi (rd zimm : BitVec 5) (csr : BitVec 12)
+  | csrrsi (rd zimm : BitVec 5) (csr : BitVec 12)
+  | csrrci (rd zimm : BitVec 5) (csr : BitVec 12)
+  | ecall
+  | wfi
+  | mret
+  | illegal (word : BitVec 32)
+  deriving DecidableEq, Repr
+
+/-- Exact 32-bit RV64GC (RV64I + Zicsr + Privileged System) instruction decoder. -/
+def decode (w : BitVec 32) : Instr :=
+  let opcode := w.extractLsb' 0 7
+  let rd     := w.extractLsb' 7 5
+  let funct3 := w.extractLsb' 12 3
+  let rs1    := w.extractLsb' 15 5
+  let rs2    := w.extractLsb' 20 5
+  let funct7 := w.extractLsb' 25 7
+  if w == encWfi then
+    .wfi
+  else if w == encMret then
+    .mret
+  else if w == encEcall then
+    .ecall
+  else if opcode == 0b0110111#7 then
+    .lui rd (w.extractLsb' 12 20)
+  else if opcode == 0b0010111#7 then
+    .auipc rd (w.extractLsb' 12 20)
+  else if opcode == 0b1101111#7 then
+    let b20    := w.extractLsb' 31 1
+    let b10_1  := w.extractLsb' 21 10
+    let b11    := w.extractLsb' 20 1
+    let b19_12 := w.extractLsb' 12 8
+    let off : BitVec 21 := b20 ++ b19_12 ++ b11 ++ b10_1 ++ 0#1
+    .jal rd off
+  else if opcode == 0b1100111#7 && funct3 == 0b000#3 then
+    .jalr rd rs1 (w.extractLsb' 20 12)
+  else if opcode == 0b1100011#7 then
+    let b12   := w.extractLsb' 31 1
+    let b11   := w.extractLsb' 7 1
+    let b10_5 := w.extractLsb' 25 6
+    let b4_1  := w.extractLsb' 8 4
+    let off : BitVec 13 := b12 ++ b11 ++ b10_5 ++ b4_1 ++ 0#1
+    if funct3 == 0b000#3 then .beq rs1 rs2 off
+    else if funct3 == 0b001#3 then .bne rs1 rs2 off
+    else if funct3 == 0b100#3 then .blt rs1 rs2 off
+    else if funct3 == 0b101#3 then .bge rs1 rs2 off
+    else if funct3 == 0b110#3 then .bltu rs1 rs2 off
+    else if funct3 == 0b111#3 then .bgeu rs1 rs2 off
+    else .illegal w
+  else if opcode == 0b0000011#7 then
+    let imm12 := w.extractLsb' 20 12
+    if funct3 == 0b000#3 then .lb rd rs1 imm12
+    else if funct3 == 0b001#3 then .lh rd rs1 imm12
+    else if funct3 == 0b010#3 then .lw rd rs1 imm12
+    else if funct3 == 0b011#3 then .ld rd rs1 imm12
+    else if funct3 == 0b100#3 then .lbu rd rs1 imm12
+    else if funct3 == 0b101#3 then .lhu rd rs1 imm12
+    else if funct3 == 0b110#3 then .lwu rd rs1 imm12
+    else .illegal w
+  else if opcode == 0b0100011#7 then
+    let imm12 : BitVec 12 := w.extractLsb' 25 7 ++ w.extractLsb' 7 5
+    if funct3 == 0b000#3 then .sb rs1 rs2 imm12
+    else if funct3 == 0b001#3 then .sh rs1 rs2 imm12
+    else if funct3 == 0b010#3 then .sw rs1 rs2 imm12
+    else if funct3 == 0b011#3 then .sd rs1 rs2 imm12
+    else .illegal w
+  else if opcode == 0b0010011#7 then
+    let imm12 := w.extractLsb' 20 12
+    let shHi  := w.extractLsb' 26 6
+    let shamt := w.extractLsb' 20 6
+    if funct3 == 0b000#3 then .addi rd rs1 imm12
+    else if funct3 == 0b010#3 then .slti rd rs1 imm12
+    else if funct3 == 0b011#3 then .sltiu rd rs1 imm12
+    else if funct3 == 0b100#3 then .xori rd rs1 imm12
+    else if funct3 == 0b110#3 then .ori rd rs1 imm12
+    else if funct3 == 0b111#3 then .andi rd rs1 imm12
+    else if funct3 == 0b001#3 && shHi == 0#6 then .slli rd rs1 shamt
+    else if funct3 == 0b101#3 && shHi == 0#6 then .srli rd rs1 shamt
+    else if funct3 == 0b101#3 && shHi == 0b010000#6 then .srai rd rs1 shamt
+    else .illegal w
+  else if opcode == 0b0110011#7 then
+    if funct7 == 0b0000000#7 then
+      if funct3 == 0b000#3 then .add rd rs1 rs2
+      else if funct3 == 0b001#3 then .sll rd rs1 rs2
+      else if funct3 == 0b010#3 then .slt rd rs1 rs2
+      else if funct3 == 0b011#3 then .sltu rd rs1 rs2
+      else if funct3 == 0b100#3 then .xor rd rs1 rs2
+      else if funct3 == 0b101#3 then .srl rd rs1 rs2
+      else if funct3 == 0b110#3 then .or rd rs1 rs2
+      else if funct3 == 0b111#3 then .and rd rs1 rs2
+      else .illegal w
+    else if funct7 == 0b0100000#7 then
+      if funct3 == 0b000#3 then .sub rd rs1 rs2
+      else if funct3 == 0b101#3 then .sra rd rs1 rs2
+      else .illegal w
+    else .illegal w
+  else if opcode == 0b1110011#7 then
+    let csr := w.extractLsb' 20 12
+    if funct3 == 0b001#3 then .csrrw rd rs1 csr
+    else if funct3 == 0b010#3 then .csrrs rd rs1 csr
+    else if funct3 == 0b011#3 then .csrrc rd rs1 csr
+    else if funct3 == 0b101#3 then .csrrwi rd rs1 csr
+    else if funct3 == 0b110#3 then .csrrsi rd rs1 csr
+    else if funct3 == 0b111#3 then .csrrci rd rs1 csr
+    else .illegal w
+  else
+    .illegal w
+
+/-! ### Phase-1 M-Mode Boot Verification Model (Preserved Unchanged for Backward Compatibility) -/
+
+/-- Architectural machine state for Phase-1 RV64GC M-mode boot verification. -/
+structure MachineState where
+  pc       : BitVec 64 := RESET_PC
+  regs     : BitVec 5 → BitVec 64 := fun _ => 0#64
+  pmpcfg0  : BitVec 64 := 0#64
+  pmpaddr0 : BitVec 64 := 0#64
+  mstatus  : BitVec 64 := 0x0000000A00001800#64 -- MPP=M (11), UXL/SXL=64
+  satp     : BitVec 64 := 0#64                   -- Bare mode at reset
+  mcycle   : Nat := 0
+  uartTx   : List (BitVec 8) := []
+  halted   : Bool := false
+  trapped  : Bool := false
+
+def readReg (st : MachineState) (r : BitVec 5) : BitVec 64 :=
+  if r == 0#5 then 0#64 else st.regs r
+
+def writeReg (st : MachineState) (r : BitVec 5) (v : BitVec 64) : MachineState :=
+  if r == 0#5 then st
+  else { st with regs := fun k => if k == r then v else st.regs k }
+
+def readCsr (st : MachineState) (csr : BitVec 12) : BitVec 64 :=
+  if csr == CSR_PMPCFG0 then st.pmpcfg0
+  else if csr == CSR_PMPADDR0 then st.pmpaddr0
+  else if csr == CSR_MSTATUS then st.mstatus
+  else if csr == CSR_SATP then st.satp
+  else if csr == CSR_MCYCLE then BitVec.ofNat 64 st.mcycle
+  else 0#64
+
+def writeCsr (st : MachineState) (csr : BitVec 12) (v : BitVec 64) : MachineState :=
+  if csr == CSR_PMPCFG0 then { st with pmpcfg0 := v }
+  else if csr == CSR_PMPADDR0 then { st with pmpaddr0 := v &&& 0x003FFFFFFFFFFFFF#64 }
+  else if csr == CSR_MSTATUS then { st with mstatus := v }
+  else if csr == CSR_SATP then { st with satp := v }
+  else st
+
+/-- Fetch a 32-bit instruction word from a ROM anchored at `RESET_PC`. -/
+def fetchWord (rom : List (BitVec 32)) (pc : BitVec 64) : Option (BitVec 32) :=
+  if pc < RESET_PC then none
+  else
+    let delta := (pc - RESET_PC).toNat
+    if delta % 4 != 0 then none
+    else rom[delta / 4]?
+
+/-- Single-step small-step operational semantics of Phase-1 RV64GC boot execution. -/
+def step (rom : List (BitVec 32)) (st : MachineState) : MachineState :=
+  if st.halted || st.trapped then st
+  else
+    match fetchWord rom st.pc with
+    | none => { st with trapped := true }
+    | some word =>
+      let st1 := { st with mcycle := st.mcycle + 1 }
+      match decode word with
+      | .lui rd imm20 =>
+        let val : BitVec 64 := (imm20 ++ 0#12).signExtend 64
+        { writeReg st1 rd val with pc := st.pc + 4#64 }
+      | .addi rd rs1 imm12 =>
+        let val := readReg st1 rs1 + imm12.signExtend 64
+        { writeReg st1 rd val with pc := st.pc + 4#64 }
+      | .ori rd rs1 imm12 =>
+        let val := readReg st1 rs1 ||| imm12.signExtend 64
+        { writeReg st1 rd val with pc := st.pc + 4#64 }
+      | .srli rd rs1 shamt =>
+        let val := readReg st1 rs1 >>> shamt.toNat
+        { writeReg st1 rd val with pc := st.pc + 4#64 }
+      | .sb rs1 rs2 imm12 =>
+        let addr := readReg st1 rs1 + imm12.signExtend 64
+        let byte : BitVec 8 := (readReg st1 rs2).extractLsb' 0 8
+        let tx := if addr == UART0_BASE then st1.uartTx ++ [byte] else st1.uartTx
+        { st1 with uartTx := tx, pc := st.pc + 4#64 }
+      | .csrrw rd rs1 csr =>
+        let old := readCsr st1 csr
+        let nw  := readReg st1 rs1
+        let st2 := writeCsr (writeReg st1 rd old) csr nw
+        { st2 with pc := st.pc + 4#64 }
+      | .csrrwi rd zimm csr =>
+        let old := readCsr st1 csr
+        let nw  := zimm.zeroExtend 64
+        let st2 := writeCsr (writeReg st1 rd old) csr nw
+        { st2 with pc := st.pc + 4#64 }
+      | .wfi =>
+        { st1 with halted := true, pc := st.pc + 4#64 }
+      | .jal rd off =>
+        let st2 := writeReg st1 rd (st.pc + 4#64)
+        { st2 with pc := st.pc + off.signExtend 64 }
+      | _ =>
+        { st1 with trapped := true }
+
+/-- Bounded deterministic execution of `n` clock cycles (Phase-1 model). -/
+def run (rom : List (BitVec 32)) : Nat → MachineState → MachineState
+  | 0, st => st
+  | n + 1, st => run rom n (step rom st)
+
+/-! ### Stage-1 Hardware-Enforced 4-Entry Locked PMP & M/U Isolation Machine Model -/
+
+/-- Full Stage-1 RV64GC architectural state with unified byte-addressable DRAM,
+    4-entry hardware-locked PMP (`pmpcfg0`, `pmpaddr0..3`), privilege modes (`M`/`S`/`U`),
+    and real `mtvec`/`mepc`/`mcause`/`mtval` trap vectoring. -/
+structure SecureState where
+  pc       : BitVec 64 := RESET_PC
+  regs     : BitVec 5 → BitVec 64 := fun _ => 0#64
+  mem      : BitVec 64 → BitVec 8 := fun _ => 0#8
+  pmpcfg0  : BitVec 64 := 0#64
+  pmpaddr0 : BitVec 64 := 0#64
+  pmpaddr1 : BitVec 64 := 0#64
+  pmpaddr2 : BitVec 64 := 0#64
+  pmpaddr3 : BitVec 64 := 0#64
+  mstatus  : BitVec 64 := 0x0000000A00001800#64 -- MPP=M (11), UXL/SXL=64
+  mtvec    : BitVec 64 := 0#64
+  mepc     : BitVec 64 := 0#64
+  mcause   : BitVec 64 := 0#64
+  mtval    : BitVec 64 := 0#64
+  satp     : BitVec 64 := 0#64
+  mcycle   : Nat := 0
+  privMode : BitVec 2 := PRIV_M
+  uartTx   : List (BitVec 8) := []
+  halted   : Bool := false
+  trapped  : Bool := false
+
+/-- Stage-1 hardware PMP policy active predicate. -/
+def stage1PmpActive (st : SecureState) : Prop :=
+  st.pmpcfg0  = STAGE1_PMPCFG0 ∧
+  st.pmpaddr0 = STAGE1_PMPADDR0 ∧
+  st.pmpaddr1 = STAGE1_PMPADDR1 ∧
+  st.pmpaddr2 = STAGE1_PMPADDR2 ∧
+  st.pmpaddr3 = STAGE1_PMPADDR3
+
+def readRegSecure (st : SecureState) (r : BitVec 5) : BitVec 64 :=
+  if r == 0#5 then 0#64 else st.regs r
+
+def writeRegSecure (st : SecureState) (r : BitVec 5) (v : BitVec 64) : SecureState :=
+  if r == 0#5 then st
+  else { st with regs := fun k => if k == r then v else st.regs k }
+
+/-- Returns true iff all 32 architectural GPRs are scrubbed to zero. -/
+def allRegsZero (st : SecureState) : Bool :=
+  (List.range 32).all fun i => readRegSecure st (BitVec.ofNat 5 i) == 0#64
+
+/-- Extract PMP configuration byte `idx` (`0..3`) from `pmpcfg0`. -/
+def pmpCfgByte (pmpcfg0 : BitVec 64) (idx : Fin 4) : BitVec 8 :=
+  match idx with
+  | ⟨0, _⟩ => pmpcfg0.extractLsb' 0 8
+  | ⟨1, _⟩ => pmpcfg0.extractLsb' 8 8
+  | ⟨2, _⟩ => pmpcfg0.extractLsb' 16 8
+  | ⟨3, _⟩ => pmpcfg0.extractLsb' 24 8
+
+/-- Returns true iff PMP entry `idx` has its hardware Lock bit (`L`, bit 7) set. -/
+def pmpEntryLocked (pmpcfg0 : BitVec 64) (idx : Fin 4) : Bool :=
+  (pmpCfgByte pmpcfg0 idx &&& PMP_L) != 0#8
+
+/-- Read `pmpaddr_idx` (`idx ∈ 0..3`) from `SecureState`. -/
+def pmpAddrAt (st : SecureState) (idx : Fin 4) : BitVec 64 :=
+  match idx with
+  | ⟨0, _⟩ => st.pmpaddr0
+  | ⟨1, _⟩ => st.pmpaddr1
+  | ⟨2, _⟩ => st.pmpaddr2
+  | ⟨3, _⟩ => st.pmpaddr3
+
+/-- Per-byte hardware lock enforcement for `pmpcfg0`: if bit 7 (`L`) is already set,
+    ignore the write and preserve `oldByte` until hardware reset. -/
+def mergePmpCfgByte (oldByte newByte : BitVec 8) : BitVec 8 :=
+  if (oldByte &&& PMP_L) != 0#8 then oldByte else newByte
+
+/-- Hardware-locked write to `pmpcfg0` (enforces `L=1` immutability byte-by-byte). -/
+def writePmpCfg0Locked (oldCfg newCfg : BitVec 64) : BitVec 64 :=
+  let b0 := mergePmpCfgByte (oldCfg.extractLsb' 0 8)  (newCfg.extractLsb' 0 8)
+  let b1 := mergePmpCfgByte (oldCfg.extractLsb' 8 8)  (newCfg.extractLsb' 8 8)
+  let b2 := mergePmpCfgByte (oldCfg.extractLsb' 16 8) (newCfg.extractLsb' 16 8)
+  let b3 := mergePmpCfgByte (oldCfg.extractLsb' 24 8) (newCfg.extractLsb' 24 8)
+  let b4 := mergePmpCfgByte (oldCfg.extractLsb' 32 8) (newCfg.extractLsb' 32 8)
+  let b5 := mergePmpCfgByte (oldCfg.extractLsb' 40 8) (newCfg.extractLsb' 40 8)
+  let b6 := mergePmpCfgByte (oldCfg.extractLsb' 48 8) (newCfg.extractLsb' 48 8)
+  let b7 := mergePmpCfgByte (oldCfg.extractLsb' 56 8) (newCfg.extractLsb' 56 8)
+  b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0
+
+/-- Minimum privilege level encoded in RISC-V CSR address bits `[9:8]`. -/
+def csrMinPriv (csr : BitVec 12) : BitVec 2 :=
+  csr.extractLsb' 8 2
+
+/-- Returns true iff RISC-V CSR address bits `[11:10] == 11` (read-only CSR). -/
+def csrReadOnly (csr : BitVec 12) : Bool :=
+  csr.extractLsb' 10 2 == 3#2
+
+def readCsrSecure (st : SecureState) (csr : BitVec 12) : BitVec 64 :=
+  if csr == CSR_MSTATUS then st.mstatus
+  else if csr == CSR_MISA then 0x800000000014112D#64
+  else if csr == CSR_MTVEC then st.mtvec
+  else if csr == CSR_MEPC then st.mepc
+  else if csr == CSR_MCAUSE then st.mcause
+  else if csr == CSR_MTVAL then st.mtval
+  else if csr == CSR_PMPCFG0 then st.pmpcfg0
+  else if csr == CSR_PMPADDR0 then st.pmpaddr0
+  else if csr == CSR_PMPADDR1 then st.pmpaddr1
+  else if csr == CSR_PMPADDR2 then st.pmpaddr2
+  else if csr == CSR_PMPADDR3 then st.pmpaddr3
+  else if csr == CSR_SATP then st.satp
+  else if csr == CSR_MCYCLE then BitVec.ofNat 64 st.mcycle
+  else if csr == CSR_MINSTRET then BitVec.ofNat 64 st.mcycle
+  else 0#64
+
+/-- Write a CSR in `SecureState`, enforcing `L=1` hardware PMP immutability on `pmpcfg0` and `pmpaddr0..3`
+    (even when executed in M-mode) and 54-bit WARL masking on `pmpaddr0..3`. -/
+def writeCsrSecure (st : SecureState) (csr : BitVec 12) (v : BitVec 64) : SecureState :=
+  let mask54 : BitVec 64 := 0x003FFFFFFFFFFFFF#64
+  if csr == CSR_MSTATUS then { st with mstatus := v }
+  else if csr == CSR_MTVEC then { st with mtvec := v }
+  else if csr == CSR_MEPC then { st with mepc := v }
+  else if csr == CSR_MCAUSE then { st with mcause := v }
+  else if csr == CSR_MTVAL then { st with mtval := v }
+  else if csr == CSR_PMPCFG0 then
+    { st with pmpcfg0 := writePmpCfg0Locked st.pmpcfg0 v }
+  else if csr == CSR_PMPADDR0 then
+    if pmpEntryLocked st.pmpcfg0 ⟨0, by decide⟩ then st
+    else { st with pmpaddr0 := v &&& mask54 }
+  else if csr == CSR_PMPADDR1 then
+    if pmpEntryLocked st.pmpcfg0 ⟨1, by decide⟩ then st
+    else { st with pmpaddr1 := v &&& mask54 }
+  else if csr == CSR_PMPADDR2 then
+    if pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ then st
+    else { st with pmpaddr2 := v &&& mask54 }
+  else if csr == CSR_PMPADDR3 then
+    if pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ then st
+    else { st with pmpaddr3 := v &&& mask54 }
+  else if csr == CSR_SATP then { st with satp := v }
+  else st
+
+/-- Exact branchless NAPOT address matching (RISC-V Priv Spec v1.12 §3.7.1).
+    When `pmpaddr` has >= 53 trailing 1-bits, it covers the entire 56-bit physical space;
+    otherwise `mask = ((pmpaddr ^^^ (pmpaddr + 1)) <<< 2) ||| 3` masks the `2^(ones+3)` region. -/
+def napotMatch (pmpaddr paddr : BitVec 64) : Bool :=
+  if (pmpaddr &&& 0x001FFFFFFFFFFFFF#64) == 0x001FFFFFFFFFFFFF#64 then
+    true
+  else
+    let mask : BitVec 64 := ((pmpaddr ^^^ (pmpaddr + 1#64)) <<< 2) ||| 3#64
+    ((paddr ^^^ (pmpaddr <<< 2)) &&& ~~~mask) == 0#64
+
+/-- Single PMP entry address match (`OFF=0`, `TOR=1`, `NA4=2`, `NAPOT=3`). -/
+def pmpEntryMatch (cfg : BitVec 8) (prevAddr pmpaddr paddr : BitVec 64) : Bool :=
+  let aMode := (cfg >>> 3) &&& 3#8
+  if aMode == 0#8 then false
+  else if aMode == 1#8 then
+    (prevAddr <<< 2) <= paddr && paddr < (pmpaddr <<< 2)
+  else if aMode == 2#8 then
+    ((paddr ^^^ (pmpaddr <<< 2)) &&& ~~~3#64) == 0#64
+  else
+    napotMatch pmpaddr paddr
+
+/-- Permission check for a matched PMP entry:
+    M-mode bypasses unlocked entries (`L=0`); locked entries (`L=1`) and S/U-mode require `accessMask`. -/
+def pmpCheckCfg (priv : BitVec 2) (cfg accessMask : BitVec 8) : Bool :=
+  if priv == PRIV_M && (cfg &&& PMP_L) == 0#8 then true
+  else (cfg &&& accessMask) == accessMask
+
+/-- Pure bit-vector 4-entry priority PMP check (lowest-numbered matching entry wins;
+    unmatched addresses are allowed in M-mode and denied in S/U-mode). -/
+def pmpAllowRaw (priv : BitVec 2) (pmpcfg0 pmpaddr0 pmpaddr1 pmpaddr2 pmpaddr3 paddr : BitVec 64)
+    (accessMask : BitVec 8) : Bool :=
+  let cfg0 := pmpcfg0.extractLsb' 0 8
+  let cfg1 := pmpcfg0.extractLsb' 8 8
+  let cfg2 := pmpcfg0.extractLsb' 16 8
+  let cfg3 := pmpcfg0.extractLsb' 24 8
+  if pmpEntryMatch cfg0 0#64 pmpaddr0 paddr then
+    pmpCheckCfg priv cfg0 accessMask
+  else if pmpEntryMatch cfg1 pmpaddr0 pmpaddr1 paddr then
+    pmpCheckCfg priv cfg1 accessMask
+  else if pmpEntryMatch cfg2 pmpaddr1 pmpaddr2 paddr then
+    pmpCheckCfg priv cfg2 accessMask
+  else if pmpEntryMatch cfg3 pmpaddr2 pmpaddr3 paddr then
+    pmpCheckCfg priv cfg3 accessMask
+  else
+    priv == PRIV_M
+
+def pmpAllow (st : SecureState) (paddr : BitVec 64) (accessMask : BitVec 8) : Bool :=
+  pmpAllowRaw st.privMode st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3 paddr accessMask
+
+/-- Multi-byte PMP check: EVERY byte of a `1/2/4/8`-byte access must satisfy PMP. -/
+def pmpAllowRange (st : SecureState) (base : BitVec 64) (width : Nat) (accessMask : BitVec 8) : Bool :=
+  match width with
+  | 0 => true
+  | 1 => pmpAllow st base accessMask
+  | 2 => pmpAllow st base accessMask && pmpAllow st (base + 1#64) accessMask
+  | 4 => pmpAllow st base accessMask && pmpAllow st (base + 1#64) accessMask &&
+         pmpAllow st (base + 2#64) accessMask && pmpAllow st (base + 3#64) accessMask
+  | 8 => pmpAllow st base accessMask && pmpAllow st (base + 1#64) accessMask &&
+         pmpAllow st (base + 2#64) accessMask && pmpAllow st (base + 3#64) accessMask &&
+         pmpAllow st (base + 4#64) accessMask && pmpAllow st (base + 5#64) accessMask &&
+         pmpAllow st (base + 6#64) accessMask && pmpAllow st (base + 7#64) accessMask
+  | _ => false
+
+/-- Multi-byte DRAM bounds check: EVERY byte of a `1/2/4/8`-byte access lies in 64 KB DRAM. -/
+def inDramRange (base : BitVec 64) (width : Nat) : Bool :=
+  match width with
+  | 0 => true
+  | 1 => inDram base
+  | 2 => inDram base && inDram (base + 1#64)
+  | 4 => inDram base && inDram (base + 1#64) && inDram (base + 2#64) && inDram (base + 3#64)
+  | 8 => inDram base && inDram (base + 1#64) && inDram (base + 2#64) && inDram (base + 3#64) &&
+         inDram (base + 4#64) && inDram (base + 5#64) && inDram (base + 6#64) && inDram (base + 7#64)
+  | _ => false
+
+/-! ### Unified Byte-Addressable Physical Memory Helpers -/
+
+def readU16 (mem : BitVec 64 → BitVec 8) (a : BitVec 64) : BitVec 16 :=
+  mem (a + 1#64) ++ mem a
+
+def readU32 (mem : BitVec 64 → BitVec 8) (a : BitVec 64) : BitVec 32 :=
+  mem (a + 3#64) ++ mem (a + 2#64) ++ mem (a + 1#64) ++ mem a
+
+def readU64 (mem : BitVec 64 → BitVec 8) (a : BitVec 64) : BitVec 64 :=
+  mem (a + 7#64) ++ mem (a + 6#64) ++ mem (a + 5#64) ++ mem (a + 4#64) ++
+  mem (a + 3#64) ++ mem (a + 2#64) ++ mem (a + 1#64) ++ mem a
+
+def writeByte (mem : BitVec 64 → BitVec 8) (a : BitVec 64) (v : BitVec 8) : BitVec 64 → BitVec 8 :=
+  fun k => if k == a then v else mem k
+
+def writeU16 (mem : BitVec 64 → BitVec 8) (a : BitVec 64) (v : BitVec 16) : BitVec 64 → BitVec 8 :=
+  writeByte (writeByte mem a (v.extractLsb' 0 8)) (a + 1#64) (v.extractLsb' 8 8)
+
+def writeU32 (mem : BitVec 64 → BitVec 8) (a : BitVec 64) (v : BitVec 32) : BitVec 64 → BitVec 8 :=
+  let m0 := writeByte mem a (v.extractLsb' 0 8)
+  let m1 := writeByte m0 (a + 1#64) (v.extractLsb' 8 8)
+  let m2 := writeByte m1 (a + 2#64) (v.extractLsb' 16 8)
+  writeByte m2 (a + 3#64) (v.extractLsb' 24 8)
+
+def writeU64 (mem : BitVec 64 → BitVec 8) (a : BitVec 64) (v : BitVec 64) : BitVec 64 → BitVec 8 :=
+  let m0 := writeByte mem a (v.extractLsb' 0 8)
+  let m1 := writeByte m0 (a + 1#64) (v.extractLsb' 8 8)
+  let m2 := writeByte m1 (a + 2#64) (v.extractLsb' 16 8)
+  let m3 := writeByte m2 (a + 3#64) (v.extractLsb' 24 8)
+  let m4 := writeByte m3 (a + 4#64) (v.extractLsb' 32 8)
+  let m5 := writeByte m4 (a + 5#64) (v.extractLsb' 40 8)
+  let m6 := writeByte m5 (a + 6#64) (v.extractLsb' 48 8)
+  writeByte m6 (a + 7#64) (v.extractLsb' 56 8)
+
+/-- Little-endian byte lookup in a 32-bit word list placed at `base`. -/
+def loadWordListByte (base : BitVec 64) (words : List (BitVec 32)) (addr : BitVec 64) : Option (BitVec 8) :=
+  if addr < base then none
+  else
+    let delta := (addr - base).toNat
+    match words[delta / 4]? with
+    | none => none
+    | some w => some (w.extractLsb' ((delta % 4) * 8) 8)
+
+/-- Build initial physical DRAM image with M-mode firmware ROM at `0x8000_0000`
+    and untrusted U-mode payload at `0x8000_2000`. -/
+def initSecureMem (mRom uRom : List (BitVec 32)) : BitVec 64 → BitVec 8 :=
+  fun addr =>
+    match loadWordListByte MROM_BASE mRom addr with
+    | some b => b
+    | none =>
+      match loadWordListByte UCODE_BASE uRom addr with
+      | some b => b
+      | none => 0#8
+
+/-- Construct reset-vector `SecureState` loaded with M-mode ROM (`0x8000_0000`) and U-mode ROM (`0x8000_2000`). -/
+def mkSecureState (mRom uRom : List (BitVec 32)) : SecureState :=
+  { mem := initSecureMem mRom uRom }
+
+/-! ### Stage-1 Trap Vectoring & Small-Step Operational Semantics -/
+
+/-- Hardware synchronous trap transition:
+    records `mepc = pc`, `mcause = cause`, `mtval = tval`; if `mtvec != 0`, switches to M-mode,
+    saves prior privilege mode in `mstatus.MPP` (`[12:11]`), and jumps to `mtvec &&& ~~~3`;
+    if `mtvec == 0`, halts in trapped state (`trapped := true`). -/
+def trapSecure (st : SecureState) (cause tval : BitVec 64) : SecureState :=
+  let stBase := { st with mepc := st.pc, mcause := cause, mtval := tval }
+  if st.mtvec != 0#64 then
+    let mstatus' := (st.mstatus &&& ~~~0x1800#64) ||| (st.privMode.zeroExtend 64 <<< 11)
+    { stBase with
+        privMode := PRIV_M
+        mstatus  := mstatus'
+        pc       := st.mtvec &&& ~~~3#64 }
+  else
+    { stBase with trapped := true }
+
+/-- PMP-guarded 1-byte physical load (supports NS16550A UART0 + 64 KB DRAM). -/
+def loadByteSecure (st : SecureState) (pa : BitVec 64) : Option (BitVec 8) :=
+  if !pmpAllowRange st pa 1 PMP_R then none
+  else if UART0_BASE <= pa && pa < UART0_BASE + 8#64 then
+    some (if pa == UART0_BASE + 5#64 then 0x60#8 else 0#8)
+  else if inDram pa then
+    some (st.mem pa)
+  else
+    none
+
+/-- PMP-guarded 1-byte physical store (supports NS16550A UART0 + 64 KB DRAM). -/
+def storeByteSecure (st : SecureState) (pa : BitVec 64) (v : BitVec 8) : Option SecureState :=
+  if !pmpAllowRange st pa 1 PMP_W then none
+  else if pa == UART0_BASE then
+    some { st with uartTx := st.uartTx ++ [v] }
+  else if UART0_BASE < pa && pa < UART0_BASE + 8#64 then
+    some st
+  else if inDram pa then
+    some { st with mem := writeByte st.mem pa v }
+  else
+    none
+
+/-- Execute one hardware cycle of the full Stage-1 RV64GC machine (`SecureState`). -/
+def stepSecure (st : SecureState) : SecureState :=
+  if st.halted || st.trapped then st
+  else if !(pmpAllowRange st st.pc 4 PMP_X && inDramRange st.pc 4) then
+    trapSecure st CAUSE_FETCH_FAULT st.pc
+  else
+    let word := readU32 st.mem st.pc
+    let st1  := { st with mcycle := st.mcycle + 1 }
+    let nextPc := st.pc + 4#64
+    match decode word with
+    | .lui rd imm20 =>
+      let val : BitVec 64 := (imm20 ++ 0#12).signExtend 64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .auipc rd imm20 =>
+      let val : BitVec 64 := st.pc + (imm20 ++ 0#12).signExtend 64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .jal rd off =>
+      let st2 := writeRegSecure st1 rd nextPc
+      { st2 with pc := st.pc + off.signExtend 64 }
+    | .jalr rd rs1 imm12 =>
+      let target := (readRegSecure st1 rs1 + imm12.signExtend 64) &&& ~~~1#64
+      let st2 := writeRegSecure st1 rd nextPc
+      { st2 with pc := target }
+    | .beq rs1 rs2 off =>
+      let take := readRegSecure st1 rs1 == readRegSecure st1 rs2
+      { st1 with pc := if take then st.pc + off.signExtend 64 else nextPc }
+    | .bne rs1 rs2 off =>
+      let take := readRegSecure st1 rs1 != readRegSecure st1 rs2
+      { st1 with pc := if take then st.pc + off.signExtend 64 else nextPc }
+    | .blt rs1 rs2 off =>
+      let take := BitVec.slt (readRegSecure st1 rs1) (readRegSecure st1 rs2)
+      { st1 with pc := if take then st.pc + off.signExtend 64 else nextPc }
+    | .bge rs1 rs2 off =>
+      let take := !BitVec.slt (readRegSecure st1 rs1) (readRegSecure st1 rs2)
+      { st1 with pc := if take then st.pc + off.signExtend 64 else nextPc }
+    | .bltu rs1 rs2 off =>
+      let take := BitVec.ult (readRegSecure st1 rs1) (readRegSecure st1 rs2)
+      { st1 with pc := if take then st.pc + off.signExtend 64 else nextPc }
+    | .bgeu rs1 rs2 off =>
+      let take := !BitVec.ult (readRegSecure st1 rs1) (readRegSecure st1 rs2)
+      { st1 with pc := if take then st.pc + off.signExtend 64 else nextPc }
+    | .lb rd rs1 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      match loadByteSecure st1 addr with
+      | some b => { writeRegSecure st1 rd (b.signExtend 64) with pc := nextPc }
+      | none   => trapSecure st1 CAUSE_LOAD_FAULT addr
+    | .lbu rd rs1 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      match loadByteSecure st1 addr with
+      | some b => { writeRegSecure st1 rd (b.zeroExtend 64) with pc := nextPc }
+      | none   => trapSecure st1 CAUSE_LOAD_FAULT addr
+    | .lh rd rs1 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      if pmpAllowRange st1 addr 2 PMP_R && inDramRange addr 2 then
+        { writeRegSecure st1 rd ((readU16 st1.mem addr).signExtend 64) with pc := nextPc }
+      else trapSecure st1 CAUSE_LOAD_FAULT addr
+    | .lhu rd rs1 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      if pmpAllowRange st1 addr 2 PMP_R && inDramRange addr 2 then
+        { writeRegSecure st1 rd ((readU16 st1.mem addr).zeroExtend 64) with pc := nextPc }
+      else trapSecure st1 CAUSE_LOAD_FAULT addr
+    | .lw rd rs1 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      if pmpAllowRange st1 addr 4 PMP_R && inDramRange addr 4 then
+        { writeRegSecure st1 rd ((readU32 st1.mem addr).signExtend 64) with pc := nextPc }
+      else trapSecure st1 CAUSE_LOAD_FAULT addr
+    | .lwu rd rs1 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      if pmpAllowRange st1 addr 4 PMP_R && inDramRange addr 4 then
+        { writeRegSecure st1 rd ((readU32 st1.mem addr).zeroExtend 64) with pc := nextPc }
+      else trapSecure st1 CAUSE_LOAD_FAULT addr
+    | .ld rd rs1 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      if pmpAllowRange st1 addr 8 PMP_R && inDramRange addr 8 then
+        { writeRegSecure st1 rd (readU64 st1.mem addr) with pc := nextPc }
+      else trapSecure st1 CAUSE_LOAD_FAULT addr
+    | .sb rs1 rs2 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      let b : BitVec 8 := (readRegSecure st1 rs2).extractLsb' 0 8
+      match storeByteSecure st1 addr b with
+      | some st2 => { st2 with pc := nextPc }
+      | none     => trapSecure st1 CAUSE_STORE_FAULT addr
+    | .sh rs1 rs2 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      let v : BitVec 16 := (readRegSecure st1 rs2).extractLsb' 0 16
+      if pmpAllowRange st1 addr 2 PMP_W && inDramRange addr 2 then
+        { st1 with mem := writeU16 st1.mem addr v, pc := nextPc }
+      else trapSecure st1 CAUSE_STORE_FAULT addr
+    | .sw rs1 rs2 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      let v : BitVec 32 := (readRegSecure st1 rs2).extractLsb' 0 32
+      if pmpAllowRange st1 addr 4 PMP_W && inDramRange addr 4 then
+        { st1 with mem := writeU32 st1.mem addr v, pc := nextPc }
+      else trapSecure st1 CAUSE_STORE_FAULT addr
+    | .sd rs1 rs2 imm12 =>
+      let addr := readRegSecure st1 rs1 + imm12.signExtend 64
+      let v := readRegSecure st1 rs2
+      if pmpAllowRange st1 addr 8 PMP_W && inDramRange addr 8 then
+        { st1 with mem := writeU64 st1.mem addr v, pc := nextPc }
+      else trapSecure st1 CAUSE_STORE_FAULT addr
+    | .addi rd rs1 imm12 =>
+      let val := readRegSecure st1 rs1 + imm12.signExtend 64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .slti rd rs1 imm12 =>
+      let val : BitVec 64 := if BitVec.slt (readRegSecure st1 rs1) (imm12.signExtend 64) then 1#64 else 0#64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .sltiu rd rs1 imm12 =>
+      let val : BitVec 64 := if BitVec.ult (readRegSecure st1 rs1) (imm12.signExtend 64) then 1#64 else 0#64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .xori rd rs1 imm12 =>
+      let val := readRegSecure st1 rs1 ^^^ imm12.signExtend 64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .ori rd rs1 imm12 =>
+      let val := readRegSecure st1 rs1 ||| imm12.signExtend 64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .andi rd rs1 imm12 =>
+      let val := readRegSecure st1 rs1 &&& imm12.signExtend 64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .slli rd rs1 shamt =>
+      let val := readRegSecure st1 rs1 <<< shamt.toNat
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .srli rd rs1 shamt =>
+      let val := readRegSecure st1 rs1 >>> shamt.toNat
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .srai rd rs1 shamt =>
+      let val := BitVec.sshiftRight (readRegSecure st1 rs1) shamt.toNat
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .add rd rs1 rs2 =>
+      let val := readRegSecure st1 rs1 + readRegSecure st1 rs2
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .sub rd rs1 rs2 =>
+      let val := readRegSecure st1 rs1 - readRegSecure st1 rs2
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .sll rd rs1 rs2 =>
+      let sh := ((readRegSecure st1 rs2).extractLsb' 0 6).toNat
+      let val := readRegSecure st1 rs1 <<< sh
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .slt rd rs1 rs2 =>
+      let val : BitVec 64 := if BitVec.slt (readRegSecure st1 rs1) (readRegSecure st1 rs2) then 1#64 else 0#64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .sltu rd rs1 rs2 =>
+      let val : BitVec 64 := if BitVec.ult (readRegSecure st1 rs1) (readRegSecure st1 rs2) then 1#64 else 0#64
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .xor rd rs1 rs2 =>
+      let val := readRegSecure st1 rs1 ^^^ readRegSecure st1 rs2
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .srl rd rs1 rs2 =>
+      let sh := ((readRegSecure st1 rs2).extractLsb' 0 6).toNat
+      let val := readRegSecure st1 rs1 >>> sh
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .sra rd rs1 rs2 =>
+      let sh := ((readRegSecure st1 rs2).extractLsb' 0 6).toNat
+      let val := BitVec.sshiftRight (readRegSecure st1 rs1) sh
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .or rd rs1 rs2 =>
+      let val := readRegSecure st1 rs1 ||| readRegSecure st1 rs2
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .and rd rs1 rs2 =>
+      let val := readRegSecure st1 rs1 &&& readRegSecure st1 rs2
+      { writeRegSecure st1 rd val with pc := nextPc }
+    | .csrrw rd rs1 csr =>
+      if st1.privMode < csrMinPriv csr || csrReadOnly csr then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        let old := readCsrSecure st1 csr
+        let nw  := readRegSecure st1 rs1
+        let st2 := writeCsrSecure (writeRegSecure st1 rd old) csr nw
+        { st2 with pc := nextPc }
+    | .csrrs rd rs1 csr =>
+      if st1.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        let old  := readCsrSecure st1 csr
+        let mask := readRegSecure st1 rs1
+        let st2  := writeRegSecure st1 rd old
+        let st3  := if rs1 != 0#5 then writeCsrSecure st2 csr (old ||| mask) else st2
+        { st3 with pc := nextPc }
+    | .csrrc rd rs1 csr =>
+      if st1.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        let old  := readCsrSecure st1 csr
+        let mask := readRegSecure st1 rs1
+        let st2  := writeRegSecure st1 rd old
+        let st3  := if rs1 != 0#5 then writeCsrSecure st2 csr (old &&& ~~~mask) else st2
+        { st3 with pc := nextPc }
+    | .csrrwi rd zimm csr =>
+      if st1.privMode < csrMinPriv csr || csrReadOnly csr then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        let old := readCsrSecure st1 csr
+        let nw  := zimm.zeroExtend 64
+        let st2 := writeCsrSecure (writeRegSecure st1 rd old) csr nw
+        { st2 with pc := nextPc }
+    | .csrrsi rd zimm csr =>
+      if st1.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        let old  := readCsrSecure st1 csr
+        let mask := zimm.zeroExtend 64
+        let st2  := writeRegSecure st1 rd old
+        let st3  := if zimm != 0#5 then writeCsrSecure st2 csr (old ||| mask) else st2
+        { st3 with pc := nextPc }
+    | .csrrci rd zimm csr =>
+      if st1.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        let old  := readCsrSecure st1 csr
+        let mask := zimm.zeroExtend 64
+        let st2  := writeRegSecure st1 rd old
+        let st3  := if zimm != 0#5 then writeCsrSecure st2 csr (old &&& ~~~mask) else st2
+        { st3 with pc := nextPc }
+    | .ecall =>
+      let cause :=
+        if st1.privMode == PRIV_U then CAUSE_ECALL_U
+        else if st1.privMode == PRIV_S then CAUSE_ECALL_S
+        else CAUSE_ECALL_M
+      trapSecure st1 cause 0#64
+    | .wfi =>
+      if st1.privMode == PRIV_U then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        { st1 with halted := true, pc := nextPc }
+    | .mret =>
+      if st1.privMode != PRIV_M then
+        trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+      else
+        let mpp : BitVec 2 := st1.mstatus.extractLsb' 11 2
+        let newMstatus := st1.mstatus &&& ~~~0x1800#64
+        { st1 with privMode := mpp, mstatus := newMstatus, pc := st1.mepc }
+    | .illegal _ =>
+      trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+
+/-- Bounded deterministic execution of `n` clock cycles (Stage-1 `SecureState`). -/
+def runSecure : Nat → SecureState → SecureState
+  | 0, st => st
+  | n + 1, st => runSecure n (stepSecure st)
+
+/-- Single step executing ONLY while in U-mode; once a synchronous trap transfers control
+    to M-mode (`privMode != PRIV_U`), execution pauses at the M-mode trap handler entry. -/
+def stepWhileUmode (st : SecureState) : SecureState :=
+  if st.privMode == PRIV_U then stepSecure st else st
+
+/-- Bounded U-mode execution up to `n` steps (stopping cleanly upon trap into M-mode or halt). -/
+def runUmode : Nat → SecureState → SecureState
+  | 0, st => st
+  | n + 1, st => runUmode n (stepWhileUmode st)
+
+/-! ### Architectural Invariants & `bv_decide` Bit-Vector Verification Lemmas -/
+
+/-- Architectural invariant: `x0` is hardwired to zero after every write (Phase-1). -/
+theorem readReg_x0_zero (st : MachineState) : readReg st 0#5 = 0#64 := by
+  rfl
+
+/-- Architectural invariant: `x0` is hardwired to zero in Stage-1 `SecureState`. -/
+theorem readRegSecure_x0_zero (st : SecureState) : readRegSecure st 0#5 = 0#64 := by
+  rfl
+
+/-- Bit-vector proof via `bv_decide`: `LUI` shifts 20-bit upper immediate cleanly to bits `[31:12]`. -/
+theorem lui_uart_base_bv :
+    ((0x10000#20 ++ 0#12).signExtend 64) = UART0_BASE := by
+  unfold UART0_BASE
+  bv_decide
+
+/-- Bit-vector proof via `bv_decide`: `(-1 : BitVec 64) >>> 10` equals full 54-bit NAPOT `pmpaddr0`. -/
+theorem pmp_napot_shift_bv :
+    (((-1#12).signExtend 64) >>> 10) = 0x003FFFFFFFFFFFFF#64 := by
+  bv_decide
+
+/-- Bit-vector proof via `bv_decide`: bit-by-bit PMP flag OR assembly equals single constant `0x1F`. -/
+theorem pmp_cfg_fusion_bv :
+    ((((0x01#64 ||| 0x02#64) ||| 0x04#64) ||| 0x18#64)) = (0x1F#5).zeroExtend 64 := by
+  bv_decide
+
+/-- Bit-vector proof: general `encJal 0#5 (-4#21)` matches legacy `encJalBack4`. -/
+theorem encJal_back4_eq : encJal 0#5 (-4#21) = encJalBack4 := by
+  decide
+
+/-- Pure kernel-checked bit-vector identity (zero `ofReduceBool`): clearing low 12 bits via
+    `&&& 0xFFFFFFFFFFFFF000#64` equals `(x.toNat / 4096) * 4096`. -/
+private theorem bv64_and_mask4k_toNat (x : BitVec 64) :
+    (x &&& 0xFFFFFFFFFFFFF000#64).toNat = (x.toNat / 4096) * 4096 := by
+  have hEq : (x &&& 0xFFFFFFFFFFFFF000#64) = (x >>> 12) <<< 12 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi]
+    by_cases hlt : i < 12
+    · have hmask : (0xFFFFFFFFFFFFF000#64).getLsbD i = false := by
+        have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨
+               i = 6 ∨ i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 := by omega
+        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+      have hge : ¬ (12 ≤ i) := by omega
+      simp [hmask, hge]
+    · have hge : 12 ≤ i := by omega
+      have hmask : (0xFFFFFFFFFFFFF000#64).getLsbD i = true := by
+        have hnot : (0xFFFFFFFFFFFFF000#64) = ~~~(0xFFF#64) := by decide
+        rw [hnot, BitVec.getLsbD_not]
+        have hpow : 4096 ≤ 2 ^ i := by
+          have : 2 ^ 12 ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
+          omega
+        have hzero : (0xFFF#64)[i] = false := by
+          rw [BitVec.getElem_eq_testBit_toNat]
+          exact Nat.testBit_lt_two_pow (by change 4095 < 2 ^ i; omega)
+        simp [hi, hzero]
+      simp [hmask, hge]
+  rw [hEq]
+  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight,
+             Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]
+  have hlt : x.toNat < 2 ^ 64 := x.isLt
+  have hmul : x.toNat / 2 ^ 12 * 2 ^ 12 < 2 ^ 64 := by omega
+  rw [Nat.mod_eq_of_lt hmul]
+
+private theorem napot_4k_iff_toNat (a c : BitVec 64) :
+    (((a ^^^ c) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) =
+      decide (a.toNat / 4096 = c.toNat / 4096) := by
+  have hdist : (a ^^^ c) &&& 0xFFFFFFFFFFFFF000#64 =
+      (a &&& 0xFFFFFFFFFFFFF000#64) ^^^ (c &&& 0xFFFFFFFFFFFFF000#64) := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor]
+    cases a.getLsbD i <;> cases c.getLsbD i <;> cases (0xFFFFFFFFFFFFF000#64).getLsbD i <;> rfl
+  rw [hdist]
+  cases h : ((a &&& 0xFFFFFFFFFFFFF000#64) ^^^ (c &&& 0xFFFFFFFFFFFFF000#64) == 0#64)
+  · symm
+    rw [decide_eq_false_iff_not]
+    intro hdiv
+    have htoNat : (a &&& 0xFFFFFFFFFFFFF000#64).toNat = (c &&& 0xFFFFFFFFFFFFF000#64).toNat := by
+      rw [bv64_and_mask4k_toNat, bv64_and_mask4k_toNat, hdiv]
+    have heq : (a &&& 0xFFFFFFFFFFFFF000#64) = (c &&& 0xFFFFFFFFFFFFF000#64) :=
+      BitVec.eq_of_toNat_eq htoNat
+    rw [heq, BitVec.xor_self] at h
+    simp at h
+  · symm
+    rw [decide_eq_true_eq]
+    have hzero : (a &&& 0xFFFFFFFFFFFFF000#64) ^^^ (c &&& 0xFFFFFFFFFFFFF000#64) = 0#64 :=
+      beq_iff_eq.mp h
+    have heq : (a &&& 0xFFFFFFFFFFFFF000#64) = (c &&& 0xFFFFFFFFFFFFF000#64) :=
+      BitVec.xor_eq_zero_iff.mp hzero
+    have htoNat : (a &&& 0xFFFFFFFFFFFFF000#64).toNat = (c &&& 0xFFFFFFFFFFFFF000#64).toNat :=
+      congrArg BitVec.toNat heq
+    rw [bv64_and_mask4k_toNat, bv64_and_mask4k_toNat] at htoNat
+    omega
+
+/-- Pure kernel-checked proofs (zero `ofReduceBool`): Stage-1 4 KB NAPOT entries match exact intervals. -/
+theorem stage1_napot0_iff (a : BitVec 64) :
+    napotMatch STAGE1_PMPADDR0 a = inMModeRom a := by
+  change (((a ^^^ 0x800007FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inMModeRom a
+  rw [napot_4k_iff_toNat]
+  unfold inMModeRom
+  simp only [BitVec.le_def, BitVec.toNat_ofNat]
+  by_cases h : a.toNat / 4096 = 0x800007FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+
+theorem stage1_napot1_iff (a : BitVec 64) :
+    napotMatch STAGE1_PMPADDR1 a = inVault a := by
+  change (((a ^^^ 0x800017FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inVault a
+  rw [napot_4k_iff_toNat]
+  unfold inVault
+  simp only [BitVec.le_def, BitVec.toNat_ofNat]
+  by_cases h : a.toNat / 4096 = 0x800017FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+
+theorem stage1_napot2_iff (a : BitVec 64) :
+    napotMatch STAGE1_PMPADDR2 a = inUCode a := by
+  change (((a ^^^ 0x800027FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inUCode a
+  rw [napot_4k_iff_toNat]
+  unfold inUCode
+  simp only [BitVec.le_def, BitVec.toNat_ofNat]
+  by_cases h : a.toNat / 4096 = 0x800027FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+
+theorem stage1_napot3_iff (a : BitVec 64) :
+    napotMatch STAGE1_PMPADDR3 a = inUData a := by
+  change (((a ^^^ 0x800037FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inUData a
+  rw [napot_4k_iff_toNat]
+  unfold inUData
+  simp only [BitVec.le_def, BitVec.toNat_ofNat]
+  by_cases h : a.toNat / 4096 = 0x800037FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+
+end LeanOS.Rv64

@@ -1,0 +1,8 @@
+.lake/
+lake-manifest.json
+build/*.elf
+firmware/target/
+firmware/Cargo.lock
+firmware/rv64-bin/Cargo.lock
+**/__pycache__/
+*.pyc
