@@ -70,7 +70,7 @@ def v01Ledger : List LedgerEntry :=
     , claim := "Cycle-accurate wire-level noninterference under live 3-level Sv39 + 8-PMP + custom-0: U-mode signals, registers, UART, mmuWalks, and merasure/mtoggle leak 0 bits of the 4 KB Secret Vault"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"
-    , toolGate := "Lean 4.36 kernel + 9 mandatory failing HW mutants + nanoda_lib Wasm"
+    , toolGate := "Lean 4.36 kernel + 10 mandatory failing HW mutants + nanoda_lib Wasm"
     , honestScope := "Covers digital synchronous RTL wires, Sv39 PTW reads, and cycle counts; analog EM/DPA power channels are Physical TCB" }
   , { id := "SOC-007"
     , layer := "Gate Synthesis"
@@ -100,6 +100,13 @@ def v01Ledger : List LedgerEntry :=
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault"
     , toolGate := "Lean 4.36 kernel + Mutant07 + Mutant08 + nanoda_lib Wasm"
     , honestScope := "Proved for all 4096-byte unmapped Domain-A VAs and all 4096-byte adversarial Vault-alias VAs under 8-entry locked PMP" }
+  , { id := "SOC-011"
+    , layer := "Cycle-Accurate RTL Constant-Time"
+    , claim := "Hoisted PhysProofISA.ConstTime routines (blocks, leaf kernels, multi-iteration DRAM-load loops) and custom-0 pp.mac61 execute on SocCore RTL with secret-independent cycle-by-cycle PC, FSM phase, bus address, and control strobes"
+    , tier := .leanKernelProved
+    , leanTheorem := "PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle"
+    , toolGate := "Lean 4.36 kernel + Mutant10 (10/10 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time)"
+    , honestScope := "M-mode ROM (pmpcfg0=0) digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
   ]
 
 theorem ledger_has_all_three_tiers :
@@ -108,7 +115,7 @@ theorem ledger_has_all_three_tiers :
     (v01Ledger.any fun e => e.tier == .physicalTcb) = true := by
   decide
 
-theorem ledger_count_exact : v01Ledger.length = 10 := by
+theorem ledger_count_exact : v01Ledger.length = 11 := by
   decide
 
 /-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (18 Edges) -/
@@ -142,6 +149,7 @@ def validSocProofKeys : List String :=
   , "soc_sv39_vault_sep"
   , "soc_custom0_mac61"
   , "soc_custom0_zeroize_trap"
+  , "soc_rtl_const_time"
   ]
 
 /-- Canonical 18-edge Theory <-> OS <-> Silicon chain unifying all 18 `PhysProof.*`

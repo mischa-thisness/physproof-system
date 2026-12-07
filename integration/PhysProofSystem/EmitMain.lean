@@ -16,7 +16,7 @@ Emits:
    SKY130A wrapper `tt_um_physproof_guard`.
 2. `build/roms_manifest.json` — Exact 32-bit machine words for all 10 verified ROMs directly
    from Lean (`bootBaselineRom`..`bootStage3SuperoptRom`, `socTileSelfTestRom`, `custom0SelfTestRom`).
-3. `build/ledger.json` — Compile-time `SiliconScopeLedger` (`v01Ledger`, 10 entries) and the
+3. `build/ledger.json` — Compile-time `SiliconScopeLedger` (`v01Ledger`, 11 entries) and the
    unified 18-edge Theory <-> OS <-> Silicon chain (`theoremToSiliconChain`).
 -/
 
