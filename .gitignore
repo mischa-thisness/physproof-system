@@ -1,0 +1,21 @@
+# Package-scoped ignores (never unanchored `build/`, because os/build/ tracks verified ROM binaries & manifests)
+os/.lake/
+os/lake-manifest.json
+os/build/*.elf
+os/firmware/target/
+os/firmware/Cargo.lock
+os/firmware/rv64-bin/Cargo.lock
+
+silicon/.lake/
+silicon/build/
+silicon/runs/
+silicon/crates/soc-wasm/target/
+
+isa/.lake/
+integration/.lake/
+os-aeneas/.lake/
+
+**/__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

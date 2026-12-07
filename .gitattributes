@@ -1,0 +1,25 @@
+# Enforce deterministic LF line endings across Windows, macOS, and Linux CI
+* text=auto eol=lf
+
+# Explicit binary assets (neutralizes Windows core.autocrlf)
+*.wasm binary
+*.bin binary
+*.gz binary
+*.ndjson.gz binary
+*.woff2 binary
+*.gds binary
+*.def binary
+*.lef binary
+*.elf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.olean binary
+*.ilean binary
+*.c.o binary
+*.o binary
+*.a binary
+*.vvp binary

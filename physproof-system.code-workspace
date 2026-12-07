@@ -1,0 +1,20 @@
+{
+  "folders": [
+    {
+      "name": "physproof-system (root)",
+      "path": "."
+    },
+    {
+      "name": "os (Firmware & Stage-3 Microkernel)",
+      "path": "os"
+    },
+    {
+      "name": "silicon (PhysProofSoC RTL & SKY130A)",
+      "path": "silicon"
+    }
+  ],
+  "settings": {
+    "files.eol": "\n",
+    "files.trimTrailingWhitespace": true
+  }
+}
