@@ -1,0 +1,21 @@
+{
+  "workspace_name": "physproof-system",
+  "isolate_worktrees": true,
+  "ws_memories_cap": 5,
+  "ws_artifacts_cap": 2,
+  "signal_keywords": [
+    "physproofisa",
+    "physproofos",
+    "physproofsoc",
+    "physproofsystem",
+    "rv64gc",
+    "sv39",
+    "pmp",
+    "sky130a",
+    "yosys",
+    "aeneas",
+    "nanoda",
+    "trust",
+    "mutant"
+  ]
+}
