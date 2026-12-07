@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Phase 3 L6 ↔ L2/L3 Kernel Bridge Grounding (`silicon/PhysProofSoC/SiliconScopeLedger.lean`, `integration/PhysProofSystem/EmitMain.lean`):**
+  - Expanded compile-time `theoremToSiliconChain` from `13` to `16` verified edges (`chain_count_exact : theoremToSiliconChain.length = 16`, `chain_physproof_modules_nodup`, `chain_proof_keys_valid`, `chain_theorems_exist_in_env`), adding `PhysProof.Foundations.InformationTheory.SourceCoding` (`PhysProofISA.ItsCrypto.otp_unique_key`, `PP-0028`), `PhysProof.Foundations.InformationThermodynamics.LandauerSiliconBridge` (`PhysProofSoC.LandauerTile.bitErasures_zeroize_exact`, `PP-0027`), and `PhysProof.Foundations.InformationTheory.SourceCodingItsCryptoBridge` (`PhysProofISA.ItsCrypto.wcMac61_universal_unique_key`, `PP-0028`).
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

@@ -111,7 +111,7 @@ theorem ledger_has_all_three_tiers :
 theorem ledger_count_exact : v01Ledger.length = 10 := by
   decide
 
-/-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (13 Edges) -/
+/-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (16 Edges) -/
 
 /-- Single audited edge tracing a `PhysProof` theory module through `PhysProofISA` / `PhysProofOS`
     and a kernel-verified `PhysProofSoC` / `PhysProofSystem` theorem to a synthesized hardware RTL block.
@@ -144,9 +144,9 @@ def validSocProofKeys : List String :=
   , "soc_custom0_zeroize_trap"
   ]
 
-/-- Canonical 13-edge Theory <-> OS <-> Silicon chain unifying all 13 `PhysProof.*`
-    silicon-grounded theory modules (`6` primary hardware-block edges first, followed by
-    `7` extended theory-grounding edges) with zero Python/JS duplication. -/
+/-- Canonical 16-edge Theory <-> OS <-> Silicon chain unifying all 16 `PhysProof.*`
+    silicon/ISA-grounded theory modules (`6` primary hardware-block edges first, followed by
+    `10` extended theory-grounding and L6<->L2/L3 kernel bridge edges) with zero Python/JS duplication. -/
 def theoremToSiliconChain : List SiliconChainEdge :=
   [ -- Primary 6 hardware-block edges (1-to-1 with published nanoda_lib RTL closures)
     { leanTheorem     := "PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode"
@@ -267,9 +267,36 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , leanosModule    := "PhysProofOS.Microkernel"
     , ppTag           := none
     , primary         := false }
+  , { leanTheorem     := "PhysProofISA.ItsCrypto.otp_unique_key"
+    , block           := "pp_mac61_unit"
+    , label           := "ITS Crypto / OTP Key"
+    , tier            := .leanKernelProved
+    , proofKey        := "soc_mac61_eq"
+    , physproofModule := "PhysProof.Foundations.InformationTheory.SourceCoding"
+    , leanosModule    := "PhysProofISA.ItsCrypto"
+    , ppTag           := some "PP-0028"
+    , primary         := false }
+  , { leanTheorem     := "PhysProofSoC.LandauerTile.bitErasures_zeroize_exact"
+    , block           := "pp_landauer_counter"
+    , label           := "Landauer L6-L2 Bridge"
+    , tier            := .leanKernelProved
+    , proofKey        := "soc_landauer_zeroize"
+    , physproofModule := "PhysProof.Foundations.InformationThermodynamics.LandauerSiliconBridge"
+    , leanosModule    := "PhysProofSoC.LandauerTile"
+    , ppTag           := some "PP-0027"
+    , primary         := false }
+  , { leanTheorem     := "PhysProofISA.ItsCrypto.wcMac61_universal_unique_key"
+    , block           := "pp_mac61_unit"
+    , label           := "Shannon-ITS L6-L3 Bridge"
+    , tier            := .leanKernelProved
+    , proofKey        := "soc_mac61_eq"
+    , physproofModule := "PhysProof.Foundations.InformationTheory.SourceCodingItsCryptoBridge"
+    , leanosModule    := "PhysProofISA.ItsCrypto"
+    , ppTag           := some "PP-0028"
+    , primary         := false }
   ]
 
-theorem chain_count_exact : theoremToSiliconChain.length = 13 := by
+theorem chain_count_exact : theoremToSiliconChain.length = 16 := by
   decide
 
 theorem chain_primary_count_exact :
