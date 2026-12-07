@@ -37,7 +37,7 @@ DEFAULT_TARGET_DIR = REPO_ROOT / "firmware" / "target" / "rv64-bin"
 DEFAULT_TARGET = "riscv64gc-unknown-none-elf"
 DEFAULT_RUSTFLAGS = "-C target-feature=-c,-zca"
 
-EXPECTED_SYMBOLS: Tuple[str, ...] = (
+CORE_SYMBOLS: Tuple[str, ...] = (
     "rv64_encode_pmp_cfg",
     "rv64_encode_pmp_napot_4k",
     "rv64_is_wx_safe",
@@ -49,6 +49,18 @@ EXPECTED_SYMBOLS: Tuple[str, ...] = (
     "rv64_sv39_pte_is_valid_leaf",
     "rv64_sv39_pte_is_wx_safe",
 )
+
+CRYPTO_SYMBOLS: Tuple[str, ...] = (
+    "rv64_vault_otp_seal_byte",
+    "rv64_wc_mac_block",
+)
+
+EXPECTED_SYMBOLS: Tuple[str, ...] = CORE_SYMBOLS + CRYPTO_SYMBOLS
+
+# Opcodes/instructions forbidden inside constant-time branchless crypto routines.
+_BRANCH_MNEMONIC_PREFIXES = ("beq ", "bne ", "blt ", "bge ", "bltu ", "bgeu ")
+_VARLAT_MNEMONIC_PREFIXES = ("divu ", "remu ")
+_MEM_MNEMONIC_PREFIXES = ("lb ", "lh ", "lw ", "ld ", "lbu ", "lhu ", "lwu ", "sb ", "sh ", "sw ", "sd ")
 
 # ELF64 constants
 ELF_MAGIC = b"\x7fELF"
@@ -442,7 +454,7 @@ def build_rv64_staticlib(
 
 
 def parse_lean_word_lists(lean_path: Path) -> Dict[str, List[int]]:
-    """Parse `def rv64_*_words : List (BitVec 32) := [ ... ]` from Lean source."""
+    """Parse `def rv64_*_words : List (BitVec 32) := [ ... ]` (including body ++ [ret]) from Lean source."""
     text = lean_path.read_text(encoding="utf-8")
     # Strip `--` single-line comments before matching list literals
     cleaned_lines = []
@@ -451,24 +463,73 @@ def parse_lean_word_lists(lean_path: Path) -> Dict[str, List[int]]:
         cleaned_lines.append(line[:idx] if idx != -1 else line)
     cleaned = "\n".join(cleaned_lines)
 
-    pattern = re.compile(
-        r"def\s+(rv64_[a-zA-Z0-9_]+)_words\s*:\s*List\s*\(BitVec\s+32\)\s*:=\s*\[(.*?)\]",
+    word_pat = re.compile(r"0x([0-9a-fA-F_]+)#32")
+    raw_lists: Dict[str, List[int]] = {}
+    list_pat = re.compile(
+        r"def\s+(rv64_[a-zA-Z0-9_]+)\s*:\s*List\s*\(BitVec\s+32\)\s*:=\s*\[(.*?)\]",
         re.DOTALL,
     )
-    word_pat = re.compile(r"0x([0-9a-fA-F_]+)#32")
+    for m in list_pat.finditer(cleaned):
+        name = m.group(1)
+        raw_lists[name] = [int(h.replace("_", ""), 16) for h in word_pat.findall(m.group(2))]
+
     parsed: Dict[str, List[int]] = {}
-    for m in pattern.finditer(cleaned):
+    for name, words in raw_lists.items():
+        if name.endswith("_words"):
+            parsed[name[: -len("_words")]] = words
+
+    # Also support compositions like `def rv64_foo_words : List (BitVec 32) := rv64_foo_body ++ [0x00008067#32]`
+    # or `def rv64_foo_words : List (BitVec 32) := rv64_foo_blk1 ++ rv64_foo_blk2 ++ [0x00008067#32]`.
+    comp_pat = re.compile(
+        r"def\s+(rv64_[a-zA-Z0-9_]+)_words\s*:\s*List\s*\(BitVec\s+32\)\s*:=\s*([^\n]+)"
+    )
+    for m in comp_pat.finditer(cleaned):
         sym = m.group(1)
-        body = m.group(2)
-        words = [int(h.replace("_", ""), 16) for h in word_pat.findall(body)]
-        parsed[sym] = words
+        if sym in parsed:
+            continue
+        expr = m.group(2).strip()
+        if "++" not in expr:
+            continue
+        combined: List[int] = []
+        ok = True
+        for part in expr.split("++"):
+            part = part.strip()
+            if part.startswith("[") and part.endswith("]"):
+                combined.extend(int(h.replace("_", ""), 16) for h in word_pat.findall(part))
+            elif part in raw_lists:
+                combined.extend(raw_lists[part])
+            else:
+                ok = False
+                break
+        if ok and combined:
+            parsed[sym] = combined
+
     return parsed
 
 
-def format_lean_definitions(extracted: Dict[str, dict]) -> str:
+def verify_crypto_ct_structure(extracted: Dict[str, dict], symbols: Tuple[str, ...]) -> List[str]:
+    """Assert branchless, zero-division, zero-memory-op structure for constant-time crypto routines."""
+    errors: List[str] = []
+    for sym in symbols:
+        if sym not in CRYPTO_SYMBOLS or sym not in extracted:
+            continue
+        info = extracted[sym]
+        if info["relocations"] != 0:
+            errors.append(f"{sym}: expected 0 relocations, found {info['relocations']}")
+        for idx, mnem in enumerate(info["disasm"]):
+            if mnem.startswith(_BRANCH_MNEMONIC_PREFIXES):
+                errors.append(f"{sym}[{idx}]: forbidden conditional branch `{mnem}` in constant-time crypto routine")
+            if mnem.startswith(_VARLAT_MNEMONIC_PREFIXES):
+                errors.append(f"{sym}[{idx}]: forbidden variable-latency op `{mnem}` in constant-time crypto routine")
+            if mnem.startswith(_MEM_MNEMONIC_PREFIXES):
+                errors.append(f"{sym}[{idx}]: forbidden memory op `{mnem}` in constant-time crypto routine")
+    return errors
+
+
+def format_lean_definitions(extracted: Dict[str, dict], symbols: Tuple[str, ...] = EXPECTED_SYMBOLS) -> str:
     """Emit Lean 4 `List (BitVec 32)` definitions for all extracted functions."""
     lines: List[str] = []
-    for sym in EXPECTED_SYMBOLS:
+    for sym in symbols:
         if sym not in extracted:
             continue
         info = extracted[sym]
@@ -529,8 +590,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument(
         "--verify-against",
         type=Path,
+        action="append",
         default=None,
-        help="Verify 100%% word-for-word parity against `def rv64_*_words` in a Lean file.",
+        help="Verify 100%% word-for-word parity against `def rv64_*_words` in one or more Lean files.",
+    )
+    ap.add_argument(
+        "--symbol-set",
+        choices=("auto", "core", "crypto", "all"),
+        default="auto",
+        help="Which symbol set to verify/report (default: auto-detect from --verify-against, else all).",
     )
     ap.add_argument(
         "--emit-lean",
@@ -544,6 +612,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = ap.parse_args(argv)
 
+    if args.symbol_set == "core":
+        target_symbols = CORE_SYMBOLS
+    elif args.symbol_set == "crypto":
+        target_symbols = CRYPTO_SYMBOLS
+    elif args.symbol_set == "all":
+        target_symbols = EXPECTED_SYMBOLS
+    else:
+        if args.verify_against and len(args.verify_against) == 1:
+            fname = args.verify_against[0].name
+            if fname == "RustcValidation.lean":
+                target_symbols = CORE_SYMBOLS
+            elif fname == "RustcCryptoValidation.lean":
+                target_symbols = CRYPTO_SYMBOLS
+            else:
+                target_symbols = EXPECTED_SYMBOLS
+        else:
+            target_symbols = EXPECTED_SYMBOLS
+
     if args.input is not None:
         bin_path = args.input
     elif args.no_build:
@@ -556,21 +642,35 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
     extracted = extract_from_path(bin_path)
-    missing = [s for s in EXPECTED_SYMBOLS if s not in extracted]
+    missing = [s for s in target_symbols if s not in extracted]
     if missing:
         sys.stderr.write(f"ERROR: Missing expected rv64_* symbol(s) in {bin_path}: {missing}\n")
         return 1
 
-    if args.verify_against is not None:
-        lean_words = parse_lean_word_lists(args.verify_against)
-        if not lean_words:
-            sys.stderr.write(
-                f"ERROR: No `def rv64_*_words : List (BitVec 32)` definitions found in {args.verify_against}\n"
-            )
-            return 1
+    ct_errors = verify_crypto_ct_structure(extracted, target_symbols)
+    if ct_errors:
+        for err in ct_errors:
+            sys.stderr.write(f"CT_STRUCTURE_ERROR: {err}\n")
+        return 1
+
+    if args.verify_against:
+        lean_words: Dict[str, List[int]] = {}
+        for lean_path in args.verify_against:
+            file_words = parse_lean_word_lists(lean_path)
+            if not file_words:
+                sys.stderr.write(
+                    f"ERROR: No `def rv64_*_words : List (BitVec 32)` definitions found in {lean_path}\n"
+                )
+                return 1
+            for k, v in file_words.items():
+                if k in lean_words:
+                    sys.stderr.write(f"ERROR: Duplicate `{k}_words` across --verify-against files\n")
+                    return 1
+                lean_words[k] = v
+
         mismatches = 0
         verified = 0
-        for sym in EXPECTED_SYMBOLS:
+        for sym in target_symbols:
             if sym not in lean_words:
                 sys.stderr.write(f"ERROR: Missing `{sym}_words` in {args.verify_against}\n")
                 mismatches += 1
@@ -589,17 +689,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"FAILED: {mismatches} symbol mismatch(es) between live rustc and {args.verify_against}\n"
             )
             return 1
-        total_insns = sum(extracted[s]["word_count"] for s in EXPECTED_SYMBOLS)
-        total_bytes = sum(extracted[s]["byte_size"] for s in EXPECTED_SYMBOLS)
+        total_insns = sum(extracted[s]["word_count"] for s in target_symbols)
+        total_bytes = sum(extracted[s]["byte_size"] for s in target_symbols)
+        targets_str = ", ".join(str(p) for p in args.verify_against)
         print(
-            f"VERIFIED: {verified}/{len(EXPECTED_SYMBOLS)} rustc RV64GC functions "
+            f"VERIFIED: {verified}/{len(target_symbols)} rustc RV64GC functions "
             f"({total_insns} insns, {total_bytes} bytes, 0 relocations) match "
-            f"{args.verify_against} byte-for-byte [{get_rustc_version()}]."
+            f"{targets_str} byte-for-byte [{get_rustc_version()}]."
         )
         return 0
 
     if args.emit_lean:
-        print(format_lean_definitions(extracted))
+        print(format_lean_definitions(extracted, target_symbols))
         return 0
 
     if args.json:
@@ -608,26 +709,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             "target": DEFAULT_TARGET,
             "rustflags": args.rustflags,
             "binary": str(bin_path),
-            "function_count": len(EXPECTED_SYMBOLS),
-            "total_instructions": sum(extracted[s]["word_count"] for s in EXPECTED_SYMBOLS),
-            "total_bytes": sum(extracted[s]["byte_size"] for s in EXPECTED_SYMBOLS),
+            "function_count": len(target_symbols),
+            "total_instructions": sum(extracted[s]["word_count"] for s in target_symbols),
+            "total_bytes": sum(extracted[s]["byte_size"] for s in target_symbols),
             "functions": {
                 s: {
                     **extracted[s],
                     "words_hex": [f"0x{w:08X}" for w in extracted[s]["words"]],
                 }
-                for s in EXPECTED_SYMBOLS
+                for s in target_symbols
             },
         }
         print(json.dumps(payload, indent=2))
         return 0
 
-    total_insns = sum(extracted[s]["word_count"] for s in EXPECTED_SYMBOLS)
-    total_bytes = sum(extracted[s]["byte_size"] for s in EXPECTED_SYMBOLS)
+    total_insns = sum(extracted[s]["word_count"] for s in target_symbols)
+    total_bytes = sum(extracted[s]["byte_size"] for s in target_symbols)
     print(f"rustc: {get_rustc_version()} | target: {DEFAULT_TARGET} | flags: {args.rustflags}")
     print(f"binary: {bin_path}")
-    print(f"extracted: {len(EXPECTED_SYMBOLS)} functions, {total_insns} insns, {total_bytes} bytes, 0 relocations\n")
-    for sym in EXPECTED_SYMBOLS:
+    print(f"extracted: {len(target_symbols)} functions, {total_insns} insns, {total_bytes} bytes, 0 relocations\n")
+    for sym in target_symbols:
         info = extracted[sym]
         print(f"  {sym} ({info['word_count']} insns, {info['byte_size']} B, sha256={info['sha256'][:12]}):")
         for idx, (w, mnem) in enumerate(zip(info["words"], info["disasm"])):

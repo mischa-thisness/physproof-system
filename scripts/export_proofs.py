@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Reproducible lean4export 3.1.0 + nanoda_lib 0.4.33 proof closure exporter & R2 publisher.
 
-Exports all 23 PhysProof System (isa/ + os/ + silicon/) headline theorem proof closures via
+Exports all 27 PhysProof System (isa/ + os/ + silicon/ + integration/) headline theorem proof closures via
 Lean v4.36.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
 typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify`),
 compresses deterministically (`mtime=0`, gzip level 9), writes `system-proofs.json` and
-`SHA256SUMS.txt`, and optionally publishes verified closures + merged 26-proof `proofs/manifest.json`
+`SHA256SUMS.txt`, and optionally publishes verified closures + merged 30-proof `proofs/manifest.json`
 directly to `physproof.thisness.us` R2.
 """
 from __future__ import annotations
@@ -29,9 +29,9 @@ DEFAULT_ENDPOINT = "https://physproof.thisness.us"
 USER_AGENT = "physproof-system-export/0.5"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
-# Canonical 23 hardware/OS/ISA proof closures matching physproof-live/public/data/proofs.json.
+# Canonical 27 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json.
 SYSTEM_PROOFS: list[dict[str, str]] = [
-    # --- Layer 4: PhysProofOS (9 proofs) + Layer 3: PhysProofISA (3 proofs) ---
+    # --- Layer 4: PhysProofOS (12 proofs) + Layer 3: PhysProofISA (3 proofs) ---
     {
         "key": "leanos_stage3_sv39_opt",
         "pkg": "os",
@@ -63,6 +63,30 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "module": "PhysProofOS.RustcValidation",
         "decl": "PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end",
         "summary": "Closing the TCB: 10/10 real rustc 1.100.0 (riscv64gc-unknown-none-elf) compiled firmware functions (90 insns / 360 B, 0 relocs) universally translation-validated in Lean 4.",
+    },
+    {
+        "key": "leanos_rustc_crypto",
+        "pkg": "os",
+        "tier": "PhysProof OS · Compiler TCB",
+        "module": "PhysProofOS.RustcCryptoValidation",
+        "decl": "PhysProofOS.RustcCryptoValidation.rustc_crypto_bundle_valid",
+        "summary": "Closing the Crypto Compiler TCB: live rustc 1.100.0 RV64GC rv64_vault_otp_seal_byte (2 insns) + rv64_wc_mac_block (48 insns, 0 branches/div/mem) universally translation-validated against PhysProofISA.ItsCrypto.",
+    },
+    {
+        "key": "leanos_const_time",
+        "pkg": "os",
+        "tier": "PhysProof OS · Constant-Time",
+        "module": "PhysProofOS.ConstTime",
+        "decl": "PhysProofOS.ConstTime.checkBlockCt_trace_sound",
+        "summary": "Architectural constant-time taint verifier over PhysProofISA.Stage3Isa: secret-independent control flow, memory addresses, div/rem operands, and indirect jumps across straight-line and public-bound loops.",
+    },
+    {
+        "key": "leanos_superopt_equiv",
+        "pkg": "os",
+        "tier": "PhysProof OS · Superopt & CT",
+        "module": "PhysProofOS.SuperoptEquiv",
+        "decl": "PhysProofOS.SuperoptEquiv.superopt_ct_headline_bundle",
+        "summary": "Universal RV64GC superopt & CT bundle: 12->6 branchless Sv39 PTE leaf (-50% size, CT upgrade over rustc 1.100.0), CT certification of OTP/wc_mac_block/Horner loop, and 4/4 kernel-rejected mutants.",
     },
     {
         "key": "leanos_microkernel_opt",
@@ -217,6 +241,15 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "decl": "PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode",
         "summary": "Verified custom-0 pp.zeroize instruction unconditionally traps Illegal Instruction (mcause=2) with vault_zeroize_en=0 and unchanged Vault memory in U/S-mode.",
     },
+    # --- Layer 5: PhysProofSystem Integration (1 proof) ---
+    {
+        "key": "system_custom0_lowering",
+        "pkg": "integration",
+        "tier": "PhysProof System · Integration",
+        "module": "PhysProofSystem.Custom0Lowering",
+        "decl": "PhysProofSystem.Custom0Lowering.custom0_mac61_lowers_rustc_wc_mac_block",
+        "summary": "Cross-layer custom-0 lowering theorem: 1-instruction silicon pp.mac61 (4 B) universally refines 48-instruction rustc 1.100.0 RV64GC rv64_wc_mac_block (192 B, 48x compression) over F_{2^61-1}.",
+    },
 ]
 
 # Fallback static Layer-6 PhysProof entries if live /proofs.json is unreachable.
@@ -339,7 +372,7 @@ def put_r2(endpoint: str, token: str, target_file: str, data: bytes, content_typ
 def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: str) -> list[dict[str, Any]]:
     if merge_manifest and merge_manifest.is_file():
         doc = json.loads(merge_manifest.read_text(encoding="utf-8"))
-        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(("leanos_", "soc_"))]
+        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(("leanos_", "soc_", "system_"))]
         if entries:
             return entries
     try:
@@ -349,7 +382,7 @@ def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: s
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             doc = json.loads(resp.read().decode("utf-8"))
-        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(("leanos_", "soc_"))]
+        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(("leanos_", "soc_", "system_"))]
         if entries:
             return entries
     except Exception as exc:
@@ -358,12 +391,12 @@ def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: s
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Export & nanoda_lib-verify all 23 physproof-system proof closures")
+    ap = argparse.ArgumentParser(description="Export & nanoda_lib-verify all 27 physproof-system proof closures")
     ap.add_argument("--out-dir", type=pathlib.Path, default=REPO_ROOT / "build" / "proofs")
     ap.add_argument("--keys", type=str, default="", help="Optional comma-separated subset of proof keys")
     ap.add_argument("--skip-build", action="store_true", help="Skip `lake build` before exporting")
     ap.add_argument("--merge-manifest", type=pathlib.Path, default=None, help="Existing proofs.json to merge with (writes merged proofs.json to --out-dir and updates --write-manifest if set)")
-    ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged 26-proof proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
+    ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged 30-proof proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
     ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2")
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     args = ap.parse_args()
@@ -383,7 +416,7 @@ def main() -> int:
             raise SystemExit(f"Unknown proof key(s): {missing}")
 
     if not args.skip_build:
-        for pkg in ("isa", "os", "silicon"):
+        for pkg in ("isa", "os", "silicon", "integration"):
             print(f"[build] lake build in {pkg}/ ...", flush=True)
             res = subprocess.run([lake, "build"], cwd=str(REPO_ROOT / pkg))
             if res.returncode != 0:
@@ -475,7 +508,7 @@ def main() -> int:
     (args.out_dir / "system-proofs.json").write_text(json.dumps(sys_manifest, indent=2) + "\n", encoding="utf-8")
     (args.out_dir / "SHA256SUMS.txt").write_text("\n".join(checksums) + "\n", encoding="utf-8")
 
-    # Build merged 26-proof manifest when all 23 closures were exported.
+    # Build merged 30-proof manifest when all 27 closures were exported.
     merged_manifest: dict[str, Any] | None = None
     if len(exported_entries) == len(SYSTEM_PROOFS):
         base_entries = load_base_physproof_entries(args.merge_manifest, args.endpoint)
@@ -498,7 +531,7 @@ def main() -> int:
         if not token:
             raise SystemExit("ERROR: --publish requires PHYSPROOF_SYNC_TOKEN")
         if merged_manifest is None:
-            raise SystemExit("ERROR: --publish requires exporting all 23 system proofs")
+            raise SystemExit(f"ERROR: --publish requires exporting all {len(SYSTEM_PROOFS)} system proofs")
         for entry in exported_entries:
             key = entry["key"]
             gz_bytes = (args.out_dir / f"{key}.ndjson.gz").read_bytes()
@@ -510,7 +543,7 @@ def main() -> int:
             (args.out_dir / "proofs.json").read_bytes(),
             "application/json; charset=utf-8",
         )
-        print("[PUBLISH] All 23 proof closures + 26-proof proofs/manifest.json synced to R2.", flush=True)
+        print(f"[PUBLISH] All {len(SYSTEM_PROOFS)} proof closures + {len(merged_manifest['proofs'])}-proof proofs/manifest.json synced to R2.", flush=True)
 
     return 0
 

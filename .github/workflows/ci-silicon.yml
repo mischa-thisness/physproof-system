@@ -8,6 +8,7 @@ on:
       - 'os/**'
       - 'silicon/**'
       - 'integration/**'
+      - 'scripts/check_trust_surface.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-silicon.yml'
   pull_request:
@@ -16,6 +17,7 @@ on:
       - 'os/**'
       - 'silicon/**'
       - 'integration/**'
+      - 'scripts/check_trust_surface.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-silicon.yml'
   workflow_dispatch:
@@ -57,8 +59,15 @@ jobs:
           for lean_file in Path("silicon/PhysProofSoC").rglob("*.lean"):
               txt = lean_file.read_text(encoding="utf-8")
               assert "import PhysProofOS" not in txt and "import LeanOS" not in txt, f"OS import leaked into {lean_file}"
-          print("Diamond isolation gate PASSED: silicon/ depends strictly on ../isa (zero os/ dependency)")
+          ct_path = Path("os/PhysProofOS/ConstTime.lean")
+          assert ct_path.is_file(), "Missing os/PhysProofOS/ConstTime.lean"
+          for line in ct_path.read_text(encoding="utf-8").splitlines():
+              s = line.strip()
+              if s.startswith("import "):
+                  assert s.startswith("import PhysProofISA."), f"ConstTime.lean must import only PhysProofISA.*, got: {s}"
+          print("Diamond isolation + ConstTime hoistability gates PASSED")
           PY
+          python3 scripts/check_trust_surface.py --self-test
 
       - name: Detect RTL/EDA changes for SKY130A GDSII gating
         id: rtl-filter
@@ -129,6 +138,33 @@ jobs:
           fi
           python3 scripts/soc_loop.py $FLAGS
           cat build/soc.json
+
+      - name: Verify PhysProofSystem.Custom0Lowering (4 integration lowering theorems, 0 sorryAx, 0 ofReduceBool)
+        working-directory: integration
+        run: |
+          lake build PhysProofSystem.Custom0Lowering
+          cat > /tmp/ci_custom0_axioms.lean <<'EOF'
+          import PhysProofSystem.Custom0Lowering
+          #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_compression_ratios
+          #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_lowers_wcMac61Routine
+          #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_lowers_rustc_wc_mac_block
+          #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_full_lowering_triangle
+          EOF
+          OUT=$(lake env lean /tmp/ci_custom0_axioms.lean)
+          echo "$OUT"
+          CI_AXIOMS_OUT="$OUT" python3 - <<'PY'
+          import os, re
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          text = os.environ["CI_AXIOMS_OUT"]
+          blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
+          assert len(blocks) == 4, f"Expected 4 Custom0Lowering axiom blocks, got {len(blocks)}"
+          for name, raw in blocks:
+              axs = [a.strip() for a in raw.split(",") if a.strip()]
+              bad = [a for a in axs if a not in allowed]
+              if bad:
+                  raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
+          print(f"Custom0Lowering Axiom gate PASSED: {len(blocks)}/4 theorems strictly within {sorted(allowed)}")
+          PY
 
       - name: Upload Verified SoC Manifest & Emitted Verilog
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

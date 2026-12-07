@@ -8,6 +8,7 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'silicon/**'
+      - 'integration/**'
       - 'scripts/export_proofs.py'
       - 'scripts/nanoda-verify/**'
       - 'lean-toolchain'
@@ -17,6 +18,7 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'silicon/**'
+      - 'integration/**'
       - 'scripts/export_proofs.py'
       - 'scripts/nanoda-verify/**'
       - 'lean-toolchain'
@@ -24,11 +26,11 @@ on:
   workflow_dispatch:
     inputs:
       publish_r2:
-        description: "Publish all 23 verified .ndjson.gz closures + 26-proof proofs/manifest.json to R2"
+        description: "Publish all 27 verified .ndjson.gz closures + 30-proof proofs/manifest.json to R2"
         type: boolean
         default: true
       publish_release:
-        description: "Create/update a GitHub Release with all 23 verified .ndjson.gz proof bundles"
+        description: "Create/update a GitHub Release with all 27 verified .ndjson.gz proof bundles"
         type: boolean
         default: false
       release_tag:
@@ -75,9 +77,10 @@ jobs:
             isa/.lake
             os/.lake
             silicon/.lake
-          key: physproof-proofs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean') }}
+            integration/.lake
+          key: physproof-proofs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
           restore-keys: |
-            physproof-proofs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'os/lakefile.toml', 'silicon/lakefile.toml') }}-
+            physproof-proofs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'os/lakefile.toml', 'silicon/lakefile.toml', 'integration/lakefile.toml') }}-
             physproof-proofs-${{ runner.os }}-
 
       - name: Install elan & Lean 4 toolchain
@@ -87,7 +90,7 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Export, nanoda_lib 0.4.33 verify & optionally publish all 23 proof closures
+      - name: Export, nanoda_lib 0.4.33 verify & optionally publish all 27 proof closures
         env:
           PHYSPROOF_SYNC_TOKEN: ${{ secrets.PHYSPROOF_SYNC_TOKEN }}
           PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
@@ -107,7 +110,7 @@ jobs:
           python3 scripts/export_proofs.py $FLAGS
           cat build/proofs/SHA256SUMS.txt
 
-      - name: Upload 23 verified lean4export 3.1.0 + nanoda_lib 0.4.33 proof closures
+      - name: Upload 27 verified lean4export 3.1.0 + nanoda_lib 0.4.33 proof closures
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: physproof-system-proofs-v3.1.0
@@ -142,5 +145,5 @@ jobs:
             gh release create "$TAG" release-assets/* \
               --repo "${{ github.repository }}" \
               --title "PhysProof System ${TAG} — Verified Proof Closures (lean4export 3.1.0 + nanoda_lib 0.4.33)" \
-              --notes "Reproducibly exported via Lean v4.36.0 built-in \`leanexport\` (\`lean4export 3.1.0\`) and independently typechecked by upstream \`nanoda_lib 0.4.33\` (23 ISA/OS/SoC closures, 0 sorryAx, 0 ofReduceBool, strictly \`[propext, Classical.choice, Quot.sound]\`)."
+              --notes "Reproducibly exported via Lean v4.36.0 built-in \`leanexport\` (\`lean4export 3.1.0\`) and independently typechecked by upstream \`nanoda_lib 0.4.33\` (27 ISA/OS/SoC/Integration closures, 0 sorryAx, 0 ofReduceBool, strictly \`[propext, Classical.choice, Quot.sound]\`)."
           fi

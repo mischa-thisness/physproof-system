@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Autonomous Aeneas + Lean 4 bv_decide RV64GC Firmware Verification & Superoptimization Loop.
+"""Lean 4 Kernel RV64GC Firmware Verification & Concrete ROM Probe Harness.
 
-Evaluates BOTH Phase-1 reset-vector ROM candidates and Stage-1 P=NP-invariant locked-PMP
-Isolation & Adversarial U-Mode Trap ROM candidates directly against the real Lean 4 kernel
-(rejecting defective security/correctness candidates with real kernel failures and proving
-winning candidates bit-for-bit observationally equivalent to baseline), boots winning ROMs
-in QEMU `virt` when available, emits `build/lean-os.json`, and optionally streams live events
-to `physproof.thisness.us`.
+Evaluates Phase-1 reset-vector ROM candidates and Stage-1/2/3 locked-PMP/Sv39/IPC
+ROM candidates directly against the real Lean 4 kernel (`by decide` concrete ROM
+probes — strictly 0 `sorryAx`, 0 `Lean.ofReduceBool`/`bv_decide`/`native_decide`),
+verifies every theorem axiom closure via live `#print axioms` before publishing
+`build/lean-os.json`, boots winning ROMs in QEMU `virt` when available, and
+optionally streams scrubbed live events to `physproof.thisness.us`.
 """
 from __future__ import annotations
 
@@ -27,13 +27,79 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import emit_roms as roms  # noqa: E402
 
 DEFAULT_ENDPOINT = "https://physproof.thisness.us/"
-USER_AGENT = "lean-os-superopt/0.4"
+USER_AGENT = "lean-os-superopt/0.6.1"
+VERIFICATION_MODEL_LABEL = "Lean 4 kernel (concrete ROM probe)"
+VERIFICATION_SCOPE = "concrete_single_trace"
+ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+MAX_CANDIDATE_WORDS = 4096
 
 _SCRUB_PATTERNS = (
     (re.compile(r"[A-Za-z]:\\Users\\[^\\\s\"'`]+", re.IGNORECASE), "<home>"),
     (re.compile(r"/Users/[A-Za-z0-9._-]+"), "<home>"),
     (re.compile(r"/home/[A-Za-z0-9._-]+"), "<home>"),
+    (re.compile(r"(?i)Bearer\s+[A-Za-z0-9._\-+=/:]+"), "Bearer <redacted>"),
+    (re.compile(r"\b(?:gh[pousr]|github_pat|crsr|whsec|ops|sk|tok)_[A-Za-z0-9_\-]{8,}\b"), "<token>"),
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "<email>"),
+    (
+        re.compile(
+            r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+            r"|192\.168\.\d{1,3}\.\d{1,3}"
+            r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
+            r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b"
+        ),
+        "<private-ip>",
+    ),
 )
+
+_SENSITIVE_ENV_SUBSTRINGS = (
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "PASSWORD",
+    "PASSWD",
+    "AUTH",
+    "CREDENTIAL",
+    "COOKIE",
+)
+
+
+def sanitized_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of `base_env` stripped of tokens, secrets, and auth variables."""
+    src = os.environ if base_env is None else base_env
+    clean: dict[str, str] = {}
+    for k, v in src.items():
+        ku = k.upper()
+        if ku.startswith("PHYSPROOF_") or any(tok in ku for tok in _SENSITIVE_ENV_SUBSTRINGS):
+            continue
+        clean[k] = v
+    return clean
+
+
+def validate_rv64_words(words: object) -> list[int]:
+    """Strictly validate a candidate ROM as non-empty uncompressed 32-bit RV64GC words."""
+    if not isinstance(words, (list, tuple)) or isinstance(words, (str, bytes)):
+        raise ValueError("Candidate ROM must be a list/tuple of 32-bit unsigned integers")
+    if len(words) == 0 or len(words) > MAX_CANDIDATE_WORDS:
+        raise ValueError(f"Candidate ROM length {len(words)} out of range [1, {MAX_CANDIDATE_WORDS}]")
+    out: list[int] = []
+    for idx, w in enumerate(words):
+        if isinstance(w, bool) or not isinstance(w, int):
+            raise ValueError(f"Word at index {idx} is not an integer: {w!r}")
+        if w < 0 or w > 0xFFFFFFFF:
+            raise ValueError(f"Word at index {idx} out of uint32 range: {w:#x}")
+        if (w & 0x3) != 0x3:
+            raise ValueError(f"Word at index {idx} (0x{w:08x}) is compressed or invalid RV64 (bits [1:0] != 0b11)")
+        out.append(w)
+    return out
+
+
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def validate_candidate_name(name: str) -> str:
+    if not isinstance(name, str) or not _SAFE_NAME_RE.fullmatch(name):
+        raise ValueError(f"Unsafe candidate name: {name!r}")
+    return name
 
 
 def scrub(text: str) -> str:
@@ -74,12 +140,14 @@ def stream_event(
         "session_id": "lean-os-superopt",
         "active": active,
         "active_module": module,
-        "model": "Lean 4 bv_decide",
+        "model": VERIFICATION_MODEL_LABEL,
+        "verification_scope": VERIFICATION_SCOPE,
         "events": [
             {
                 "kind": kind,
                 "module": module,
-                "model": "Lean 4 bv_decide",
+                "model": VERIFICATION_MODEL_LABEL,
+                "verification_scope": VERIFICATION_SCOPE,
                 "text": scrub(text)[:4096],
                 "ts": int(time.time() * 1000),
             }
@@ -124,13 +192,20 @@ def publish_manifest(endpoint: str, sync_token: str, manifest_bytes: bytes) -> b
         return True
 
 
-def verify_candidate_lean(name: str, lean_words_expr: str, mode: str = "boot") -> tuple[bool, float, str]:
-    """Ask the real Lean 4 kernel (`lake env lean`) to prove a Phase-1, Stage-1, or Stage-2 candidate ROM."""
-    probe = ROOT / ".lake" / f"_cand_{name}.lean"
+def verify_candidate_lean(name: str, words: list[int], mode: str = "boot") -> tuple[bool, float, str]:
+    """Ask the real Lean 4 kernel (`lake env lean`) to prove a concrete Phase-1 or Stage-1/2/3 ROM probe.
+
+    Only strictly validated `uint32[]` uncompressed RV64GC words are serialized into the probe file,
+    and `lake env lean` executes with all secret/token environment variables stripped.
+    """
+    safe_name = validate_candidate_name(name)
+    validated_words = validate_rv64_words(words)
+    lean_words_expr = _fmt_lean_words(validated_words)
+    probe = ROOT / ".lake" / f"_cand_{safe_name}.lean"
     probe.parent.mkdir(parents=True, exist_ok=True)
     if mode == "stage3":
         imports = "import PhysProofOS.Stage3Sv39Ipc\nopen PhysProofISA.Rv64 PhysProofISA.Stage3Isa PhysProofOS.Stage3Sv39Ipc"
-        expected_cyc = 328 if name == "stage3_baseline" else 302
+        expected_cyc = 328 if safe_name == "stage3_baseline" else 302
         goal = (
             "set_option maxRecDepth 65536 in\n"
             "set_option maxHeartbeats 2000000 in\n"
@@ -148,17 +223,13 @@ def verify_candidate_lean(name: str, lean_words_expr: str, mode: str = "boot") -
             "set_option maxRecDepth 16384 in\n"
             "theorem cand_equiv : passesIsolationContract candRom = true := by decide\n"
         )
-    else:
+    elif mode == "boot":
         imports = "import PhysProofOS.BootProof\nopen PhysProofISA.Rv64 PhysProofOS.BootProof"
         goal = "theorem cand_equiv : observe (run candRom 20 {}) = expectedBootObs := by decide\n"
+    else:
+        raise ValueError(f"Unsupported verification mode: {mode!r}")
     probe.write_text(
         f"""{imports}
-private def x0 : BitVec 5 := 0#5
-private def t0 : BitVec 5 := 5#5
-private def t1 : BitVec 5 := 6#5
-private def t2 : BitVec 5 := 7#5
-private def a0 : BitVec 5 := 10#5
-private def a1 : BitVec 5 := 11#5
 def candRom : List (BitVec 32) := {lean_words_expr}
 {goal}""",
         encoding="utf-8",
@@ -168,6 +239,7 @@ def candRom : List (BitVec 32) := {lean_words_expr}
     p = subprocess.run(
         [find_lake(), "env", "lean", probe_rel],
         cwd=str(ROOT),
+        env=sanitized_subprocess_env(),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -181,6 +253,89 @@ def candRom : List (BitVec 32) := {lean_words_expr}
     out = scrub(p.stdout.strip().replace("\n", " "))
     out = re.sub(r"^.*?error:\s*", "error: ", out)[:220]
     return p.returncode == 0, dt, out
+
+
+_AXIOM_LINE_RE = re.compile(
+    r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)",
+    re.S,
+)
+
+
+def parse_print_axioms_output(text: str, expected_decls: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """Parse live Lean `#print axioms` output and reject sorryAx or non-standard axioms."""
+    parsed: dict[str, list[str]] = {}
+    for decl_name, raw_ax in _AXIOM_LINE_RE.findall(text):
+        axs = [a.strip() for a in raw_ax.split(",") if a.strip()]
+        parsed[decl_name] = axs
+
+    errors: list[str] = []
+    for decl in expected_decls:
+        if decl not in parsed:
+            errors.append(f"Missing live #print axioms entry for {decl}")
+            continue
+        bad = [a for a in parsed[decl] if a not in ALLOWED_AXIOMS]
+        if bad:
+            errors.append(f"Disallowed axiom(s) in {decl}: {bad}")
+    return parsed, errors
+
+
+def verify_security_theorems_live(
+    theorems: list[dict[str, object]],
+) -> tuple[list[dict[str, object]], list[str], int]:
+    """Run a secret-stripped live Lean `#print axioms` audit over all `os/` + `isa/` theorems.
+
+    Returns `(annotated_theorems, union_axioms, total_sorrys)` or raises `RuntimeError` if any
+    theorem fails elaboration, depends on `sorryAx` / `Lean.ofReduceBool` / custom axioms, or is
+    missing from kernel output.
+    """
+    os_theorems = [t for t in theorems if t.get("package", "os") == "os"]
+    modules = sorted({str(t["module"]) for t in os_theorems})
+    decls = [f"{t['module']}.{t['name']}" for t in os_theorems]
+
+    lines = [f"import {m}" for m in modules] + [f"#print axioms {d}" for d in decls]
+    probe = ROOT / ".lake" / "_live_axioms_audit.lean"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    probe.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        probe_rel = str(probe.relative_to(ROOT)).replace("\\", "/")
+        p = subprocess.run(
+            [find_lake(), "env", "lean", probe_rel],
+            cwd=str(ROOT),
+            env=sanitized_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=240,
+        )
+        out = scrub(p.stdout)
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+
+    if p.returncode != 0:
+        raise RuntimeError(f"Live Lean #print axioms audit failed (exit {p.returncode}): {out[:400]}")
+
+    parsed, errors = parse_print_axioms_output(out, decls)
+    if errors:
+        raise RuntimeError("Live Lean #print axioms gate rejected report: " + "; ".join(errors))
+
+    union_axioms: set[str] = set()
+    annotated: list[dict[str, object]] = []
+    for t in theorems:
+        entry = dict(t)
+        if entry.get("package", "os") == "os":
+            fqn = f"{entry['module']}.{entry['name']}"
+            live_axs = sorted(parsed[fqn])
+            entry["axioms"] = live_axs
+            entry["sorrys"] = 0
+            entry["verified_live"] = True
+            union_axioms.update(live_axs)
+        else:
+            entry["verified_live"] = False
+        annotated.append(entry)
+    return annotated, sorted(union_axioms), 0
 
 
 def run_qemu_elf(elf_path: pathlib.Path, fallback: str) -> str:
@@ -208,7 +363,21 @@ def run_qemu_elf(elf_path: pathlib.Path, fallback: str) -> str:
 
 
 def _fmt_lean_words(words: list[int]) -> str:
-    return "[" + ", ".join(f"0x{w:08x}#32" for w in words) + "]"
+    validated = validate_rv64_words(words)
+    return "[" + ", ".join(f"0x{w:08x}#32" for w in validated) + "]"
+
+
+def build_phase1_mutants() -> tuple[list[int], list[int]]:
+    """Construct Phase-1 concrete boot ROM mutants as pure uint32[] word arrays."""
+    # Mutant 1: Aggressive elimination of CSR_PMPCFG0 write (index 2)
+    cand1 = list(roms.SUPEROPT_WORDS)
+    del cand1[2]
+
+    # Mutant 2: Immediate mutation ('K' 0x4B -> 'J' 0x4A at index 6)
+    cand2 = list(roms.SUPEROPT_WORDS)
+    cand2[6] = roms.enc_addi(roms.A1, roms.X0, 0x04A)
+
+    return cand1, cand2
 
 
 def build_stage1_mutants() -> tuple[list[int], list[int], list[int]]:
@@ -410,8 +579,9 @@ SECURITY_THEOREMS = [
     },
     {
         "module": "PhysProofOS.FirmwareRefinement",
+        "package": "os-aeneas",
         "name": "rust_wc_mac_block_refines_wcMac61",
-        "property": "Charon+Aeneas Rust->Lean refinement: #![no_std] firmware/src/lib.rs PMP, OTP, capabilities, Sv39 guards & 128-bit wc_mac_block proven panic-free & bit-exact to Lean specs",
+        "property": "Charon+Aeneas Rust->Lean refinement: #![no_std] firmware/src/lib.rs PMP, OTP, capabilities, Sv39 guards & 128-bit wc_mac_block proven panic-free & bit-exact to Lean specs (verified in isolated os-aeneas CI job)",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
@@ -419,12 +589,12 @@ SECURITY_THEOREMS = [
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Autonomous lean-os Aeneas + bv_decide superoptimization loop")
+    parser = argparse.ArgumentParser(description="Lean 4 kernel RV64GC concrete ROM probe & attestation runner")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build" / "lean-os.json")
     parser.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     parser.add_argument("--room", default="lean-os", help="LiveTraceRoom room on physproof-live (default: lean-os)")
     parser.add_argument("--stream", action="store_true", help="Stream candidate proofs & QEMU verdicts live to physproof.thisness.us")
-    parser.add_argument("--publish", action="store_true", help="PUT build/lean-os.json to R2 (riscv/lean-os.json) on physproof.thisness.us")
+    parser.add_argument("--publish", action="store_true", help="PUT build/lean-os.json to R2 (riscv/lean-os.json) on physproof.thisness.us (requires passing live #print axioms audit)")
     args = parser.parse_args()
 
     live_token = (
@@ -438,45 +608,42 @@ def main() -> int:
         or ""
     ).strip()
 
+    cand1, cand2 = build_phase1_mutants()
     cand3, cand4, cand5 = build_stage1_mutants()
     cand6, cand7, cand8 = build_stage2_mutants()
     cand9, cand10, cand11 = build_stage3_mutants()
 
-    candidates = [
+    candidates: list[tuple[str, str, int, int, list[int], str]] = [
         (
             "baseline_flag_chain",
             "boot",
-            17,
-            68,
-            "bootBaselineRom",
+            len(roms.BASELINE_WORDS),
+            len(roms.BASELINE_WORDS) * 4,
+            list(roms.BASELINE_WORDS),
             "Phase 1: Direct lowering of firmware/src/lib.rs encode_pmp_cfg (ADDI/ORI/CSRRW chain + UART OK)",
         ),
         (
             "cand1_drop_pmp_cfg",
             "boot",
-            11,
-            44,
-            """[ encAddi t0 x0 0xFFF#12, encCsrrw x0 t0 CSR_PMPADDR0, encLui a0 0x10000#20,
-                 encAddi a1 x0 0x04F#12, encSb a0 a1 0#12, encAddi a1 x0 0x04B#12, encSb a0 a1 0#12,
-                 encAddi a1 x0 0x00A#12, encSb a0 a1 0#12, encWfi, encJalBack4 ]""",
+            len(cand1),
+            len(cand1) * 4,
+            cand1,
             "Phase 1 mutant: Aggressive elimination of CSR_PMPCFG0 write",
         ),
         (
             "cand2_wrong_uart_char",
             "boot",
-            12,
-            48,
-            """[ encAddi t0 x0 0xFFF#12, encCsrrw x0 t0 CSR_PMPADDR0, encCsrrwi x0 0x1F#5 CSR_PMPCFG0,
-                 encLui a0 0x10000#20, encAddi a1 x0 0x04F#12, encSb a0 a1 0#12, encAddi a1 x0 0x04A#12,
-                 encSb a0 a1 0#12, encAddi a1 x0 0x00A#12, encSb a0 a1 0#12, encWfi, encJalBack4 ]""",
+            len(cand2),
+            len(cand2) * 4,
+            cand2,
             "Phase 1 mutant: Immediate mutation ('K' 0x4B -> 'J' 0x4A)",
         ),
         (
             "superopt_csrrwi_warl",
             "boot",
-            12,
-            48,
-            "bootSuperoptRom",
+            len(roms.SUPEROPT_WORDS),
+            len(roms.SUPEROPT_WORDS) * 4,
+            list(roms.SUPEROPT_WORDS),
             "Phase 1 winner: Zicsr CSRRWI 5->1 PMP fusion + 54-bit WARL NAPOT write (-29.4% size, -31.25% cycles)",
         ),
         (
@@ -484,7 +651,7 @@ def main() -> int:
             "isolation",
             len(roms.ISOLATION_BASELINE_WORDS),
             len(roms.ISOLATION_BASELINE_WORDS) * 4,
-            "bootIsolationRom",
+            list(roms.ISOLATION_BASELINE_WORDS),
             "Stage 1 baseline: 4-entry locked PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK",
         ),
         (
@@ -492,7 +659,7 @@ def main() -> int:
             "isolation",
             len(cand3),
             len(cand3) * 4,
-            _fmt_lean_words(cand3),
+            cand3,
             "Stage 1 mutant: Drops hardware L=1 lock bits on U-mode PMP2/PMP3 (pmpcfg0=0x1B1D1818)",
         ),
         (
@@ -500,7 +667,7 @@ def main() -> int:
             "isolation",
             len(cand4),
             len(cand4) * 4,
-            _fmt_lean_words(cand4),
+            cand4,
             "Stage 1 mutant: Grants U-mode Read on PMP1 Secret Vault (cfg1=0x19 -> vault canary exfiltrated without trap)",
         ),
         (
@@ -508,7 +675,7 @@ def main() -> int:
             "isolation",
             len(cand5),
             len(cand5) * 4,
-            _fmt_lean_words(cand5),
+            cand5,
             "Stage 1 mutant: Skips pre-mret GPR scrub (prints PMP_OK but leaks secret canary 0xA5 in t1 to U-mode)",
         ),
         (
@@ -516,7 +683,7 @@ def main() -> int:
             "isolation",
             len(roms.ISOLATION_SUPEROPT_WORDS),
             len(roms.ISOLATION_SUPEROPT_WORDS) * 4,
-            "bootIsolationSuperoptRom",
+            list(roms.ISOLATION_SUPEROPT_WORDS),
             "Stage 1 winner: Shared +0x400 pmpaddr + half-shift pmpcfg0 + CSRRC MPP reuse + 2-reg scrub (-24.1% size, -23.7% cycles)",
         ),
         (
@@ -524,7 +691,7 @@ def main() -> int:
             "microkernel",
             len(roms.MICROKERNEL_BASELINE_WORDS),
             len(roms.MICROKERNEL_BASELINE_WORDS) * 4,
-            "bootMicrokernelRom",
+            list(roms.MICROKERNEL_BASELINE_WORDS),
             "Stage 2 baseline: Capability ECALL microkernel (SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap) -> SYS_OK",
         ),
         (
@@ -532,7 +699,7 @@ def main() -> int:
             "microkernel",
             len(cand6),
             len(cand6) * 4,
-            _fmt_lean_words(cand6),
+            cand6,
             "Stage 2 mutant: Drops t1 scratch scrub after SYS_OTP_SEAL (prints SYS_OK but leaks Vault OTP key 0x5A into U-mode t1)",
         ),
         (
@@ -540,7 +707,7 @@ def main() -> int:
             "microkernel",
             len(cand7),
             len(cand7) * 4,
-            _fmt_lean_words(cand7),
+            cand7,
             "Stage 2 mutant: Omits Vault OTP slot zeroization after SYS_OTP_SEAL (leaves consumed key 0x5A in DRAM -> breaks forward secrecy)",
         ),
         (
@@ -548,7 +715,7 @@ def main() -> int:
             "microkernel",
             len(cand8),
             len(cand8) * 4,
-            _fmt_lean_words(cand8),
+            cand8,
             "Stage 2 mutant: Drops hardware L=1 lock bits on Stage-2 PMP2/PMP3 (pmpcfg0=0x1B1D1818)",
         ),
         (
@@ -556,7 +723,7 @@ def main() -> int:
             "microkernel",
             len(roms.MICROKERNEL_SUPEROPT_WORDS),
             len(roms.MICROKERNEL_SUPEROPT_WORDS) * 4,
-            "bootMicrokernelSuperoptRom",
+            list(roms.MICROKERNEL_SUPEROPT_WORDS),
             "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-25.0% size, -17.4% cycles)",
         ),
         (
@@ -564,7 +731,7 @@ def main() -> int:
             "stage3",
             len(roms.STAGE3_BASELINE_WORDS),
             len(roms.STAGE3_BASELINE_WORDS) * 4,
-            "bootStage3BaselineRom",
+            list(roms.STAGE3_BASELINE_WORDS),
             "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry locked PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
         ),
         (
@@ -572,7 +739,7 @@ def main() -> int:
             "stage3",
             len(cand9),
             len(cand9) * 4,
-            _fmt_lean_words(cand9),
+            cand9,
             "Stage 3 mutant: Drops hardware L=1 lock bit on PMP6 Sv39 page-table arena (0x99 -> 0x19, allowing post-boot page-table tampering)",
         ),
         (
@@ -580,7 +747,7 @@ def main() -> int:
             "stage3",
             len(cand10),
             len(cand10) * 4,
-            _fmt_lean_words(cand10),
+            cand10,
             "Stage 3 mutant: Omits t3 GPR scrub prior to Domain A Sv39 entry (leaks M-mode page-table state into U-mode)",
         ),
         (
@@ -588,7 +755,7 @@ def main() -> int:
             "stage3",
             len(cand11),
             len(cand11) * 4,
-            _fmt_lean_words(cand11),
+            cand11,
             "Stage 3 mutant: Eliminates RV64M mulhu high-product fold in F_{2^61-1} Wegman-Carter MAC kernel (produces wrong MAC tag)",
         ),
         (
@@ -596,7 +763,7 @@ def main() -> int:
             "stage3",
             len(roms.STAGE3_SUPEROPT_WORDS),
             len(roms.STAGE3_SUPEROPT_WORDS) * 4,
-            "bootStage3SuperoptRom",
+            list(roms.STAGE3_SUPEROPT_WORDS),
             "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-29.8% size, -7.9% cycles, 302 vs 328 cyc)",
         ),
     ]
@@ -612,8 +779,8 @@ def main() -> int:
         )
 
     trace = []
-    for cname, mode, insns, nbytes, expr, desc in candidates:
-        ok, dt_ms, detail = verify_candidate_lean(cname, expr, mode=mode)
+    for cname, mode, insns, nbytes, words, desc in candidates:
+        ok, dt_ms, detail = verify_candidate_lean(cname, words, mode=mode)
         verdict = "PROVED" if ok else "REJECTED"
         msg = f"{desc} [{dt_ms}ms]" if ok else f"{desc} -> Lean kernel counterexample ({detail[:110]}) [{dt_ms}ms]"
         print(f"[{verdict}] {cname} ({insns} insns, {nbytes} B): {msg}", flush=True)
@@ -639,11 +806,20 @@ def main() -> int:
                 else ("stage2" if mode == "microkernel" else ("stage1" if mode == "isolation" else "phase1"))
             ),
             "verdict": verdict,
+            "verification_scope": VERIFICATION_SCOPE,
             "insns": insns,
             "bytes": nbytes,
             "verify_ms": dt_ms,
             "detail": msg,
         })
+
+    # Live kernel #print axioms audit (hard-blocks --publish on any sorryAx or non-standard axiom)
+    verified_theorems, live_axioms, live_sorrys = verify_security_theorems_live(SECURITY_THEOREMS)
+    print(
+        f"[AXIOMS] Live Lean kernel audit PASSED ({len([t for t in verified_theorems if t.get('verified_live')])} OS/ISA theorems, "
+        f"axioms={live_axioms}, sorrys={live_sorrys})",
+        flush=True,
+    )
 
     roms.main()
     qemu_out = run_qemu_elf(ROOT / "build" / "boot_superopt.elf", "OK\n")
@@ -661,8 +837,11 @@ def main() -> int:
         "stage": 3,
         "repo": "mischa-thisness/physproof-system",
         "lean_version": (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip().replace("leanprover/lean4:", ""),
-        "axioms": ["propext", "Classical.choice", "Quot.sound"],
-        "sorrys": 0,
+        "verification_model": VERIFICATION_MODEL_LABEL,
+        "verification_scope": VERIFICATION_SCOPE,
+        "axioms": live_axioms,
+        "sorrys": live_sorrys,
+        "axioms_verified_live": True,
         "qemu_uart": qemu_out,
         "qemu_isolation_uart": qemu_iso_out,
         "qemu_microkernel_uart": qemu_mk_out,
@@ -767,7 +946,7 @@ def main() -> int:
                 "expected_pmpaddrs": stage3_pmpaddrs,
             },
         },
-        "security_theorems": SECURITY_THEOREMS,
+        "security_theorems": verified_theorems,
         "superopt_trace": trace,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -776,6 +955,8 @@ def main() -> int:
     print(f"Wrote {args.out}", flush=True)
 
     if args.publish:
+        if live_sorrys != 0 or any(a not in ALLOWED_AXIOMS for a in live_axioms):
+            raise RuntimeError("Refusing --publish: live Lean kernel axiom/sorry gate failed")
         publish_manifest(args.endpoint, sync_token, raw_json.encode("utf-8"))
 
     if args.stream and live_token:

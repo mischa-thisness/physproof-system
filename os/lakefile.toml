@@ -7,6 +7,9 @@ defaultTargets = [
   "PhysProofOS.Microkernel",
   "PhysProofOS.P61Rv64Mac",
   "PhysProofOS.RustcValidation",
+  "PhysProofOS.RustcCryptoValidation",
+  "PhysProofOS.ConstTime",
+  "PhysProofOS.SuperoptEquiv",
   "PhysProofOS.Stage3Sv39Ipc"
 ]
 
@@ -23,5 +26,8 @@ roots = [
   "PhysProofOS.Microkernel",
   "PhysProofOS.P61Rv64Mac",
   "PhysProofOS.RustcValidation",
+  "PhysProofOS.RustcCryptoValidation",
+  "PhysProofOS.ConstTime",
+  "PhysProofOS.SuperoptEquiv",
   "PhysProofOS.Stage3Sv39Ipc"
 ]

@@ -3,4 +3,7 @@ import PhysProofOS.SecurityProof
 import PhysProofOS.Microkernel
 import PhysProofOS.P61Rv64Mac
 import PhysProofOS.RustcValidation
+import PhysProofOS.RustcCryptoValidation
+import PhysProofOS.ConstTime
+import PhysProofOS.SuperoptEquiv
 import PhysProofOS.Stage3Sv39Ipc

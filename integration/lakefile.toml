@@ -3,6 +3,7 @@ version = "0.5.0"
 defaultTargets = [
   "PhysProofSystem",
   "PhysProofSystem.BootVerification",
+  "PhysProofSystem.Custom0Lowering",
   "emit_soc"
 ]
 
@@ -22,7 +23,8 @@ path = "../silicon"
 name = "PhysProofSystem"
 roots = [
   "PhysProofSystem",
-  "PhysProofSystem.BootVerification"
+  "PhysProofSystem.BootVerification",
+  "PhysProofSystem.Custom0Lowering"
 ]
 
 [[lean_exe]]
