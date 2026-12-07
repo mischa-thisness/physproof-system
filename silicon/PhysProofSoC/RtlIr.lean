@@ -11,8 +11,9 @@ Self-contained, pure-kernel hardware description IR over fixed-width bitvectors 
    `0 sorryAx`, `0 ofReduceBool`, `0` custom axioms).
 3. Deterministic Verilog-2005 emitter (`emitVerilogModule`) targeting Verilator, Yosys (`ECP5`
    and `SKY130`), `yosys equiv`, SymbiYosys, and LibreLane.
-4. Verified v0.1 hardware building-block modules (`pmpVaultGateModule`, `pmpLockLatchModule`,
-   `mac61DatapathModule`, `landauerCounterModule`) plus kernel proofs over `evalExpr`.
+4. Verified v0.1/v0.3 hardware building-block modules (`pmpVaultGateModule`, `pmpLockByteModule`,
+   `mac61DatapathModule`, `custom0DecoderModule`, `ctMulCtrlModule`) plus kernel proofs over
+   `evalExpr` / `evalWires`.
 -/
 
 namespace PhysProofSoC.RtlIr
@@ -337,6 +338,51 @@ def custom0DecoderModule : RtlModule :=
       ]
   }
 
+/-- Constant-Time Fixed-Latency `Zkt` RV64M Multiply & `pp.mac61` Cycle Controller (`pp_ct_mul_ctrl`).
+    Enforces a strict 4-cycle fixed latency (`cycle_cnt = 0 -> 1 -> 2 -> 3 -> 0`) for RV64M multiply
+    (`mul`/`mulh`/`mulhsu`/`mulhu`/`mulw`) and `custom-0` `pp.mac61` operations completely
+    independently of operand values (`rs1_val`, `rs2_val`), with `early_exit_en` physically
+    hardwired to `1'h0`. -/
+def ctMulCtrlModule : RtlModule :=
+  { name := "pp_ct_mul_ctrl"
+  , comments :=
+      [ "PhysProof-SoC v0.3 — Constant-Time Fixed-Latency Zkt RV64M / pp.mac61 Multiply Controller"
+      , "Generated directly from Lean 4 verified IR (PhysProofSoC.RtlIr.ctMulCtrlModule)."
+      , "Kernel theorem: mul_busy, mul_stall, mul_done, early_exit_en (= 0), and next_cycle_cnt"
+      , "are bit-identical across arbitrary (rs1_val, rs2_val) operand pairs."
+      ]
+  , ports :=
+      [ (.input,  { name := "rst_n",          width := 1 })
+      , (.input,  { name := "op_valid",       width := 1 })
+      , (.input,  { name := "op_is_mul",      width := 1 })
+      , (.input,  { name := "op_is_mac61",    width := 1 })
+      , (.input,  { name := "cycle_cnt",      width := 2 })
+      , (.input,  { name := "rs1_val",        width := 64 })
+      , (.input,  { name := "rs2_val",        width := 64 })
+      , (.output, { name := "mul_busy",       width := 1 })
+      , (.output, { name := "mul_stall",      width := 1 })
+      , (.output, { name := "mul_done",       width := 1 })
+      , (.output, { name := "early_exit_en",  width := 1 })
+      , (.output, { name := "next_cycle_cnt", width := 2 })
+      ]
+  , wires :=
+      [ { target := "op_ct_mul",      width := 1
+        , rhs := .bitOr (.wire "op_is_mul") (.wire "op_is_mac61") }
+      , { target := "mul_busy",       width := 1
+        , rhs := .bitAnd (.bitAnd (.wire "rst_n") (.wire "op_valid")) (.wire "op_ct_mul") }
+      , { target := "at_final_cycle", width := 1
+        , rhs := .eq (.wire "cycle_cnt") (.const 2 3) }
+      , { target := "early_exit_en",  width := 1
+        , rhs := .const 1 0 }
+      , { target := "mul_done",       width := 1
+        , rhs := .bitAnd (.wire "mul_busy") (.wire "at_final_cycle") }
+      , { target := "mul_stall",      width := 1
+        , rhs := .bitAnd (.wire "mul_busy") (.bitNot 1 (.wire "mul_done")) }
+      , { target := "next_cycle_cnt", width := 2
+        , rhs := .mux (.wire "mul_stall") (.add (.wire "cycle_cnt") (.const 2 1)) (.const 2 0) }
+      ]
+  }
+
 /-! ### Pure Kernel Proofs Directly Over the Emitted RTL IR Semantics -/
 
 /-- **IR Wire-Level Physical Isolation Theorem (`ir_vault_gate_blocks_non_mmode`)**:
@@ -352,7 +398,27 @@ theorem ir_vault_gate_blocks_non_mmode (env : String → BitVec 128)
     out "vault_rdata_bus" = 0#128 ∧
     out "vault_zeroize_en" = 0#128 := by
   have hNeq : (env "priv_mode" == 3#128) = false := beq_false_of_ne hNonM
-  simp [pmpVaultGateModule, evalWires, evalExpr, widthMask, hNeq]
+  have hMask3 : (BitVec.ofNat 128 3 &&& widthMask 2) = 3#128 := rfl
+  have hWire :
+      let im := (if env "priv_mode" == (BitVec.ofNat 128 3 &&& widthMask 2) then 1#128 else 0#128) &&& widthMask 1
+      let iv := ((if (BitVec.ofNat 128 0x80001000 &&& widthMask 64) <= env "addr" then 1#128 else 0#128) &&&
+                 (if env "addr" <= (BitVec.ofNat 128 0x80001FFF &&& widthMask 64) then 1#128 else 0#128)) &&& widthMask 1
+      let ce := ((im &&& iv) &&& env "pmp_allow") &&& widthMask 1
+      let we := (ce &&& env "is_write") &&& widthMask 1
+      let rd := (if ce != 0#128 then env "vault_raw_rdata" else BitVec.ofNat 128 0 &&& widthMask 64) &&& widthMask 64
+      let ze := (im &&& env "zeroize_req") &&& widthMask 1
+      let out := evalWires env pmpVaultGateModule.wires
+      out "vault_ce" = ce ∧ out "vault_we" = we ∧ out "vault_rdata_bus" = rd ∧ out "vault_zeroize_en" = ze :=
+    ⟨rfl, rfl, rfl, rfl⟩
+  rcases hWire with ⟨hce, hwe, hrd, hze⟩
+  dsimp only
+  rw [hce, hwe, hrd, hze, hMask3, hNeq]
+  have hIf0 : ∀ {α : Type} (a b : α), (if false = true then a else b) = b := fun _ _ => rfl
+  have hBne0 : (0#128 != 0#128) = false := rfl
+  rw [hIf0, BitVec.zero_and, BitVec.zero_and, BitVec.zero_and, BitVec.zero_and,
+      BitVec.zero_and, BitVec.zero_and, hBne0, hIf0, BitVec.zero_and, BitVec.zero_and,
+      BitVec.zero_and, BitVec.zero_and]
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- **IR PMP Hardware Lock Theorem (`ir_pmp_lock_byte_immutable`)**:
     In the exact `pmpLockByteModule` AST emitted to Verilog-2005, whenever `old_cfg` has
@@ -364,9 +430,24 @@ theorem ir_pmp_lock_byte_immutable (env : String → BitVec 128)
     let out := evalWires env pmpLockByteModule.wires
     out "locked" = 1#128 ∧ out "next_cfg" = env "old_cfg" := by
   have hBne : (env "old_cfg" &&& 0x80#128 != 0#128) = true := bne_iff_ne.mpr hL
-  have hMask8 : widthMask 8 = 0xFF#128 := by decide
-  have hMask1 : widthMask 1 = 1#128 := by decide
-  simp [pmpLockByteModule, evalWires, evalExpr, hMask8, hMask1, hBne, hWidth]
+  have hMask8 : widthMask 8 = 0xFF#128 := rfl
+  have hC80 : (BitVec.ofNat 128 0x80 &&& widthMask 8) = 0x80#128 := rfl
+  have hC0  : (BitVec.ofNat 128 0 &&& widthMask 8) = 0#128 := rfl
+  have hWire :
+      let lk := (if (env "old_cfg" &&& (BitVec.ofNat 128 0x80 &&& widthMask 8)) != (BitVec.ofNat 128 0 &&& widthMask 8)
+                 then 1#128 else 0#128) &&& widthMask 1
+      let nc := (if lk != 0#128 then env "old_cfg" else env "new_cfg") &&& widthMask 8
+      let out := evalWires env pmpLockByteModule.wires
+      out "locked" = lk ∧ out "next_cfg" = nc :=
+    ⟨rfl, rfl⟩
+  rcases hWire with ⟨hlk, hnc⟩
+  dsimp only
+  rw [hlk, hnc, hC80, hC0, hBne]
+  have hIfT : ∀ {α : Type} (a b : α), (if true = true then a else b) = a := fun _ _ => rfl
+  have h1m1 : (1#128 &&& widthMask 1) = 1#128 := rfl
+  have h1ne0 : (1#128 != 0#128) = true := rfl
+  rw [hIfT, h1m1, h1ne0, hIfT, hMask8, hWidth]
+  exact ⟨rfl, rfl⟩
 
 /-- **IR Custom-0 Zeroize Privilege Gate Theorem (`ir_custom0_zeroize_traps_non_mmode`)**:
     In the exact `custom0DecoderModule` AST emitted to Verilog-2005 (`pp_custom0_dec`),
@@ -378,22 +459,49 @@ theorem ir_custom0_zeroize_traps_non_mmode (env : String → BitVec 128)
     out "zeroize_en" = 0#128 ∧
     (out "is_pp_zeroize" = 1#128 → out "illegal_custom0" = 1#128) := by
   have hNeq : (env "priv_mode" == 3#128) = false := beq_false_of_ne hNonM
-  have hMask1 : widthMask 1 = 1#128 := by decide
-  have hMask2 : widthMask 2 = 3#128 := by decide
-  have hMask3 : widthMask 3 = 7#128 := by decide
-  have hMask5 : widthMask 5 = 31#128 := by decide
-  have hMask7 : widthMask 7 = 127#128 := by decide
-  have hZeroEn : (evalWires env custom0DecoderModule.wires) "zeroize_en" = 0#128 := by
-    simp [custom0DecoderModule, evalWires, evalExpr, hMask1, hMask2, hNeq]
-  refine ⟨hZeroEn, ?_⟩
+  have hMask3 : (BitVec.ofNat 128 3 &&& widthMask 2) = 3#128 := rfl
+  have hIf0 : ∀ {α : Type} (a b : α), (if false = true then a else b) = b := fun _ _ => rfl
+  have hIf1 : ∀ {α : Type} (a b : α), (if true = true then a else b) = a := fun _ _ => rfl
+  have hWire :
+      let op := ((env "insn" >>> 0) &&& widthMask 7) &&& widthMask 7
+      let f3 := ((env "insn" >>> 12) &&& widthMask 3) &&& widthMask 3
+      let rs2 := ((env "insn" >>> 20) &&& widthMask 5) &&& widthMask 5
+      let fmt := ((env "insn" >>> 25) &&& widthMask 2) &&& widthMask 2
+      let f7 := ((env "insn" >>> 25) &&& widthMask 7) &&& widthMask 7
+      let c0 := (if op == (BitVec.ofNat 128 0x0B &&& widthMask 7) then 1#128 else 0#128) &&& widthMask 1
+      let mac := ((c0 &&& (if f3 == (BitVec.ofNat 128 0 &&& widthMask 3) then 1#128 else 0#128)) &&&
+                  (if fmt == (BitVec.ofNat 128 0 &&& widthMask 2) then 1#128 else 0#128)) &&& widthMask 1
+      let isz := (((c0 &&& (if f3 == (BitVec.ofNat 128 1 &&& widthMask 3) then 1#128 else 0#128)) &&&
+                   (if f7 == (BitVec.ofNat 128 0 &&& widthMask 7) then 1#128 else 0#128)) &&&
+                  (if rs2 == (BitVec.ofNat 128 0 &&& widthMask 5) then 1#128 else 0#128)) &&& widthMask 1
+      let im := (if env "priv_mode" == (BitVec.ofNat 128 3 &&& widthMask 2) then 1#128 else 0#128) &&& widthMask 1
+      let me := mac &&& widthMask 1
+      let ze := (isz &&& im) &&& widthMask 1
+      let ill := ((c0 &&& ((~~~me) &&& widthMask 1)) &&& ((~~~ze) &&& widthMask 1)) &&& widthMask 1
+      let out := evalWires env custom0DecoderModule.wires
+      out "zeroize_en" = ze ∧ out "is_pp_zeroize" = isz ∧ out "illegal_custom0" = ill :=
+    ⟨rfl, rfl, rfl⟩
+  rcases hWire with ⟨hze, hisz, hill⟩
+  dsimp only
+  have h0m1 : (0#128 &&& widthMask 1) = 0#128 := rfl
+  have hZe0 : evalWires env custom0DecoderModule.wires "zeroize_en" = 0#128 := by
+    rw [hze, hMask3, hNeq, hIf0, h0m1, BitVec.and_zero, h0m1]
+  refine ⟨hZe0, ?_⟩
   intro hIsZ
-  simp [custom0DecoderModule, evalWires, evalExpr, hMask1, hMask2, hMask3, hMask5, hMask7, hNeq,
-        BitVec.and_assoc, BitVec.and_self] at hIsZ ⊢
-  by_cases hOp : env "insn" &&& 127#128 = 11#128
-  · by_cases hF3 : env "insn" >>> 12 &&& 7#128 = 1#128
-    · simp [hOp, hF3]
-    · simp [hOp, hF3] at hIsZ
-  · simp [hOp] at hIsZ
+  rw [hisz] at hIsZ
+  rw [hill, hMask3, hNeq, hIf0, h0m1, BitVec.and_zero, h0m1]
+  cases hOp : (((env "insn" >>> 0) &&& widthMask 7) &&& widthMask 7 == (BitVec.ofNat 128 0x0B &&& widthMask 7))
+  · rw [hOp, hIf0, h0m1, BitVec.zero_and, BitVec.zero_and, BitVec.zero_and, h0m1] at hIsZ
+    exact absurd hIsZ (by decide)
+  · cases hF3 : (((env "insn" >>> 12) &&& widthMask 3) &&& widthMask 3 == (BitVec.ofNat 128 1 &&& widthMask 3))
+    · rw [hF3, hIf0, BitVec.and_zero, BitVec.zero_and, BitVec.zero_and, h0m1] at hIsZ
+      exact absurd hIsZ (by decide)
+    · have hF3Eq : (((env "insn" >>> 12) &&& widthMask 3) &&& widthMask 3) = (BitVec.ofNat 128 1 &&& widthMask 3) :=
+        beq_iff_eq.mp hF3
+      rw [hF3Eq]
+      have h1ne0 : ((BitVec.ofNat 128 1 &&& widthMask 3) == (BitVec.ofNat 128 0 &&& widthMask 3)) = false := rfl
+      rw [h1ne0, hIf1, hIf0, BitVec.and_zero, BitVec.zero_and, h0m1, h0m1]
+      rfl
 
 /-- **IR Custom-0 MAC61 Decode Soundness (`ir_custom0_mac61_decodes_clean`)**:
     In the exact `custom0DecoderModule` AST emitted to Verilog-2005 (`pp_custom0_dec`),
@@ -415,5 +523,101 @@ theorem ir_custom0_mac61_decodes_clean (env : String → BitVec 128)
   have hFmt' : (env "insn" >>> 25 &&& 3#128) = 0#128 := hFmt
   simp [custom0DecoderModule, evalWires, evalExpr, hMask1, hMask2, hMask3, hMask5, hMask7,
         hOp', hF3', hFmt']
+
+/-- **IR Constant-Time Multiply Controller Operand-Independence Theorem
+    (`ir_ct_mul_ctrl_operand_independent`)**:
+    In the exact `ctMulCtrlModule` AST emitted to Verilog-2005 (`pp_ct_mul_ctrl`), for ANY two
+    signal environments `env1`, `env2` agreeing on public control inputs (`rst_n`, `op_valid`,
+    `op_is_mul`, `op_is_mac61`, `cycle_cnt`) — and carrying completely arbitrary secret operand
+    pairs `(rs1_val, rs2_val)` — EVERY timing/control output (`mul_busy`, `mul_stall`, `mul_done`,
+    `early_exit_en`, `next_cycle_cnt`) evaluates bit-identically, and `early_exit_en = 0#128`. -/
+theorem ir_ct_mul_ctrl_operand_independent (env1 env2 : String → BitVec 128)
+    (hRst   : env1 "rst_n"       = env2 "rst_n")
+    (hValid : env1 "op_valid"    = env2 "op_valid")
+    (hMul   : env1 "op_is_mul"   = env2 "op_is_mul")
+    (hMac   : env1 "op_is_mac61" = env2 "op_is_mac61")
+    (hCyc   : env1 "cycle_cnt"   = env2 "cycle_cnt") :
+    let out1 := evalWires env1 ctMulCtrlModule.wires
+    let out2 := evalWires env2 ctMulCtrlModule.wires
+    out1 "mul_busy"       = out2 "mul_busy" ∧
+    out1 "mul_stall"      = out2 "mul_stall" ∧
+    out1 "mul_done"       = out2 "mul_done" ∧
+    out1 "early_exit_en"  = 0#128 ∧
+    out2 "early_exit_en"  = 0#128 ∧
+    out1 "next_cycle_cnt" = out2 "next_cycle_cnt" := by
+  have hWire : ∀ (e : String → BitVec 128),
+      let b := ((e "rst_n" &&& e "op_valid") &&& ((e "op_is_mul" ||| e "op_is_mac61") &&& widthMask 1)) &&& widthMask 1
+      let d := (b &&& ((if e "cycle_cnt" == (BitVec.ofNat 128 3 &&& widthMask 2) then 1#128 else 0#128) &&& widthMask 1)) &&& widthMask 1
+      let s := (b &&& ((~~~d) &&& widthMask 1)) &&& widthMask 1
+      let n := (if s != 0#128 then e "cycle_cnt" + (BitVec.ofNat 128 1 &&& widthMask 2) else BitVec.ofNat 128 0 &&& widthMask 2) &&& widthMask 2
+      let out := evalWires e ctMulCtrlModule.wires
+      out "mul_busy" = b ∧ out "mul_stall" = s ∧ out "mul_done" = d ∧
+      out "early_exit_en" = ((0#128 &&& widthMask 1) &&& widthMask 1) ∧
+      out "next_cycle_cnt" = n := fun _ =>
+    ⟨rfl, rfl, rfl, rfl, rfl⟩
+  rcases hWire env1 with ⟨hb1, hs1, hd1, he1, hn1⟩
+  rcases hWire env2 with ⟨hb2, hs2, hd2, he2, hn2⟩
+  dsimp only
+  rw [hb1, hb2, hs1, hs2, hd1, hd2, he1, he2, hn1, hn2,
+      BitVec.zero_and, BitVec.zero_and, hRst, hValid, hMul, hMac, hCyc]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Override the two 64-bit operand ports `rs1_val` and `rs2_val` in an RTL wire environment. -/
+def withMulOperands (env : String → BitVec 128) (rs1 rs2 : BitVec 128) : String → BitVec 128 :=
+  fun k => if k == "rs1_val" then rs1 else if k == "rs2_val" then rs2 else env k
+
+/-- Explicit operand-pair specialization of `ir_ct_mul_ctrl_operand_independent` for any base
+    control environment `env` and arbitrary operand pairs `(rs1_1, rs2_1)` vs `(rs1_2, rs2_2)`. -/
+theorem ir_ct_mul_ctrl_operand_pair_independent (env : String → BitVec 128)
+    (rs1_1 rs2_1 rs1_2 rs2_2 : BitVec 128) :
+    let out1 := evalWires (withMulOperands env rs1_1 rs2_1) ctMulCtrlModule.wires
+    let out2 := evalWires (withMulOperands env rs1_2 rs2_2) ctMulCtrlModule.wires
+    out1 "mul_busy"       = out2 "mul_busy" ∧
+    out1 "mul_stall"      = out2 "mul_stall" ∧
+    out1 "mul_done"       = out2 "mul_done" ∧
+    out1 "early_exit_en"  = 0#128 ∧
+    out2 "early_exit_en"  = 0#128 ∧
+    out1 "next_cycle_cnt" = out2 "next_cycle_cnt" :=
+  ir_ct_mul_ctrl_operand_independent
+    (withMulOperands env rs1_1 rs2_1)
+    (withMulOperands env rs1_2 rs2_2)
+    rfl rfl rfl rfl rfl
+
+/-- **IR Constant-Time Multiply Controller Fixed 4-Cycle Schedule Theorem
+    (`ir_ct_mul_ctrl_fixed_latency_schedule`)**:
+    Proves non-vacuity and exact 4-cycle fixed-latency scheduling in `ctMulCtrlModule`:
+    - Reset (`rst_n = 0`) clears all control outputs and `next_cycle_cnt = 0`.
+    - Active `Zkt` RV64M multiply or `pp.mac61` (`rst_n = 1`, `op_valid = 1`,
+      `(op_is_mul | op_is_mac61)[0] = 1`) stalls on `cycle_cnt ∈ {0, 1, 2}` advancing
+      `0 → 1 → 2 → 3` with `mul_done = 0`, and retires on `cycle_cnt = 3` with `mul_done = 1`,
+      `mul_stall = 0`, `next_cycle_cnt = 0`, and `early_exit_en = 0` on every cycle for ANY
+      operand values `(rs1_val, rs2_val)`. -/
+theorem ir_ct_mul_ctrl_fixed_latency_schedule (env : String → BitVec 128) :
+    let out := evalWires env ctMulCtrlModule.wires
+    (env "rst_n" = 0#128 →
+      out "mul_busy" = 0#128 ∧ out "mul_stall" = 0#128 ∧ out "mul_done" = 0#128 ∧
+      out "early_exit_en" = 0#128 ∧ out "next_cycle_cnt" = 0#128) ∧
+    (env "rst_n" = 1#128 → env "op_valid" = 1#128 →
+      ((env "op_is_mul" ||| env "op_is_mac61") &&& 1#128) = 1#128 →
+      (env "cycle_cnt" = 0#128 →
+        out "mul_busy" = 1#128 ∧ out "mul_stall" = 1#128 ∧ out "mul_done" = 0#128 ∧
+        out "early_exit_en" = 0#128 ∧ out "next_cycle_cnt" = 1#128) ∧
+      (env "cycle_cnt" = 1#128 →
+        out "mul_busy" = 1#128 ∧ out "mul_stall" = 1#128 ∧ out "mul_done" = 0#128 ∧
+        out "early_exit_en" = 0#128 ∧ out "next_cycle_cnt" = 2#128) ∧
+      (env "cycle_cnt" = 2#128 →
+        out "mul_busy" = 1#128 ∧ out "mul_stall" = 1#128 ∧ out "mul_done" = 0#128 ∧
+        out "early_exit_en" = 0#128 ∧ out "next_cycle_cnt" = 3#128) ∧
+      (env "cycle_cnt" = 3#128 →
+        out "mul_busy" = 1#128 ∧ out "mul_stall" = 0#128 ∧ out "mul_done" = 1#128 ∧
+        out "early_exit_en" = 0#128 ∧ out "next_cycle_cnt" = 0#128)) := by
+  have hMask1 : widthMask 1 = 1#128 := by decide
+  have hMask2 : widthMask 2 = 3#128 := by decide
+  refine ⟨?_, ?_⟩
+  · intro hRst
+    simp [ctMulCtrlModule, evalWires, evalExpr, hMask1, hMask2, hRst]
+  · intro hRst hValid hOp
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> intro hCyc <;>
+      simp [ctMulCtrlModule, evalWires, evalExpr, hMask1, hMask2, hRst, hValid, hOp, hCyc]
 
 end PhysProofSoC.RtlIr

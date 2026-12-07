@@ -10,9 +10,9 @@ import PhysProofSystem.BootVerification
 
 Emits:
 1. `rtl/physproof_soc.v` — Complete synthesizable Verilog-2005 containing the verified IR
-   submodules (`pp_vault_gate`, `pp_pmp_lock_byte`, `pp_mac61_unit`, `pp_custom0_dec`),
-   `pp_popcount8`, `pp_landauer_counter`, `pp_pmp_entry`, `pp_pmp_firewall` (4-entry),
-   `pp_pmp_firewall8` (Stage-3 8-entry priority firewall), and the compact Tiny Tapeout
+   submodules (`pp_vault_gate`, `pp_pmp_lock_byte`, `pp_mac61_unit`, `pp_custom0_dec`,
+   `pp_ct_mul_ctrl`), `pp_popcount8`, `pp_landauer_counter`, `pp_pmp_entry`, `pp_pmp_firewall`
+   (4-entry), `pp_pmp_firewall8` (Stage-3 8-entry priority firewall), and the compact Tiny Tapeout
    SKY130A wrapper `tt_um_physproof_guard`.
 2. `build/roms_manifest.json` — Exact 32-bit machine words for all 10 verified ROMs directly
    from Lean (`bootBaselineRom`..`bootStage3SuperoptRom`, `socTileSelfTestRom`, `custom0SelfTestRom`).
@@ -324,6 +324,7 @@ private def emitFullVerilog : String :=
     , emitVerilogModule pmpLockByteModule
     , emitVerilogModule mac61DatapathModule
     , emitVerilogModule custom0DecoderModule
+    , emitVerilogModule ctMulCtrlModule
     , landauerAndFirewallVerilog
     ]
 

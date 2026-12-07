@@ -3,11 +3,11 @@
 
 Executes the deterministic hardware verification conveyor:
   1. Lean 4 kernel build (`lake build`) + strict `#print axioms` audit (0 sorryAx, 0 ofReduceBool)
-  2. Mandatory adversarial hardware mutant suite (10/10 mutants MUST fail Lean compilation)
+  2. Mandatory adversarial hardware mutant suite (11/11 mutants MUST fail Lean compilation)
   3. Deterministic Verilog-2005 & ROM emission (`lake exe emit_soc`)
   4. Cycle-accurate `#![no_std]` Rust/Wasm twin verification (`cargo test` + `wasm32`)
   5. Linux EDA (when available on Colab / GitHub Actions): Verilator lint, Icarus Verilog TB,
-     Yosys Lattice ECP5 synthesis + real LUT/FF/DSP counts, and compositional `yosys equiv` (8/8)
+     Yosys Lattice ECP5 synthesis + real LUT/FF/DSP counts, and compositional `yosys equiv` (9/9)
   6. Emits `build/soc.json` (zero fake data) and optionally streams live to `physproof.thisness.us`
 """
 from __future__ import annotations
@@ -39,6 +39,8 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_pmp_lock_byte_immutable"),
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_custom0_zeroize_traps_non_mmode"),
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_custom0_mac61_decodes_clean"),
+    ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent"),
+    ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_fixed_latency_schedule"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMersenne61Fold_toNat_eq_mod"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_universal_unique_key"),
@@ -263,11 +265,38 @@ def stage_lean_axioms(lake: str) -> dict[str, Any]:
     }
 
 
+REQUIRED_HW_MUTANTS = (
+    "Mutant01_DropPmpLockLatch.lean",
+    "Mutant02_VaultCeLeakInUmode.lean",
+    "Mutant03_UnmaskedVaultRdata.lean",
+    "Mutant04_SkipVaultZeroize.lean",
+    "Mutant05_BrokenP61Fold.lean",
+    "Mutant06_WxAllowDataExec.lean",
+    "Mutant07_DropPmpHighLockLatch.lean",
+    "Mutant08_Sv39BypassVaultPmpCheck.lean",
+    "Mutant09_CustomZeroizeAllowedInUmode.lean",
+    "Mutant10_RtlCtEarlyExitMul.lean",
+    "Mutant11_RtlIrEarlyExitMul.lean",
+)
+
+
 def stage_mutants(lake: str) -> dict[str, Any]:
     mut_dir = ROOT / "PhysProofSoC" / "Mutants"
     mut_files = sorted(mut_dir.glob("Mutant*.lean"))
+    present = {mf.name for mf in mut_files}
+    missing = [name for name in REQUIRED_HW_MUTANTS if name not in present]
     entries = []
-    all_killed = len(mut_files) > 0
+    all_killed = len(mut_files) > 0 and len(missing) == 0
+    for name in missing:
+        entries.append(
+            {
+                "id": pathlib.Path(name).stem,
+                "file": f"PhysProofSoC/Mutants/{name}",
+                "killed_by_lean": False,
+                "elapsed_s": 0.0,
+                "diagnostic": f"MISSING required hardware mutant file: {name}",
+            }
+        )
     for mf in mut_files:
         rc, out, dt = run_cmd([lake, "env", "lean", str(mf)])
         killed = rc != 0
@@ -353,7 +382,14 @@ def stage_linux_eda() -> dict[str, Any]:
 
     verilator = find_bin("verilator")
     if verilator:
-        v_tops = ("tt_um_physproof_guard", "pp_pmp_firewall", "pp_pmp_firewall8", "pp_custom0_dec", "pp_landauer_counter")
+        v_tops = (
+            "tt_um_physproof_guard",
+            "pp_pmp_firewall",
+            "pp_pmp_firewall8",
+            "pp_custom0_dec",
+            "pp_ct_mul_ctrl",
+            "pp_landauer_counter",
+        )
         v_ok = True
         v_dt = 0.0
         v_msgs: list[str] = []
@@ -393,7 +429,7 @@ def stage_linux_eda() -> dict[str, Any]:
         # 1. Real Lattice ECP5 synthesis metrics for key modules via `stat -json`
         ecp5_stats: dict[str, Any] = {}
         ecp5_ok = True
-        for mod in ("pp_vault_gate", "pp_pmp_lock_byte", "pp_custom0_dec", "pp_popcount8", "pp_landauer_counter", "pp_pmp_firewall", "pp_pmp_firewall8", "pp_mac61_unit", "tt_um_physproof_guard"):
+        for mod in ("pp_vault_gate", "pp_pmp_lock_byte", "pp_custom0_dec", "pp_ct_mul_ctrl", "pp_popcount8", "pp_landauer_counter", "pp_pmp_firewall", "pp_pmp_firewall8", "pp_mac61_unit", "tt_um_physproof_guard"):
             stat_json = ROOT / "build" / f"yosys_ecp5_{mod}.json"
             stat_json.unlink(missing_ok=True)
             ys = f"read_verilog {rtl.as_posix()}; synth_ecp5 -top {mod}; tee -q -o {stat_json.as_posix()} stat -json"
@@ -432,6 +468,7 @@ def stage_linux_eda() -> dict[str, Any]:
             ("pp_vault_gate", []),
             ("pp_pmp_lock_byte", []),
             ("pp_custom0_dec", []),
+            ("pp_ct_mul_ctrl", []),
             ("pp_popcount8", []),
             ("pp_landauer_counter", ["pp_popcount8"]),
             ("pp_pmp_entry", []),

@@ -121,6 +121,35 @@ module pp_custom0_dec (
     assign illegal_custom0 = ((is_custom0 & (~mac61_en)) & (~zeroize_en));
 endmodule
 
+// PhysProof-SoC v0.3 — Constant-Time Fixed-Latency Zkt RV64M / pp.mac61 Multiply Controller
+// Generated directly from Lean 4 verified IR (PhysProofSoC.RtlIr.ctMulCtrlModule).
+// Kernel theorem: mul_busy, mul_stall, mul_done, early_exit_en (= 0), and next_cycle_cnt
+// are bit-identical across arbitrary (rs1_val, rs2_val) operand pairs.
+module pp_ct_mul_ctrl (
+    input  wire rst_n,
+    input  wire op_valid,
+    input  wire op_is_mul,
+    input  wire op_is_mac61,
+    input  wire [1:0] cycle_cnt,
+    input  wire [63:0] rs1_val,
+    input  wire [63:0] rs2_val,
+    output wire mul_busy,
+    output wire mul_stall,
+    output wire mul_done,
+    output wire early_exit_en,
+    output wire [1:0] next_cycle_cnt
+);
+    wire op_ct_mul;
+    wire at_final_cycle;
+    assign op_ct_mul = (op_is_mul | op_is_mac61);
+    assign mul_busy = ((rst_n & op_valid) & op_ct_mul);
+    assign at_final_cycle = (cycle_cnt == 2'h3);
+    assign early_exit_en = 1'h0;
+    assign mul_done = (mul_busy & at_final_cycle);
+    assign mul_stall = (mul_busy & (~mul_done));
+    assign next_cycle_cnt = (mul_stall ? (cycle_cnt + 2'h1) : 2'h0);
+endmodule
+
 
 // =============================================================================
 // PhysProof-SoC v0.1 — 8-Bit Balanced Popcount Cell & 64-Bit Landauer Counter

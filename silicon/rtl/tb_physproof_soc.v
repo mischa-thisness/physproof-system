@@ -10,6 +10,7 @@
 //   6. pp_pmp_firewall8    -> Stage-3 8-entry NAPOT W^X (Domain A/B + RO PT arena + Vault deny)
 //   7. pp_custom0_dec      -> custom-0 pp.mac61 & M-mode-only pp.zeroize trap gate
 //   8. tt_um_physproof_guard -> Tiny Tapeout SKY130/IHP wrapper integration
+//   9. pp_ct_mul_ctrl      -> fixed 4-cycle constant-time Zkt RV64M / pp.mac61 controller
 // =============================================================================
 
 module tb_physproof_soc;
@@ -103,7 +104,35 @@ module tb_physproof_soc;
         .illegal_custom0(c0_illegal)
     );
 
+    // 8. Constant-Time Fixed-Latency Zkt RV64M / pp.mac61 Multiply Controller signals
+    reg         ct_rst_n, ct_op_valid, ct_op_is_mul, ct_op_is_mac61;
+    reg  [1:0]  ct_cycle_cnt;
+    reg  [63:0] ct_rs1_val, ct_rs2_val;
+    wire        ct_mul_busy, ct_mul_stall, ct_mul_done, ct_early_exit_en;
+    wire [1:0]  ct_next_cycle_cnt;
+    pp_ct_mul_ctrl u_ctmul (
+        .rst_n(ct_rst_n),
+        .op_valid(ct_op_valid),
+        .op_is_mul(ct_op_is_mul),
+        .op_is_mac61(ct_op_is_mac61),
+        .cycle_cnt(ct_cycle_cnt),
+        .rs1_val(ct_rs1_val),
+        .rs2_val(ct_rs2_val),
+        .mul_busy(ct_mul_busy),
+        .mul_stall(ct_mul_stall),
+        .mul_done(ct_mul_done),
+        .early_exit_en(ct_early_exit_en),
+        .next_cycle_cnt(ct_next_cycle_cnt)
+    );
+
     integer fail_count;
+    integer ct_cyc;
+    integer ct_op_sel;
+    reg        exp_ct_done;
+    reg        exp_ct_stall;
+    reg [1:0]  exp_ct_next;
+    reg        ref_busy, ref_stall, ref_done, ref_early;
+    reg [1:0]  ref_next;
 
     initial begin
         fail_count = 0;
@@ -232,8 +261,89 @@ module tb_physproof_soc;
             fail_count = fail_count + 1;
         end
 
+        // Test 9: Constant-time fixed-latency Zkt RV64M / pp.mac61 controller (pp_ct_mul_ctrl)
+        // 9a: Active-low reset clears all timing/control wires regardless of operands
+        ct_rst_n = 1'b0; ct_op_valid = 1'b1; ct_op_is_mul = 1'b1; ct_op_is_mac61 = 1'b0;
+        ct_cycle_cnt = 2'd0; ct_rs1_val = 64'd0; ct_rs2_val = 64'd0; #1;
+        if (ct_mul_busy !== 1'b0 || ct_mul_stall !== 1'b0 || ct_mul_done !== 1'b0 ||
+            ct_early_exit_en !== 1'b0 || ct_next_cycle_cnt !== 2'd0) begin
+            $display("FAIL Test 9a: pp_ct_mul_ctrl did not clear under reset (rs1=0)!");
+            fail_count = fail_count + 1;
+        end
+        ct_rs1_val = 64'hDEAD_BEEF_CAFE_BABE; ct_rs2_val = 64'h1234_5678_9ABC_DEF0; #1;
+        if (ct_mul_busy !== 1'b0 || ct_mul_stall !== 1'b0 || ct_mul_done !== 1'b0 ||
+            ct_early_exit_en !== 1'b0 || ct_next_cycle_cnt !== 2'd0) begin
+            $display("FAIL Test 9a2: pp_ct_mul_ctrl did not clear under reset (nonzero)!");
+            fail_count = fail_count + 1;
+        end
+
+        // 9b/9c: Fixed 4-cycle schedule (0->1->2->3->0) for BOTH RV64M mul (ct_op_sel=0)
+        // and custom-0 pp.mac61 (ct_op_sel=1) must be bit-identical across rs1=0/rs2=0
+        // vs arbitrary non-zero operands, with early_exit_en === 1'b0 on every cycle.
+        ct_rst_n = 1'b1; ct_op_valid = 1'b1;
+        for (ct_op_sel = 0; ct_op_sel < 2; ct_op_sel = ct_op_sel + 1) begin
+            ct_op_is_mul   = (ct_op_sel == 0) ? 1'b1 : 1'b0;
+            ct_op_is_mac61 = (ct_op_sel == 1) ? 1'b1 : 1'b0;
+            for (ct_cyc = 0; ct_cyc < 4; ct_cyc = ct_cyc + 1) begin
+                ct_cycle_cnt = ct_cyc[1:0];
+                exp_ct_done  = (ct_cyc == 3) ? 1'b1 : 1'b0;
+                exp_ct_stall = (ct_cyc == 3) ? 1'b0 : 1'b1;
+                exp_ct_next  = (ct_cyc == 3) ? 2'd0 : (ct_cyc[1:0] + 2'd1);
+
+                // Operand pair 0: rs1=0, rs2=0 (target of early-exit timing bugs!)
+                ct_rs1_val = 64'd0; ct_rs2_val = 64'd0; #1;
+                ref_busy  = ct_mul_busy;
+                ref_stall = ct_mul_stall;
+                ref_done  = ct_mul_done;
+                ref_early = ct_early_exit_en;
+                ref_next  = ct_next_cycle_cnt;
+                if (ct_mul_busy !== 1'b1 || ct_mul_stall !== exp_ct_stall ||
+                    ct_mul_done !== exp_ct_done || ct_early_exit_en !== 1'b0 ||
+                    ct_next_cycle_cnt !== exp_ct_next) begin
+                    $display("FAIL Test 9b: op=%0d cyc=%0d rs1=0 schedule mismatch!", ct_op_sel, ct_cyc);
+                    fail_count = fail_count + 1;
+                end
+
+                // Operand pair 1: arbitrary non-zero 64-bit secrets
+                ct_rs1_val = 64'hDEAD_BEEF_CAFE_BABE; ct_rs2_val = 64'h1234_5678_9ABC_DEF0; #1;
+                if (ct_mul_busy !== ref_busy || ct_mul_stall !== ref_stall ||
+                    ct_mul_done !== ref_done || ct_early_exit_en !== 1'b0 ||
+                    ct_early_exit_en !== ref_early || ct_next_cycle_cnt !== ref_next) begin
+                    $display("FAIL Test 9c: op=%0d cyc=%0d operand-dependent timing leak!", ct_op_sel, ct_cyc);
+                    fail_count = fail_count + 1;
+                end
+
+                // Operand pair 2: rs1=0, rs2=all-ones
+                ct_rs1_val = 64'd0; ct_rs2_val = 64'hFFFF_FFFF_FFFF_FFFF; #1;
+                if (ct_mul_busy !== ref_busy || ct_mul_stall !== ref_stall ||
+                    ct_mul_done !== ref_done || ct_early_exit_en !== 1'b0 ||
+                    ct_next_cycle_cnt !== ref_next) begin
+                    $display("FAIL Test 9d: op=%0d cyc=%0d rs1=0/rs2=max mismatch!", ct_op_sel, ct_cyc);
+                    fail_count = fail_count + 1;
+                end
+
+                // Operand pair 3: rs1=1, rs2=0
+                ct_rs1_val = 64'd1; ct_rs2_val = 64'd0; #1;
+                if (ct_mul_busy !== ref_busy || ct_mul_stall !== ref_stall ||
+                    ct_mul_done !== ref_done || ct_early_exit_en !== 1'b0 ||
+                    ct_next_cycle_cnt !== ref_next) begin
+                    $display("FAIL Test 9e: op=%0d cyc=%0d rs1=1/rs2=0 mismatch!", ct_op_sel, ct_cyc);
+                    fail_count = fail_count + 1;
+                end
+            end
+        end
+
+        // 9f: Non-multiply instruction stays idle regardless of operands
+        ct_op_is_mul = 1'b0; ct_op_is_mac61 = 1'b0; ct_cycle_cnt = 2'd3;
+        ct_rs1_val = 64'd0; ct_rs2_val = 64'hAAAA_5555_AAAA_5555; #1;
+        if (ct_mul_busy !== 1'b0 || ct_mul_stall !== 1'b0 || ct_mul_done !== 1'b0 ||
+            ct_early_exit_en !== 1'b0 || ct_next_cycle_cnt !== 2'd0) begin
+            $display("FAIL Test 9f: non-mul instruction asserted mul control wires!");
+            fail_count = fail_count + 1;
+        end
+
         if (fail_count == 0) begin
-            $display("RTL_TB_OK: All 8 PhysProof-SoC v0.2 Verilog hardware gates passed!");
+            $display("RTL_TB_OK: All 9 PhysProof-SoC Verilog hardware gates passed!");
         end else begin
             $display("RTL_TB_FAIL: %0d failures", fail_count);
             $fatal;
