@@ -1,0 +1,35 @@
+# PhysProof System — Executive Council Decisions, Deep Research & Blueprints
+
+Public archive of adversarial Executive Council deliberations, primary-source Deep Research dossiers, and hardware/OS blueprints governing **`mischa-thisness/physproof-system`** (Layers 1–4: zero-Mathlib `PhysProofISA`, `PhysProofOS`, `PhysProofSoC`, and `PhysProofSystem`).
+
+All documents in this archive have been scrubbed of local workstation paths, hostnames, private endpoints, and personal metadata.
+
+---
+
+## 1. Executive Council Decision Records (`docs/council/`)
+
+| ID / Date | Verdict | Consensus | Paired Dossier | Document |
+| :--- | :--- | :---: | :--- | :--- |
+| `CNL-20261207-3370` (2026-12-07) | `APPROVE_WITH_GATES` (92%) | 7/7 | [DR-20261206-TACIT](research/DR-20261206-TACIT_tacit_research_physproof_nullg.md) | [Lock Zero-Churn `physproof-system` Phase 1; Defer `nullg-vane` H16/H17 Search](council/CNL-20261207-3370_phase1_physproof_nullg_tacit.md) |
+
+---
+
+## 2. Deep Research Dossiers (`docs/research/`)
+
+| ID / Date | Grade · Conf | Primary Ratio | Document |
+| :--- | :---: | :---: | :--- |
+| `DR-20261206-TACIT` (2026-12-07) | `A` · 91% | 95% | [Tacit Research Kernel-Checked Machine-Code Optimization: Applicability to PhysProof & NullG](research/DR-20261206-TACIT_tacit_research_physproof_nullg.md) |
+
+---
+
+## 3. Companion Blueprints (`docs/blueprints/`)
+
+- [PhysProof-SoC — Initial Architectural Blueprint (`v0.1` → `v1.0`, 2026-12-05)](blueprints/2026-12-05_physproof_soc_blueprint.md)
+
+---
+
+## 4. Cross-Stack Research & Council Archives
+
+- **[`PhysProof/docs/`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md)** — Includes `CNL-20261207-D1C5` (locking `physproof-system` to permanent zero-Mathlib 2A), `DR-20261207-LPDE` (LeanPDE audit), `DR-20261208-35C9` (8-layer RSI), `DR-20261208-DDFC` / `CNL-20261208-CE02` (2026 stack upgrades), `2026-12-06_ergodis_council_evaluation.md`, `2026-12-06_physproof_monorepo_council_audit.md` (which created `physproof-system`), and the 8-layer full-stack report.
+- **[`physproof-live/docs/`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md)** — Observatory UI Council, bare-metal benchmark dossier, and live telemetry audits.
+- **[`nullg/docs/`](https://github.com/mischa-thisness/nullg/blob/main/docs/README.md)** — Companion Apple Silicon distro Council audits and Gate 0A–0C hardware qualification records.

@@ -487,6 +487,7 @@ python3 scripts/export_proofs.py --out-dir build/proofs
 This repository is directed, architected, and maintained by **Mischa** ([`mischa-thisness`](https://github.com/mischa-thisness)) in direct collaboration with AI research and coding agents (**Gemini** via **Google Antigravity**, recorded in [`formalization.yaml`](formalization.yaml)).
 
 - **Machine-Checked Verification:** Every theorem count, 322-theorem CI `#print axioms` gate (`0 sorryAx`, `0 Lean.ofReduceBool`, `0` escape hatches, `0` custom axioms), 33-closure native & 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` check (`0` legacy ceilings), Charon + Aeneas refinement, live `rustc 1.100.0` RV64GC parity check (`12/12`), 11/11 killed hardware mutant suite, 11-ROM QEMU `virt` boot, Verilator/Icarus/Yosys `9/9` SAT equivalence check, and LibreLane `3.0.17` SKY130A DRC/LVS/STA signoff metric is mechanically verified in CI rather than estimated.
+- **Research, Council & Blueprint Archive:** [docs/README.md](docs/README.md) *(Tacit Research Deep Research `DR-20261206-TACIT`, Phase 1 Zero-Churn Council `CNL-20261207-3370`, and PhysProof-SoC Blueprint)*
 - **Formalization Manifest (`v0.4`):** [formalization.yaml](formalization.yaml)
 - **Trust Surface & Verification Contract:** [TRUST.md](TRUST.md)
 - **Citation Metadata:** [CITATION.cff](CITATION.cff)

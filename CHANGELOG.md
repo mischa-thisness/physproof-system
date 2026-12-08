@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Public Council, Deep Research & Blueprint Archive (`docs/README.md`, `docs/council/`, `docs/research/`, `docs/blueprints/`, `README.md`):** Published sanitized `CNL-20261207-3370` Phase 1 zero-churn Council decision record, `DR-20261206-TACIT` kernel-checked machine-code superoptimization Deep Research dossier, and the initial `2026-12-05` `physproof-soc` architectural blueprint, with all local paths rewritten to repo-relative/GitHub links and verified zero-PII.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
