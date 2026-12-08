@@ -47,6 +47,17 @@ export PhysProofISA.ConstTime (
   CtLoadsInDram
   checkBlockCt_step_trace_sound
   checkLoopCt_sound
+  CtMModePmpReady
+  PmpRegsEq
+  ctMModePmpReady_of_pmpOff
+  ctMModePmpReady_of_stage1Pmp
+  ctMModePmpReady_of_stage3PmpActive
+  checkBlockCt_trace_sound_pmp
+  checkBlockCt_trace_sound_stage3Pmp
+  checkLeafCt_trace_sound_pmp
+  checkLeafCt_trace_sound_stage3Pmp
+  checkLoopCt_sound_pmp
+  checkLoopCt_sound_stage3Pmp
   SECRET_A0_MASK
   mutant_secret_branch_rejected
   mutant_secret_load_addr_rejected

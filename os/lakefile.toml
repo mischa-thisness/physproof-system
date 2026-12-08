@@ -11,6 +11,8 @@ defaultTargets = [
   "PhysProofOS.ConstTime",
   "PhysProofOS.SuperoptEquiv",
   "PhysProofOS.SuperoptCerts",
+  "PhysProofOS.SuperoptRomSplice",
+  "PhysProofOS.SuperoptCryptoCerts",
   "PhysProofOS.Stage3Sv39Ipc"
 ]
 
@@ -31,5 +33,7 @@ roots = [
   "PhysProofOS.ConstTime",
   "PhysProofOS.SuperoptEquiv",
   "PhysProofOS.SuperoptCerts",
+  "PhysProofOS.SuperoptRomSplice",
+  "PhysProofOS.SuperoptCryptoCerts",
   "PhysProofOS.Stage3Sv39Ipc"
 ]

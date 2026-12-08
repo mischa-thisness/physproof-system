@@ -69,6 +69,12 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_early_exit_mul_mutant_breaks_ct"),
     ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle"),
     ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_ct_wasm_bundle"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_checkLeafCt_trace_sound_stage3Pmp"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound_stage3Pmp"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_custom0_mac61_ct_trace_sound_stage3Pmp"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_early_exit_mul_mutant_breaks_ct_stage3Pmp"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_const_time_stage3Pmp_headline_bundle"),
+    ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_ct_stage3Pmp_wasm_bundle"),
 ]
 
 INTEGRATION_THEOREMS = [

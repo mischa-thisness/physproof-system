@@ -27,8 +27,8 @@ structure LedgerEntry where
   honestScope  : String
   deriving DecidableEq, Repr
 
-/-- Canonical v0.1 Silicon Scope Ledger audited at compile time and mirrored to
-    `physproof.thisness.us/#soc`. -/
+/-- Canonical PhysProof-SoC Silicon Scope Ledger (13 entries, `SOC-001..SOC-013`) audited at
+    compile time and mirrored to `physproof.thisness.us/#soc`. -/
 def v01Ledger : List LedgerEntry :=
   [ { id := "SOC-001"
     , layer := "RTL IR Gate"
@@ -70,14 +70,14 @@ def v01Ledger : List LedgerEntry :=
     , claim := "Cycle-accurate wire-level noninterference under live 3-level Sv39 + 8-PMP + custom-0: U-mode signals, registers, UART, mmuWalks, and merasure/mtoggle leak 0 bits of the 4 KB Secret Vault"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"
-    , toolGate := "Lean 4.36 kernel + 10 mandatory failing HW mutants + nanoda_lib Wasm"
+    , toolGate := "Lean 4.36 kernel + 11 mandatory failing HW mutants + nanoda_lib Wasm"
     , honestScope := "Covers digital synchronous RTL wires, Sv39 PTW reads, and cycle counts; analog EM/DPA power channels are Physical TCB" }
   , { id := "SOC-007"
     , layer := "Gate Synthesis"
-    , claim := "Emitted Verilog-2005 (including pp_pmp_firewall8 and pp_custom0_dec) matches synthesized Lattice ECP5 LUT / SKY130 standard-cell netlist"
+    , claim := "Emitted Verilog-2005 (including pp_pmp_firewall8, pp_custom0_dec, and pp_ct_mul_ctrl) matches synthesized Lattice ECP5 LUT / SKY130 standard-cell netlist"
     , tier := .equivalenceChecked
     , leanTheorem := "(Yosys equiv / SymbiYosys)"
-    , toolGate := "yosys equiv_make / equiv_simple / equiv_status (8/8 modules)"
+    , toolGate := "yosys equiv_make / equiv_simple / equiv_status (9/9 modules)"
     , honestScope := "Combinational/sequential netlist equivalence checked by Yosys SAT engine, outside Lean kernel" }
   , { id := "SOC-008"
     , layer := "Physical Silicon"
@@ -105,8 +105,22 @@ def v01Ledger : List LedgerEntry :=
     , claim := "Hoisted PhysProofISA.ConstTime routines (blocks, leaf kernels, multi-iteration DRAM-load loops) and custom-0 pp.mac61 execute on SocCore RTL with secret-independent cycle-by-cycle PC, FSM phase, bus address, and control strobes"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle"
-    , toolGate := "Lean 4.36 kernel + Mutant10 (10/10 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time)"
+    , toolGate := "Lean 4.36 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time)"
     , honestScope := "M-mode ROM (pmpcfg0=0) digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
+  , { id := "SOC-012"
+    , layer := "RTL IR Constant-Time"
+    , claim := "Synthesizable Zkt RV64M / pp.mac61 multiply controller (pp_ct_mul_ctrl) enforces a fixed 4-cycle schedule (0->1->2->3->0) with operand-independent mul_busy/mul_stall/mul_done/next_cycle_cnt and hardwired early_exit_en = 0"
+    , tier := .leanKernelProved
+    , leanTheorem := "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent"
+    , toolGate := "Lean 4.36 kernel + Mutant11 (11/11 killed) + yosys equiv (9/9) + 3-axis nanoda_lib Wasm (soc_rtl_ir_ct_mul)"
+    , honestScope := "Proved over exact AST emitted to Verilog-2005 pp_ct_mul_ctrl across arbitrary (rs1_val, rs2_val); gate equivalence via Yosys SAT (SOC-007); analog EM/DPA stays Physical TCB (SOC-008)" }
+  , { id := "SOC-013"
+    , layer := "Locked-PMP RTL Constant-Time"
+    , claim := "Cycle-accurate SocCore digital RTL constant-time noninterference generalizes to active 7-entry hardware-locked STAGE3_PMPCFG0 and arbitrary Bare/Sv39 satp across blocks, leaf routines, DRAM-load loops, and custom-0 pp.mac61"
+    , tier := .leanKernelProved
+    , leanTheorem := "PhysProofSoC.RtlConstTime.rtl_const_time_stage3Pmp_headline_bundle"
+    , toolGate := "Lean 4.36 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time_pmp)"
+    , honestScope := "Active locked-PMP M-mode ROM digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
   ]
 
 theorem ledger_has_all_three_tiers :
@@ -115,7 +129,7 @@ theorem ledger_has_all_three_tiers :
     (v01Ledger.any fun e => e.tier == .physicalTcb) = true := by
   decide
 
-theorem ledger_count_exact : v01Ledger.length = 11 := by
+theorem ledger_count_exact : v01Ledger.length = 13 := by
   decide
 
 /-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (18 Edges) -/
@@ -150,6 +164,8 @@ def validSocProofKeys : List String :=
   , "soc_custom0_mac61"
   , "soc_custom0_zeroize_trap"
   , "soc_rtl_const_time"
+  , "soc_rtl_ir_ct_mul"
+  , "soc_rtl_const_time_pmp"
   ]
 
 /-- Canonical 18-edge Theory <-> OS <-> Silicon chain unifying all 18 `PhysProof.*`

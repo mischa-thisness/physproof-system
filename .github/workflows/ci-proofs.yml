@@ -32,11 +32,11 @@ on:
   workflow_dispatch:
     inputs:
       publish_r2:
-        description: "Publish all 29 verified .ndjson.gz closures + 32-proof proofs/manifest.json to R2"
+        description: "Publish all 33 verified .ndjson.gz closures + merged proofs/manifest.json to R2"
         type: boolean
         default: true
       publish_release:
-        description: "Create/update a GitHub Release with all 29 verified .ndjson.gz proof bundles"
+        description: "Create/update a GitHub Release with all 33 verified .ndjson.gz proof bundles"
         type: boolean
         default: false
       release_tag:
@@ -158,5 +158,5 @@ jobs:
             gh release create "$TAG" release-assets/* \
               --repo "${{ github.repository }}" \
               --title "PhysProof System ${TAG} — Verified Proof Closures (lean4export 3.1.0 + nanoda_lib 0.4.33)" \
-              --notes "Reproducibly exported via Lean v4.36.0 built-in \`leanexport\` (\`lean4export 3.1.0\`) and independently typechecked by upstream \`nanoda_lib 0.4.33\` (29 ISA/OS/SoC/Integration closures, 1T kernel.wasm 3-axis gated, 0 sorryAx, 0 ofReduceBool, strictly \`[propext, Classical.choice, Quot.sound]\`)."
+              --notes "Reproducibly exported via Lean v4.36.0 built-in \`leanexport\` (\`lean4export 3.1.0\`) and independently typechecked by upstream \`nanoda_lib 0.4.33\` (33 ISA/OS/SoC/Integration closures, 1T kernel.wasm 3-axis gated with 0 legacy ceilings, 0 sorryAx, 0 ofReduceBool, strictly \`[propext, Classical.choice, Quot.sound]\`)."
           fi

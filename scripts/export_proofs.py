@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Reproducible lean4export 3.1.0 + nanoda_lib 0.4.33 proof closure exporter & R2 publisher.
 
-Exports all 29 PhysProof System (isa/ + os/ + silicon/ + integration/) headline theorem proof closures via
+Exports all 33 PhysProof System (isa/ + os/ + silicon/ + integration/) headline theorem proof closures via
 Lean v4.36.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
 typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify` + 1T `kernel.wasm`),
 compresses deterministically (`mtime=0`, gzip level 9), writes `system-proofs.json` and
-`SHA256SUMS.txt`, and optionally publishes verified closures + merged 32-proof `proofs/manifest.json`
+`SHA256SUMS.txt`, and optionally publishes verified closures + merged `proofs/manifest.json`
 directly to `physproof.thisness.us` R2.
 """
 from __future__ import annotations
@@ -38,43 +38,15 @@ RAW_MAX_BYTES = 25 * 1024 * 1024        # 25 MiB (26,214,400 B)
 WASM_RAM_MAX_BYTES = 256 * 1000 * 1000  # 256 MB (strictly < 256 MiB as well)
 WASM_TIME_MAX_MS = 5000.0               # 5,000 ms single-threaded Wasm verify budget
 
-# Pinned-baseline ceilings strictly for 4 pre-Phase-1 legacy closures that predated the
-# CNL-20261207-3370 3-axis budget (`by decide` Stage-2/3 full-ROM boots + v0.2 soc_cycle_ni).
-# Every other existing closure and ALL Phase 1/2/future closures are strictly subject to the
-# default 25 MiB / 256 MB / 5,000 ms hard caps above, and even legacy entries fail CI if
-# they regress past their pinned ceilings.
-LEGACY_WASM_CEILINGS: dict[str, dict[str, Any]] = {
-    "leanos_stage3_sv39_opt": {
-        "max_raw_bytes": RAW_MAX_BYTES,
-        "max_ram_bytes": 3650 * 1024 * 1024,
-        "max_verify_ms": 60000.0,
-        "reason": "legacy Stage-3 302-cycle `by decide` ROM boot",
-    },
-    "leanos_stage3_vault_pmp": {
-        "max_raw_bytes": RAW_MAX_BYTES,
-        "max_ram_bytes": 3650 * 1024 * 1024,
-        "max_verify_ms": 60000.0,
-        "reason": "legacy Stage-3 defense-in-depth `by decide` ROM boot",
-    },
-    "leanos_microkernel_opt": {
-        "max_raw_bytes": RAW_MAX_BYTES,
-        "max_ram_bytes": 340 * 1024 * 1024,
-        "max_verify_ms": WASM_TIME_MAX_MS,
-        "reason": "legacy Stage-2 `by decide` microkernel ROM boot",
-    },
-    "soc_cycle_ni": {
-        "max_raw_bytes": int(28.5 * 1024 * 1024),
-        "max_ram_bytes": WASM_RAM_MAX_BYTES,
-        "max_verify_ms": WASM_TIME_MAX_MS,
-        "reason": "legacy v0.2 full cycle-accurate Vault NI closure (27.84 MiB raw)",
-    },
-}
+# All 4 pre-Phase-1 legacy closures (Stage-2/3 boots + soc_cycle_ni) have been refactored to
+# pass the strict 25 MiB / 256 MB / 5,000 ms single-threaded browser Wasm gate with zero pins.
+LEGACY_WASM_CEILINGS: dict[str, dict[str, Any]] = {}
 
 WASM_ISA_FEATURES = "+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext"
 
-# Canonical 29 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json.
+# Canonical 33 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json.
 SYSTEM_PROOFS: list[dict[str, str]] = [
-    # --- Layer 4: PhysProofOS (13 proofs) + Layer 3: PhysProofISA (3 proofs) ---
+    # --- Layer 4: PhysProofOS (15 proofs) + Layer 3: PhysProofISA (3 proofs) ---
     {
         "key": "leanos_stage3_sv39_opt",
         "pkg": "os",
@@ -140,6 +112,22 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "summary": "Offline template-guided RV64I superoptimizer pure-Lean 4 certificates: 4 synthesized branchless CT kernels (encode_pmp_napot_4k 6->5, syscall_authorized 12->5, syscall_required_cap 9->7, stage1_pmpcfg0_is_wx_locked 25->12; 64->35 total, -45.3%) under LeafFuncEquiv + static checkBlockCtOk + 3 kernel-killed mutants (full dynamic LeafFuncAbiCtEquiv CI-gated).",
     },
     {
+        "key": "leanos_superopt_rom_splice",
+        "pkg": "os",
+        "tier": "PhysProof OS · Superopt & CT",
+        "module": "PhysProofOS.SuperoptRomSplice",
+        "decl": "PhysProofOS.SuperoptRomSplice.superopt_rom_splice_headline_bundle",
+        "summary": "Compositional 5-kernel superopt ROM splicing under locked STAGE1_PMPCFG0=0x9B9D1818: replaces live rustc 1.100.0 kernels with branchless CT superopt kernels (138->109 insns -21.0%, 164->129 cyc -21.3%) with identical SPLICE_OK UART & PMP observables.",
+    },
+    {
+        "key": "leanos_superopt_crypto_certs",
+        "pkg": "os",
+        "tier": "PhysProof OS · Superopt & CT",
+        "module": "PhysProofOS.SuperoptCryptoCerts",
+        "decl": "PhysProofOS.SuperoptCryptoCerts.superopt_crypto_certs_headline_bundle",
+        "summary": "Offline CEGIS RV64IM crypto/field/CT superoptimizer pure-Lean 4 certificates: 7 branchless CT kernels (wc_mac_block_p61 48->18 -62.5%, p61_mul 17->13, p61_mod_reduce 10->9, p61_add_mod 8->7, ct_select64 7->6, ct_eq64 5->3, ct_is_zero64 5->2; 100->58 total, -42.0%, zero solver trust) + 4 kernel-killed mutants.",
+    },
+    {
         "key": "leanos_microkernel_opt",
         "pkg": "os",
         "tier": "PhysProof OS · Stage 2",
@@ -203,7 +191,7 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "decl": "PhysProofOS.BootProof.isolation_superopt_traps_and_boots_ok",
         "summary": "44-insn superopt Stage-1 locked-PMP ROM (-24.1% size, -23.7% cyc) trapping U-mode vault exfiltration -> PMP_OK.",
     },
-    # --- Layers 1-2: PhysProofSoC (12 proofs, zero OS dependency) ---
+    # --- Layers 1-2: PhysProofSoC (14 proofs, zero OS dependency) ---
     {
         "key": "soc_vault_gate",
         "pkg": "silicon",
@@ -299,6 +287,22 @@ SYSTEM_PROOFS: list[dict[str, str]] = [
         "module": "PhysProofSoC.RtlConstTime",
         "decl": "PhysProofSoC.RtlConstTime.rtl_ct_wasm_bundle",
         "summary": "Cycle-accurate RTL constant-time bridge (PhysProofISA.ConstTime -> RefinementProof -> SocCore): 4-cycle custom-0 pp.mac61 noninterference across all digital control/address wires + fixed-latency RTL vs early-exit multiplier mutant counterexample.",
+    },
+    {
+        "key": "soc_rtl_ir_ct_mul",
+        "pkg": "silicon",
+        "tier": "PhysProof-SoC · RTL CT",
+        "module": "PhysProofSoC.RtlIr",
+        "decl": "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent",
+        "summary": "Synthesizable constant-time Zkt RV64M / pp.mac61 multiply controller AST (pp_ct_mul_ctrl): fixed 4-cycle timing/control outputs (mul_busy, mul_stall, mul_done, early_exit_en=0, next_cycle_cnt) are bit-identical across arbitrary (rs1_val, rs2_val) operand pairs.",
+    },
+    {
+        "key": "soc_rtl_const_time_pmp",
+        "pkg": "silicon",
+        "tier": "PhysProof-SoC · RTL CT",
+        "module": "PhysProofSoC.RtlConstTime",
+        "decl": "PhysProofSoC.RtlConstTime.rtl_ct_stage3Pmp_wasm_bundle",
+        "summary": "Cycle-accurate locked-PMP RTL constant-time bridge under active 7-entry STAGE3_PMPCFG0 and arbitrary Bare/Sv39 satp: 4-cycle custom-0 pp.mac61 wire noninterference + early-exit multiplier mutant counterexample.",
     },
     # --- Layer 5: PhysProofSystem Integration (1 proof) ---
     {

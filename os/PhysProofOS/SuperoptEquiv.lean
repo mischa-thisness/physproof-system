@@ -12,12 +12,12 @@ import PhysProofOS.RustcCryptoValidation
 
 Deterministic, zero-LLM equivalence templates and universally quantified pure-kernel proofs
 bridging live `rustc 1.100.0` machine code, branchless constant-time superoptimizations, and
-`PhysProofOS.ConstTime` leakage certification over `PhysProofISA.Stage3Isa`:
+`PhysProofISA.ConstTime` leakage certification over `PhysProofISA.Stage3Isa`:
 
 1. **Universal Equivalence 1 (`rustc_wc_mac_block_equiv_p61_routine`):**
    Live `rustc 1.100.0` `rv64_wc_mac_block` (48 insns / 192 B) ≡ superoptimized branchless
    `P61Rv64Mac.wcMac61Routine` (21 insns / 84 B, **-56.25% code size**) for ALL `k1, k2, msg : Fin P61`,
-   with both routines certified constant-time under `PhysProofOS.ConstTime`.
+   with both routines certified constant-time under `PhysProofISA.ConstTime`.
 2. **Universal Equivalence 2 (`sv39_pte_leaf_branchless_superopt_equiv`):**
    Live `rustc 1.100.0` `rv64_sv39_pte_is_valid_leaf` (12 insns / 48 B, 2 `bne` conditional branches,
    3 return paths — REJECTED by `ConstTime.checkBlockCt` when `pte` is secret) ≡ 6-instruction
@@ -29,11 +29,13 @@ bridging live `rustc 1.100.0` machine code, branchless constant-time superoptimi
    `a2 = loaded m_i`, public pointer `a3`, public block count `a4`) BOTH functionally against
    `PhysProofISA.ItsCrypto.wcPolyHash P61` for arbitrary non-empty block arrays AND dynamically for
    bit-identical `collectCtTrace` across differing secret keys and message RAM via `ConstTime.checkLoopCt_sound`.
-4. **Full Dynamic Leaf CT Trace Soundness & 4 Kernel-Verified Rejected Equivalence Mutants:**
-   Proves dynamic `collectCtTrace` equivalence (including `ret` `jalrTarget`) for `sv39_pte_is_valid_leaf_branchless`,
-   `rv64_vault_otp_seal_byte`, and `rv64_wc_mac_block` via `ConstTime.checkLeafCt_trace_sound`, plus explicit
-   counterexample proofs rejecting reserved-RW Sv39 table corruption, skipped OTP XOR, dropped additive
-   MAC mask `k2`, and zeroed RV64M `mulhu` high-product fold.
+4. **Full Dynamic Leaf CT Trace Soundness, `SysFramePreserved` (`uartTx`/CSR) Tightening & 9 Kernel-Verified Rejected Equivalence Mutants:**
+   Proves dynamic `collectCtTrace` equivalence (including `ret` `jalrTarget` and locked-PMP
+   `CtMModePmpReady`) for `sv39_pte_is_valid_leaf_branchless`, `rv64_vault_otp_seal_byte`, and
+   `rv64_wc_mac_block` via `ConstTime.checkLeafCt_trace_sound{_pmp}`, plus 9 explicit counterexample
+   proofs rejecting reserved-RW Sv39 table corruption, skipped OTP XOR, dropped additive MAC mask
+   `k2`, zeroed RV64M `mulhu` high-product fold, callee-saved `s0` clobber, data-memory clobber,
+   rogue UART0 TX write, rogue `mtvec` CSR write, and rogue `pmpcfg0` CSR write.
 
 Verified strictly in the pure Lean 4 kernel: **0 `sorryAx`**, **0 `Lean.ofReduceBool` /
 `bv_decide` / `native_decide`**, **0 custom axioms** (`⊆ [propext, Classical.choice, Quot.sound]`).

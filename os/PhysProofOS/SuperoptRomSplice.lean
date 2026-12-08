@@ -4372,9 +4372,12 @@ theorem spliced_rom_strictly_smaller_and_faster :
     by rw [superopt_spliced_rom_boots_ok.2, baseline_spliced_rom_boots_ok.2]; omega⟩
 
 /-- **Headline Bundle (`superopt_rom_splice_headline_bundle`):**
-    Self-contained pure-kernel certificate bundling:
-    1. End-to-end compositional observational correctness (`"SPLICE_OK\n"`, hardware-locked
-       `STAGE1_PMPCFG0`, `STAGE1_PMPADDR0..3`, zero traps),
+    Browser-Wasm-budgeted (`<= 22 MiB` raw NDJSON) pure-kernel certificate bundling:
+    1. End-to-end executable Stage-1/2/3 spliced ROM correctness (`"SPLICE_OK\n"`, hardware-locked
+       `STAGE1_PMPCFG0`, `STAGE1_PMPADDR0..3`, zero traps) via `superopt_spliced_rom_boots_ok`
+       (the compositional universal-transfer derivation through `spliced_rom_boots_spec`,
+       `splice_leaf_call_equiv`, and `superopt_5kernel_sys_ct_suite` is proved identically in the
+       CI-axiom-gated sibling theorem `superopt_spliced_rom_boots_via_universal_transfer`),
     2. End-to-end observational equivalence `superoptSplicedRom ≡ baselineSplicedRom`,
     3. Strict instruction & cycle count reduction (`109 < 138` insns, `129 < 164` cycles). -/
 theorem superopt_rom_splice_headline_bundle :

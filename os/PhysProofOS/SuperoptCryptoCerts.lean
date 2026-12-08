@@ -50,14 +50,9 @@ open PhysProofOS.SuperoptEquiv
 /-! ### Section 1: Compact Linear-Size RV64IM Symbolic Evaluator & Tight Frame Preservation -/
 
 /-- Tight peripheral & privileged CSR invariance matching Phase 3 frame strengthening:
-    no UART transmission side effects and zero modification of `privMode`, `pmpcfg0`,
-    `satp`, or `mtvec`. -/
-def UartAndPrivCsrPreserved (init fin : Stage3State) : Prop :=
-  fin.uartTx = init.uartTx ∧
-  fin.privMode = init.privMode ∧
-  fin.pmpcfg0 = init.pmpcfg0 ∧
-  fin.satp = init.satp ∧
-  fin.mtvec = init.mtvec
+    definitional alias for `PhysProofOS.SuperoptEquiv.SysFramePreserved` (`uartTx`,
+    `privMode`, `pmpcfg0`, `satp`, `mtvec` invariance). -/
+abbrev UartAndPrivCsrPreserved := SysFramePreserved
 
 private def regGetC (regs : BitVec 5 → BitVec 64) (r : BitVec 5) : BitVec 64 :=
   if r == 0#5 then 0#64 else regs r
