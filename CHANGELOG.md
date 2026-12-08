@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
 ### Added
 - **Phase 3 Parallel Execution — Locked-PMP RTL CT, Zero Legacy Browser Wasm Ceilings, CEGIS RV64IM Crypto Superoptimizer & Emitted Verilog CT Multiply Tile (`CNL-20261207-3370` / `CNL-20261207-D1C5`):**
   - **Track A — Locked-PMP RTL CT, `SysFramePreserved` (`uartTx`/CSR) Frame Tightening & Compositional 5-Kernel ROM Splicing (`isa/PhysProofISA/ConstTime.lean`, `silicon/PhysProofSoC/RtlConstTime.lean`, `os/PhysProofOS/SuperoptEquiv.lean`, `os/PhysProofOS/SuperoptRomSplice.lean`, `os/build/boot_superopt_rom_splice.bin`):**

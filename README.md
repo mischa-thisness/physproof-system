@@ -397,6 +397,7 @@ All metrics below come directly from verified Linux EDA & physical silicon signo
 | `pp_vault_gate` | 87 | 26 | 0 | 0 | 114 | `proved_equiv` |
 | `pp_pmp_lock_byte` | 8 | 0 | 0 | 0 | 8 | `proved_equiv` |
 | `pp_custom0_dec` | 18 | 0 | 0 | 0 | 24 | `proved_equiv` |
+| `pp_ct_mul_ctrl` | 15 | 0 | 0 | 0 | 25 | `proved_equiv` |
 | `pp_popcount8` | 23 | 0 | 0 | 0 | 39 | `proved_equiv` |
 | `pp_landauer_counter` | 590 | 8 | 0 | 0 | 924 | `proved_equiv` *(compositional)* |
 | `pp_pmp_firewall` | 863 | 248 | 0 | 0 | 1,372 | `proved_equiv` *(compositional)* |
