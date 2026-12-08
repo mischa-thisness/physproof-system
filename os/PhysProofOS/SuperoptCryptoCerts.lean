@@ -710,32 +710,43 @@ theorem fusedWcMac61Bv_exact (k1 k2 msg : BitVec 64)
   have hr1_le : r1.toNat ≤ 2 ^ 61 - 4 := hpd.2.2
   have hP61def : P61 = 2 ^ 61 - 1 := rfl
   have hr01 : (r0 + r1).toNat = r0.toNat + r1.toNat := by
-    rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by omega)]
+    rw [BitVec.toNat_add, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add hr0_le hr1_le) (by decide))]
   have hs_toNat : s.toNat = r0.toNat + r1.toNat + k2.toNat := by
     show ((r0 + r1) + k2).toNat = _
-    rw [BitVec.toNat_add, hr01, Nat.mod_eq_of_lt (by omega)]
-  have hs_le : s.toNat ≤ 3 * 2 ^ 61 - 7 := by omega
+    rw [BitVec.toNat_add, hr01, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.add_le_add hr0_le hr1_le) (Nat.le_sub_one_of_lt hk2)) (by decide))]
+  have hs_le : s.toNat ≤ 3 * 2 ^ 61 - 7 := by
+    rw [hs_toNat]
+    exact Nat.le_trans (Nat.add_le_add (Nat.add_le_add hr0_le hr1_le) (Nat.le_sub_one_of_lt hk2)) (by decide)
+  have hmod_lt : s.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
+  have hdiv_le : s.toNat / 2 ^ 61 ≤ 2 :=
+    Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.lt_of_le_of_lt hs_le (by decide)))
   have ht_toNat : t.toNat = s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61 := by
     show ((s &&& P61_BV) + (s >>> 61)).toNat = _
     rw [BitVec.toNat_add, bv64_and_P61_toNatC, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-    have hmod_lt : s.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
-    have hdiv_le : s.toNat / 2 ^ 61 ≤ 2 := by omega
-    exact Nat.mod_eq_of_lt (by omega)
+    exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_sub_one_of_lt hmod_lt) hdiv_le) (by decide))
   have ht_lt_2P61 : t.toNat < 2 * P61 := by
-    have hmod_lt : s.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
-    have hdiv_le : s.toNat / 2 ^ 61 ≤ 2 := by omega
-    omega
+    rw [ht_toNat]
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_sub_one_of_lt hmod_lt) hdiv_le) (by decide)
   have hcong : (P + k2.toNat) % P61 = t.toNat % P61 := by
-    have h261 : 2 ^ 61 = P61 + 1 := by decide
+    have h261 : 2 ^ 61 = P61 + 1 := rfl
     have hs_decomp : s.toNat = (s.toNat / 2 ^ 61) * 2 ^ 61 + s.toNat % 2 ^ 61 := by
       rw [Nat.mul_comm]; exact (Nat.div_add_mod s.toNat (2 ^ 61)).symm
     have hPk_eq : P + k2.toNat = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
-      rw [Nat.mul_add]
       have h1 : r1.toNat * 2 ^ 61 = r1.toNat * P61 + r1.toNat := by rw [h261, Nat.mul_add, Nat.mul_one]
       have h2 : (s.toNat / 2 ^ 61) * 2 ^ 61 = (s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 := by
         rw [h261, Nat.mul_add, Nat.mul_one]
-      rw [Nat.mul_comm P61 r1.toNat, Nat.mul_comm P61 (s.toNat / 2 ^ 61)]
-      omega
+      calc P + k2.toNat
+          = (r1.toNat * 2 ^ 61 + r0.toNat) + k2.toNat := by rw [hP_decomp]
+        _ = r1.toNat * P61 + (r0.toNat + r1.toNat + k2.toNat) := by
+              rw [h1, Nat.add_assoc (r1.toNat * P61) r1.toNat r0.toNat, Nat.add_comm r1.toNat r0.toNat, Nat.add_assoc (r1.toNat * P61)]
+        _ = r1.toNat * P61 + s.toNat := by rw [hs_toNat]
+        _ = r1.toNat * P61 + ((s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 + s.toNat % 2 ^ 61) := by
+              conv => lhs; rw [hs_decomp, h2]
+        _ = (s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61) + (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61) := by
+              rw [Nat.add_assoc ((s.toNat / 2 ^ 61) * P61), ← Nat.add_assoc (r1.toNat * P61),
+                  Nat.add_comm (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61), Nat.add_comm (s.toNat / 2 ^ 61) (s.toNat % 2 ^ 61)]
+        _ = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
+              rw [← ht_toNat, ← Nat.add_mul, Nat.mul_comm _ P61]
     rw [hPk_eq, Nat.add_mul_mod_self_left]
   rw [p61CondSub_exact t ht_lt_2P61, ← hcong]
   congr 1
@@ -819,10 +830,12 @@ theorem opt_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 msg 
   rcases runReg8C_opt_wc_mac_block r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_wc_mac_block_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_wc_mac_block_body 0 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_wc_mac_block_body.length + 1 + 0 = 18 := rfl
+  rw [hFuel] at hEx
   dsimp only at hEx ⊢
   rw [opt_wc_mac_block_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
-  · change regGetC (execRv64Func (opt_wc_mac_block_body.length + 1 + 0) _).regs 10#5 = _
+  · change regGetC (execRv64Func 18 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r'.a0 = _
     rw [hA0']; change fusedWcMac61Bv (regs 10#5) (regs 11#5) (regs 12#5) = _
     rw [hA0, hA1, hA2]
@@ -838,7 +851,7 @@ theorem opt_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 msg 
     have f3 : (⟨(BitVec.ofNat 64 msg.val).toNat, hmlt⟩ : Fin P61) = msg := Fin.ext hmN
     rw [f1, f2, f3]
   · intro r hr
-    change regGetC (execRv64Func (opt_wc_mac_block_body.length + 1 + 0) _).regs r = regGetC regs r
+    change regGetC (execRv64Func 18 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 /-- **Universal Equivalence 1 (`opt_wc_mac_block_abi_equiv`):**
@@ -1013,50 +1026,68 @@ theorem p61MulNoSubBv_exact (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat
   have hr0_le : r0.toNat ≤ 2 ^ 61 - 1 := hpd.2.1
   have hr1_le : r1.toNat ≤ 2 ^ 61 - 4 := hpd.2.2
   have hs_toNat : s.toNat = r0.toNat + r1.toNat := by
-    show (r0 + r1).toNat = _; rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by omega)]
-  have hs_le : s.toNat ≤ 2 ^ 62 - 3 := by omega
+    show (r0 + r1).toNat = _
+    rw [BitVec.toNat_add, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add hr0_le hr1_le) (by decide))]
+  have hs_le : s.toNat ≤ 2 ^ 62 - 3 := by
+    rw [hs_toNat]; exact Nat.le_trans (Nat.add_le_add hr0_le hr1_le) (by decide)
+  have hmod_lt : s.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
+  have hdiv_le : s.toNat / 2 ^ 61 ≤ 1 :=
+    Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.lt_of_le_of_lt hs_le (by decide)))
   have ht_toNat : t.toNat = s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61 := by
     show ((s &&& P61_BV) + (s >>> 61)).toNat = _
     rw [BitVec.toNat_add, bv64_and_P61_toNatC, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-    have hmod_lt : s.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
-    have hdiv_le : s.toNat / 2 ^ 61 ≤ 1 := by omega
-    exact Nat.mod_eq_of_lt (by omega)
+    exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_sub_one_of_lt hmod_lt) hdiv_le) (by decide))
   have ht_le_P61 : t.toNat ≤ P61 := by
-    have hP : P61 = 2 ^ 61 - 1 := rfl
     by_cases hlt : s.toNat < 2 ^ 61
-    · rw [ht_toNat, Nat.div_eq_of_lt hlt, Nat.mod_eq_of_lt hlt]; omega
-    · have hdiv1 : s.toNat / 2 ^ 61 = 1 := by omega
+    · rw [ht_toNat, Nat.div_eq_of_lt hlt, Nat.mod_eq_of_lt hlt, Nat.add_zero]
+      exact Nat.le_sub_one_of_lt hlt
+    · have hge : 2 ^ 61 ≤ s.toNat := Nat.le_of_not_lt hlt
+      have hdiv1 : s.toNat / 2 ^ 61 = 1 :=
+        Nat.le_antisymm hdiv_le ((Nat.le_div_iff_mul_le (by decide)).mpr (by rw [Nat.one_mul]; exact hge))
+      have hsub_lt : s.toNat - 2 ^ 61 < 2 ^ 61 :=
+        Nat.sub_lt_left_of_lt_add hge (Nat.lt_of_le_of_lt hs_le (by decide))
       have hmod1 : s.toNat % 2 ^ 61 = s.toNat - 2 ^ 61 := by
-        have h1 : s.toNat = (s.toNat - 2 ^ 61) + 2 ^ 61 := by omega
+        have h1 : s.toNat = (s.toNat - 2 ^ 61) + 2 ^ 61 := (Nat.sub_add_cancel hge).symm
         conv => lhs; rw [h1]
-        rw [Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-      rw [ht_toNat, hdiv1, hmod1]; omega
-  have hP_mod : P % P61 = t.toNat % P61 := by
-    have h261 : 2 ^ 61 = P61 + 1 := by decide
+        rw [Nat.add_mod_right, Nat.mod_eq_of_lt hsub_lt]
+      have hsub_le : s.toNat - 2 ^ 61 ≤ 2 ^ 61 - 3 :=
+        Nat.sub_le_of_le_add (Nat.le_trans hs_le (by decide))
+      rw [ht_toNat, hdiv1, hmod1]
+      exact Nat.le_trans (Nat.add_le_add_right hsub_le 1) (by decide)
+  have hP_eq : P = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
+    have h261 : 2 ^ 61 = P61 + 1 := rfl
     have hs_decomp : s.toNat = (s.toNat / 2 ^ 61) * 2 ^ 61 + s.toNat % 2 ^ 61 := by
       rw [Nat.mul_comm]; exact (Nat.div_add_mod s.toNat (2 ^ 61)).symm
-    have hP_eq : P = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
-      rw [Nat.mul_add]
-      have h1 : r1.toNat * 2 ^ 61 = r1.toNat * P61 + r1.toNat := by rw [h261, Nat.mul_add, Nat.mul_one]
-      have h2 : (s.toNat / 2 ^ 61) * 2 ^ 61 = (s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 := by
-        rw [h261, Nat.mul_add, Nat.mul_one]
-      rw [Nat.mul_comm P61 r1.toNat, Nat.mul_comm P61 (s.toNat / 2 ^ 61)]; omega
+    have h1 : r1.toNat * 2 ^ 61 = r1.toNat * P61 + r1.toNat := by rw [h261, Nat.mul_add, Nat.mul_one]
+    have h2 : (s.toNat / 2 ^ 61) * 2 ^ 61 = (s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 := by
+      rw [h261, Nat.mul_add, Nat.mul_one]
+    calc P = r1.toNat * 2 ^ 61 + r0.toNat := hP_decomp
+      _ = r1.toNat * P61 + (r0.toNat + r1.toNat) := by rw [h1, Nat.add_assoc, Nat.add_comm r1.toNat r0.toNat]
+      _ = r1.toNat * P61 + s.toNat := by rw [hs_toNat]
+      _ = r1.toNat * P61 + ((s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 + s.toNat % 2 ^ 61) := by
+            conv => lhs; rw [hs_decomp, h2]
+      _ = (s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61) + (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61) := by
+            rw [Nat.add_assoc ((s.toNat / 2 ^ 61) * P61), ← Nat.add_assoc (r1.toNat * P61),
+                Nat.add_comm (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61), Nat.add_comm (s.toNat / 2 ^ 61) (s.toNat % 2 ^ 61)]
+      _ = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
+            rw [← ht_toNat, ← Nat.add_mul, Nat.mul_comm _ P61]
+  have hP_mod : P % P61 = t.toNat % P61 := by
     rw [hP_eq, Nat.add_mul_mod_self_left]
   -- Primality eliminates the `t.toNat = P61` corner case!
   have ht_ne_P61 : t.toNat ≠ P61 := by
     intro hEq
     have hZero : (a.toNat * b.toNat) % P61 = 0 := by
       change P % P61 = 0; rw [hP_mod, hEq, Nat.mod_self]
+    have hPpos : 0 < P := by
+      rw [hP_eq, hEq]; exact Nat.lt_of_lt_of_le (by decide : 0 < P61) (Nat.le_add_right _ _)
     rcases (PhysProofISA.ItsCrypto.mul_mod_prime_eq_zero_iff PhysProofISA.ItsCrypto.p61_prime a.toNat b.toNat).mp hZero with ha0 | hb0
     · rw [Nat.mod_eq_of_lt ha] at ha0
       have hP0 : P = 0 := by show a.toNat * b.toNat = 0; rw [ha0, Nat.zero_mul]
-      have hP61pos : 0 < P61 := by decide
-      omega
+      exact Nat.ne_of_gt hPpos hP0
     · rw [Nat.mod_eq_of_lt hb] at hb0
       have hP0 : P = 0 := by show a.toNat * b.toNat = 0; rw [hb0, Nat.mul_zero]
-      have hP61pos : 0 < P61 := by decide
-      omega
-  have ht_lt : t.toNat < P61 := by omega
+      exact Nat.ne_of_gt hPpos hP0
+  have ht_lt : t.toNat < P61 := Nat.lt_of_le_of_ne ht_le_P61 ht_ne_P61
   apply BitVec.eq_of_toNat_eq
   rw [BitVec.toNat_ofNat, hP_mod, Nat.mod_eq_of_lt ht_lt, Nat.mod_eq_of_lt (Nat.lt_trans ht_lt p61_lt_2p64C)]
 
@@ -1297,9 +1328,11 @@ theorem opt_p61_mul_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P61)
   rcases runReg8C_opt_p61_mul r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_p61_mul_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_p61_mul_body 3 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_p61_mul_body.length + 1 + 3 = 16 := rfl
+  rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_p61_mul_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
-  · change regGetC (execRv64Func (opt_p61_mul_body.length + 1 + 3) _).regs 10#5 = _
+  · change regGetC (execRv64Func 16 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r'.a0 = _
     rw [hA0']; change p61MulNoSubBv (regs 10#5) (regs 11#5) = _; rw [hA0, hA1]
     have haN : (BitVec.ofNat 64 a.val).toNat = a.val := by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans a.isLt p61_lt_2p64C)]
@@ -1310,7 +1343,7 @@ theorem opt_p61_mul_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P61)
     have fa : (⟨(BitVec.ofNat 64 a.val).toNat, halt⟩ : Fin P61) = a := Fin.ext haN
     have fb : (⟨(BitVec.ofNat 64 b.val).toNat, hblt⟩ : Fin P61) = b := Fin.ext hbN
     rw [fa, fb]
-  · intro r hr; change regGetC (execRv64Func (opt_p61_mul_body.length + 1 + 3) _).regs r = regGetC regs r
+  · intro r hr; change regGetC (execRv64Func 16 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 /-- **Universal Straight-Line Equivalence 2a (`opt_p61_mul_body_equiv_p61MulRoutine`):**
@@ -1367,21 +1400,23 @@ theorem opt_p61_mul_abi_equiv :
   rcases runAluC_p61MulRoutine regs with ⟨regsA, hAluA, hA0A, hFrA⟩
   have hA := execRv64Func_body_retC p61MulRoutine 3 regs regsA (by decide) hRa hAluA
     (hFrA 1#5 (by decide) (by decide) (by decide) (by decide) (by decide))
+  have hFuelA : p61MulRoutine.length + 1 + 3 = 20 := rfl
+  rw [hFuelA] at hA
   let fa : Fin P61 := ⟨(regs 10#5).toNat, ha⟩
   let fb : Fin P61 := ⟨(regs 11#5).toNat, hb⟩
   have hB := opt_p61_mul_valid_frame regs fa fb hRa (bv64_eq_ofNat_toNat (regs 10#5)) (bv64_eq_ofNat_toNat (regs 11#5))
   dsimp only at hA hB ⊢
   unfold ref_p61_mul_words
-  have hValA : readReg3 (execRv64Func (p61MulRoutine.length + 1 + 3) (mkRv64CallState (p61MulRoutine ++ [0x00008067#32]) regs)) 10#5 =
+  have hValA : readReg3 (execRv64Func 20 (mkRv64CallState (p61MulRoutine ++ [0x00008067#32]) regs)) 10#5 =
       BitVec.ofNat 64 (fpMul P61 fa fb).val := by
-    change regGetC (execRv64Func (p61MulRoutine.length + 1 + 3) _).regs 10#5 = _
+    change regGetC (execRv64Func 20 _).regs 10#5 = _
     rw [hA.2.2.2.1, hA0A]; change p61MulBv (regs 10#5) (regs 11#5) = _
     exact p61MulBv_exactC (regs 10#5) (regs 11#5) ha hb
   exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
          hValA.trans hB.2.2.2.1.symm,
          fun r hr =>
            have hns := calleeSaved_not_p61_scratchC r hr
-           ⟨by change regGetC (execRv64Func (p61MulRoutine.length + 1 + 3) (mkRv64CallState (p61MulRoutine ++ [0x00008067#32]) regs)).regs r = regGetC regs r
+           ⟨by change regGetC (execRv64Func 20 (mkRv64CallState (p61MulRoutine ++ [0x00008067#32]) regs)).regs r = regGetC regs r
                rw [hA.2.2.2.1]; exact hFrA r hns.1 hns.2.1 hns.2.2.1 hns.2.2.2.1 hns.2.2.2.2,
             hB.2.2.2.2.2.1 r hr⟩,
          fun a _ => congrFun hA.2.2.2.2.1 a,
@@ -1472,25 +1507,101 @@ private theorem gmRed64C_exact (x : BitVec 64) :
     gmRed64C x = BitVec.ofNat 64 (x.toNat % P61) := by
   unfold gmRed64C
   have hx : x.toNat < 2 ^ 64 := x.isLt
+  have ht1_lt9 : (x.toNat * 9) / 2 ^ 64 < 9 :=
+    Nat.div_lt_of_lt_mul (Nat.mul_lt_mul_of_pos_right hx (by decide))
   have ht1 : (BitVec.ofNat 64 ((x.toNat * 9) >>> 64)).toNat = (x.toNat * 9) / 2 ^ 64 := by
-    simp only [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; exact Nat.mod_eq_of_lt (by omega)
+    simp only [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+    exact Nat.mod_eq_of_lt (Nat.lt_trans ht1_lt9 (by decide))
+  have ht1_le_x : (x.toNat * 9) / 2 ^ 64 ≤ x.toNat :=
+    Nat.div_le_of_le_mul (Nat.mul_comm x.toNat (2 ^ 64) ▸ Nat.mul_le_mul_left x.toNat (by decide : 9 ≤ 2 ^ 64))
   have hsub : (x - BitVec.ofNat 64 ((x.toNat * 9) >>> 64)).toNat = x.toNat - (x.toNat * 9) / 2 ^ 64 := by
     rw [BitVec.toNat_sub, ht1]
-    have h1 : 2 ^ 64 - (x.toNat * 9) / 2 ^ 64 + x.toNat = (x.toNat - (x.toNat * 9) / 2 ^ 64) + 2 ^ 64 := by omega
-    rw [h1, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    have h1 : 2 ^ 64 - (x.toNat * 9) / 2 ^ 64 + x.toNat = (x.toNat - (x.toNat * 9) / 2 ^ 64) + 2 ^ 64 := by
+      rw [← Nat.sub_add_comm (Nat.le_of_lt (Nat.lt_trans ht1_lt9 (by decide))), Nat.add_sub_assoc ht1_le_x, Nat.add_comm]
+    rw [h1, Nat.add_mod_right, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) hx)]
+  have ht2_sum : (x.toNat - (x.toNat * 9) / 2 ^ 64) / 2 + (x.toNat * 9) / 2 ^ 64 =
+      (x.toNat + (x.toNat * 9) / 2 ^ 64) / 2 := by
+    have hxt : x.toNat + (x.toNat * 9) / 2 ^ 64 =
+        (x.toNat - (x.toNat * 9) / 2 ^ 64) + 2 * ((x.toNat * 9) / 2 ^ 64) := by
+      rw [Nat.two_mul, ← Nat.add_assoc, Nat.sub_add_cancel ht1_le_x]
+    rw [hxt, Nat.add_mul_div_left _ _ (by decide)]
+  have ht2_lt64 : (x.toNat + (x.toNat * 9) / 2 ^ 64) / 2 < 2 ^ 64 :=
+    Nat.div_lt_of_lt_mul (Nat.lt_trans (Nat.add_lt_add hx ht1_lt9) (by decide : 2 ^ 64 + 9 < 2 * 2 ^ 64))
   have ht2 : (((x - BitVec.ofNat 64 ((x.toNat * 9) >>> 64)) >>> 1) + BitVec.ofNat 64 ((x.toNat * 9) >>> 64)).toNat =
-      (x.toNat - (x.toNat * 9) / 2 ^ 64) / 2 + (x.toNat * 9) / 2 ^ 64 := by
-    rw [BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hsub, ht1]
-    exact Nat.mod_eq_of_lt (by omega)
+      (x.toNat + (x.toNat * 9) / 2 ^ 64) / 2 := by
+    rw [BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hsub, ht1,
+        show (2 : Nat) ^ 1 = 2 from rfl, ht2_sum, Nat.mod_eq_of_lt ht2_lt64]
   let qv := ((((x - BitVec.ofNat 64 ((x.toNat * 9) >>> 64)) >>> 1) + BitVec.ofNat 64 ((x.toNat * 9) >>> 64)) >>> 60)
-  have hqv : qv.toNat = x.toNat / (2 ^ 61 - 1) := by
-    dsimp only [qv]; rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, ht2]; omega
-  apply BitVec.eq_of_toNat_eq
-  have hxq : (x + qv).toNat = (x.toNat + qv.toNat) % 2 ^ 64 := BitVec.toNat_add x qv
-  have hqsh : (qv <<< 61).toNat = (qv.toNat * 2 ^ 61) % 2 ^ 64 := by rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
-  change ((x + qv) - (qv <<< 61)).toNat = (BitVec.ofNat 64 (x.toNat % (2 ^ 61 - 1))).toNat
-  rw [BitVec.toNat_sub, hxq, hqsh, hqv, BitVec.toNat_ofNat]
-  omega
+  let q : Nat := x.toNat / P61
+  let r : Nat := x.toNat % P61
+  have hx_eq : x.toNat = q * P61 + r := by rw [Nat.mul_comm]; exact (Nat.div_add_mod x.toNat P61).symm
+  have hr_lt : r < P61 := Nat.mod_lt _ (by decide)
+  have hq_le8 : q ≤ 8 :=
+    Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.lt_trans hx (by decide : 2 ^ 64 < P61 * 9)))
+  have hq_le_t1 : q ≤ (x.toNat * 9) / 2 ^ 64 := by
+    have h1 : q * 2 ^ 64 ≤ q * (P61 * 9) := Nat.mul_le_mul_left q (by decide)
+    have h2 : q * (P61 * 9) ≤ x.toNat * 9 := by
+      rw [← Nat.mul_assoc]; exact Nat.mul_le_mul_right 9 (hx_eq ▸ Nat.le_add_right _ _)
+    exact (Nat.le_div_iff_mul_le (by decide)).mpr (Nat.le_trans h1 h2)
+  have ht1_le_q1 : (x.toNat * 9) / 2 ^ 64 ≤ q + 1 := by
+    by_cases hq8 : q = 8
+    · exact Nat.le_trans (Nat.le_of_lt_succ ht1_lt9) (by rw [hq8]; decide)
+    · have hq7 : q + 1 ≤ 8 := Nat.lt_of_le_of_ne hq_le8 hq8
+      have hx_lt_q1 : x.toNat < (q + 1) * P61 := by
+        rw [hx_eq, Nat.add_mul, Nat.one_mul]; exact Nat.add_lt_add_left hr_lt _
+      have h9 : x.toNat * 9 < (q + 1) * (P61 * 9) := by
+        rw [← Nat.mul_assoc]; exact Nat.mul_lt_mul_of_pos_right hx_lt_q1 (by decide)
+      have hbd : (q + 1) * (P61 * 9) ≤ (q + 2) * 2 ^ 64 := by
+        have hP9 : P61 * 9 ≤ 2 ^ 64 + 2 ^ 61 := by decide
+        have hA : (q + 1) * (P61 * 9) ≤ (q + 1) * (2 ^ 64 + 2 ^ 61) := Nat.mul_le_mul_left _ hP9
+        have hB : (q + 1) * 2 ^ 61 ≤ 2 ^ 64 := Nat.mul_le_mul_right _ hq7
+        rw [Nat.mul_add] at hA
+        have hC : (q + 1) * 2 ^ 64 + (q + 1) * 2 ^ 61 ≤ (q + 1) * 2 ^ 64 + 2 ^ 64 :=
+          Nat.add_le_add_left hB _
+        rw [show (q + 2) * 2 ^ 64 = (q + 1) * 2 ^ 64 + 2 ^ 64 by rw [show q + 2 = (q + 1) + 1 from rfl, Nat.add_mul, Nat.one_mul]]
+        exact Nat.le_trans hA hC
+      exact Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.mul_comm (q + 2) (2 ^ 64) ▸ Nat.lt_of_lt_of_le h9 hbd))
+  have hqv : qv.toNat = q := by
+    dsimp only [qv]
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, ht2, Nat.div_div_eq_div_mul,
+        show 2 * 2 ^ 60 = 2 ^ 61 from rfl]
+    have hq261 : q * 2 ^ 61 = q * P61 + q := by
+      rw [show (2 : Nat) ^ 61 = P61 + 1 from rfl, Nat.mul_add, Nat.mul_one]
+    have hLo : q * 2 ^ 61 ≤ x.toNat + (x.toNat * 9) / 2 ^ 64 := by
+      calc q * 2 ^ 61 = q * P61 + q := hq261
+        _ ≤ (q * P61 + r) + (x.toNat * 9) / 2 ^ 64 := Nat.add_le_add (Nat.le_add_right _ _) hq_le_t1
+        _ = x.toNat + (x.toNat * 9) / 2 ^ 64 := by rw [← hx_eq]
+    have hHi : x.toNat + (x.toNat * 9) / 2 ^ 64 < (q + 1) * 2 ^ 61 := by
+      have h1 : r + (x.toNat * 9) / 2 ^ 64 < P61 + (q + 1) :=
+        Nat.add_lt_add_of_lt_of_le hr_lt ht1_le_q1
+      have h2 : q * P61 + (r + (x.toNat * 9) / 2 ^ 64) < q * P61 + (P61 + (q + 1)) :=
+        Nat.add_lt_add_left h1 _
+      have h3 : q * P61 + (P61 + (q + 1)) = (q + 1) * 2 ^ 61 := by
+        rw [Nat.add_mul, Nat.one_mul, hq261, show (2 : Nat) ^ 61 = P61 + 1 from rfl,
+            ← Nat.add_assoc, ← Nat.add_assoc, ← Nat.add_assoc, Nat.add_right_comm (q * P61) P61 q]
+      calc x.toNat + (x.toNat * 9) / 2 ^ 64
+          = q * P61 + (r + (x.toNat * 9) / 2 ^ 64) := by rw [← Nat.add_assoc, ← hx_eq]
+        _ < q * P61 + (P61 + (q + 1)) := h2
+        _ = (q + 1) * 2 ^ 61 := h3
+    exact Nat.le_antisymm
+      (Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.mul_comm (q + 1) (2 ^ 61) ▸ hHi)))
+      ((Nat.le_div_iff_mul_le (by decide)).mpr hLo)
+  have hAddOfNat : ∀ m n : Nat, BitVec.ofNat 64 (m + n) = BitVec.ofNat 64 m + BitVec.ofNat 64 n := fun m n => by
+    apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.add_mod]
+  have hqv_eq : qv = BitVec.ofNat 64 q :=
+    BitVec.eq_of_toNat_eq (by rw [hqv, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hq_le8 (by decide))])
+  have hx_bv : x = BitVec.ofNat 64 (q * P61) + BitVec.ofNat 64 r := by
+    rw [← hAddOfNat, ← hx_eq]
+    exact BitVec.eq_of_toNat_eq (by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hx])
+  have hsh_bv : qv <<< 61 = BitVec.ofNat 64 (q * P61) + BitVec.ofNat 64 q := by
+    rw [← hAddOfNat]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, hqv, BitVec.toNat_ofNat,
+        show (2 : Nat) ^ 61 = P61 + 1 from rfl, Nat.mul_add, Nat.mul_one]
+  change (x + qv) - (qv <<< 61) = BitVec.ofNat 64 r
+  rw [hx_bv, hsh_bv, hqv_eq, BitVec.add_assoc, BitVec.add_comm (BitVec.ofNat 64 r),
+      ← BitVec.add_assoc, BitVec.add_comm _ (BitVec.ofNat 64 r),
+      BitVec.sub_eq_add_neg, BitVec.add_assoc, ← BitVec.sub_eq_add_neg, BitVec.sub_self, BitVec.add_zero]
 
 /-- Pure kernel proof of CEGIS-discovered zero-`mulhu` shifted-by-3 carry-fold `x mod P61` for ALL `2^64` `x`. -/
 theorem shiftedModP61Bv_exact (x : BitVec 64) :
@@ -1640,12 +1751,14 @@ theorem opt_p61_mod_reduce_valid_frame (regs : BitVec 5 → BitVec 64) (x : BitV
   rcases runReg8C_opt_p61_mod r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_p61_mod_reduce_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_p61_mod_reduce_body 1 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_p61_mod_reduce_body.length + 1 + 1 = 10 := rfl
+  rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_p61_mod_reduce_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
-  · change regGetC (execRv64Func (opt_p61_mod_reduce_body.length + 1 + 1) _).regs 10#5 = _
+  · change regGetC (execRv64Func 10 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r'.a0 = _
     rw [hA0']; change shiftedModP61Bv (regs 10#5) = _; rw [hA0]; exact shiftedModP61Bv_exact x
-  · intro r hr; change regGetC (execRv64Func (opt_p61_mod_reduce_body.length + 1 + 1) _).regs r = regGetC regs r
+  · intro r hr; change regGetC (execRv64Func 10 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 theorem opt_p61_mod_reduce_abi_equiv :
@@ -1656,16 +1769,18 @@ theorem opt_p61_mod_reduce_abi_equiv :
   rcases runReg8C_ref_p61_mod r0 with ⟨rA, hRunA, hA0A⟩
   rcases runReg8C_refines ref_p61_mod_reduce_body r0 rA regs (reg8C_agrees_init regs) hRunA with ⟨regsA, hAluA, hAgA, hFrA⟩
   have hA := execRv64Func_body_retC ref_p61_mod_reduce_body 2 regs regsA (by decide) hRa hAluA (hFrA 1#5 (by decide))
+  have hFuelA : ref_p61_mod_reduce_body.length + 1 + 2 = 12 := rfl
+  rw [hFuelA] at hA
   have hB := opt_p61_mod_reduce_valid_frame regs (regs 10#5) hRa rfl
   dsimp only at hA hB ⊢; rw [ref_p61_mod_reduce_words_eq]
-  have hValA : readReg3 (execRv64Func (ref_p61_mod_reduce_body.length + 1 + 2) (mkRv64CallState (ref_p61_mod_reduce_body ++ [0x00008067#32]) regs)) 10#5 =
+  have hValA : readReg3 (execRv64Func 12 (mkRv64CallState (ref_p61_mod_reduce_body ++ [0x00008067#32]) regs)) 10#5 =
       BitVec.ofNat 64 ((regs 10#5).toNat % P61) := by
-    change regGetC (execRv64Func (ref_p61_mod_reduce_body.length + 1 + 2) _).regs 10#5 = _
+    change regGetC (execRv64Func 12 _).regs 10#5 = _
     rw [hA.2.2.2.1, ← hAgA 10#5 (by decide)]; change rA.a0 = _; rw [hA0A]; exact gmRed64C_exact (regs 10#5)
   exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
          hValA.trans hB.2.2.2.1.symm,
          fun r hr =>
-           ⟨by change regGetC (execRv64Func (ref_p61_mod_reduce_body.length + 1 + 2) _).regs r = regGetC regs r
+           ⟨by change regGetC (execRv64Func 12 _).regs r = regGetC regs r
                rw [hA.2.2.2.1]; exact hFrA r (calleeSaved_not_aregC r hr),
             hB.2.2.2.2.2.1 r hr⟩,
          fun a _ => congrFun hA.2.2.2.2.1 a,
@@ -1839,9 +1954,11 @@ theorem opt_p61_add_mod_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P
   rcases runReg8C_opt_p61_add r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_p61_add_mod_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_p61_add_mod_body 1 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_p61_add_mod_body.length + 1 + 1 = 8 := rfl
+  rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_p61_add_mod_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
-  · change regGetC (execRv64Func (opt_p61_add_mod_body.length + 1 + 1) _).regs 10#5 = _
+  · change regGetC (execRv64Func 8 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r'.a0 = _
     rw [hA0']; change p61AddShiftBv (regs 10#5) (regs 11#5) = _; rw [hA0, hA1]
     have haN : (BitVec.ofNat 64 a.val).toNat = a.val := by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans a.isLt p61_lt_2p64C)]
@@ -1852,7 +1969,7 @@ theorem opt_p61_add_mod_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P
     have fa : (⟨(BitVec.ofNat 64 a.val).toNat, halt⟩ : Fin P61) = a := Fin.ext haN
     have fb : (⟨(BitVec.ofNat 64 b.val).toNat, hblt⟩ : Fin P61) = b := Fin.ext hbN
     rw [fa, fb]
-  · intro r hr; change regGetC (execRv64Func (opt_p61_add_mod_body.length + 1 + 1) _).regs r = regGetC regs r
+  · intro r hr; change regGetC (execRv64Func 8 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 theorem opt_p61_add_mod_abi_equiv :
@@ -1863,23 +1980,27 @@ theorem opt_p61_add_mod_abi_equiv :
   rcases runReg8C_ref_p61_add r0 with ⟨rA, hRunA, hA0A⟩
   rcases runReg8C_refines ref_p61_add_mod_body r0 rA regs (reg8C_agrees_init regs) hRunA with ⟨regsA, hAluA, hAgA, hFrA⟩
   have hA := execRv64Func_body_retC ref_p61_add_mod_body 2 regs regsA (by decide) hRa hAluA (hFrA 1#5 (by decide))
+  have hFuelA : ref_p61_add_mod_body.length + 1 + 2 = 10 := rfl
+  rw [hFuelA] at hA
   let fa : Fin P61 := ⟨(regs 10#5).toNat, ha⟩
   let fb : Fin P61 := ⟨(regs 11#5).toNat, hb⟩
   have hB := opt_p61_add_mod_valid_frame regs fa fb hRa (bv64_eq_ofNat_toNat (regs 10#5)) (bv64_eq_ofNat_toNat (regs 11#5))
   dsimp only at hA hB ⊢; rw [ref_p61_add_mod_words_eq]
-  have hValA : readReg3 (execRv64Func (ref_p61_add_mod_body.length + 1 + 2) (mkRv64CallState (ref_p61_add_mod_body ++ [0x00008067#32]) regs)) 10#5 =
+  have hValA : readReg3 (execRv64Func 10 (mkRv64CallState (ref_p61_add_mod_body ++ [0x00008067#32]) regs)) 10#5 =
       BitVec.ofNat 64 (fpAdd P61 fa fb).val := by
-    change regGetC (execRv64Func (ref_p61_add_mod_body.length + 1 + 2) _).regs 10#5 = _
+    change regGetC (execRv64Func 10 _).regs 10#5 = _
     rw [hA.2.2.2.1, ← hAgA 10#5 (by decide)]; change rA.a0 = _; rw [hA0A]
     change p61CondSub (regs 10#5 + regs 11#5) = _
     have h2p : 2 * P61 < 2 ^ 64 := by decide
+    have hsumLt : (regs 10#5).toNat + (regs 11#5).toNat < 2 * P61 := by
+      rw [Nat.two_mul]; exact Nat.add_lt_add ha hb
     have hsum : (regs 10#5 + regs 11#5).toNat = (regs 10#5).toNat + (regs 11#5).toNat := by
-      rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by omega)]
-    rw [p61CondSub_exact _ (by omega), hsum]; rfl
+      rw [BitVec.toNat_add, Nat.mod_eq_of_lt (Nat.lt_trans hsumLt h2p)]
+    rw [p61CondSub_exact _ (hsum ▸ hsumLt), hsum]; rfl
   exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
          hValA.trans hB.2.2.2.1.symm,
          fun r hr =>
-           ⟨by change regGetC (execRv64Func (ref_p61_add_mod_body.length + 1 + 2) _).regs r = regGetC regs r
+           ⟨by change regGetC (execRv64Func 10 _).regs r = regGetC regs r
                rw [hA.2.2.2.1]; exact hFrA r (calleeSaved_not_aregC r hr),
             hB.2.2.2.2.2.1 r hr⟩,
          fun a _ => congrFun hA.2.2.2.2.1 a,
@@ -2058,13 +2179,15 @@ theorem opt_ct_select64_valid_frame (regs : BitVec 5 → BitVec 64) (c x y : Bit
   rcases runReg8C_opt_ct_select r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_ct_select64_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_ct_select64_body 2 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_ct_select64_body.length + 1 + 2 = 8 := rfl
+  rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_ct_select64_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
-  · change regGetC (execRv64Func (opt_ct_select64_body.length + 1 + 2) _).regs 10#5 = _
+  · change regGetC (execRv64Func 8 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r'.a0 = _
     rw [hA0']; change ((((if BitVec.ult (regs 10#5) ((1#12).signExtend 64) then 1#64 else 0#64) + (-1#12).signExtend 64) &&& (regs 11#5 ^^^ regs 12#5)) ^^^ regs 12#5) = _
     rw [hA0, hA1, hA2]; exact ct_select64_xor_blend_exact c x y
-  · intro r hr; change regGetC (execRv64Func (opt_ct_select64_body.length + 1 + 2) _).regs r = regGetC regs r
+  · intro r hr; change regGetC (execRv64Func 8 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 theorem opt_ct_select64_abi_equiv :
@@ -2075,17 +2198,19 @@ theorem opt_ct_select64_abi_equiv :
   rcases runReg8C_ref_ct_select r0 with ⟨rA, hRunA, hA0A⟩
   rcases runReg8C_refines ref_ct_select64_body r0 rA regs (reg8C_agrees_init regs) hRunA with ⟨regsA, hAluA, hAgA, hFrA⟩
   have hA := execRv64Func_body_retC ref_ct_select64_body 1 regs regsA (by decide) hRa hAluA (hFrA 1#5 (by decide))
+  have hFuelA : ref_ct_select64_body.length + 1 + 1 = 8 := rfl
+  rw [hFuelA] at hA
   have hB := opt_ct_select64_valid_frame regs (regs 10#5) (regs 11#5) (regs 12#5) hRa rfl rfl rfl
   dsimp only at hA hB ⊢; rw [ref_ct_select64_words_eq]
-  have hValA : readReg3 (execRv64Func (ref_ct_select64_body.length + 1 + 1) (mkRv64CallState (ref_ct_select64_body ++ [0x00008067#32]) regs)) 10#5 =
+  have hValA : readReg3 (execRv64Func 8 (mkRv64CallState (ref_ct_select64_body ++ [0x00008067#32]) regs)) 10#5 =
       (if regs 10#5 != 0#64 then regs 11#5 else regs 12#5) := by
-    change regGetC (execRv64Func (ref_ct_select64_body.length + 1 + 1) _).regs 10#5 = _
+    change regGetC (execRv64Func 8 _).regs 10#5 = _
     rw [hA.2.2.2.1, ← hAgA 10#5 (by decide)]; change rA.a0 = _; rw [hA0A]
     exact ct_select64_or_mask_exact (regs 10#5) (regs 11#5) (regs 12#5)
   exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
          hValA.trans hB.2.2.2.1.symm,
          fun r hr =>
-           ⟨by change regGetC (execRv64Func (ref_ct_select64_body.length + 1 + 1) _).regs r = regGetC regs r
+           ⟨by change regGetC (execRv64Func 8 _).regs r = regGetC regs r
                rw [hA.2.2.2.1]; exact hFrA r (calleeSaved_not_aregC r hr),
             hB.2.2.2.2.2.1 r hr⟩,
          fun a _ => congrFun hA.2.2.2.2.1 a,
@@ -2271,12 +2396,14 @@ theorem opt_ct_eq64_valid_frame (regs : BitVec 5 → BitVec 64) (x y : BitVec 64
       runReg8C_cons (stepReg8C_of_decode dec_eq1 (rfl : stepDecC _ r1 = some r2)) rfl
   rcases runReg8C_refines opt_ct_eq64_body r0 r2 regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_ct_eq64_body 3 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_ct_eq64_body.length + 1 + 3 = 6 := rfl
+  rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_ct_eq64_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
-  · change regGetC (execRv64Func (opt_ct_eq64_body.length + 1 + 3) _).regs 10#5 = _
+  · change regGetC (execRv64Func 6 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r2.a0 = _
     simp only [r2, r1, r0, hA0, hA1]; exact ct_eq_check_exact x y
-  · intro r hr; change regGetC (execRv64Func (opt_ct_eq64_body.length + 1 + 3) _).regs r = regGetC regs r
+  · intro r hr; change regGetC (execRv64Func 6 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 theorem opt_ct_eq64_abi_equiv :
@@ -2322,14 +2449,16 @@ theorem opt_ct_is_zero64_valid_frame (regs : BitVec 5 → BitVec 64) (x : BitVec
     runReg8C_cons (stepReg8C_of_decode dec_eq1 (rfl : stepDecC _ r0 = some r1)) rfl
   rcases runReg8C_refines opt_ct_is_zero64_body r0 r1 regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_ct_is_zero64_body 4 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_ct_is_zero64_body.length + 1 + 4 = 6 := rfl
+  rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_ct_is_zero64_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
-  · change regGetC (execRv64Func (opt_ct_is_zero64_body.length + 1 + 4) _).regs 10#5 = _
+  · change regGetC (execRv64Func 6 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r1.a0 = _
     simp only [r1, r0, hA0]
     have h0 := ct_eq_check_exact x 0#64
     rwa [BitVec.xor_zero] at h0
-  · intro r hr; change regGetC (execRv64Func (opt_ct_is_zero64_body.length + 1 + 4) _).regs r = regGetC regs r
+  · intro r hr; change regGetC (execRv64Func 6 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 theorem opt_ct_is_zero64_abi_equiv :
@@ -2415,9 +2544,11 @@ theorem mutant_wc_mac_zero_if_p61_rejected :
     rw [hInitEq, hV]; decide
   rcases runReg8C_refines mut_wc_mac_zero_if_p61_body _ _ regs (reg8C_agrees_init regs) mut_mac_cex_run with ⟨rOut, hAlu, hAg, hFr⟩
   have hEx := execRv64Func_body_retC mut_wc_mac_zero_if_p61_body 1 regs rOut (by decide) rfl hAlu (hFr 1#5 (by decide))
+  have hFuelM : mut_wc_mac_zero_if_p61_body.length + 1 + 1 = 18 := rfl
+  rw [hFuelM] at hEx
   have hB : readReg3 (execRv64Func 18 (mkRv64CallState mut_wc_mac_zero_if_p61_words regs)) 10#5 = 0#64 := by
     rw [mut_wc_mac_zero_if_p61_words_eq]
-    change regGetC (execRv64Func (mut_wc_mac_zero_if_p61_body.length + 1 + 1) _).regs 10#5 = 0#64
+    change regGetC (execRv64Func 18 _).regs 10#5 = 0#64
     rw [hEx.2.2.2.1, ← hAg 10#5 (by decide)]; rfl
   rw [hA, hB] at hOut
   exact absurd hOut (by decide)
@@ -2445,9 +2576,11 @@ theorem mutant_wc_mac_zero_if_p61_opt_rejected :
     rw [hV]; decide
   rcases runReg8C_refines mut_wc_mac_zero_if_p61_body _ _ regs (reg8C_agrees_init regs) mut_mac_cex_run with ⟨rOut, hAlu, hAg, hFr⟩
   have hEx := execRv64Func_body_retC mut_wc_mac_zero_if_p61_body 1 regs rOut (by decide) rfl hAlu (hFr 1#5 (by decide))
+  have hFuelM : mut_wc_mac_zero_if_p61_body.length + 1 + 1 = 18 := rfl
+  rw [hFuelM] at hEx
   have hB : readReg3 (execRv64Func 18 (mkRv64CallState mut_wc_mac_zero_if_p61_words regs)) 10#5 = 0#64 := by
     rw [mut_wc_mac_zero_if_p61_words_eq]
-    change regGetC (execRv64Func (mut_wc_mac_zero_if_p61_body.length + 1 + 1) _).regs 10#5 = 0#64
+    change regGetC (execRv64Func 18 _).regs 10#5 = 0#64
     rw [hEx.2.2.2.1, ← hAg 10#5 (by decide)]; rfl
   rw [hA, hB] at hOut
   exact absurd hOut (by decide)
@@ -2487,9 +2620,11 @@ theorem mutant_p61_mod_no_bias_rejected :
     rw [hE, hO]; decide
   rcases runReg8C_refines mut_p61_mod_no_bias_body _ _ regs (reg8C_agrees_init regs) mut_mod_cex_run with ⟨rOut, hAlu, hAg, hFr⟩
   have hEx := execRv64Func_body_retC mut_p61_mod_no_bias_body 1 regs rOut (by decide) rfl hAlu (hFr 1#5 (by decide))
+  have hFuelM : mut_p61_mod_no_bias_body.length + 1 + 1 = 10 := rfl
+  rw [hFuelM] at hEx
   have hB : readReg3 (execRv64Func 10 (mkRv64CallState mut_p61_mod_no_bias_words regs)) 10#5 = P61_BV := by
     rw [mut_p61_mod_no_bias_words_eq]
-    change regGetC (execRv64Func (mut_p61_mod_no_bias_body.length + 1 + 1) _).regs 10#5 = P61_BV
+    change regGetC (execRv64Func 10 _).regs 10#5 = P61_BV
     rw [hEx.2.2.2.1, ← hAg 10#5 (by decide)]; rfl
   rw [hA, hB] at hOut
   exact absurd hOut (by decide)
