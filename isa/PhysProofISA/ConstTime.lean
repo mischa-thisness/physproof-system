@@ -302,49 +302,56 @@ def checkLoopCt (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBranc
 theorem checkInstrCt_event_sound (m m' : TaintMask) (w : BitVec 32)
     (h : checkInstrCt m w = some m') (st1 st2 : Stage3State) (hLow : RegLowEquiv m st1 st2) :
     stepCtEvent st1 w = stepCtEvent st2 w := by
+  have hPc : st1.pc = st2.pc := hLow.1
+  have hReg : ∀ r : BitVec 5, isSecretReg m r = false → readReg3 st1 r = readReg3 st2 r := hLow.2.2.2.2.2
+  clear hLow
   unfold checkInstrCt at h
   unfold stepCtEvent
-  cases hdec : decodeStage3 w with
+  generalize decodeStage3 w = ins at h ⊢
+  clear w
+  cases ins with
   | mul _ _ _ | mulhu _ _ _
   | addiw _ _ _ | slliw _ _ _ | srliw _ _ _ | sraiw _ _ _
   | addw _ _ _ | subw _ _ _ | sllw _ _ _ | srlw _ _ _ | sraw _ _ _ =>
-    simp [hLow.1]
+    dsimp only; rw [hPc]
   | divu _ rs1 rs2 | remu _ rs1 rs2 =>
-    simp only [hdec] at h ⊢
-    by_cases hs : (isSecretReg m rs1 || isSecretReg m rs2) = true
-    · simp [hs] at h
-    · simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hs
-      simp [hLow.1, hLow.2.2.2.2.2 rs1 hs.1, hLow.2.2.2.2.2 rs2 hs.2]
-  | sfenceVma _ _ | fence => simp [hdec] at h
+    dsimp only at h ⊢
+    cases h1 : isSecretReg m rs1 <;> cases h2 : isSecretReg m rs2
+    · rw [hPc, hReg rs1 h1, hReg rs2 h2]
+    · rw [h1, h2] at h; cases h
+    · rw [h1, h2] at h; cases h
+    · rw [h1, h2] at h; cases h
+  | sfenceVma _ _ | fence => dsimp only at h; cases h
   | base b =>
-    simp only [hdec] at h ⊢
     cases b with
     | jalr _ rs1 _ =>
-      by_cases hs : isSecretReg m rs1 = true
-      · simp [hs] at h
-      · have hs' : isSecretReg m rs1 = false := Bool.eq_false_iff.mpr hs
-        simp [hLow.1, hLow.2.2.2.2.2 rs1 hs']
+      dsimp only at h ⊢
+      cases h1 : isSecretReg m rs1
+      · rw [hPc, hReg rs1 h1]
+      · rw [h1] at h; cases h
     | beq rs1 rs2 _ | bne rs1 rs2 _ | blt rs1 rs2 _ | bge rs1 rs2 _ | bltu rs1 rs2 _ | bgeu rs1 rs2 _ =>
-      by_cases hs : (isSecretReg m rs1 || isSecretReg m rs2) = true
-      · simp [hs] at h
-      · simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hs
-        simp [hLow.1, hLow.2.2.2.2.2 rs1 hs.1, hLow.2.2.2.2.2 rs2 hs.2]
+      dsimp only at h ⊢
+      cases h1 : isSecretReg m rs1 <;> cases h2 : isSecretReg m rs2
+      · rw [hPc, hReg rs1 h1, hReg rs2 h2]
+      · rw [h1, h2] at h; cases h
+      · rw [h1, h2] at h; cases h
+      · rw [h1, h2] at h; cases h
     | lb _ rs1 _ | lbu _ rs1 _ | lh _ rs1 _ | lhu _ rs1 _ | lw _ rs1 _ | lwu _ rs1 _ | ld _ rs1 _
     | sb rs1 _ _ | sh rs1 _ _ | sw rs1 _ _ | sd rs1 _ _ =>
-      by_cases hs : isSecretReg m rs1 = true
-      · simp [hs] at h
-      · have hs' : isSecretReg m rs1 = false := Bool.eq_false_iff.mpr hs
-        simp [hLow.1, hLow.2.2.2.2.2 rs1 hs']
+      dsimp only at h ⊢
+      cases h1 : isSecretReg m rs1
+      · rw [hPc, hReg rs1 h1]
+      · rw [h1] at h; cases h
     | lui _ _ | auipc _ _ | jal _ _
     | addi _ _ _ | slti _ _ _ | sltiu _ _ _ | xori _ _ _ | ori _ _ _ | andi _ _ _
     | slli _ _ _ | srli _ _ _ | srai _ _ _
     | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _ | sltu _ _ _ | xor _ _ _
     | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
-      simp [hLow.1]
+      dsimp only; rw [hPc]
     | csrrw _ _ _ | csrrs _ _ _ | csrrc _ _ _
     | csrrwi _ _ _ | csrrsi _ _ _ | csrrci _ _ _
     | ecall | wfi | mret | illegal _ =>
-      simp at h
+      dsimp only at h; cases h
 
 private theorem readReg3_writeReg3 (st : Stage3State) (rd r : BitVec 5) (v : BitVec 64) :
     readReg3 (writeReg3 st rd v) r =
@@ -387,6 +394,121 @@ private theorem regLowEquiv_writeReg3_pub {m : TaintMask} {st1 st2 : Stage3State
       exact hPub hr
     · simp only [hrrd, Bool.false_eq_true, ↓reduceIte] at hr ⊢
       exact hLow.2.2.2.2.2 r hr
+
+/-- Equality of all 9 Stage-3 PMP configuration/address CSRs (`pmpcfg0`, `pmpaddr0..7`). -/
+def PmpRegsEq (st1 st2 : Stage3State) : Prop :=
+  st1.pmpcfg0  = st2.pmpcfg0 ∧
+  st1.pmpaddr0 = st2.pmpaddr0 ∧
+  st1.pmpaddr1 = st2.pmpaddr1 ∧
+  st1.pmpaddr2 = st2.pmpaddr2 ∧
+  st1.pmpaddr3 = st2.pmpaddr3 ∧
+  st1.pmpaddr4 = st2.pmpaddr4 ∧
+  st1.pmpaddr5 = st2.pmpaddr5 ∧
+  st1.pmpaddr6 = st2.pmpaddr6 ∧
+  st1.pmpaddr7 = st2.pmpaddr7
+
+theorem pmpRegsEq_refl (st : Stage3State) : PmpRegsEq st st :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem pmpRegsEq_trans {a b c : Stage3State} (h1 : PmpRegsEq a b) (h2 : PmpRegsEq b c) :
+    PmpRegsEq a c :=
+  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1,
+   h1.2.2.2.1.trans h2.2.2.2.1, h1.2.2.2.2.1.trans h2.2.2.2.2.1,
+   h1.2.2.2.2.2.1.trans h2.2.2.2.2.2.1, h1.2.2.2.2.2.2.1.trans h2.2.2.2.2.2.2.1,
+   h1.2.2.2.2.2.2.2.1.trans h2.2.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.2.trans h2.2.2.2.2.2.2.2.2⟩
+
+theorem pmpAllow8_of_pmpRegsEq {st1 st2 : Stage3State} (hEq : PmpRegsEq st1 st2)
+    (priv : BitVec 2) (a : BitVec 64) (acc : BitVec 8) :
+    pmpAllow8 st1 priv a acc = pmpAllow8 st2 priv a acc := by
+  rcases hEq with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
+  unfold pmpAllow8
+  rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]
+
+theorem stage3PmpActive_of_pmpRegsEq {st1 st2 : Stage3State} (hEq : PmpRegsEq st1 st2)
+    (hAct : stage3PmpActive st2) : stage3PmpActive st1 :=
+  ⟨hEq.1.trans hAct.1, hEq.2.1.trans hAct.2.1, hEq.2.2.1.trans hAct.2.2.1,
+   hEq.2.2.2.1.trans hAct.2.2.2.1, hEq.2.2.2.2.1.trans hAct.2.2.2.2.1,
+   hEq.2.2.2.2.2.1.trans hAct.2.2.2.2.2.1, hEq.2.2.2.2.2.2.1.trans hAct.2.2.2.2.2.2.1,
+   hEq.2.2.2.2.2.2.2.1.trans hAct.2.2.2.2.2.2.2.1, hEq.2.2.2.2.2.2.2.2.trans hAct.2.2.2.2.2.2.2.2⟩
+
+/-- Abstract M-mode ROM PMP readiness predicate covering unlocked PMP (`pmpcfg0 = 0`),
+    locked Stage-1 PMP (`STAGE1_PMPCFG0`), and live 7-entry locked Stage-3 PMP
+    (`stage3PmpActive` with `STAGE3_PMPCFG0 = 0x0099_9B9D_9B9D_1818` and arbitrary `satp` —
+    either Bare or active 3-level Sv39!). Requires M-mode execute permission across M-mode ROM
+    (`0x8000_0000..0x8000_0FFF`) and M-mode read permission across DRAM. -/
+def CtMModePmpReady (st : Stage3State) : Prop :=
+  (∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true) ∧
+  (∀ a : BitVec 64, inDram a = true → pmpAllow8 st PRIV_M a PMP_R = true)
+
+theorem ctMModePmpReady_of_pmpRegsEq {st1 st2 : Stage3State} (hEq : PmpRegsEq st1 st2)
+    (h : CtMModePmpReady st2) : CtMModePmpReady st1 :=
+  ⟨fun a ha => (pmpAllow8_of_pmpRegsEq hEq PRIV_M a PMP_X).trans (h.1 a ha),
+   fun a ha => (pmpAllow8_of_pmpRegsEq hEq PRIV_M a PMP_R).trans (h.2 a ha)⟩
+
+/-- Unlocked reset PMP (`pmpcfg0 = 0`) satisfies `CtMModePmpReady`. -/
+theorem ctMModePmpReady_of_pmpOff (st : Stage3State) (hOff : st.pmpcfg0 = 0#64) :
+    CtMModePmpReady st :=
+  ⟨fun a _ => by unfold pmpAllow8 pmpAllow8Raw; simp [hOff, pmpEntryMatch, PRIV_M],
+   fun a _ => by unfold pmpAllow8 pmpAllow8Raw; simp [hOff, pmpEntryMatch, PRIV_M]⟩
+
+/-- Locked Stage-1 4-entry PMP (`STAGE1_PMPCFG0 = 0x9B9D_1818`, `STAGE1_PMPADDR0`) satisfies
+    `CtMModePmpReady` for ANY `satp` (Bare or active Sv39). -/
+theorem ctMModePmpReady_of_stage1Pmp (st : Stage3State)
+    (hCfg : st.pmpcfg0 = STAGE1_PMPCFG0) (hA0 : st.pmpaddr0 = STAGE1_PMPADDR0) :
+    CtMModePmpReady st := by
+  constructor
+  · intro a ha
+    unfold pmpAllow8 pmpAllow8Raw
+    rw [hCfg, hA0]
+    dsimp only
+    have hm0 : pmpEntryMatch (STAGE1_PMPCFG0.extractLsb' 0 8) 0#64 STAGE1_PMPADDR0 a = inMModeRom a := by
+      change napotMatch STAGE1_PMPADDR0 a = inMModeRom a
+      exact stage1_napot0_iff a
+    rw [hm0, ha]; simp only [ite_true]; decide
+  · intro a _
+    unfold pmpAllow8 pmpAllow8Raw
+    rw [hCfg]
+    dsimp only
+    have hc0 : pmpCheckCfg PRIV_M (STAGE1_PMPCFG0.extractLsb' 0 8) PMP_R = true := by decide
+    have hc1 : pmpCheckCfg PRIV_M (STAGE1_PMPCFG0.extractLsb' 8 8) PMP_R = true := by decide
+    have hc2 : pmpCheckCfg PRIV_M (STAGE1_PMPCFG0.extractLsb' 16 8) PMP_R = true := by decide
+    have hc3 : pmpCheckCfg PRIV_M (STAGE1_PMPCFG0.extractLsb' 24 8) PMP_R = true := by decide
+    have hm4 : STAGE1_PMPCFG0.extractLsb' 32 8 = 0#8 := by decide
+    have hm5 : STAGE1_PMPCFG0.extractLsb' 40 8 = 0#8 := by decide
+    have hm6 : STAGE1_PMPCFG0.extractLsb' 48 8 = 0#8 := by decide
+    have hm7 : STAGE1_PMPCFG0.extractLsb' 56 8 = 0#8 := by decide
+    rw [hc0, hc1, hc2, hc3, hm4, hm5, hm6, hm7]
+    simp [pmpEntryMatch, PRIV_M]
+
+/-- Active 7-entry locked Stage-3 PMP (`stage3PmpActive`: `STAGE3_PMPCFG0 = 0x0099_9B9D_9B9D_1818`
+    and `STAGE3_PMPADDR0..7`, with `pmp2..pmp6` hardware-locked `L = 1`) satisfies `CtMModePmpReady`
+    for ANY `st.satp` (Bare OR live 3-level Sv39!). -/
+theorem ctMModePmpReady_of_stage3PmpActive (st : Stage3State) (hPmp : stage3PmpActive st) :
+    CtMModePmpReady st := by
+  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
+  constructor
+  · intro a ha
+    unfold pmpAllow8 pmpAllow8Raw
+    rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]
+    dsimp only
+    have hm0 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 0 8) 0#64 STAGE3_PMPADDR0 a = inMModeRom a := by
+      change napotMatch STAGE1_PMPADDR0 a = inMModeRom a
+      exact stage1_napot0_iff a
+    rw [hm0, ha]; simp only [ite_true]; decide
+  · intro a _
+    unfold pmpAllow8 pmpAllow8Raw
+    rw [hcfg]
+    dsimp only
+    have hc0 : pmpCheckCfg PRIV_M (STAGE3_PMPCFG0.extractLsb' 0 8) PMP_R = true := by decide
+    have hc1 : pmpCheckCfg PRIV_M (STAGE3_PMPCFG0.extractLsb' 8 8) PMP_R = true := by decide
+    have hc2 : pmpCheckCfg PRIV_M (STAGE3_PMPCFG0.extractLsb' 16 8) PMP_R = true := by decide
+    have hc3 : pmpCheckCfg PRIV_M (STAGE3_PMPCFG0.extractLsb' 24 8) PMP_R = true := by decide
+    have hc4 : pmpCheckCfg PRIV_M (STAGE3_PMPCFG0.extractLsb' 32 8) PMP_R = true := by decide
+    have hc5 : pmpCheckCfg PRIV_M (STAGE3_PMPCFG0.extractLsb' 40 8) PMP_R = true := by decide
+    have hc6 : pmpCheckCfg PRIV_M (STAGE3_PMPCFG0.extractLsb' 48 8) PMP_R = true := by decide
+    have hm7 : STAGE3_PMPCFG0.extractLsb' 56 8 = 0#8 := by decide
+    rw [hc0, hc1, hc2, hc3, hc4, hc5, hc6, hm7]
+    simp [pmpEntryMatch, PRIV_M]
 
 theorem stepStage3_fetch_mmode_pmpAllow (st : Stage3State)
     (hPriv : st.privMode = PRIV_M) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
@@ -471,6 +593,12 @@ def evalCtAluStep (st : Stage3State) (ins : Stage3Instr) : Option (BitVec 5 × B
   | .base (.and rd rs1 rs2) => some (rd, readReg3 st rs1 &&& readReg3 st rs2)
   | _ => none
 
+private theorem ite_false_eq {α : Sort u} {b : Bool} {a c : α} (h : b = false) :
+    (if b = true then a else c) = c := by rw [h]; rfl
+
+private theorem ite_not_true_eq {α : Sort u} {b : Bool} {a c : α} (h : b = true) :
+    (if (!b) = true then a else c) = c := by rw [h]; rfl
+
 theorem stepStage3_eq_of_evalCtAluStep_pmpAllow (st : Stage3State) (w : BitVec 32)
     (rd : BitVec 5) (v : BitVec 64)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
@@ -481,19 +609,29 @@ theorem stepStage3_eq_of_evalCtAluStep_pmpAllow (st : Stage3State) (w : BitVec 3
     stepStage3 st = { writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 } := by
   have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpAllow st hPriv hLo hHi hPmpAllow
   have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hEval' : evalCtAluStep { st with mcycle := st.mcycle + 1 } (decodeStage3 w) = some (rd, v) := hEval
+  have hW' : readU32 ({ st with mcycle := st.mcycle + 1 }).mem st.pc = w := hW
+  have hPc' : ({ st with mcycle := st.mcycle + 1 }).pc = st.pc := rfl
+  clear hPriv hH hT hLo hHi hPmpAllow hEval hW
   unfold stepStage3
-  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hW]
-  unfold evalCtAluStep at hEval
-  cases hdec : decodeStage3 w with
+  rw [ite_false_eq hc, hb]
+  generalize ({ st with mcycle := st.mcycle + 1 } : Stage3State) = stf at ht hEval' hW' hPc' ⊢
+  dsimp only
+  rw [ht]
+  dsimp only
+  rw [ite_not_true_eq hd, hW']
+  clear hc hb ht hd hW'
+  generalize decodeStage3 w = ins at hEval' ⊢
+  unfold evalCtAluStep at hEval'
+  cases ins with
   | mul _ _ _ | mulhu _ _ _
   | addiw _ _ _ | slliw _ _ _ | srliw _ _ _ | sraiw _ _ _
   | addw _ _ _ | subw _ _ _ | sllw _ _ _ | srlw _ _ _ | sraw _ _ _ =>
-    rw [hdec] at hEval; cases hEval; rfl
+    dsimp only at hEval' ⊢; cases hEval'; rfl
   | divu _ _ _ | remu _ _ _ | sfenceVma _ _ | fence =>
-    rw [hdec] at hEval; cases hEval
+    dsimp only at hEval' ⊢; cases hEval'
   | base b =>
-    rw [hdec] at hEval
-    cases b <;> first | (cases hEval; rfl) | cases hEval
+    cases b <;> (dsimp only at hEval' ⊢; first | (cases hEval'; rw [hPc']) | (cases hEval'; rfl) | cases hEval')
 
 theorem stepStage3_eq_of_evalCtAluStep (st : Stage3State) (w : BitVec 32)
     (rd : BitVec 5) (v : BitVec 64)
@@ -513,43 +651,95 @@ private theorem evalCtAluStep_ct_pair (m m' : TaintMask) (w : BitVec 32)
       evalCtAluStep st1 (decodeStage3 w) = some (rd, v1) ∧
       evalCtAluStep st2 (decodeStage3 w) = some (rd, v2) ∧
       (t = false → v1 = v2) := by
+  have hPc : st1.pc = st2.pc := hLow.1
+  have hReg : ∀ r : BitVec 5, isSecretReg m r = false → readReg3 st1 r = readReg3 st2 r := hLow.2.2.2.2.2
+  clear hLow
   unfold checkInstrCt at hCt
   unfold isStraightLineCtAlu at hAlu
+  generalize decodeStage3 w = ins at hCt hAlu ⊢
+  clear w
   unfold evalCtAluStep
-  cases hdec : decodeStage3 w with
+  cases ins with
   | mul rd rs1 rs2 | mulhu rd rs1 rs2
   | addw rd rs1 rs2 | subw rd rs1 rs2 | sllw rd rs1 rs2 | srlw rd rs1 rs2 | sraw rd rs1 rs2 =>
-    simp only [hdec, Option.some.injEq] at hCt
-    refine ⟨rd, _, _, isSecretReg m rs1 || isSecretReg m rs2, hCt.symm, rfl, rfl, fun h => ?_⟩
-    simp only [Bool.or_eq_false_iff] at h
-    rw [hLow.2.2.2.2.2 rs1 h.1, hLow.2.2.2.2.2 rs2 h.2]
+    dsimp only at hCt ⊢
+    cases hCt
+    refine ⟨rd, _, _, isSecretReg m rs1 || isSecretReg m rs2, rfl, rfl, rfl, fun h => ?_⟩
+    have ⟨h1, h2⟩ := Bool.or_eq_false_iff.mp h
+    rw [hReg rs1 h1, hReg rs2 h2]
   | addiw rd rs1 _ | slliw rd rs1 _ | srliw rd rs1 _ | sraiw rd rs1 _ =>
-    simp only [hdec, Option.some.injEq] at hCt
-    refine ⟨rd, _, _, isSecretReg m rs1, hCt.symm, rfl, rfl, fun h => ?_⟩
-    rw [hLow.2.2.2.2.2 rs1 h]
+    dsimp only at hCt ⊢
+    cases hCt
+    refine ⟨rd, _, _, isSecretReg m rs1, rfl, rfl, rfl, fun h => ?_⟩
+    rw [hReg rs1 h]
   | divu _ _ _ | remu _ _ _ | sfenceVma _ _ | fence =>
-    simp [hdec] at hAlu
+    dsimp only at hAlu; cases hAlu
   | base b =>
-    simp only [hdec] at hCt hAlu
     cases b with
     | lui rd _ =>
-      simp only [Option.some.injEq] at hCt
-      exact ⟨rd, _, _, false, hCt.symm, rfl, rfl, fun _ => rfl⟩
+      dsimp only at hCt ⊢; cases hCt
+      exact ⟨rd, _, _, false, rfl, rfl, rfl, fun _ => rfl⟩
     | auipc rd _ =>
-      simp only [Option.some.injEq] at hCt
-      exact ⟨rd, _, _, false, hCt.symm, rfl, rfl, fun _ => by rw [hLow.1]⟩
+      dsimp only at hCt ⊢; cases hCt
+      exact ⟨rd, _, _, false, rfl, rfl, rfl, fun _ => by rw [hPc]⟩
     | addi rd rs1 _ | slti rd rs1 _ | sltiu rd rs1 _ | xori rd rs1 _ | ori rd rs1 _ | andi rd rs1 _
     | slli rd rs1 _ | srli rd rs1 _ | srai rd rs1 _ =>
-      simp only [Option.some.injEq] at hCt
-      refine ⟨rd, _, _, isSecretReg m rs1, hCt.symm, rfl, rfl, fun h => ?_⟩
-      rw [hLow.2.2.2.2.2 rs1 h]
+      dsimp only at hCt ⊢; cases hCt
+      refine ⟨rd, _, _, isSecretReg m rs1, rfl, rfl, rfl, fun h => ?_⟩
+      rw [hReg rs1 h]
     | add rd rs1 rs2 | sub rd rs1 rs2 | sll rd rs1 rs2 | slt rd rs1 rs2 | sltu rd rs1 rs2
     | xor rd rs1 rs2 | srl rd rs1 rs2 | sra rd rs1 rs2 | or rd rs1 rs2 | and rd rs1 rs2 =>
-      simp only [Option.some.injEq] at hCt
-      refine ⟨rd, _, _, isSecretReg m rs1 || isSecretReg m rs2, hCt.symm, rfl, rfl, fun h => ?_⟩
-      simp only [Bool.or_eq_false_iff] at h
-      rw [hLow.2.2.2.2.2 rs1 h.1, hLow.2.2.2.2.2 rs2 h.2]
-    | _ => simp at hAlu
+      dsimp only at hCt ⊢; cases hCt
+      refine ⟨rd, _, _, isSecretReg m rs1 || isSecretReg m rs2, rfl, rfl, rfl, fun h => ?_⟩
+      have ⟨h1, h2⟩ := Bool.or_eq_false_iff.mp h
+      rw [hReg rs1 h1, hReg rs2 h2]
+    | _ => dsimp only at hAlu; cases hAlu
+
+/-- **Generalized Single-Step Taint-Preservation Theorem (`checkInstrCt_step_alu_sound_pmp`):**
+    Executing any straight-line constant-time ALU/M-ext/W-ext word `w` in M-mode ROM under
+    ANY `CtMModePmpReady` configuration (including unlocked PMP, Stage-1 locked PMP, and
+    7-entry locked Stage-3 `stage3PmpActive` with Bare or live Sv39 `satp`) preserves
+    `RegLowEquiv m'`, all 9 PMP CSRs (`PmpRegsEq`), `mem`, and advances `pc` identically by `+4`. -/
+theorem checkInstrCt_step_alu_sound_pmp (m m' : TaintMask) (w : BitVec 32)
+    (st1 st2 : Stage3State)
+    (hLow : RegLowEquiv m st1 st2)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 ≤ 0x80001000)
+    (hPmp1 : CtMModePmpReady st1) (hPmp2 : CtMModePmpReady st2)
+    (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
+    (hAlu : isStraightLineCtAlu w = true)
+    (hCt : checkInstrCt m w = some m') :
+    stepCtEvent st1 w = stepCtEvent st2 w ∧
+    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) ∧
+    (stepStage3 st1).pc = st1.pc + 4#64 ∧
+    (stepStage3 st1).mem = st1.mem ∧ (stepStage3 st2).mem = st2.mem ∧
+    PmpRegsEq (stepStage3 st1) st1 ∧ PmpRegsEq (stepStage3 st2) st2 ∧
+    (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
+  have hEv := checkInstrCt_event_sound m m' w hCt st1 st2 hLow
+  rcases evalCtAluStep_ct_pair m m' w st1 st2 hLow hAlu hCt with ⟨rd, v1, v2, t, hm', he1, he2, hPub⟩
+  subst hm'
+  have hPriv2 : st2.privMode = PRIV_M := hLow.2.2.1.symm.trans hPriv
+  have hH2 : st2.halted = false := hLow.2.2.2.1.symm.trans hH
+  have hT2 : st2.trapped = false := hLow.2.2.2.2.1.symm.trans hT
+  have hLo2 : 0x80000000 ≤ st2.pc.toNat := by rw [← hLow.1]; exact hLo
+  have hHi2 : st2.pc.toNat + 4 ≤ 0x80001000 := by rw [← hLow.1]; exact hHi
+  have hs1 := stepStage3_eq_of_evalCtAluStep_pmpAllow st1 w rd v1 hPriv hH hT hLo hHi hPmp1.1 hW1 he1
+  have hs2 := stepStage3_eq_of_evalCtAluStep_pmpAllow st2 w rd v2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2.1 hW2 he2
+  rw [hs1, hs2]
+  have hpcEq : st2.pc + 4#64 = st1.pc + 4#64 := by rw [hLow.1]
+  have hWriteMeta : ∀ (st : Stage3State) (v : BitVec 64),
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).mem = st.mem ∧
+      PmpRegsEq ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }) st ∧
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).privMode = st.privMode ∧
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).halted = st.halted ∧
+      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).trapped = st.trapped := by
+    intro st v; unfold writeReg3 PmpRegsEq; by_cases h : rd == 0#5 <;> simp [h]
+  refine ⟨hEv, ?_, rfl, (hWriteMeta st1 v1).1, (hWriteMeta st2 v2).1,
+          (hWriteMeta st1 v1).2.1, (hWriteMeta st2 v2).2.1,
+          (hWriteMeta st1 v1).2.2.1.trans hPriv, (hWriteMeta st1 v1).2.2.2.1.trans hH,
+          (hWriteMeta st1 v1).2.2.2.2.trans hT⟩
+  rw [hpcEq]
+  exact regLowEquiv_writeReg3_pub hLow rd v1 v2 t hPub (st1.pc + 4#64)
 
 /-- **Single-Step Taint-Preservation Theorem (`checkInstrCt_step_alu_sound`):**
     Executing any straight-line constant-time ALU/M-ext/W-ext word `w` in M-mode ROM preserves
@@ -569,31 +759,11 @@ theorem checkInstrCt_step_alu_sound (m m' : TaintMask) (w : BitVec 32)
     (stepStage3 st1).mem = st1.mem ∧ (stepStage3 st2).mem = st2.mem ∧
     (stepStage3 st1).pmpcfg0 = 0#64 ∧ (stepStage3 st2).pmpcfg0 = 0#64 ∧
     (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
-  have hEv := checkInstrCt_event_sound m m' w hCt st1 st2 hLow
-  rcases evalCtAluStep_ct_pair m m' w st1 st2 hLow hAlu hCt with ⟨rd, v1, v2, t, hm', he1, he2, hPub⟩
-  subst hm'
-  have hPriv2 : st2.privMode = PRIV_M := hLow.2.2.1.symm.trans hPriv
-  have hH2 : st2.halted = false := hLow.2.2.2.1.symm.trans hH
-  have hT2 : st2.trapped = false := hLow.2.2.2.2.1.symm.trans hT
-  have hLo2 : 0x80000000 ≤ st2.pc.toNat := by rw [← hLow.1]; exact hLo
-  have hHi2 : st2.pc.toNat + 4 ≤ 0x80001000 := by rw [← hLow.1]; exact hHi
-  have hs1 := stepStage3_eq_of_evalCtAluStep st1 w rd v1 hPriv hH hT hLo hHi hPmp1 hW1 he1
-  have hs2 := stepStage3_eq_of_evalCtAluStep st2 w rd v2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2 hW2 he2
-  rw [hs1, hs2]
-  have hpcEq : st2.pc + 4#64 = st1.pc + 4#64 := by rw [hLow.1]
-  have hWriteMeta : ∀ (st : Stage3State) (v : BitVec 64),
-      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).mem = st.mem ∧
-      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).pmpcfg0 = st.pmpcfg0 ∧
-      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).privMode = st.privMode ∧
-      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).halted = st.halted ∧
-      ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).trapped = st.trapped := by
-    intro st v; unfold writeReg3; by_cases h : rd == 0#5 <;> simp [h]
-  refine ⟨hEv, ?_, rfl, (hWriteMeta st1 v1).1, (hWriteMeta st2 v2).1,
-          (hWriteMeta st1 v1).2.1.trans hPmp1, (hWriteMeta st2 v2).2.1.trans hPmp2,
-          (hWriteMeta st1 v1).2.2.1.trans hPriv, (hWriteMeta st1 v1).2.2.2.1.trans hH,
-          (hWriteMeta st1 v1).2.2.2.2.trans hT⟩
-  rw [hpcEq]
-  exact regLowEquiv_writeReg3_pub hLow rd v1 v2 t hPub (st1.pc + 4#64)
+  have h := checkInstrCt_step_alu_sound_pmp m m' w st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2) hW1 hW2 hAlu hCt
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1,
+         h.2.2.2.2.2.1.1.trans hPmp1, h.2.2.2.2.2.2.1.1.trans hPmp2,
+         h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2⟩
 
 /-- Contiguous code placement predicate (local to `ConstTime` so zero `PhysProofOS` imports needed). -/
 def ctCodeAt (mem : BitVec 64 → BitVec 8) (base : BitVec 64) (words : List (BitVec 32)) : Prop :=
@@ -648,18 +818,15 @@ theorem runStage3_add (a b : Nat) (st : Stage3State) :
   | zero => simp [runStage3]
   | succ k ih => simp only [Nat.succ_add, runStage3]; exact ih (stepStage3 st)
 
-/-- **Multi-Cycle Trace Equivalence Theorem (`checkBlockCt_trace_sound`):**
-    For ANY straight-line RV64GC ALU/M-ext/W-ext block `ws` accepted by `checkBlockCt ws m = some m'`,
-    ANY two M-mode ROM states `st1`, `st2` executing `ws` that are low-equivalent under `m`
-    (with ARBITRARY differing secret keys/plaintexts in tainted registers!) produce BIT-IDENTICAL
-    architectural leakage traces `collectCtTrace ws.length st1 = collectCtTrace ws.length st2`
-    and terminate in `RegLowEquiv m'` states. -/
-theorem checkBlockCt_trace_sound (ws : List (BitVec 32)) :
+/-- **Generalized Multi-Cycle Trace Equivalence Theorem (`checkBlockCt_trace_sound_pmp`):**
+    Holds under ANY `CtMModePmpReady` configuration (including unlocked PMP, Stage-1 locked PMP,
+    and active 7-entry locked Stage-3 PMP `stage3PmpActive` with arbitrary `satp`). -/
+theorem checkBlockCt_trace_sound_pmp (ws : List (BitVec 32)) :
     ∀ (m m' : TaintMask) (st1 st2 : Stage3State),
       RegLowEquiv m st1 st2 →
       st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
       0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * ws.length ≤ 0x80001000 →
-      st1.pmpcfg0 = 0#64 → st2.pmpcfg0 = 0#64 →
+      CtMModePmpReady st1 → CtMModePmpReady st2 →
       ctCodeAt st1.mem st1.pc ws → ctCodeAt st2.mem st2.pc ws →
       ws.all isStraightLineCtAlu = true →
       checkBlockCt ws m = some m' →
@@ -677,7 +844,7 @@ theorem checkBlockCt_trace_sound (ws : List (BitVec 32)) :
     rcases checkBlockCt_cons_step hStepW hCt with ⟨m1, hStepCt, hRestCt⟩
     have hW1 : readU32 st1.mem st1.pc = w := by simpa using hCode1 0 w rfl
     have hW2 : readU32 st2.mem st2.pc = w := by simpa using hCode2 0 w rfl
-    have hStep := checkInstrCt_step_alu_sound m m1 w st1 st2 hLow hPriv hH hT hLo
+    have hStep := checkInstrCt_step_alu_sound_pmp m m1 w st1 st2 hLow hPriv hH hT hLo
       (by simp at hHi; omega) hPmp1 hPmp2 hW1 hW2 hAll.1 hStepCt
     have hCodeRest1 : ctCodeAt (stepStage3 st1).mem (stepStage3 st1).pc rest := by
       rw [hStep.2.2.2.1, hStep.2.2.1]
@@ -699,26 +866,152 @@ theorem checkBlockCt_trace_sound (ws : List (BitVec 32)) :
       hStep.2.2.2.2.2.2.2.2.2
       (by omega)
       (by simp at hHi; omega)
-      hStep.2.2.2.2.2.1 hStep.2.2.2.2.2.2.1
+      (ctMModePmpReady_of_pmpRegsEq hStep.2.2.2.2.2.1 hPmp1)
+      (ctMModePmpReady_of_pmpRegsEq hStep.2.2.2.2.2.2.1 hPmp2)
       hCodeRest1 hCodeRest2 hAll.2 hRestCt
     constructor
     · simp only [List.length_cons, collectCtTrace, hW1, hW2, hStep.1, hRec.1]
     · simp only [List.length_cons, runStage3]
       exact hRec.2
 
-private theorem translateStage3_read_mmode_pmpOff (st : Stage3State) (va : BitVec 64)
-    (hPriv : st.privMode = PRIV_M) (hPmp : st.pmpcfg0 = 0#64) :
+/-- **Multi-Cycle Trace Equivalence Theorem (`checkBlockCt_trace_sound`):**
+    For ANY straight-line RV64GC ALU/M-ext/W-ext block `ws` accepted by `checkBlockCt ws m = some m'`,
+    ANY two M-mode ROM states `st1`, `st2` executing `ws` that are low-equivalent under `m`
+    (with ARBITRARY differing secret keys/plaintexts in tainted registers!) produce BIT-IDENTICAL
+    architectural leakage traces `collectCtTrace ws.length st1 = collectCtTrace ws.length st2`
+    and terminate in `RegLowEquiv m'` states. -/
+theorem checkBlockCt_trace_sound (ws : List (BitVec 32)) :
+    ∀ (m m' : TaintMask) (st1 st2 : Stage3State),
+      RegLowEquiv m st1 st2 →
+      st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
+      0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * ws.length ≤ 0x80001000 →
+      st1.pmpcfg0 = 0#64 → st2.pmpcfg0 = 0#64 →
+      ctCodeAt st1.mem st1.pc ws → ctCodeAt st2.mem st2.pc ws →
+      ws.all isStraightLineCtAlu = true →
+      checkBlockCt ws m = some m' →
+      collectCtTrace ws.length st1 = collectCtTrace ws.length st2 ∧
+      RegLowEquiv m' (runStage3 ws.length st1) (runStage3 ws.length st2) :=
+  fun m m' st1 st2 hLow hPriv hH hT hLo hHi hPmp1 hPmp2 hCode1 hCode2 hAll hCt =>
+    checkBlockCt_trace_sound_pmp ws m m' st1 st2 hLow hPriv hH hT hLo hHi
+      (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2)
+      hCode1 hCode2 hAll hCt
+
+/-- **Locked Stage-3 PMP Block CT Corollary (`checkBlockCt_trace_sound_stage3Pmp`):**
+    Direct specialization of `checkBlockCt_trace_sound_pmp` to active 7-entry locked Stage-3 PMP
+    (`stage3PmpActive`) with arbitrary `satp` (Bare or live Sv39). -/
+theorem checkBlockCt_trace_sound_stage3Pmp (ws : List (BitVec 32))
+    (m m' : TaintMask) (st1 st2 : Stage3State)
+    (hLow : RegLowEquiv m st1 st2)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 * ws.length ≤ 0x80001000)
+    (hPmp1 : stage3PmpActive st1) (hPmp2 : stage3PmpActive st2)
+    (hCode1 : ctCodeAt st1.mem st1.pc ws) (hCode2 : ctCodeAt st2.mem st2.pc ws)
+    (hAll : ws.all isStraightLineCtAlu = true)
+    (hCt : checkBlockCt ws m = some m') :
+    collectCtTrace ws.length st1 = collectCtTrace ws.length st2 ∧
+    RegLowEquiv m' (runStage3 ws.length st1) (runStage3 ws.length st2) :=
+  checkBlockCt_trace_sound_pmp ws m m' st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_stage3PmpActive st1 hPmp1) (ctMModePmpReady_of_stage3PmpActive st2 hPmp2)
+    hCode1 hCode2 hAll hCt
+
+theorem translateStage3_read_mmode_pmpReady (st : Stage3State) (va : BitVec 64)
+    (hPriv : st.privMode = PRIV_M) (hDram : inDramRange va 8 = true)
+    (hPmp : CtMModePmpReady st) :
     translateStage3 st va 8 .read = .ok va := by
-  have hpmp : ∀ a, pmpAllow8 st PRIV_M a PMP_R = true := fun a => by
-    unfold pmpAllow8 pmpAllow8Raw; simp [hPmp, pmpEntryMatch, PRIV_M]
+  simp only [inDramRange, Bool.and_eq_true] at hDram
+  have h0 : pmpAllow8 st PRIV_M va PMP_R = true := hPmp.2 _ hDram.1.1.1.1.1.1.1
+  have h1 : pmpAllow8 st PRIV_M (va + 1#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.1.1.1.2
+  have h2 : pmpAllow8 st PRIV_M (va + 2#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.1.1.2
+  have h3 : pmpAllow8 st PRIV_M (va + 3#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.1.2
+  have h4 : pmpAllow8 st PRIV_M (va + 4#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.2
+  have h5 : pmpAllow8 st PRIV_M (va + 5#64) PMP_R = true := hPmp.2 _ hDram.1.1.2
+  have h6 : pmpAllow8 st PRIV_M (va + 6#64) PMP_R = true := hPmp.2 _ hDram.1.2
+  have h7 : pmpAllow8 st PRIV_M (va + 7#64) PMP_R = true := hPmp.2 _ hDram.2
   have hpmp8 : pmpAllow8Range st PRIV_M va 8 PMP_R = true := by
-    unfold pmpAllow8Range; simp [hpmp]
+    unfold pmpAllow8Range
+    simp only [h0, h1, h2, h3, h4, h5, h6, h7, Bool.and_self]
   cases st with
   | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
-    simp only at hPriv hPmp hpmp8
-    subst hPriv hPmp
+    simp only at hPriv hpmp8
+    subst hPriv
     change (if pmpAllow8Range _ PRIV_M va 8 PMP_R then TransResult.ok va else TransResult.accessFault) = _
     rw [hpmp8]; rfl
+
+/-- Generalized single-step CT soundness for public-address `ld rd, imm(rs1)` in M-mode DRAM
+    under ANY `CtMModePmpReady` configuration (including locked Stage-3 `stage3PmpActive`). -/
+theorem checkInstrCt_step_load_sound_pmp (m m' : TaintMask) (w : BitVec 32)
+    (rd rs1 : BitVec 5) (imm12 : BitVec 12) (st1 st2 : Stage3State)
+    (hLow : RegLowEquiv m st1 st2)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 ≤ 0x80001000)
+    (hPmp1 : CtMModePmpReady st1) (hPmp2 : CtMModePmpReady st2)
+    (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
+    (hDec : decodeStage3 w = .base (.ld rd rs1 imm12))
+    (hDram : inDramRange (readReg3 st1 rs1 + imm12.signExtend 64) 8 = true)
+    (hCt : checkInstrCt m w = some m') :
+    stepCtEvent st1 w = stepCtEvent st2 w ∧
+    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) ∧
+    (stepStage3 st1).pc = st1.pc + 4#64 ∧
+    (stepStage3 st1).mem = st1.mem ∧ (stepStage3 st2).mem = st2.mem ∧
+    PmpRegsEq (stepStage3 st1) st1 ∧ PmpRegsEq (stepStage3 st2) st2 ∧
+    (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
+  have hEv := checkInstrCt_event_sound m m' w hCt st1 st2 hLow
+  unfold checkInstrCt at hCt; simp only [hDec] at hCt
+  by_cases hs : isSecretReg m rs1 = true
+  · simp [hs] at hCt
+  · have hPubRs1 : isSecretReg m rs1 = false := Bool.eq_false_iff.mpr hs
+    simp only [hPubRs1, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hCt
+    subst hCt
+    have hRs1Eq : readReg3 st1 rs1 = readReg3 st2 rs1 := hLow.2.2.2.2.2 rs1 hPubRs1
+    have hPriv2 : st2.privMode = PRIV_M := hLow.2.2.1.symm.trans hPriv
+    have hH2 : st2.halted = false := hLow.2.2.2.1.symm.trans hH
+    have hT2 : st2.trapped = false := hLow.2.2.2.2.1.symm.trans hT
+    have hLo2 : 0x80000000 ≤ st2.pc.toNat := by rw [← hLow.1]; exact hLo
+    have hHi2 : st2.pc.toNat + 4 ≤ 0x80001000 := by rw [← hLow.1]; exact hHi
+    have hStepLoad : ∀ (st : Stage3State),
+        st.privMode = PRIV_M → st.halted = false → st.trapped = false →
+        0x80000000 ≤ st.pc.toNat → st.pc.toNat + 4 ≤ 0x80001000 →
+        CtMModePmpReady st → readU32 st.mem st.pc = w →
+        inDramRange (readReg3 st rs1 + imm12.signExtend 64) 8 = true →
+        stepStage3 st =
+          { writeReg3 { st with mcycle := st.mcycle + 1 } rd
+              (readU64 st.mem (readReg3 st rs1 + imm12.signExtend 64)) with pc := st.pc + 4#64 } := by
+      intro st hp hh ht hlo hhi hpmp hw hd
+      have ⟨hb, htr, hdr⟩ := stepStage3_fetch_mmode_pmpAllow st hp hlo hhi hpmp.1
+      have hc : (st.halted || st.trapped) = false := by simp [hh, ht]
+      unfold stepStage3
+      simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, htr, hdr, Bool.not_true, hw, hDec]
+      let st1' : Stage3State := { st with mcycle := st.mcycle + 1 }
+      have hRegEq : readReg3 st1' rs1 = readReg3 st rs1 := rfl
+      have hBump1 : bumpWalk st1' = st1' := hb
+      have hPmp1' : CtMModePmpReady st1' := ctMModePmpReady_of_pmpRegsEq (pmpRegsEq_refl st) hpmp
+      have hTrRead : translateStage3 st1' (readReg3 st rs1 + imm12.signExtend 64) 8 .read =
+          .ok (readReg3 st rs1 + imm12.signExtend 64) :=
+        translateStage3_read_mmode_pmpReady st1' _ hp hd hPmp1'
+      change (match translateStage3 (bumpWalk st1') (readReg3 st1' rs1 + imm12.signExtend 64) 8 .read with
+              | .pageFault => _
+              | .accessFault => _
+              | .ok pa => if inDramRange pa 8 then { writeReg3 (bumpWalk st1') rd (readU64 (bumpWalk st1').mem pa) with pc := st.pc + 4#64 } else _) = _
+      rw [hBump1, hRegEq, hTrRead]
+      simp only [hd, ↓reduceIte]; rfl
+    have hDram2 : inDramRange (readReg3 st2 rs1 + imm12.signExtend 64) 8 = true := by rw [← hRs1Eq]; exact hDram
+    have hs1 := hStepLoad st1 hPriv hH hT hLo hHi hPmp1 hW1 hDram
+    have hs2 := hStepLoad st2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2 hW2 hDram2
+    rw [hs1, hs2]
+    have hpcEq : st2.pc + 4#64 = st1.pc + 4#64 := by rw [hLow.1]
+    have hMeta : ∀ (st : Stage3State) (v : BitVec 64),
+        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).mem = st.mem ∧
+        PmpRegsEq ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }) st ∧
+        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).privMode = st.privMode ∧
+        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).halted = st.halted ∧
+        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).trapped = st.trapped := by
+      intro st v; unfold writeReg3 PmpRegsEq; by_cases h : rd == 0#5 <;> simp [h]
+    refine ⟨hEv, ?_, rfl, (hMeta st1 _).1, (hMeta st2 _).1,
+            (hMeta st1 _).2.1, (hMeta st2 _).2.1,
+            (hMeta st1 _).2.2.1.trans hPriv, (hMeta st1 _).2.2.2.1.trans hH,
+            (hMeta st1 _).2.2.2.2.trans hT⟩
+    rw [hpcEq]
+    exact regLowEquiv_writeReg3_pub hLow rd _ _ true (fun h => by cases h) (st1.pc + 4#64)
 
 /-- Single-step CT soundness for public-address `ld rd, imm(rs1)` in M-mode DRAM:
     the loaded value is conservatively marked secret (`setRegTaint m rd true`), so `st1.mem`
@@ -740,87 +1033,27 @@ theorem checkInstrCt_step_load_sound (m m' : TaintMask) (w : BitVec 32)
     (stepStage3 st1).mem = st1.mem ∧ (stepStage3 st2).mem = st2.mem ∧
     (stepStage3 st1).pmpcfg0 = 0#64 ∧ (stepStage3 st2).pmpcfg0 = 0#64 ∧
     (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
-  have hEv := checkInstrCt_event_sound m m' w hCt st1 st2 hLow
-  unfold checkInstrCt at hCt; simp only [hDec] at hCt
-  by_cases hs : isSecretReg m rs1 = true
-  · simp [hs] at hCt
-  · have hPubRs1 : isSecretReg m rs1 = false := Bool.eq_false_iff.mpr hs
-    simp only [hPubRs1, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hCt
-    subst hCt
-    have hRs1Eq : readReg3 st1 rs1 = readReg3 st2 rs1 := hLow.2.2.2.2.2 rs1 hPubRs1
-    have hPriv2 : st2.privMode = PRIV_M := hLow.2.2.1.symm.trans hPriv
-    have hH2 : st2.halted = false := hLow.2.2.2.1.symm.trans hH
-    have hT2 : st2.trapped = false := hLow.2.2.2.2.1.symm.trans hT
-    have hLo2 : 0x80000000 ≤ st2.pc.toNat := by rw [← hLow.1]; exact hLo
-    have hHi2 : st2.pc.toNat + 4 ≤ 0x80001000 := by rw [← hLow.1]; exact hHi
-    have hStepLoad : ∀ (st : Stage3State),
-        st.privMode = PRIV_M → st.halted = false → st.trapped = false →
-        0x80000000 ≤ st.pc.toNat → st.pc.toNat + 4 ≤ 0x80001000 →
-        st.pmpcfg0 = 0#64 → readU32 st.mem st.pc = w →
-        inDramRange (readReg3 st rs1 + imm12.signExtend 64) 8 = true →
-        stepStage3 st =
-          { writeReg3 { st with mcycle := st.mcycle + 1 } rd
-              (readU64 st.mem (readReg3 st rs1 + imm12.signExtend 64)) with pc := st.pc + 4#64 } := by
-      intro st hp hh ht hlo hhi hpmp hw hd
-      have ⟨hb, htr, hdr⟩ := stepStage3_fetch_mmode_pmpOff st hp hlo hhi hpmp
-      have hc : (st.halted || st.trapped) = false := by simp [hh, ht]
-      unfold stepStage3
-      simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, htr, hdr, Bool.not_true, hw, hDec]
-      cases st with
-      | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
-        simp only at hp hpmp hd
-        subst hp hpmp
-        let st1 : Stage3State :=
-          { pc := pc, regs := regs, mem := mem, pmpcfg0 := 0#64, pmpaddr0 := a0, pmpaddr1 := a1,
-            pmpaddr2 := a2, pmpaddr3 := a3, pmpaddr4 := a4, pmpaddr5 := a5, pmpaddr6 := a6,
-            pmpaddr7 := a7, mstatus := mstatus, mtvec := mtvec, mepc := mepc, mcause := mcause,
-            mtval := mtval, satp := satp, mcycle := mcycle + 1, mmuWalks := mmuWalks,
-            privMode := PRIV_M, uartTx := uartTx, halted := halted, trapped := trapped }
-        let va : BitVec 64 := readReg3 st1 rs1 + imm12.signExtend 64
-        have hpmpA : ∀ a, pmpAllow8 st1 PRIV_M a PMP_R = true := fun a => by
-          unfold pmpAllow8 pmpAllow8Raw; simp [st1, pmpEntryMatch, PRIV_M]
-        have hpmp8 : pmpAllow8Range st1 PRIV_M va 8 PMP_R = true := by
-          unfold pmpAllow8Range; simp [hpmpA]
-        change (match (if pmpAllow8Range st1 PRIV_M va 8 PMP_R then TransResult.ok va else TransResult.accessFault) with
-                | .pageFault => _
-                | .accessFault => _
-                | .ok pa => if inDramRange pa 8 then { writeReg3 st1 rd (readU64 st1.mem pa) with pc := pc + 4#64 } else _) = _
-        rw [hpmp8]; simp only [↓reduceIte]
-        have hd' : inDramRange va 8 = true := hd
-        rw [hd']; simp only [↓reduceIte]; rfl
-    have hDram2 : inDramRange (readReg3 st2 rs1 + imm12.signExtend 64) 8 = true := by rw [← hRs1Eq]; exact hDram
-    have hs1 := hStepLoad st1 hPriv hH hT hLo hHi hPmp1 hW1 hDram
-    have hs2 := hStepLoad st2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2 hW2 hDram2
-    rw [hs1, hs2]
-    have hpcEq : st2.pc + 4#64 = st1.pc + 4#64 := by rw [hLow.1]
-    have hMeta : ∀ (st : Stage3State) (v : BitVec 64),
-        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).mem = st.mem ∧
-        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).pmpcfg0 = st.pmpcfg0 ∧
-        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).privMode = st.privMode ∧
-        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).halted = st.halted ∧
-        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 }).trapped = st.trapped := by
-      intro st v; unfold writeReg3; by_cases h : rd == 0#5 <;> simp [h]
-    refine ⟨hEv, ?_, rfl, (hMeta st1 _).1, (hMeta st2 _).1,
-            (hMeta st1 _).2.1.trans hPmp1, (hMeta st2 _).2.1.trans hPmp2,
-            (hMeta st1 _).2.2.1.trans hPriv, (hMeta st1 _).2.2.2.1.trans hH,
-            (hMeta st1 _).2.2.2.2.trans hT⟩
-    rw [hpcEq]
-    exact regLowEquiv_writeReg3_pub hLow rd _ _ true (fun h => by cases h) (st1.pc + 4#64)
+  have h := checkInstrCt_step_load_sound_pmp m m' w rd rs1 imm12 st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2) hW1 hW2 hDec hDram hCt
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1,
+         h.2.2.2.2.2.1.1.trans hPmp1, h.2.2.2.2.2.2.1.1.trans hPmp2,
+         h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2⟩
 
-/-- Single-step CT soundness for public indirect jump (`jalr` / `ret`):
-    when `rs1` (e.g. `ra`) is public, both executions jump to the exact same target PC,
-    emit identical `CtLeakEvent.jalrTarget`, and preserve `RegLowEquiv m'`. -/
-theorem checkInstrCt_step_jalr_sound (m m' : TaintMask) (w : BitVec 32)
+/-- Generalized single-step CT soundness for public indirect jump (`jalr` / `ret`) under ANY
+    `CtMModePmpReady` configuration (including locked Stage-3 `stage3PmpActive`). -/
+theorem checkInstrCt_step_jalr_sound_pmp (m m' : TaintMask) (w : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12) (st1 st2 : Stage3State)
     (hLow : RegLowEquiv m st1 st2)
     (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
     (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 ≤ 0x80001000)
-    (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
+    (hPmp1 : CtMModePmpReady st1) (hPmp2 : CtMModePmpReady st2)
     (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
     (hDec : decodeStage3 w = .base (.jalr rd rs1 imm12))
     (hCt : checkInstrCt m w = some m') :
     stepCtEvent st1 w = stepCtEvent st2 w ∧
-    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) := by
+    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) ∧
+    PmpRegsEq (stepStage3 st1) st1 ∧ PmpRegsEq (stepStage3 st2) st2 ∧
+    (stepStage3 st1).privMode = PRIV_M := by
   have hEv := checkInstrCt_event_sound m m' w hCt st1 st2 hLow
   unfold checkInstrCt at hCt; simp only [hDec] at hCt
   by_cases hs : isSecretReg m rs1 = true
@@ -837,21 +1070,43 @@ theorem checkInstrCt_step_jalr_sound (m m' : TaintMask) (w : BitVec 32)
     have hStepJ : ∀ (st : Stage3State),
         st.privMode = PRIV_M → st.halted = false → st.trapped = false →
         0x80000000 ≤ st.pc.toNat → st.pc.toNat + 4 ≤ 0x80001000 →
-        st.pmpcfg0 = 0#64 → readU32 st.mem st.pc = w →
+        CtMModePmpReady st → readU32 st.mem st.pc = w →
         stepStage3 st =
           { writeReg3 { st with mcycle := st.mcycle + 1 } rd (st.pc + 4#64) with
             pc := (readReg3 st rs1 + imm12.signExtend 64) &&& ~~~1#64 } := by
       intro st hp hh ht hlo hhi hpmp hw
-      have ⟨hb, htr, hdr⟩ := stepStage3_fetch_mmode_pmpOff st hp hlo hhi hpmp
+      have ⟨hb, htr, hdr⟩ := stepStage3_fetch_mmode_pmpAllow st hp hlo hhi hpmp.1
       have hc : (st.halted || st.trapped) = false := by simp [hh, ht]
       unfold stepStage3
       simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, htr, hdr, Bool.not_true, hw, hDec]
       rfl
+    have hMeta : ∀ (st : Stage3State) (v npc : BitVec 64),
+        PmpRegsEq ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := npc }) st ∧
+        ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := npc }).privMode = st.privMode := by
+      intro st v npc; unfold writeReg3 PmpRegsEq; by_cases h : rd == 0#5 <;> simp [h]
     rw [hStepJ st1 hPriv hH hT hLo hHi hPmp1 hW1, hStepJ st2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2 hW2]
-    refine ⟨hEv, ?_⟩
+    refine ⟨hEv, ?_, (hMeta st1 _ _).1, (hMeta st2 _ _).1, (hMeta st1 _ _).2.trans hPriv⟩
     rw [← hRs1Eq]
     exact regLowEquiv_writeReg3_pub hLow rd (st1.pc + 4#64) (st2.pc + 4#64) false
       (fun _ => by rw [hLow.1]) ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64)
+
+/-- Single-step CT soundness for public indirect jump (`jalr` / `ret`):
+    when `rs1` (e.g. `ra`) is public, both executions jump to the exact same target PC,
+    emit identical `CtLeakEvent.jalrTarget`, and preserve `RegLowEquiv m'`. -/
+theorem checkInstrCt_step_jalr_sound (m m' : TaintMask) (w : BitVec 32)
+    (rd rs1 : BitVec 5) (imm12 : BitVec 12) (st1 st2 : Stage3State)
+    (hLow : RegLowEquiv m st1 st2)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 ≤ 0x80001000)
+    (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
+    (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
+    (hDec : decodeStage3 w = .base (.jalr rd rs1 imm12))
+    (hCt : checkInstrCt m w = some m') :
+    stepCtEvent st1 w = stepCtEvent st2 w ∧
+    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) :=
+  let h := checkInstrCt_step_jalr_sound_pmp m m' w rd rs1 imm12 st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2) hW1 hW2 hDec hCt
+  ⟨h.1, h.2.1⟩
 
 theorem checkBlockCt_append_singleton (pre : List (BitVec 32)) (tail : BitVec 32)
     (m m' : TaintMask) (hPreAlu : pre.all isStraightLineCtAlu = true)
@@ -868,6 +1123,110 @@ theorem checkBlockCt_append_singleton (pre : List (BitVec 32)) (tail : BitVec 32
     cases rest with
     | nil => cases hPreM; exact hw
     | cons w2 ws => simp only [checkBlockCt, hStepW, ↓reduceIte, hw]; exact hPreM
+
+/-- **Generalized Leaf-Function Dynamic CT Trace Soundness (`checkLeafCt_trace_sound_pmp`):**
+    Holds under ANY `CtMModePmpReady` configuration (unlocked PMP, locked Stage-1 PMP, or
+    7-entry locked Stage-3 `stage3PmpActive` with arbitrary `satp`). -/
+theorem checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitVec 32)
+    (rd rs1 : BitVec 5) (imm12 : BitVec 12) (m m' : TaintMask) (st1 st2 : Stage3State)
+    (hLow : RegLowEquiv m st1 st2)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 * (pre.length + 1) ≤ 0x80001000)
+    (hPmp1 : CtMModePmpReady st1) (hPmp2 : CtMModePmpReady st2)
+    (hCode1 : ctCodeAt st1.mem st1.pc (pre ++ [retWord]))
+    (hCode2 : ctCodeAt st2.mem st2.pc (pre ++ [retWord]))
+    (hPreAlu : pre.all isStraightLineCtAlu = true)
+    (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
+    (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
+    collectCtTrace (pre.length + 1) st1 = collectCtTrace (pre.length + 1) st2 ∧
+    RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2) := by
+  rcases checkBlockCt_append_singleton pre retWord m m' hPreAlu hCt with ⟨mMid, hPreCt, hRetCt⟩
+  have hCodePre1 : ctCodeAt st1.mem st1.pc pre := fun i wi hwi =>
+    hCode1 i wi (by rw [List.getElem?_append_left (by
+      have := List.getElem?_eq_some_iff.mp hwi; rcases this with ⟨h, _⟩; exact h)]; exact hwi)
+  have hCodePre2 : ctCodeAt st2.mem st2.pc pre := fun i wi hwi =>
+    hCode2 i wi (by rw [List.getElem?_append_left (by
+      have := List.getElem?_eq_some_iff.mp hwi; rcases this with ⟨h, _⟩; exact h)]; exact hwi)
+  have hPreMeta : ∀ (ws : List (BitVec 32)) (m0 m1 : TaintMask) (s1 s2 : Stage3State),
+      RegLowEquiv m0 s1 s2 → s1.privMode = PRIV_M → s1.halted = false → s1.trapped = false →
+      0x80000000 ≤ s1.pc.toNat → s1.pc.toNat + 4 * ws.length ≤ 0x80001000 →
+      CtMModePmpReady s1 → CtMModePmpReady s2 →
+      ctCodeAt s1.mem s1.pc ws → ctCodeAt s2.mem s2.pc ws →
+      ws.all isStraightLineCtAlu = true → checkBlockCt ws m0 = some m1 →
+      collectCtTrace ws.length s1 = collectCtTrace ws.length s2 ∧
+      RegLowEquiv m1 (runStage3 ws.length s1) (runStage3 ws.length s2) ∧
+      (runStage3 ws.length s1).pc = s1.pc + BitVec.ofNat 64 (4 * ws.length) ∧
+      (runStage3 ws.length s1).mem = s1.mem ∧ (runStage3 ws.length s2).mem = s2.mem ∧
+      PmpRegsEq (runStage3 ws.length s1) s1 ∧ PmpRegsEq (runStage3 ws.length s2) s2 ∧
+      (runStage3 ws.length s1).privMode = PRIV_M ∧
+      (runStage3 ws.length s1).halted = false ∧ (runStage3 ws.length s1).trapped = false := by
+    intro ws
+    induction ws with
+    | nil =>
+      intro m0 m1 s1 s2 hL hp hh ht _ _ _ _ _ _ _ hc
+      unfold checkBlockCt at hc; cases hc
+      exact ⟨rfl, hL, by simp [runStage3], rfl, rfl, pmpRegsEq_refl s1, pmpRegsEq_refl s2, hp, hh, ht⟩
+    | cons w rest ih =>
+      intro m0 m1 s1 s2 hL hp hh ht hlo hhi hpm1 hpm2 hc1 hc2 ha hc
+      simp only [List.all_cons, Bool.and_eq_true] at ha
+      have hsw : isStraightLineCtStep w = true := by simp [isStraightLineCtStep, ha.1]
+      rcases checkBlockCt_cons_step hsw hc with ⟨ma, hcw, hcr⟩
+      have hw1 : readU32 s1.mem s1.pc = w := by simpa using hc1 0 w rfl
+      have hw2 : readU32 s2.mem s2.pc = w := by simpa using hc2 0 w rfl
+      have hs := checkInstrCt_step_alu_sound_pmp m0 ma w s1 s2 hL hp hh ht hlo (by simp at hhi; omega) hpm1 hpm2 hw1 hw2 ha.1 hcw
+      have hcr1 : ctCodeAt (stepStage3 s1).mem (stepStage3 s1).pc rest := by
+        rw [hs.2.2.2.1, hs.2.2.1]; intro i wi hwi
+        have ha' : s1.pc + 4#64 + BitVec.ofNat 64 (4 * i) = s1.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
+          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [ha']; exact hc1 (i + 1) wi hwi
+      have hcr2 : ctCodeAt (stepStage3 s2).mem (stepStage3 s2).pc rest := by
+        rw [hs.2.2.2.2.1, ← hs.2.1.1, hs.2.2.1, hL.1]; intro i wi hwi
+        have ha' : s2.pc + 4#64 + BitVec.ofNat 64 (4 * i) = s2.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
+          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [ha']; exact hc2 (i + 1) wi hwi
+      have hpc1 : (stepStage3 s1).pc.toNat = s1.pc.toNat + 4 := by
+        rw [hs.2.2.1]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; simp at hhi; omega
+      have hrec := ih ma m1 (stepStage3 s1) (stepStage3 s2) hs.2.1
+        hs.2.2.2.2.2.2.2.1 hs.2.2.2.2.2.2.2.2.1 hs.2.2.2.2.2.2.2.2.2
+        (by omega) (by simp at hhi; omega)
+        (ctMModePmpReady_of_pmpRegsEq hs.2.2.2.2.2.1 hpm1)
+        (ctMModePmpReady_of_pmpRegsEq hs.2.2.2.2.2.2.1 hpm2) hcr1 hcr2 ha.2 hcr
+      refine ⟨by simp only [List.length_cons, collectCtTrace, hw1, hw2, hs.1, hrec.1],
+              by simp only [List.length_cons, runStage3]; exact hrec.2.1,
+              ?_,
+              by simp only [List.length_cons, runStage3]; rw [hrec.2.2.2.1, hs.2.2.2.1],
+              by simp only [List.length_cons, runStage3]; rw [hrec.2.2.2.2.1, hs.2.2.2.2.1],
+              by simp only [List.length_cons, runStage3]; exact pmpRegsEq_trans hrec.2.2.2.2.2.1 hs.2.2.2.2.2.1,
+              by simp only [List.length_cons, runStage3]; exact pmpRegsEq_trans hrec.2.2.2.2.2.2.1 hs.2.2.2.2.2.2.1,
+              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.2.2.1,
+              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.2.2.2.1,
+              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.2.2.2.2⟩
+      simp only [List.length_cons, runStage3]
+      rw [hrec.2.2.1, hs.2.2.1]
+      apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hPre := hPreMeta pre m mMid st1 st2 hLow hPriv hH hT hLo (by omega) hPmp1 hPmp2 hCodePre1 hCodePre2 hPreAlu hPreCt
+  let s1' := runStage3 pre.length st1
+  let s2' := runStage3 pre.length st2
+  have hRetW1 : readU32 s1'.mem s1'.pc = retWord := by
+    rw [hPre.2.2.2.1, hPre.2.2.1]
+    exact hCode1 pre.length retWord (by simp)
+  have hRetW2 : readU32 s2'.mem s2'.pc = retWord := by
+    rw [hPre.2.2.2.2.1, ← hPre.2.1.1, hPre.2.2.1, hLow.1]
+    exact hCode2 pre.length retWord (by simp)
+  have hPcEndToNat : s1'.pc.toNat = st1.pc.toNat + 4 * pre.length := by
+    rw [hPre.2.2.1]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hRet := checkInstrCt_step_jalr_sound_pmp mMid m' retWord rd rs1 imm12 s1' s2' hPre.2.1
+    hPre.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.2
+    (by omega) (by omega)
+    (ctMModePmpReady_of_pmpRegsEq hPre.2.2.2.2.2.1 hPmp1)
+    (ctMModePmpReady_of_pmpRegsEq hPre.2.2.2.2.2.2.1 hPmp2) hRetW1 hRetW2 hRetDec hRetCt
+  constructor
+  · rw [collectCtTrace_add pre.length 1 st1, collectCtTrace_add pre.length 1 st2, hPre.1]
+    congr 1
+    change [stepCtEvent s1' (readU32 s1'.mem s1'.pc)] = [stepCtEvent s2' (readU32 s2'.mem s2'.pc)]
+    rw [hRetW1, hRetW2, hRet.1]
+  · rw [runStage3_add pre.length 1 st1, runStage3_add pre.length 1 st2]
+    exact hRet.2.1
 
 /-- **Branchless Leaf-Function Dynamic CT Trace Soundness (`checkLeafCt_trace_sound`):**
     For any `ret`/`jalr`-terminated leaf function `pre ++ [retWord]` where `pre` is pure ALU
@@ -886,100 +1245,39 @@ theorem checkLeafCt_trace_sound (pre : List (BitVec 32)) (retWord : BitVec 32)
     (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
     (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
     collectCtTrace (pre.length + 1) st1 = collectCtTrace (pre.length + 1) st2 ∧
-    RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2) := by
-  rcases checkBlockCt_append_singleton pre retWord m m' hPreAlu hCt with ⟨mMid, hPreCt, hRetCt⟩
-  have hCodePre1 : ctCodeAt st1.mem st1.pc pre := fun i wi hwi =>
-    hCode1 i wi (by rw [List.getElem?_append_left (by
-      have := List.getElem?_eq_some_iff.mp hwi; rcases this with ⟨h, _⟩; exact h)]; exact hwi)
-  have hCodePre2 : ctCodeAt st2.mem st2.pc pre := fun i wi hwi =>
-    hCode2 i wi (by rw [List.getElem?_append_left (by
-      have := List.getElem?_eq_some_iff.mp hwi; rcases this with ⟨h, _⟩; exact h)]; exact hwi)
-  have hPreMeta : ∀ (ws : List (BitVec 32)) (m0 m1 : TaintMask) (s1 s2 : Stage3State),
-      RegLowEquiv m0 s1 s2 → s1.privMode = PRIV_M → s1.halted = false → s1.trapped = false →
-      0x80000000 ≤ s1.pc.toNat → s1.pc.toNat + 4 * ws.length ≤ 0x80001000 →
-      s1.pmpcfg0 = 0#64 → s2.pmpcfg0 = 0#64 →
-      ctCodeAt s1.mem s1.pc ws → ctCodeAt s2.mem s2.pc ws →
-      ws.all isStraightLineCtAlu = true → checkBlockCt ws m0 = some m1 →
-      collectCtTrace ws.length s1 = collectCtTrace ws.length s2 ∧
-      RegLowEquiv m1 (runStage3 ws.length s1) (runStage3 ws.length s2) ∧
-      (runStage3 ws.length s1).pc = s1.pc + BitVec.ofNat 64 (4 * ws.length) ∧
-      (runStage3 ws.length s1).mem = s1.mem ∧ (runStage3 ws.length s2).mem = s2.mem ∧
-      (runStage3 ws.length s1).pmpcfg0 = 0#64 ∧ (runStage3 ws.length s2).pmpcfg0 = 0#64 ∧
-      (runStage3 ws.length s1).privMode = PRIV_M ∧
-      (runStage3 ws.length s1).halted = false ∧ (runStage3 ws.length s1).trapped = false := by
-    intro ws
-    induction ws with
-    | nil =>
-      intro m0 m1 s1 s2 hL hp hh ht _ _ hpm1 hpm2 _ _ _ hc
-      unfold checkBlockCt at hc; cases hc
-      exact ⟨rfl, hL, by simp [runStage3], rfl, rfl, hpm1, hpm2, hp, hh, ht⟩
-    | cons w rest ih =>
-      intro m0 m1 s1 s2 hL hp hh ht hlo hhi hpm1 hpm2 hc1 hc2 ha hc
-      simp only [List.all_cons, Bool.and_eq_true] at ha
-      have hsw : isStraightLineCtStep w = true := by simp [isStraightLineCtStep, ha.1]
-      rcases checkBlockCt_cons_step hsw hc with ⟨ma, hcw, hcr⟩
-      have hw1 : readU32 s1.mem s1.pc = w := by simpa using hc1 0 w rfl
-      have hw2 : readU32 s2.mem s2.pc = w := by simpa using hc2 0 w rfl
-      have hs := checkInstrCt_step_alu_sound m0 ma w s1 s2 hL hp hh ht hlo (by simp at hhi; omega) hpm1 hpm2 hw1 hw2 ha.1 hcw
-      have hcr1 : ctCodeAt (stepStage3 s1).mem (stepStage3 s1).pc rest := by
-        rw [hs.2.2.2.1, hs.2.2.1]; intro i wi hwi
-        have ha' : s1.pc + 4#64 + BitVec.ofNat 64 (4 * i) = s1.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
-          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-        rw [ha']; exact hc1 (i + 1) wi hwi
-      have hcr2 : ctCodeAt (stepStage3 s2).mem (stepStage3 s2).pc rest := by
-        rw [hs.2.2.2.2.1, ← hs.2.1.1, hs.2.2.1, hL.1]; intro i wi hwi
-        have ha' : s2.pc + 4#64 + BitVec.ofNat 64 (4 * i) = s2.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
-          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-        rw [ha']; exact hc2 (i + 1) wi hwi
-      have hpc1 : (stepStage3 s1).pc.toNat = s1.pc.toNat + 4 := by
-        rw [hs.2.2.1]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; simp at hhi; omega
-      have hrec := ih ma m1 (stepStage3 s1) (stepStage3 s2) hs.2.1
-        hs.2.2.2.2.2.2.2.1 hs.2.2.2.2.2.2.2.2.1 hs.2.2.2.2.2.2.2.2.2
-        (by omega) (by simp at hhi; omega) hs.2.2.2.2.2.1 hs.2.2.2.2.2.2.1 hcr1 hcr2 ha.2 hcr
-      refine ⟨by simp only [List.length_cons, collectCtTrace, hw1, hw2, hs.1, hrec.1],
-              by simp only [List.length_cons, runStage3]; exact hrec.2.1,
-              ?_,
-              by simp only [List.length_cons, runStage3]; rw [hrec.2.2.2.1, hs.2.2.2.1],
-              by simp only [List.length_cons, runStage3]; rw [hrec.2.2.2.2.1, hs.2.2.2.2.1],
-              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.1,
-              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.2.1,
-              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.2.2.1,
-              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.2.2.2.1,
-              by simp only [List.length_cons, runStage3]; exact hrec.2.2.2.2.2.2.2.2.2⟩
-      simp only [List.length_cons, runStage3]
-      rw [hrec.2.2.1, hs.2.2.1]
-      apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-  have hPre := hPreMeta pre m mMid st1 st2 hLow hPriv hH hT hLo (by omega) hPmp1 hPmp2 hCodePre1 hCodePre2 hPreAlu hPreCt
-  let s1' := runStage3 pre.length st1
-  let s2' := runStage3 pre.length st2
-  have hRetW1 : readU32 s1'.mem s1'.pc = retWord := by
-    rw [hPre.2.2.2.1, hPre.2.2.1]
-    exact hCode1 pre.length retWord (by simp)
-  have hRetW2 : readU32 s2'.mem s2'.pc = retWord := by
-    rw [hPre.2.2.2.2.1, ← hPre.2.1.1, hPre.2.2.1, hLow.1]
-    exact hCode2 pre.length retWord (by simp)
-  have hPcEndToNat : s1'.pc.toNat = st1.pc.toNat + 4 * pre.length := by
-    rw [hPre.2.2.1]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-  have hRet := checkInstrCt_step_jalr_sound mMid m' retWord rd rs1 imm12 s1' s2' hPre.2.1
-    hPre.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.2
-    (by omega) (by omega) hPre.2.2.2.2.2.1 hPre.2.2.2.2.2.2.1 hRetW1 hRetW2 hRetDec hRetCt
-  constructor
-  · rw [collectCtTrace_add pre.length 1 st1, collectCtTrace_add pre.length 1 st2, hPre.1]
-    congr 1
-    change [stepCtEvent s1' (readU32 s1'.mem s1'.pc)] = [stepCtEvent s2' (readU32 s2'.mem s2'.pc)]
-    rw [hRetW1, hRetW2, hRet.1]
-  · rw [runStage3_add pre.length 1 st1, runStage3_add pre.length 1 st2]
-    exact hRet.2
+    RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2) :=
+  checkLeafCt_trace_sound_pmp pre retWord rd rs1 imm12 m m' st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2)
+    hCode1 hCode2 hPreAlu hRetDec hCt
 
-/-- Single-step CT soundness for a public conditional branch: both executions evaluate the
-    exact same branch predicate `take`, emit identical `CtLeakEvent.branch`, land on the
-    exact same next PC, and preserve `RegLowEquiv m`, `mem`, `pmpcfg0`, and M-mode metadata. -/
-theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
+/-- **Locked Stage-3 PMP Leaf CT Corollary (`checkLeafCt_trace_sound_stage3Pmp`):**
+    Direct specialization of `checkLeafCt_trace_sound_pmp` to active 7-entry locked Stage-3 PMP
+    (`stage3PmpActive`) with arbitrary `satp` (Bare or live Sv39). -/
+theorem checkLeafCt_trace_sound_stage3Pmp (pre : List (BitVec 32)) (retWord : BitVec 32)
+    (rd rs1 : BitVec 5) (imm12 : BitVec 12) (m m' : TaintMask) (st1 st2 : Stage3State)
+    (hLow : RegLowEquiv m st1 st2)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 * (pre.length + 1) ≤ 0x80001000)
+    (hPmp1 : stage3PmpActive st1) (hPmp2 : stage3PmpActive st2)
+    (hCode1 : ctCodeAt st1.mem st1.pc (pre ++ [retWord]))
+    (hCode2 : ctCodeAt st2.mem st2.pc (pre ++ [retWord]))
+    (hPreAlu : pre.all isStraightLineCtAlu = true)
+    (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
+    (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
+    collectCtTrace (pre.length + 1) st1 = collectCtTrace (pre.length + 1) st2 ∧
+    RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2) :=
+  checkLeafCt_trace_sound_pmp pre retWord rd rs1 imm12 m m' st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_stage3PmpActive st1 hPmp1) (ctMModePmpReady_of_stage3PmpActive st2 hPmp2)
+    hCode1 hCode2 hPreAlu hRetDec hCt
+
+/-- Generalized single-step CT soundness for a public conditional branch under ANY
+    `CtMModePmpReady` configuration (including locked Stage-3 `stage3PmpActive`). -/
+theorem checkInstrCt_step_branch_sound_pmp (m m' : TaintMask) (w : BitVec 32)
     (expectedOff : BitVec 64) (st1 st2 : Stage3State)
     (hLow : RegLowEquiv m st1 st2)
     (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
     (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 ≤ 0x80001000)
-    (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
+    (hPmp1 : CtMModePmpReady st1) (hPmp2 : CtMModePmpReady st2)
     (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
     (hBr : isBackBranchWithOff w expectedOff = true)
     (hCt : checkInstrCt m w = some m') :
@@ -988,7 +1286,7 @@ theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
     RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) ∧
     ((stepStage3 st1).pc = st1.pc + expectedOff ∨ (stepStage3 st1).pc = st1.pc + 4#64) ∧
     (stepStage3 st1).mem = st1.mem ∧ (stepStage3 st2).mem = st2.mem ∧
-    (stepStage3 st1).pmpcfg0 = 0#64 ∧ (stepStage3 st2).pmpcfg0 = 0#64 ∧
+    PmpRegsEq (stepStage3 st1) st1 ∧ PmpRegsEq (stepStage3 st2) st2 ∧
     (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
   have hEv := checkInstrCt_event_sound m m' w hCt st1 st2 hLow
   have hPriv2 : st2.privMode = PRIV_M := hLow.2.2.1.symm.trans hPriv
@@ -996,8 +1294,8 @@ theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
   have hT2 : st2.trapped = false := hLow.2.2.2.2.1.symm.trans hT
   have hLo2 : 0x80000000 ≤ st2.pc.toNat := by rw [← hLow.1]; exact hLo
   have hHi2 : st2.pc.toNat + 4 ≤ 0x80001000 := by rw [← hLow.1]; exact hHi
-  have ⟨hb1, ht1, hd1⟩ := stepStage3_fetch_mmode_pmpOff st1 hPriv hLo hHi hPmp1
-  have ⟨hb2, ht2, hd2⟩ := stepStage3_fetch_mmode_pmpOff st2 hPriv2 hLo2 hHi2 hPmp2
+  have ⟨hb1, ht1, hd1⟩ := stepStage3_fetch_mmode_pmpAllow st1 hPriv hLo hHi hPmp1.1
+  have ⟨hb2, ht2, hd2⟩ := stepStage3_fetch_mmode_pmpAllow st2 hPriv2 hLo2 hHi2 hPmp2.1
   have hc1 : (st1.halted || st1.trapped) = false := by simp [hH, hT]
   have hc2 : (st2.halted || st2.trapped) = false := by simp [hH2, hT2]
   unfold isBackBranchWithOff at hBr
@@ -1045,7 +1343,7 @@ theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
           rw [hr1', hr2', ← hLow.1]
         rw [hStep1, hStep2]
         refine ⟨rfl, hEv, ⟨rfl, congrArg (· + 1) hLow.2.1, hLow.2.2.1, hLow.2.2.2.1, hLow.2.2.2.2.1, fun r hr => hLow.2.2.2.2.2 r hr⟩,
-                ?_, rfl, rfl, hPmp1, hPmp2, hPriv, hH, hT⟩
+                ?_, rfl, rfl, pmpRegsEq_refl st1, pmpRegsEq_refl st2, hPriv, hH, hT⟩
         by_cases htake : (match decodeStage3 w with
             | .base (.beq _ _ _) => readReg3 st1 rs1 == readReg3 st1 rs2
             | .base (.bne _ _ _) => readReg3 st1 rs1 != readReg3 st1 rs2
@@ -1058,6 +1356,31 @@ theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
     | _ => simp at hBr
   | _ => simp [hdec] at hBr
 
+/-- Single-step CT soundness for a public conditional branch: both executions evaluate the
+    exact same branch predicate `take`, emit identical `CtLeakEvent.branch`, land on the
+    exact same next PC, and preserve `RegLowEquiv m`, `mem`, `pmpcfg0`, and M-mode metadata. -/
+theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
+    (expectedOff : BitVec 64) (st1 st2 : Stage3State)
+    (hLow : RegLowEquiv m st1 st2)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ st1.pc.toNat) (hHi : st1.pc.toNat + 4 ≤ 0x80001000)
+    (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
+    (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
+    (hBr : isBackBranchWithOff w expectedOff = true)
+    (hCt : checkInstrCt m w = some m') :
+    m' = m ∧
+    stepCtEvent st1 w = stepCtEvent st2 w ∧
+    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) ∧
+    ((stepStage3 st1).pc = st1.pc + expectedOff ∨ (stepStage3 st1).pc = st1.pc + 4#64) ∧
+    (stepStage3 st1).mem = st1.mem ∧ (stepStage3 st2).mem = st2.mem ∧
+    (stepStage3 st1).pmpcfg0 = 0#64 ∧ (stepStage3 st2).pmpcfg0 = 0#64 ∧
+    (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
+  have h := checkInstrCt_step_branch_sound_pmp m m' w expectedOff st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2) hW1 hW2 hBr hCt
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+         h.2.2.2.2.2.2.1.1.trans hPmp1, h.2.2.2.2.2.2.2.1.1.trans hPmp2,
+         h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2⟩
+
 /-- Predicate asserting that every `ld` instruction in `ws` reads a valid DRAM address
     during execution starting at `st`. Since `checkBlockCt` ensures load base addresses are
     public, this condition on `st1` automatically transfers to every `RegLowEquiv` partner `st2`. -/
@@ -1066,12 +1389,12 @@ def CtLoadsInDram (ws : List (BitVec 32)) (st : Stage3State) : Prop :=
     ws[i]? = some w → decodeStage3 w = .base (.ld rd rs1 imm12) →
     inDramRange (readReg3 (runStage3 i st) rs1 + imm12.signExtend 64) 8 = true
 
-theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
+theorem checkBlockCt_step_trace_sound_pmp (ws : List (BitVec 32)) :
     ∀ (m m' : TaintMask) (st1 st2 : Stage3State),
       RegLowEquiv m st1 st2 →
       st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
       0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * ws.length ≤ 0x80001000 →
-      st1.pmpcfg0 = 0#64 → st2.pmpcfg0 = 0#64 →
+      CtMModePmpReady st1 → CtMModePmpReady st2 →
       ctCodeAt st1.mem st1.pc ws → ctCodeAt st2.mem st2.pc ws →
       ws.all isStraightLineCtStep = true →
       CtLoadsInDram ws st1 →
@@ -1080,14 +1403,14 @@ theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
       RegLowEquiv m' (runStage3 ws.length st1) (runStage3 ws.length st2) ∧
       (runStage3 ws.length st1).pc = st1.pc + BitVec.ofNat 64 (4 * ws.length) ∧
       (runStage3 ws.length st1).mem = st1.mem ∧ (runStage3 ws.length st2).mem = st2.mem ∧
-      (runStage3 ws.length st1).pmpcfg0 = 0#64 ∧ (runStage3 ws.length st2).pmpcfg0 = 0#64 ∧
+      PmpRegsEq (runStage3 ws.length st1) st1 ∧ PmpRegsEq (runStage3 ws.length st2) st2 ∧
       (runStage3 ws.length st1).privMode = PRIV_M ∧
       (runStage3 ws.length st1).halted = false ∧ (runStage3 ws.length st1).trapped = false := by
   induction ws with
   | nil =>
-    intro m m' st1 st2 hLow hPriv hH hT _ _ hPmp1 hPmp2 _ _ _ _ hCt
+    intro m m' st1 st2 hLow hPriv hH hT _ _ _ _ _ _ _ _ hCt
     unfold checkBlockCt at hCt; cases hCt
-    exact ⟨rfl, hLow, by simp [runStage3], rfl, rfl, hPmp1, hPmp2, hPriv, hH, hT⟩
+    exact ⟨rfl, hLow, by simp [runStage3], rfl, rfl, pmpRegsEq_refl st1, pmpRegsEq_refl st2, hPriv, hH, hT⟩
   | cons w rest ih =>
     intro m m' st1 st2 hLow hPriv hH hT hLo hHi hPmp1 hPmp2 hCode1 hCode2 hAll hDram hCt
     simp only [List.all_cons, Bool.and_eq_true] at hAll
@@ -1099,12 +1422,12 @@ theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
         RegLowEquiv m1 (stepStage3 st1) (stepStage3 st2) ∧
         (stepStage3 st1).pc = st1.pc + 4#64 ∧
         (stepStage3 st1).mem = st1.mem ∧ (stepStage3 st2).mem = st2.mem ∧
-        (stepStage3 st1).pmpcfg0 = 0#64 ∧ (stepStage3 st2).pmpcfg0 = 0#64 ∧
+        PmpRegsEq (stepStage3 st1) st1 ∧ PmpRegsEq (stepStage3 st2) st2 ∧
         (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
       unfold isStraightLineCtStep at hAll
       cases hAlu : isStraightLineCtAlu w with
       | true =>
-        exact checkInstrCt_step_alu_sound m m1 w st1 st2 hLow hPriv hH hT hLo (by simp at hHi; omega) hPmp1 hPmp2 hW1 hW2 hAlu hStepCt
+        exact checkInstrCt_step_alu_sound_pmp m m1 w st1 st2 hLow hPriv hH hT hLo (by simp at hHi; omega) hPmp1 hPmp2 hW1 hW2 hAlu hStepCt
       | false =>
         have hLdB : (match decodeStage3 w with | .base (.ld _ _ _) => true | _ => false) = true := by
           simpa [hAlu] using hAll.1
@@ -1115,7 +1438,7 @@ theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
           | ld rd rs1 imm12 =>
             have hd0 : inDramRange (readReg3 st1 rs1 + imm12.signExtend 64) 8 = true :=
               hDram 0 w rd rs1 imm12 rfl hdec
-            exact checkInstrCt_step_load_sound m m1 w rd rs1 imm12 st1 st2 hLow hPriv hH hT hLo
+            exact checkInstrCt_step_load_sound_pmp m m1 w rd rs1 imm12 st1 st2 hLow hPriv hH hT hLo
               (by simp at hHi; omega) hPmp1 hPmp2 hW1 hW2 hdec hd0 hStepCt
           | _ => simp at hLdB
         | _ => rw [hdec] at hLdB; cases hLdB
@@ -1137,15 +1460,17 @@ theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
       rw [hStep.2.2.1]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; simp at hHi; omega
     have hRec := ih m1 m' (stepStage3 st1) (stepStage3 st2) hStep.2.1
       hStep.2.2.2.2.2.2.2.1 hStep.2.2.2.2.2.2.2.2.1 hStep.2.2.2.2.2.2.2.2.2
-      (by omega) (by simp at hHi; omega) hStep.2.2.2.2.2.1 hStep.2.2.2.2.2.2.1
+      (by omega) (by simp at hHi; omega)
+      (ctMModePmpReady_of_pmpRegsEq hStep.2.2.2.2.2.1 hPmp1)
+      (ctMModePmpReady_of_pmpRegsEq hStep.2.2.2.2.2.2.1 hPmp2)
       hCodeRest1 hCodeRest2 hAll.2 hDramRest hRestCt
     refine ⟨by simp only [List.length_cons, collectCtTrace, hW1, hW2, hStep.1, hRec.1],
             by simp only [List.length_cons, runStage3]; exact hRec.2.1,
             ?_,
             by simp only [List.length_cons, runStage3]; rw [hRec.2.2.2.1, hStep.2.2.2.1],
             by simp only [List.length_cons, runStage3]; rw [hRec.2.2.2.2.1, hStep.2.2.2.2.1],
-            by simp only [List.length_cons, runStage3]; exact hRec.2.2.2.2.2.1,
-            by simp only [List.length_cons, runStage3]; exact hRec.2.2.2.2.2.2.1,
+            by simp only [List.length_cons, runStage3]; exact pmpRegsEq_trans hRec.2.2.2.2.2.1 hStep.2.2.2.2.2.1,
+            by simp only [List.length_cons, runStage3]; exact pmpRegsEq_trans hRec.2.2.2.2.2.2.1 hStep.2.2.2.2.2.2.1,
             by simp only [List.length_cons, runStage3]; exact hRec.2.2.2.2.2.2.2.1,
             by simp only [List.length_cons, runStage3]; exact hRec.2.2.2.2.2.2.2.2.1,
             by simp only [List.length_cons, runStage3]; exact hRec.2.2.2.2.2.2.2.2.2⟩
@@ -1153,14 +1478,35 @@ theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
     rw [hRec.2.2.1, hStep.2.2.1]
     apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
 
-/-- **Dynamic Multi-Iteration Constant-Time Loop Trace Soundness (`checkLoopCt_sound`):**
-    If `checkLoopCt mInit mInv preBody backBranch = true`, then across ANY public iteration
-    count `iters : Nat` where `st1`'s public load addresses stay in DRAM and iterations
-    `0 .. iters - 2` take the back-edge to `basePc`, ANY partner state `st2` low-equivalent
-    under `mInit` (with ARBITRARY differing secret keys, accumulators, AND secret message RAM!)
-    automatically takes the EXACT same branch decisions, emits a BIT-IDENTICAL
-    `iters * (preBody.length + 1)`-cycle `collectCtTrace`, and ends in `RegLowEquiv mInv`. -/
-theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBranch : BitVec 32)
+theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
+    ∀ (m m' : TaintMask) (st1 st2 : Stage3State),
+      RegLowEquiv m st1 st2 →
+      st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
+      0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * ws.length ≤ 0x80001000 →
+      st1.pmpcfg0 = 0#64 → st2.pmpcfg0 = 0#64 →
+      ctCodeAt st1.mem st1.pc ws → ctCodeAt st2.mem st2.pc ws →
+      ws.all isStraightLineCtStep = true →
+      CtLoadsInDram ws st1 →
+      checkBlockCt ws m = some m' →
+      collectCtTrace ws.length st1 = collectCtTrace ws.length st2 ∧
+      RegLowEquiv m' (runStage3 ws.length st1) (runStage3 ws.length st2) ∧
+      (runStage3 ws.length st1).pc = st1.pc + BitVec.ofNat 64 (4 * ws.length) ∧
+      (runStage3 ws.length st1).mem = st1.mem ∧ (runStage3 ws.length st2).mem = st2.mem ∧
+      (runStage3 ws.length st1).pmpcfg0 = 0#64 ∧ (runStage3 ws.length st2).pmpcfg0 = 0#64 ∧
+      (runStage3 ws.length st1).privMode = PRIV_M ∧
+      (runStage3 ws.length st1).halted = false ∧ (runStage3 ws.length st1).trapped = false := by
+  intro m m' st1 st2 hLow hPriv hH hT hLo hHi hPmp1 hPmp2 hCode1 hCode2 hAll hDram hCt
+  have h := checkBlockCt_step_trace_sound_pmp ws m m' st1 st2 hLow hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2)
+    hCode1 hCode2 hAll hDram hCt
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1,
+         h.2.2.2.2.2.1.1.trans hPmp1, h.2.2.2.2.2.2.1.1.trans hPmp2,
+         h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2⟩
+
+/-- **Generalized Dynamic Multi-Iteration Constant-Time Loop Trace Soundness (`checkLoopCt_sound_pmp`):**
+    Holds under ANY `CtMModePmpReady` configuration (unlocked PMP, Stage-1 locked PMP, or
+    7-entry locked Stage-3 `stage3PmpActive` with arbitrary `satp` — Bare or active Sv39!). -/
+theorem checkLoopCt_sound_pmp (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBranch : BitVec 32)
     (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
     (iters : Nat) (basePc : BitVec 64) (st1 st2 : Stage3State)
     (hLowInit : RegLowEquiv mInit st1 st2)
@@ -1168,7 +1514,7 @@ theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) 
     (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
     (hLo : 0x80000000 ≤ basePc.toNat)
     (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
-    (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
+    (hPmp1 : CtMModePmpReady st1) (hPmp2 : CtMModePmpReady st2)
     (hCode1 : ctCodeAt st1.mem basePc (preBody ++ [backBranch]))
     (hCode2 : ctCodeAt st2.mem basePc (preBody ++ [backBranch]))
     (hLoads : ∀ j < iters, CtLoadsInDram preBody (runStage3 (j * (preBody.length + 1)) st1))
@@ -1195,12 +1541,11 @@ theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) 
         fun mem hc i wi hwi =>
           hc i wi (by rw [List.getElem?_append_left (by
             have := List.getElem?_eq_some_iff.mp hwi; rcases this with ⟨h, _⟩; exact h)]; exact hwi)
-      -- Prove single-iteration + invariant preservation by induction on `iters`
       suffices hInv :
           ∀ n (s1 s2 : Stage3State),
             RegLowEquiv mInv s1 s2 →
             s1.pc = basePc → s1.privMode = PRIV_M → s1.halted = false → s1.trapped = false →
-            s1.pmpcfg0 = 0#64 → s2.pmpcfg0 = 0#64 →
+            CtMModePmpReady s1 → CtMModePmpReady s2 →
             ctCodeAt s1.mem basePc (preBody ++ [backBranch]) →
             ctCodeAt s2.mem basePc (preBody ++ [backBranch]) →
             (∀ j < n, CtLoadsInDram preBody (runStage3 (j * (preBody.length + 1)) s1)) →
@@ -1227,7 +1572,7 @@ theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) 
           have h0 := hLd 0 (Nat.zero_lt_succ k)
           simp only [Nat.zero_mul, runStage3] at h0
           exact h0
-        have hPre := checkBlockCt_step_trace_sound preBody mInv mEnd s1 s2 hL hp hh ht hLoS hHiS
+        have hPre := checkBlockCt_step_trace_sound_pmp preBody mInv mEnd s1 s2 hL hp hh ht hLoS hHiS
           hpm1 hpm2 hCode1Pre hCode2Pre hAllStep hLd0 hPreCt
         let b1 := runStage3 preBody.length s1
         let b2 := runStage3 preBody.length s2
@@ -1237,10 +1582,12 @@ theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) 
           rw [hPre.2.2.2.2.1, ← hPre.2.1.1, hPre.2.2.1, hpc]; exact hc2 preBody.length backBranch (by simp)
         have hB1PcNat : b1.pc.toNat = basePc.toNat + 4 * preBody.length := by
           rw [hPre.2.2.1, hpc]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-        have hBr := checkInstrCt_step_branch_sound mEnd mAfter backBranch
+        have hPmpB1 : CtMModePmpReady b1 := ctMModePmpReady_of_pmpRegsEq hPre.2.2.2.2.2.1 hpm1
+        have hPmpB2 : CtMModePmpReady b2 := ctMModePmpReady_of_pmpRegsEq hPre.2.2.2.2.2.2.1 hpm2
+        have hBr := checkInstrCt_step_branch_sound_pmp mEnd mAfter backBranch
           (-(BitVec.ofNat 64 (4 * preBody.length))) b1 b2 hPre.2.1
           hPre.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.2
-          (by omega) (by omega) hPre.2.2.2.2.2.1 hPre.2.2.2.2.2.2.1 hBrW1 hBrW2 hBrOff hBrCt
+          (by omega) (by omega) hPmpB1 hPmpB2 hBrW1 hBrW2 hBrOff hBrCt
         have hOneTrace : collectCtTrace (preBody.length + 1) s1 = collectCtTrace (preBody.length + 1) s2 := by
           rw [collectCtTrace_add preBody.length 1 s1, collectCtTrace_add preBody.length 1 s2, hPre.1]
           congr 1
@@ -1281,14 +1628,68 @@ theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) 
             (by rw [hN1Eq]; exact hBr.2.2.2.2.2.2.2.2.1)
             (by rw [hN1Eq]; exact hBr.2.2.2.2.2.2.2.2.2.1)
             (by rw [hN1Eq]; exact hBr.2.2.2.2.2.2.2.2.2.2)
-            (by rw [hN1Eq]; exact hBr.2.2.2.2.2.2.1)
-            (by rw [hN2Eq]; exact hBr.2.2.2.2.2.2.2.1)
+            (by rw [hN1Eq]; exact ctMModePmpReady_of_pmpRegsEq hBr.2.2.2.2.2.2.1 hPmpB1)
+            (by rw [hN2Eq]; exact ctMModePmpReady_of_pmpRegsEq hBr.2.2.2.2.2.2.2.1 hPmpB2)
             (by rw [hN1Mem]; exact hc1)
             (by rw [hN2Mem]; exact hc2)
             hLdNext hBkNext
           constructor
           · rw [hSplitMul, collectCtTrace_add (preBody.length + 1) _ s1, collectCtTrace_add (preBody.length + 1) _ s2, hOneTrace, hRest.1]
           · rw [hSplitMul, runStage3_add (preBody.length + 1) _ s1, runStage3_add (preBody.length + 1) _ s2]; exact hRest.2
+
+/-- **Dynamic Multi-Iteration Constant-Time Loop Trace Soundness (`checkLoopCt_sound`):**
+    If `checkLoopCt mInit mInv preBody backBranch = true`, then across ANY public iteration
+    count `iters : Nat` where `st1`'s public load addresses stay in DRAM and iterations
+    `0 .. iters - 2` take the back-edge to `basePc`, ANY partner state `st2` low-equivalent
+    under `mInit` (with ARBITRARY differing secret keys, accumulators, AND secret message RAM!)
+    automatically takes the EXACT same branch decisions, emits a BIT-IDENTICAL
+    `iters * (preBody.length + 1)`-cycle `collectCtTrace`, and ends in `RegLowEquiv mInv`. -/
+theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBranch : BitVec 32)
+    (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
+    (iters : Nat) (basePc : BitVec 64) (st1 st2 : Stage3State)
+    (hLowInit : RegLowEquiv mInit st1 st2)
+    (hPcBase : st1.pc = basePc)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ basePc.toNat)
+    (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
+    (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
+    (hCode1 : ctCodeAt st1.mem basePc (preBody ++ [backBranch]))
+    (hCode2 : ctCodeAt st2.mem basePc (preBody ++ [backBranch]))
+    (hLoads : ∀ j < iters, CtLoadsInDram preBody (runStage3 (j * (preBody.length + 1)) st1))
+    (hBack : ∀ j, j + 1 < iters → (runStage3 ((j + 1) * (preBody.length + 1)) st1).pc = basePc) :
+    collectCtTrace (iters * (preBody.length + 1)) st1 =
+      collectCtTrace (iters * (preBody.length + 1)) st2 ∧
+    RegLowEquiv mInv (runStage3 (iters * (preBody.length + 1)) st1)
+                     (runStage3 (iters * (preBody.length + 1)) st2) :=
+  checkLoopCt_sound_pmp mInit mInv preBody backBranch hLoop iters basePc st1 st2 hLowInit
+    hPcBase hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2)
+    hCode1 hCode2 hLoads hBack
+
+/-- **Locked Stage-3 PMP Loop CT Corollary (`checkLoopCt_sound_stage3Pmp`):**
+    Direct specialization of `checkLoopCt_sound_pmp` to active 7-entry locked Stage-3 PMP
+    (`stage3PmpActive`) with arbitrary `satp` (Bare or live Sv39). -/
+theorem checkLoopCt_sound_stage3Pmp (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBranch : BitVec 32)
+    (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
+    (iters : Nat) (basePc : BitVec 64) (st1 st2 : Stage3State)
+    (hLowInit : RegLowEquiv mInit st1 st2)
+    (hPcBase : st1.pc = basePc)
+    (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hLo : 0x80000000 ≤ basePc.toNat)
+    (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
+    (hPmp1 : stage3PmpActive st1) (hPmp2 : stage3PmpActive st2)
+    (hCode1 : ctCodeAt st1.mem basePc (preBody ++ [backBranch]))
+    (hCode2 : ctCodeAt st2.mem basePc (preBody ++ [backBranch]))
+    (hLoads : ∀ j < iters, CtLoadsInDram preBody (runStage3 (j * (preBody.length + 1)) st1))
+    (hBack : ∀ j, j + 1 < iters → (runStage3 ((j + 1) * (preBody.length + 1)) st1).pc = basePc) :
+    collectCtTrace (iters * (preBody.length + 1)) st1 =
+      collectCtTrace (iters * (preBody.length + 1)) st2 ∧
+    RegLowEquiv mInv (runStage3 (iters * (preBody.length + 1)) st1)
+                     (runStage3 (iters * (preBody.length + 1)) st2) :=
+  checkLoopCt_sound_pmp mInit mInv preBody backBranch hLoop iters basePc st1 st2 hLowInit
+    hPcBase hPriv hH hT hLo hHi
+    (ctMModePmpReady_of_stage3PmpActive st1 hPmp1) (ctMModePmpReady_of_stage3PmpActive st2 hPmp2)
+    hCode1 hCode2 hLoads hBack
 
 /-! ### Section 5: Kernel-Verified Rejected Constant-Time Mutants (Negative Witnesses) -/
 
