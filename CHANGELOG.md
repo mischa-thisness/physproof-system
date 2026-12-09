@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Accessible README Technical Explainers (`README.md`):** Added unobtrusive italic conceptual explainers immediately after the header summary, throughout *What Is PhysProof System?* and *Why PhysProof System?*, and alongside the 4-package diamond architecture, Stage-3 hardware/memory map, all 5 verified subsystems (including `pp_vault_gate` Verilog and `custom-0` opcodes), SKY130A PPA/DRC/LVS signoff, 3-tier trust boundary, expandable ROM/mutant/closure/chain ledgers, CI matrix, and companion ecosystem table (`physproof-forge` added) — preserving all verified metrics, links, and `md_viewer.js`-compatible single-line italics.
+
 ### Added
 - **Indigenous 3-Layer Zero-`unsafe` Epistemic Gate, Supply-Chain Firewall & Non-Vacuity Witnesses (`CNL-20261209-F1FD` / `DR-20261209-7728` — `scripts/{check_trust_surface.py,ndjson_signature_gate.py,headline_signature_pins.json,epistemic_gate_core.lean,run_epistemic_sweep.py,export_proofs.py,test_export_proofs_gate.py}`, `isa/PhysProofISA/ConstTime.lean`, `silicon/PhysProofSoC/RefinementProof.lean`, `silicon/scripts/soc_loop.py`, `integration/PhysProofSystem/Custom0Lowering.lean`, `.github/workflows/ci-{os,silicon,proofs}.yml`, `TRUST.md`, `docs/{README.md,research/,council/}`):**
   - **Supply-Chain & `enableInitializersExecution` Firewall (`scripts/check_trust_surface.py`):** Extended the nesting-aware Lean 4 escape-hatch ratchet to ban `enableInitializersExecution` across all 5 packages + `scripts/*.lean` (`45` `.lean` files) and added fail-closed `scan_supply_chain()` blocking `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, and `GPL` across manifests, `.gitmodules`, and Lean/Rust package sources, wired into `ci-os.yml`, `ci-silicon.yml`, and `ci-proofs.yml`.
