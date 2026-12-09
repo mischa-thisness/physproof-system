@@ -173,4 +173,71 @@ theorem custom0_mac61_full_lowering_triangle
     hRa hR0 hR1 hR2 hPhase hH hTr hDr hWord hRd hk1 hk2 hmsg
   exact ⟨h2.1.trans h1.1.symm, h1.1, h1.2.1⟩
 
+/-- Non-vacuity witness (`CNL-20261209-F1FD` Layer 3): concrete `regs`, `Stage3State`, `SocState`,
+    and non-zero `Fin P61` inputs `(k1=7, k2=13, msg=42)` simultaneously inhabit EVERY hypothesis
+    of `custom0_mac61_lowers_wcMac61Routine`, `custom0_mac61_lowers_rustc_wc_mac_block`, and
+    `custom0_mac61_full_lowering_triangle`, verifying identical lowered tags across all 3 tiers. -/
+theorem nonvacuous_custom0_mac61_lowering_witness :
+    ∃ (regs : BitVec 5 → BitVec 64) (st : Stage3State) (s : SocState) (pcPa : BitVec 64)
+      (rd rs1 rs2 rs3 : BitVec 5) (k1 k2 msg : Fin P61),
+      regs 1#5 = RET_ADDR ∧
+      regs 10#5 = BitVec.ofNat 64 k1.val ∧
+      regs 11#5 = BitVec.ofNat 64 k2.val ∧
+      regs 12#5 = BitVec.ofNat 64 msg.val ∧
+      MModeRomExecReady st wcMac61Routine ∧
+      readReg3 st 10#5 = BitVec.ofNat 64 k1.val ∧
+      readReg3 st 11#5 = BitVec.ofNat 64 msg.val ∧
+      readReg3 st 12#5 = BitVec.ofNat 64 k2.val ∧
+      s.phase = .fetch ∧
+      (s.arch.halted || s.arch.trapped) = false ∧
+      translateStage3 s.arch s.arch.pc 4 .exec = .ok pcPa ∧
+      inDramRange pcPa 4 = true ∧
+      readU32 s.arch.mem pcPa = encPpMac61 rd rs1 rs2 rs3 ∧
+      rd ≠ 0#5 ∧
+      readReg3 s.arch rs1 = BitVec.ofNat 64 k1.val ∧
+      readReg3 s.arch rs2 = BitVec.ofNat 64 k2.val ∧
+      readReg3 s.arch rs3 = BitVec.ofNat 64 msg.val ∧
+      readReg3 (execCryptoFunc 48 (mkCryptoCallState rv64_wc_mac_block_words regs)) 10#5 =
+        readReg3 (runStage3 wcMac61Routine.length st) 10#5 ∧
+      readReg3 (runStage3 wcMac61Routine.length st) 10#5 =
+        readReg3 (rtlRun 4 s).arch rd ∧
+      readReg3 (rtlRun 4 s).arch rd = BitVec.ofNat 64 (wcMac61 k1 k2 msg).val := by
+  let k1 : Fin P61 := ⟨7, by decide⟩
+  let k2 : Fin P61 := ⟨13, by decide⟩
+  let msg : Fin P61 := ⟨42, by decide⟩
+  let regs : BitVec 5 → BitVec 64 := fun r =>
+    if r == 1#5 then RET_ADDR
+    else if r == 10#5 then BitVec.ofNat 64 k1.val
+    else if r == 11#5 then BitVec.ofNat 64 k2.val
+    else if r == 12#5 then BitVec.ofNat 64 msg.val
+    else 0#64
+  let swRegs : BitVec 5 → BitVec 64 := fun r =>
+    if r == 10#5 then BitVec.ofNat 64 k1.val
+    else if r == 11#5 then BitVec.ofNat 64 msg.val
+    else if r == 12#5 then BitVec.ofNat 64 k2.val
+    else 0#64
+  let st : Stage3State := { mkStage3State wcMac61Routine [] [] with regs := swRegs }
+  let hwWord : BitVec 32 := encPpMac61 10#5 10#5 12#5 11#5
+  let sArch : Stage3State := { mkStage3State [hwWord] [] [] with regs := swRegs }
+  let s : SocState := { arch := sArch, pendingArch := sArch }
+  have hReady : MModeRomExecReady st wcMac61Routine := by
+    refine ⟨rfl, rfl, rfl, by decide, by decide, pmpAllowsMModeRom_of_pmpOff st rfl, ?_⟩
+    exact codeLoadedAt_initStage3Mem wcMac61Routine [] [] (by decide)
+  have hWord : readU32 s.arch.mem MROM_BASE = hwWord := by
+    have hLoad := codeLoadedAt_initStage3Mem [hwWord] [] [] (by decide) 0 hwWord rfl
+    simpa [s, sArch, mkStage3State] using hLoad
+  have hTr : translateStage3 s.arch s.arch.pc 4 .exec = .ok MROM_BASE := by
+    have hPmpOk : pmpAllow8Range s.arch PRIV_M MROM_BASE 4 PMP_X = true := by
+      unfold pmpAllow8Range pmpAllow8 pmpAllow8Raw
+      simp [s, sArch, mkStage3State, pmpEntryMatch, PRIV_M]
+    change (if pmpAllow8Range s.arch PRIV_M MROM_BASE 4 PMP_X then TransResult.ok MROM_BASE else TransResult.accessFault) = _
+    rw [hPmpOk]
+    rfl
+  have hDr : inDramRange MROM_BASE 4 = true := by decide
+  have hTri := custom0_mac61_full_lowering_triangle regs st s MROM_BASE 10#5 10#5 12#5 11#5 k1 k2 msg
+    rfl rfl rfl rfl hReady rfl rfl rfl rfl rfl hTr hDr hWord (by decide) rfl rfl rfl
+  exact ⟨regs, st, s, MROM_BASE, 10#5, 10#5, 12#5, 11#5, k1, k2, msg,
+    rfl, rfl, rfl, rfl, hReady, rfl, rfl, rfl, rfl, rfl, hTr, hDr, hWord,
+    by decide, rfl, rfl, rfl, hTri.1, hTri.2.1, hTri.2.2⟩
+
 end PhysProofSystem.Custom0Lowering

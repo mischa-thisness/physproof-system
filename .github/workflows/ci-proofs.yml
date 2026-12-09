@@ -9,7 +9,10 @@ on:
       - 'os/**'
       - 'silicon/**'
       - 'integration/**'
+      - 'scripts/check_trust_surface.py'
       - 'scripts/export_proofs.py'
+      - 'scripts/ndjson_signature_gate.py'
+      - 'scripts/headline_signature_pins.json'
       - 'scripts/wasm_verify_gate.mjs'
       - 'scripts/test_export_proofs_gate.py'
       - 'scripts/nanoda-verify/**'
@@ -22,7 +25,10 @@ on:
       - 'os/**'
       - 'silicon/**'
       - 'integration/**'
+      - 'scripts/check_trust_surface.py'
       - 'scripts/export_proofs.py'
+      - 'scripts/ndjson_signature_gate.py'
+      - 'scripts/headline_signature_pins.json'
       - 'scripts/wasm_verify_gate.mjs'
       - 'scripts/test_export_proofs_gate.py'
       - 'scripts/nanoda-verify/**'
@@ -106,6 +112,8 @@ jobs:
           PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
         run: |
           node --version
+          python3 scripts/check_trust_surface.py --self-test
+          python3 scripts/ndjson_signature_gate.py --self-test
           python3 scripts/test_export_proofs_gate.py
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL

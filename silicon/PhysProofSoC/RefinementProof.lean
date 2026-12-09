@@ -3951,4 +3951,47 @@ theorem rtl_n_umode_insts_refines_runStage3 (n : Nat) (s : SocState)
     rw [hStep.1] at hRest
     exact hRest
 
+/-- Non-vacuity witness (`CNL-20261209-F1FD` Layer 3): concrete Stage-3 U-mode `SocState`s
+    holding distinct Secret Vault bytes (`0xAA` vs `0x55` at `VAULT_BASE`) satisfy every
+    hypothesis of `rtl_cycle_vault_noninterference` (`phase = .fetch`, `stage3PmpActive`,
+    `SocLowEquiv`) and produce identical observable hardware wires and Landauer counters over
+    4 clock cycles. -/
+theorem nonvacuous_rtl_cycle_vault_noninterference_witness :
+    ∃ s1 s2 : SocState,
+      s1.phase = .fetch ∧
+      s1.arch.privMode = PRIV_U ∧
+      stage3PmpActive s1.arch ∧
+      SocLowEquiv s1 s2 ∧
+      s1.arch.mem VAULT_BASE ≠ s2.arch.mem VAULT_BASE ∧
+      (rtlRunUmode 4 s1).lastSignals = (rtlRunUmode 4 s2).lastSignals ∧
+      (rtlRunUmode 4 s1).merasure = (rtlRunUmode 4 s2).merasure ∧
+      (rtlRunUmode 4 s1).mtoggle = (rtlRunUmode 4 s2).mtoggle := by
+  let mkArch (sec : BitVec 8) : Stage3State := {
+    pc := 0x80002000#64,
+    mem := writeByte (initStage3Mem [] [0x00000013#32] []) VAULT_BASE sec,
+    pmpcfg0 := STAGE3_PMPCFG0,
+    pmpaddr0 := STAGE3_PMPADDR0, pmpaddr1 := STAGE3_PMPADDR1,
+    pmpaddr2 := STAGE3_PMPADDR2, pmpaddr3 := STAGE3_PMPADDR3,
+    pmpaddr4 := STAGE3_PMPADDR4, pmpaddr5 := STAGE3_PMPADDR5,
+    pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7,
+    privMode := PRIV_U
+  }
+  let s1 : SocState := { arch := mkArch 0xAA#8, pendingArch := mkArch 0xAA#8 }
+  let s2 : SocState := { arch := mkArch 0x55#8, pendingArch := mkArch 0x55#8 }
+  have hArchEq : LowEquiv3 s1.arch s2.arch := by
+    refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+            rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+    intro a hNV
+    have hne : a ≠ VAULT_BASE := by intro heq; subst heq; revert hNV; decide
+    simp [s1, s2, mkArch, writeByte, hne]
+  have hSocEq : SocLowEquiv s1 s2 :=
+    ⟨hArchEq, rfl, rfl, rfl, rfl, rfl, hArchEq,
+     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hPmp : stage3PmpActive s1.arch := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hNi := rtl_cycle_vault_noninterference 4 s1 s2 rfl hPmp hSocEq
+  have hDiff : s1.arch.mem VAULT_BASE ≠ s2.arch.mem VAULT_BASE := by
+    simp [s1, s2, mkArch, writeByte]
+  exact ⟨s1, s2, rfl, rfl, hPmp, hSocEq, hDiff, hNi.2.1, hNi.2.2.1, hNi.2.2.2⟩
+
 end PhysProofSoC.RefinementProof

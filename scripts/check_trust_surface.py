@@ -32,7 +32,31 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("trustedArith", re.compile(r"(?<!`)\btrustedArith\b")),
     ("native_decide", re.compile(r"(?<!`)\bnative_decide\b")),
     ("unsafe", re.compile(r"(?<!`)\bunsafe\b")),
+    ("enableInitializersExecution", re.compile(r"(?<!`)\benableInitializersExecution\b")),
 ]
+
+# CNL-20261209-F1FD Supply-Chain & Copyleft Boundary Firewall (zero waivers):
+# Blocks any dependency, submodule, manifest, or code reference to NoCompiler,
+# live LGPL SpecFloat.lean, nightly rustc_private, LGPL, or GPL across core repos.
+SUPPLY_CHAIN_DENYLIST: list[tuple[str, re.Pattern[str]]] = [
+    ("NoCompiler", re.compile(r"\b(?:nullg[-_])?nocompiler\b|h5i-dev/NoCompiler", re.IGNORECASE)),
+    ("SpecFloat.lean", re.compile(r"\bSpecFloat\.lean\b", re.IGNORECASE)),
+    ("rustc_private", re.compile(r"\brustc_private\b")),
+    ("LGPL", re.compile(r"\bLGPL\b", re.IGNORECASE)),
+    ("GPL", re.compile(r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?)\b", re.IGNORECASE)),
+]
+
+MANIFEST_FILENAMES = frozenset(
+    {
+        ".gitmodules",
+        "lakefile.toml",
+        "lakefile.lean",
+        "lake-manifest.json",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+    }
+)
 
 
 def lex_code_only(src: str) -> str:
@@ -111,6 +135,39 @@ def scan_source(rel: str, src: str) -> list[str]:
     return findings
 
 
+def scan_supply_chain_text(rel: str, txt: str) -> list[str]:
+    findings: list[str] = []
+    for label, rx in SUPPLY_CHAIN_DENYLIST:
+        for m in rx.finditer(txt):
+            ln = txt.count("\n", 0, m.start()) + 1
+            findings.append(f"{rel}:{ln}: forbidden supply-chain/copyleft token `{label}` (`{m.group(0).strip()}`)")
+    return findings
+
+
+def scan_supply_chain(root: Path) -> tuple[int, list[str]]:
+    """Fail-closed scan of manifests, submodules, Rust crates, and Lean packages."""
+    findings: list[str] = []
+    files_scanned = 0
+    skip_dirs = {".git", ".lake", "target", "build", "docs", "__pycache__", "node_modules"}
+
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        rel_parts = p.relative_to(root).parts
+        if any(part in skip_dirs for part in rel_parts):
+            continue
+        rel = p.relative_to(root).as_posix()
+        is_manifest = p.name in MANIFEST_FILENAMES
+        is_pkg_code = (len(rel_parts) >= 2 and rel_parts[0] in PACKAGES and p.suffix in (".lean", ".rs"))
+        is_script_lean = (len(rel_parts) >= 2 and rel_parts[0] == "scripts" and p.suffix == ".lean")
+        if not (is_manifest or is_pkg_code or is_script_lean):
+            continue
+        files_scanned += 1
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        findings.extend(scan_supply_chain_text(rel, txt))
+    return files_scanned, findings
+
+
 def run_self_test() -> None:
     clean = """-- unsafe implemented_by csimp @[extern "x"] native_decide
 /- outer /- unsafe csimp -/ implemented_by -/
@@ -127,9 +184,21 @@ def n := `native_decide
         ("trustedArith", "theorem a : True := by exact trustedArith"),
         ("native_decide", "theorem b : true = true := by native_decide"),
         ("unsafe", "unsafe def u : Nat := 0"),
+        ("enableInitializersExecution", "def f := Lean.enableInitializersExecution"),
     ]:
         hits = scan_source("Bad.lean", snippet)
         assert len(hits) == 1 and label in hits[0], f"Missed {label}: {hits}"
+
+    assert scan_supply_chain_text("lakefile.toml", 'name = "physproof"\nlicense = "MIT"\n') == []
+    for label, snippet in [
+        ("NoCompiler", 'git = "https://github.com/h5i-dev/NoCompiler"'),
+        ("SpecFloat.lean", "import SpecFloat.lean"),
+        ("rustc_private", "#![feature(rustc_private)]"),
+        ("LGPL", 'license = "LGPL-2.1"'),
+        ("GPL", 'license = "GPL-3.0"'),
+    ]:
+        hits = scan_supply_chain_text("Manifest.toml", snippet)
+        assert any(label in h for h in hits), f"Supply-chain self-test missed {label}: {hits}"
 
 
 def main() -> int:
@@ -155,21 +224,29 @@ def main() -> int:
             if ".lake" in p.parts:
                 continue
             files.append(p)
+    scripts_dir = root / "scripts"
+    if scripts_dir.is_dir():
+        for p in sorted(scripts_dir.rglob("*.lean")):
+            files.append(p)
 
     all_findings: list[str] = []
     for p in files:
         rel = p.relative_to(root).as_posix()
         all_findings.extend(scan_source(rel, p.read_text(encoding="utf-8", errors="replace")))
 
+    sc_count, sc_findings = scan_supply_chain(root)
+    all_findings.extend(sc_findings)
+
     if all_findings:
-        print(f"Trust-surface gate FAILED: {len(all_findings)} escape-hatch finding(s):", file=sys.stderr)
+        print(f"Trust-surface gate FAILED: {len(all_findings)} finding(s):", file=sys.stderr)
         for f in all_findings:
             print(f"  - {f}", file=sys.stderr)
         return 1
 
     print(
-        f"Trust-surface escape-hatch gate PASSED ({len(files)} .lean files across {len(PACKAGES)} packages: "
-        f"0 implemented_by, 0 csimp, 0 @[extern], 0 unsafe, 0 skipKernelTC, 0 trustedArith, 0 native_decide)."
+        f"Trust-surface & supply-chain gate PASSED ({len(files)} .lean files + {sc_count} manifests/pkg sources "
+        f"across {len(PACKAGES)} packages: 0 escape hatches, 0 enableInitializersExecution, "
+        f"0 NoCompiler/SpecFloat.lean/rustc_private/LGPL/GPL)."
     )
     return 0
 

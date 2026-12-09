@@ -1745,4 +1745,28 @@ theorem public_loop_branch_and_ret_accepted :
     checkBlockCtOk [encAddi 10#5 10#5 1#12, 0x00008067#32] SECRET_A0_MASK = true := by
   decide
 
+/-- Non-vacuity witness (`CNL-20261209-F1FD` Layer 3): concrete `Stage3State` instances witness
+    standalone `CtMModePmpReady` across all three M-mode PMP regimes — unlocked reset PMP
+    (`pmpcfg0 = 0`), locked Stage-1 PMP (`STAGE1_PMPCFG0`), and live 7-entry locked Stage-3 PMP
+    (`stage3PmpActive`) paired with a non-zero active Sv39 `satp`. -/
+theorem nonvacuous_ctMModePmpReady_witness :
+    ∃ stOff st1 st3 : Stage3State,
+      stOff.pmpcfg0 = 0#64 ∧ CtMModePmpReady stOff ∧
+      st1.pmpcfg0 = STAGE1_PMPCFG0 ∧ st1.pmpaddr0 = STAGE1_PMPADDR0 ∧ CtMModePmpReady st1 ∧
+      stage3PmpActive st3 ∧ st3.satp ≠ 0#64 ∧ CtMModePmpReady st3 := by
+  let stOff : Stage3State := {}
+  let st1 : Stage3State := { pmpcfg0 := STAGE1_PMPCFG0, pmpaddr0 := STAGE1_PMPADDR0 }
+  let st3 : Stage3State := {
+    pmpcfg0 := STAGE3_PMPCFG0,
+    pmpaddr0 := STAGE3_PMPADDR0, pmpaddr1 := STAGE3_PMPADDR1,
+    pmpaddr2 := STAGE3_PMPADDR2, pmpaddr3 := STAGE3_PMPADDR3,
+    pmpaddr4 := STAGE3_PMPADDR4, pmpaddr5 := STAGE3_PMPADDR5,
+    pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7,
+    satp := 0x8000000000080006#64
+  }
+  refine ⟨stOff, st1, st3, rfl, ctMModePmpReady_of_pmpOff stOff rfl,
+    rfl, rfl, ctMModePmpReady_of_stage1Pmp st1 rfl rfl,
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, by decide,
+    ctMModePmpReady_of_stage3PmpActive st3 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+
 end PhysProofISA.ConstTime

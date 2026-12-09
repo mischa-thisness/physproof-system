@@ -595,6 +595,7 @@ def main() -> int:
     ap.add_argument("--merge-manifest", type=pathlib.Path, default=None, help="Existing proofs.json to merge with (writes merged proofs.json to --out-dir and updates --write-manifest if set)")
     ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
     ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2 (blocked if 3-axis Wasm gate fails)")
+    ap.add_argument("--signature-pins", type=pathlib.Path, default=REPO_ROOT / "scripts" / "headline_signature_pins.json", help="Canonical Layer 1 NDJSON target-type SHA-256 pin file")
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     args = ap.parse_args()
 
@@ -640,6 +641,13 @@ def main() -> int:
         print(f"[export] Using leanexport={leanexport_bin} and nanoda_verify={nanoda_bin} (Wasm gate skipped)", flush=True)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import ndjson_signature_gate as nsg  # noqa: E402
+
+    nsg.run_self_test()
+    sig_pins: dict[str, Any] = {}
+    if args.signature_pins and args.signature_pins.is_file():
+        sig_pins = json.loads(args.signature_pins.read_text(encoding="utf-8")).get("proofs", {})
     exported_entries: list[dict[str, Any]] = []
     wasm_rows: list[dict[str, Any]] = []
     gate_failures: list[str] = []
@@ -669,6 +677,11 @@ def main() -> int:
         fmt_ver = first_line.get("meta", {}).get("format", {}).get("version", "")
         if fmt_ver != "3.1.0":
             raise RuntimeError(f"Expected lean4export format 3.1.0, got {fmt_ver!r} for {key}")
+
+        # Layer 1 Epistemic Gate (CNL-20261209-F1FD): recursive NDJSON binder audit + canonical SHA-256 pin check
+        sig_res = nsg.audit_ndjson_bytes(raw, decl, expected_pin=sig_pins.get(key) if sig_pins else None)
+        if not sig_res["ok"]:
+            raise RuntimeError(f"Layer 1 NDJSON signature gate REJECTED {key} ({decl}): {sig_res['findings']}")
 
         gz = deterministic_gzip(raw)
         out_gz = args.out_dir / f"{key}.ndjson.gz"

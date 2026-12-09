@@ -10,6 +10,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 | ID / Date | Verdict | Consensus | Paired Dossier | Document |
 | :--- | :--- | :---: | :--- | :--- |
+| `CNL-20261209-F1FD` (2026-12-08) | `REJECT` (94%) | 7/7 | [DR-20261209-7728](research/DR-20261209-7728_nocompiler_physproof_integration.md) | [Reject NoCompiler Integration & Pattern A; Ship Indigenous PhysProof Epistemic Gates](council/CNL-20261209-F1FD_nocompiler_rejection_epistemic_gates.md) |
 | `CNL-20261207-3370` (2026-12-07) | `APPROVE_WITH_GATES` (92%) | 7/7 | [DR-20261206-TACIT](research/DR-20261206-TACIT_tacit_research_physproof_nullg.md) | [Lock Zero-Churn `physproof-system` Phase 1; Defer `nullg-vane` H16/H17 Search](council/CNL-20261207-3370_phase1_physproof_nullg_tacit.md) |
 
 ---
@@ -18,6 +19,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 | ID / Date | Grade · Conf | Primary Ratio | Document |
 | :--- | :---: | :---: | :--- |
+| `DR-20261209-7728` (2026-12-08) | `A` · 95% | 95% | [Integrating `nullg-NoCompiler` (`v0.1.5`) with the PhysProof 4-Repo Verified Stack](research/DR-20261209-7728_nocompiler_physproof_integration.md) |
 | `DR-20261206-TACIT` (2026-12-07) | `A` · 91% | 95% | [Tacit Research Kernel-Checked Machine-Code Optimization: Applicability to PhysProof & NullG](research/DR-20261206-TACIT_tacit_research_physproof_nullg.md) |
 
 ---

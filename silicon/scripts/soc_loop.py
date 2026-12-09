@@ -61,6 +61,7 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_vault_zeroize_clears_slot"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_mac61_mmio_refines_itscrypto"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"),
+    ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.nonvacuous_rtl_cycle_vault_noninterference_witness"),
     ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.decodeSoc_eq_stage3_of_not_illegal"),
     ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_checkBlockCt_trace_sound"),
     ("PhysProofSoC.RtlConstTime", "PhysProofSoC.RtlConstTime.rtl_checkLeafCt_trace_sound"),

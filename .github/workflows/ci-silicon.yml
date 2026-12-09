@@ -9,6 +9,8 @@ on:
       - 'silicon/**'
       - 'integration/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/epistemic_gate_core.lean'
+      - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-silicon.yml'
   pull_request:
@@ -18,6 +20,8 @@ on:
       - 'silicon/**'
       - 'integration/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/epistemic_gate_core.lean'
+      - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-silicon.yml'
   workflow_dispatch:
@@ -156,13 +160,13 @@ jobs:
           eq = (doc.get("eda") or {}).get("yosys_equiv") or {}
           eq_mods = eq.get("modules") or {}
           assert mut["passed"] and mut["killed_count"] >= 11 and mut["killed_count"] == mut["total_count"], f"Expected >=11/11 killed HW mutants, got {mut}"
-          assert ax["passed"] and ax["theorem_count"] == 47, f"Expected 47 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
+          assert ax["passed"] and ax["theorem_count"] == 48, f"Expected 48 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
           assert eq.get("status") == "pass" and len(eq_mods) == 9 and all(v.get("status") == "proved_equiv" for v in eq_mods.values()), f"Expected 9/9 yosys equiv proved_equiv, got {eq}"
-          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/47 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/9 yosys equiv proved_equiv")
+          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/48 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/9 yosys equiv proved_equiv")
           PY
           cat build/soc.json
 
-      - name: Verify PhysProofSystem.Custom0Lowering (4 integration lowering theorems, 0 sorryAx, 0 ofReduceBool)
+      - name: Verify PhysProofSystem.Custom0Lowering (5 integration lowering theorems + Layer 2 epistemic gate, 0 sorryAx, 0 ofReduceBool)
         working-directory: integration
         run: |
           lake build PhysProofSystem.Custom0Lowering
@@ -172,6 +176,7 @@ jobs:
           #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_lowers_wcMac61Routine
           #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_lowers_rustc_wc_mac_block
           #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_full_lowering_triangle
+          #print axioms PhysProofSystem.Custom0Lowering.nonvacuous_custom0_mac61_lowering_witness
           EOF
           OUT=$(lake env lean /tmp/ci_custom0_axioms.lean)
           echo "$OUT"
@@ -180,14 +185,15 @@ jobs:
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           text = os.environ["CI_AXIOMS_OUT"]
           blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-          assert len(blocks) == 4, f"Expected 4 Custom0Lowering axiom blocks, got {len(blocks)}"
+          assert len(blocks) == 5, f"Expected 5 Custom0Lowering axiom blocks, got {len(blocks)}"
           for name, raw in blocks:
               axs = [a.strip() for a in raw.split(",") if a.strip()]
               bad = [a for a in axs if a not in allowed]
               if bad:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
-          print(f"Custom0Lowering Axiom gate PASSED: {len(blocks)}/4 theorems strictly within {sorted(allowed)}")
+          print(f"Custom0Lowering Axiom gate PASSED: {len(blocks)}/5 theorems strictly within {sorted(allowed)}")
           PY
+          python3 ../scripts/run_epistemic_sweep.py --pkg silicon --pkg integration --self-test
 
       - name: Upload Verified SoC Manifest & Emitted Verilog
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

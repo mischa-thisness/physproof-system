@@ -8,6 +8,8 @@ on:
       - 'os/**'
       - 'os-aeneas/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/epistemic_gate_core.lean'
+      - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-os.yml'
   pull_request:
@@ -16,6 +18,8 @@ on:
       - 'os/**'
       - 'os-aeneas/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/epistemic_gate_core.lean'
+      - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-os.yml'
   workflow_dispatch:
@@ -88,7 +92,7 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 258-theorem core axiom gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
+      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 259-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
           (cd ../isa && lake build)
           lake build
@@ -278,7 +282,7 @@ jobs:
           #print axioms PhysProofOS.RustcCryptoValidation.rustc_wc_mac_block_valid_fin
           #print axioms PhysProofOS.RustcCryptoValidation.rustc_crypto_bundle_valid
 
-          -- PhysProofISA.ConstTime (25: hoisted architectural constant-time taint verifier, locked-PMP/Stage-3 trace soundness & 8 rejected mutants)
+          -- PhysProofISA.ConstTime (26: hoisted architectural constant-time taint verifier, locked-PMP/Stage-3 trace soundness, non-vacuity witness & 8 rejected mutants)
           #print axioms PhysProofISA.ConstTime.regLowEquiv_mono
           #print axioms PhysProofISA.ConstTime.checkInstrCt_event_sound
           #print axioms PhysProofISA.ConstTime.checkInstrCt_step_alu_sound
@@ -304,6 +308,7 @@ jobs:
           #print axioms PhysProofISA.ConstTime.mutant_transitive_taint_branch_rejected
           #print axioms PhysProofISA.ConstTime.mutant_internal_branch_skip_untaint_rejected
           #print axioms PhysProofISA.ConstTime.public_loop_branch_and_ret_accepted
+          #print axioms PhysProofISA.ConstTime.nonvacuous_ctMModePmpReady_witness
 
           -- PhysProofOS.SuperoptEquiv (28: strengthened C-ABI + uartTx/CSR frame-preserving RV64 superopt equivalence, leaf & Horner wcPolyHash dynamic CT traces & 9 rejected mutants)
           #print axioms PhysProofOS.SuperoptEquiv.runStage3_preserves_abiFrame
@@ -408,14 +413,15 @@ jobs:
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           text = os.environ["CI_AXIOMS_OUT"]
           blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-          assert len(blocks) == 258, f"Expected 258 axiom blocks, got {len(blocks)}"
+          assert len(blocks) == 259, f"Expected 259 axiom blocks, got {len(blocks)}"
           for name, raw in blocks:
               axs = [a.strip() for a in raw.split(",") if a.strip()]
               bad = [a for a in axs if a not in allowed]
               if bad:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
-          print(f"Axiom gate PASSED: {len(blocks)}/258 theorems strictly within {sorted(allowed)}")
+          print(f"Axiom gate PASSED: {len(blocks)}/259 theorems strictly within {sorted(allowed)}")
           PY
+          python3 ../scripts/run_epistemic_sweep.py --pkg os --self-test
 
       - name: Test #![no_std] Rust firmware crate & verify live rustc 1.100.0 RV64GC binary parity (12/12 functions)
         run: |
@@ -550,3 +556,4 @@ jobs:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
           print(f"Aeneas Refinement Axiom gate PASSED: {len(blocks)}/13 theorems strictly within {sorted(allowed)}")
           PY
+          python3 ../scripts/run_epistemic_sweep.py --pkg os-aeneas

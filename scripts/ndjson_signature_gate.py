@@ -1,0 +1,837 @@
+#!/usr/bin/env python3
+"""Layer 1 Indigenous Epistemic Gate: Pure-Python lean4export 3.1.0 NDJSON Binder & Target-Type Digest Auditor.
+
+Ratified by Executive Council CNL-20261209-F1FD (zero NoCompiler IP, zero unsafe, zero TOML mirror,
+zero Lean execution, 0 B Wasm closure bloat).
+
+Audits every exported `lean4export 3.1.0` `.ndjson.gz` proof closure in `physproof-system`:
+  1. Verifies strict safety & standard axioms (`<= {propext, Classical.choice, Quot.sound}`, 0 unsafe decls).
+  2. Recursively unfolds user `def`/`abbrev`, `And`/`Prod`/`Exists`/`Subtype`, and 1-constructor `structure`
+     fields in hypothesis binder positions to reject:
+       - vacuous contradictions (`False`, `Empty`, `PEmpty`, `Not True`), even smuggled inside helper defs/structs;
+       - leaked internal static-checker hypotheses (`checkBlockCt`, `checkBlockCtOk`, `checkRoutineCtOk`, etc.)
+         on non-soundness headline theorems;
+       - vacuous conclusions (`True`, `Exists _ True`, syntactic `a = a`) and restated hypotheses (`P -> P`).
+  3. Computes alpha-invariant canonical SHA-256 digests of BOTH the target theorem type (`target_type_sha256`)
+     and its transitive `PhysProof*` definition cone (`target_type_cone_sha256`), ignoring alpha-renamable
+     binder names so benign variable renames produce 0% false-positive churn while any semantic signature or
+     upstream helper-definition drift fails closed against `scripts/headline_signature_pins.json`.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import gzip
+import hashlib
+import json
+import os
+import pathlib
+import sys
+import time
+from typing import Any
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_PINS_PATH = REPO_ROOT / "scripts" / "headline_signature_pins.json"
+ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+
+# Soundness meta-theorems whose mathematical statement legitimately quantifies over a checker returning true/some.
+ALLOWED_CHECKER_SOUNDNESS_META_THEOREMS = frozenset(
+    {
+        "PhysProofISA.ConstTime.checkBlockCt_trace_sound",
+    }
+)
+
+# Internal checker/oracle predicates that must NEVER appear as unverified hypotheses on concrete headline theorems.
+FORBIDDEN_CHECKER_HYP_CONSTS = frozenset(
+    {
+        "PhysProofISA.ConstTime.checkBlockCt",
+        "PhysProofISA.ConstTime.checkBlockCtOk",
+        "PhysProofISA.ConstTime.checkRoutineCt",
+        "PhysProofISA.ConstTime.checkRoutineCtOk",
+        "PhysProofISA.ConstTime.checkStepCt",
+        "PhysProofOS.ConstTime.checkBlockCt",
+        "PhysProofOS.ConstTime.checkBlockCtOk",
+        "PhysProofOS.ConstTime.checkRoutineCt",
+        "PhysProofOS.ConstTime.checkRoutineCtOk",
+    }
+)
+
+VACUOUS_FALSE_CONSTS = frozenset({"False", "Empty", "PEmpty"})
+CONJUNCTIVE_CONSTS = frozenset({"And", "Prod", "PProd"})
+EXISTENTIAL_CONSTS = frozenset({"Exists", "Sigma", "PSigma", "Subtype"})
+
+
+class NdjsonExport:
+    """Parsed in-memory representation of a lean4export 3.1.0 NDJSON file."""
+
+    def __init__(self) -> None:
+        self.format_version: str = ""
+        self.names: dict[int, str] = {0: ""}
+        self.levels: dict[int, Any] = {0: ("zero",)}
+        self.exprs: dict[int, tuple[str, Any]] = {}
+        self.thms: dict[str, dict[str, Any]] = {}
+        self.defs: dict[str, dict[str, Any]] = {}
+        self.inductives: dict[str, dict[str, Any]] = {}
+        self.axioms: dict[str, dict[str, Any]] = {}
+        self.opaques: dict[str, dict[str, Any]] = {}
+        self.unsafe_decls: list[str] = []
+
+    @classmethod
+    def load_bytes(cls, raw: bytes) -> "NdjsonExport":
+        exp = cls()
+        for raw_line in raw.splitlines():
+            if not raw_line:
+                continue
+            obj = json.loads(raw_line)
+            if "in" in obj:
+                idx = obj["in"]
+                if "str" in obj:
+                    pre = exp.names.get(obj["str"]["pre"], "")
+                    s = obj["str"]["str"]
+                    exp.names[idx] = f"{pre}.{s}" if pre else s
+                elif "num" in obj:
+                    pre = exp.names.get(obj["num"]["pre"], "")
+                    i = obj["num"]["i"]
+                    exp.names[idx] = f"{pre}.{i}" if pre else str(i)
+            elif "il" in obj:
+                idx = obj["il"]
+                if "succ" in obj:
+                    exp.levels[idx] = ("succ", obj["succ"])
+                elif "max" in obj:
+                    exp.levels[idx] = ("max", obj["max"][0], obj["max"][1])
+                elif "imax" in obj:
+                    exp.levels[idx] = ("imax", obj["imax"][0], obj["imax"][1])
+                elif "param" in obj:
+                    exp.levels[idx] = ("param", obj["param"])
+            elif "ie" in obj:
+                idx = obj["ie"]
+                for kind in ("app", "lam", "forallE", "letE", "const", "bvar", "sort", "proj", "natVal", "strVal", "mdata"):
+                    if kind in obj:
+                        exp.exprs[idx] = (kind, obj[kind])
+                        break
+            elif "thm" in obj:
+                t = obj["thm"]
+                name = exp.names[t["name"]]
+                exp.thms[name] = t
+            elif "def" in obj:
+                d = obj["def"]
+                name = exp.names[d["name"]]
+                exp.defs[name] = d
+                if d.get("safety", "safe") != "safe":
+                    exp.unsafe_decls.append(f"def:{name}({d.get('safety')})")
+            elif "inductive" in obj:
+                ind = obj["inductive"]
+                for ty in ind.get("types", []):
+                    tname = exp.names[ty["name"]]
+                    exp.inductives[tname] = {
+                        "type_rec": ty,
+                        "ctors": ind.get("ctors", []),
+                        "numParams": ty.get("numParams", 0),
+                        "isUnsafe": bool(ty.get("isUnsafe", False)),
+                    }
+                    if ty.get("isUnsafe"):
+                        exp.unsafe_decls.append(f"inductive:{tname}")
+            elif "axiom" in obj:
+                ax = obj["axiom"]
+                name = exp.names[ax["name"]]
+                exp.axioms[name] = ax
+                if ax.get("isUnsafe"):
+                    exp.unsafe_decls.append(f"axiom:{name}")
+            elif "opaque" in obj:
+                op = obj["opaque"]
+                name = exp.names[op["name"]]
+                exp.opaques[name] = op
+                if op.get("isUnsafe"):
+                    exp.unsafe_decls.append(f"opaque:{name}")
+            elif "meta" in obj:
+                exp.format_version = obj["meta"].get("format", {}).get("version", "")
+        return exp
+
+    @classmethod
+    def load_gz(cls, path: pathlib.Path) -> "NdjsonExport":
+        return cls.load_bytes(gzip.decompress(path.read_bytes()))
+
+    def level_canon(self, lid: int, cache: dict[int, str]) -> str:
+        if lid in cache:
+            return cache[lid]
+        node = self.levels.get(lid, ("zero",))
+        tag = node[0]
+        if tag == "zero":
+            res = "0"
+        elif tag == "param":
+            res = f"P({self.names.get(node[1], '?')})"
+        elif tag == "succ":
+            res = f"S({self.level_canon(node[1], cache)})"
+        elif tag == "max":
+            res = f"M({self.level_canon(node[1], cache)},{self.level_canon(node[2], cache)})"
+        elif tag == "imax":
+            res = f"I({self.level_canon(node[1], cache)},{self.level_canon(node[2], cache)})"
+        else:
+            res = f"?({lid})"
+        cache[lid] = res
+        return res
+
+    def expr_canon_hash(
+        self,
+        eid: int,
+        cache: dict[int, str],
+        lvl_cache: dict[int, str],
+        referenced_consts: set[str] | None = None,
+    ) -> str:
+        """Alpha-invariant structural SHA-256 of an expression (ignores binder names)."""
+        if eid in cache:
+            if referenced_consts is not None:
+                self._collect_consts(eid, referenced_consts, set())
+            return cache[eid]
+
+        # Iterative post-order traversal to handle deep proof/type expressions safely.
+        stack: list[tuple[int, bool]] = [(eid, False)]
+        while stack:
+            cur, expanded = stack.pop()
+            if cur in cache:
+                continue
+            kind, val = self.exprs[cur]
+            if not expanded:
+                children: list[int] = []
+                if kind == "app":
+                    children = [val["fn"], val["arg"]]
+                elif kind in ("lam", "forallE"):
+                    children = [val["type"], val["body"]]
+                elif kind == "letE":
+                    children = [val["type"], val["value"], val["body"]]
+                elif kind == "proj":
+                    children = [val["struct"]]
+                elif kind == "mdata":
+                    children = [val["expr"]]
+                if children:
+                    stack.append((cur, True))
+                    for ch in children:
+                        if ch not in cache:
+                            stack.append((ch, False))
+                    continue
+
+            if kind == "bvar":
+                payload = f"BV:{val}"
+            elif kind == "sort":
+                payload = f"SR:{self.level_canon(val, lvl_cache)}"
+            elif kind == "const":
+                cname = self.names[val["name"]]
+                us = ",".join(self.level_canon(u, lvl_cache) for u in val.get("us", []))
+                payload = f"CN:{cname}[{us}]"
+            elif kind == "app":
+                payload = f"AP:{cache[val['fn']]}:{cache[val['arg']]}"
+            elif kind == "lam":
+                # Deliberately omit val["name"] for alpha-invariance across benign variable renames.
+                payload = f"LM:{val.get('binderInfo', 'default')}:{cache[val['type']]}:{cache[val['body']]}"
+            elif kind == "forallE":
+                payload = f"FA:{val.get('binderInfo', 'default')}:{cache[val['type']]}:{cache[val['body']]}"
+            elif kind == "letE":
+                payload = f"LT:{int(bool(val.get('nondep', False)))}:{cache[val['type']]}:{cache[val['value']]}:{cache[val['body']]}"
+            elif kind == "proj":
+                tname = self.names[val["typeName"]]
+                payload = f"PR:{tname}.{val['idx']}:{cache[val['struct']]}"
+            elif kind == "natVal":
+                payload = f"NV:{val}"
+            elif kind == "strVal":
+                payload = f"SV:{json.dumps(val, ensure_ascii=False)}"
+            elif kind == "mdata":
+                payload = cache[val["expr"]]
+            else:
+                payload = f"UK:{kind}"
+            cache[cur] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+        if referenced_consts is not None:
+            self._collect_consts(eid, referenced_consts, set())
+        return cache[eid]
+
+    def _collect_consts(self, eid: int, out: set[str], seen: set[int]) -> None:
+        stack = [eid]
+        while stack:
+            cur = stack.pop()
+            if cur in seen or cur not in self.exprs:
+                continue
+            seen.add(cur)
+            kind, val = self.exprs[cur]
+            if kind == "const":
+                out.add(self.names[val["name"]])
+            elif kind == "app":
+                stack.append(val["fn"])
+                stack.append(val["arg"])
+            elif kind in ("lam", "forallE"):
+                stack.append(val["type"])
+                stack.append(val["body"])
+            elif kind == "letE":
+                stack.append(val["type"])
+                stack.append(val["value"])
+                stack.append(val["body"])
+            elif kind == "proj":
+                out.add(self.names[val["typeName"]])
+                stack.append(val["struct"])
+            elif kind == "mdata":
+                stack.append(val["expr"])
+
+    def unwrap_mdata(self, eid: int) -> int:
+        while eid in self.exprs and self.exprs[eid][0] == "mdata":
+            eid = self.exprs[eid][1]["expr"]
+        return eid
+
+    def get_app_fn_args(self, eid: int) -> tuple[int, list[int]]:
+        args: list[int] = []
+        cur = self.unwrap_mdata(eid)
+        while cur in self.exprs and self.exprs[cur][0] == "app":
+            ap = self.exprs[cur][1]
+            args.append(ap["arg"])
+            cur = self.unwrap_mdata(ap["fn"])
+        args.reverse()
+        return cur, args
+
+    def strip_lams(self, eid: int, max_lams: int | None = None) -> int:
+        cur = self.unwrap_mdata(eid)
+        n = 0
+        while cur in self.exprs and self.exprs[cur][0] == "lam":
+            if max_lams is not None and n >= max_lams:
+                break
+            cur = self.unwrap_mdata(self.exprs[cur][1]["body"])
+            n += 1
+        return cur
+
+    def peel_forall(self, eid: int) -> tuple[list[dict[str, Any]], int]:
+        binders: list[dict[str, Any]] = []
+        cur = self.unwrap_mdata(eid)
+        while cur in self.exprs and self.exprs[cur][0] == "forallE":
+            fe = self.exprs[cur][1]
+            binders.append(
+                {
+                    "name": self.names.get(fe["name"], "_"),
+                    "binderInfo": fe.get("binderInfo", "default"),
+                    "type": fe["type"],
+                }
+            )
+            cur = self.unwrap_mdata(fe["body"])
+        return binders, cur
+
+    def _is_true_expr(self, eid: int, depth: int = 0, seen_defs: frozenset[str] = frozenset()) -> bool:
+        if depth > 12 or eid not in self.exprs:
+            return False
+        cur = self.unwrap_mdata(eid)
+        kind, val = self.exprs[cur]
+        if kind == "letE":
+            return self._is_true_expr(val["body"], depth + 1, seen_defs)
+        fn, args = self.get_app_fn_args(cur)
+        if fn not in self.exprs or self.exprs[fn][0] != "const":
+            return False
+        cname = self.names[self.exprs[fn][1]["name"]]
+        if cname == "True":
+            return True
+        if cname in CONJUNCTIVE_CONSTS and len(args) == 2:
+            return self._is_true_expr(args[0], depth + 1, seen_defs) and self._is_true_expr(
+                args[1], depth + 1, seen_defs
+            )
+        if cname in self.defs and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+            body = self.strip_lams(self.defs[cname]["value"], len(args))
+            return self._is_true_expr(body, depth + 1, seen_defs | {cname})
+        return False
+
+    def _is_vacuous_conclusion(self, eid: int, depth: int = 0, seen_defs: frozenset[str] = frozenset()) -> str | None:
+        if depth > 12 or eid not in self.exprs:
+            return None
+        cur = self.unwrap_mdata(eid)
+        kind, val = self.exprs[cur]
+        if kind == "letE":
+            return self._is_vacuous_conclusion(val["body"], depth + 1, seen_defs)
+        if self._is_true_expr(cur, depth, seen_defs):
+            return "conclusion unfolds to `True`"
+        fn, args = self.get_app_fn_args(cur)
+        if fn in self.exprs and self.exprs[fn][0] == "const":
+            cname = self.names[self.exprs[fn][1]["name"]]
+            if cname == "Eq" and len(args) == 3:
+                c_cache: dict[int, str] = {}
+                l_cache: dict[int, str] = {}
+                if self.expr_canon_hash(args[1], c_cache, l_cache) == self.expr_canon_hash(args[2], c_cache, l_cache):
+                    return "conclusion is syntactic reflexivity `a = a`"
+            if cname in EXISTENTIAL_CONSTS and len(args) >= 2:
+                pred_body = self.strip_lams(args[-1], 1)
+                if self._is_true_expr(pred_body, depth + 1, seen_defs):
+                    return f"conclusion is vacuous existential `{cname} _ True`"
+            if cname in self.defs and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+                body = self.strip_lams(self.defs[cname]["value"], len(args))
+                return self._is_vacuous_conclusion(body, depth + 1, seen_defs | {cname})
+        return None
+
+    def _inspect_hyp_expr(
+        self,
+        eid: int,
+        *,
+        allow_checker_hyps: bool,
+        path: str,
+        depth: int,
+        seen_defs: frozenset[str],
+        findings: list[str],
+    ) -> None:
+        """Recursively inspect a positive-polarity hypothesis expression, unfolding defs & structures."""
+        if depth > 14 or eid not in self.exprs:
+            return
+        cur = self.unwrap_mdata(eid)
+        kind, val = self.exprs[cur]
+
+        if kind == "letE":
+            self._inspect_hyp_expr(
+                val["body"],
+                allow_checker_hyps=allow_checker_hyps,
+                path=path,
+                depth=depth + 1,
+                seen_defs=seen_defs,
+                findings=findings,
+            )
+            return
+
+        if kind == "forallE":
+            # A hypothesis of shape `P -> False` (i.e., `¬ P`) is valid unless `P` unfolds to `True`.
+            codomain = self.unwrap_mdata(val["body"])
+            if codomain in self.exprs and self.exprs[codomain][0] == "const":
+                cod_name = self.names[self.exprs[codomain][1]["name"]]
+                if cod_name in VACUOUS_FALSE_CONSTS:
+                    if self._is_true_expr(val["type"]):
+                        findings.append(f"{path}: vacuous contradiction `True -> {cod_name}`")
+                    return
+            return
+
+        fn, args = self.get_app_fn_args(cur)
+        if fn not in self.exprs or self.exprs[fn][0] != "const":
+            return
+        cname = self.names[self.exprs[fn][1]["name"]]
+
+        # 1. Direct vacuous contradiction head (`False`, `Empty`, `PEmpty`)
+        if cname in VACUOUS_FALSE_CONSTS:
+            findings.append(f"{path}: vacuous contradiction hypothesis `{cname}`")
+            return
+
+        # 2. Negation `Not P`: reject `Not True`, otherwise legitimate negation (e.g. `a != b`)
+        if cname == "Not" and len(args) == 1:
+            if self._is_true_expr(args[0]):
+                findings.append(f"{path}: vacuous contradiction hypothesis `Not True`")
+            return
+
+        # 3. Conjunctive wrappers (`And`, `Prod`, `PProd`): inspect BOTH arms
+        if cname in CONJUNCTIVE_CONSTS and len(args) == 2:
+            self._inspect_hyp_expr(
+                args[0],
+                allow_checker_hyps=allow_checker_hyps,
+                path=f"{path}.{cname}.1",
+                depth=depth + 1,
+                seen_defs=seen_defs,
+                findings=findings,
+            )
+            self._inspect_hyp_expr(
+                args[1],
+                allow_checker_hyps=allow_checker_hyps,
+                path=f"{path}.{cname}.2",
+                depth=depth + 1,
+                seen_defs=seen_defs,
+                findings=findings,
+            )
+            return
+
+        # 4. Existential / Subtype wrappers: inspect predicate body
+        if cname in EXISTENTIAL_CONSTS and len(args) >= 2:
+            pred_body = self.strip_lams(args[-1], 1)
+            self._inspect_hyp_expr(
+                pred_body,
+                allow_checker_hyps=allow_checker_hyps,
+                path=f"{path}.{cname}",
+                depth=depth + 1,
+                seen_defs=seen_defs,
+                findings=findings,
+            )
+            return
+
+        # 5. Equality hypothesis `lhs = rhs`: check for leaked internal checker predicate (`checkBlockCtOk ... = true`)
+        if cname == "Eq" and len(args) == 3 and not allow_checker_hyps:
+            for side_idx, side_eid in ((1, args[1]), (2, args[2])):
+                sfn, _ = self.get_app_fn_args(side_eid)
+                if sfn in self.exprs and self.exprs[sfn][0] == "const":
+                    scname = self.names[self.exprs[sfn][1]["name"]]
+                    if scname in FORBIDDEN_CHECKER_HYP_CONSTS:
+                        findings.append(
+                            f"{path}: leaked internal static-checker hypothesis `{scname}` in equality arm {side_idx}"
+                        )
+            return
+
+        # 6. Direct leaked checker predicate head
+        if cname in FORBIDDEN_CHECKER_HYP_CONSTS and not allow_checker_hyps:
+            findings.append(f"{path}: leaked internal static-checker hypothesis `{cname}`")
+            return
+
+        # 7. Unfold user-defined `def`/`abbrev` wrappers (`def SafePre s := Ok s ∧ False`)
+        if cname in self.defs and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+            body = self.strip_lams(self.defs[cname]["value"], len(args))
+            self._inspect_hyp_expr(
+                body,
+                allow_checker_hyps=allow_checker_hyps,
+                path=f"{path}->{cname}",
+                depth=depth + 1,
+                seen_defs=seen_defs | {cname},
+                findings=findings,
+            )
+            return
+
+        # 8. Unfold single-constructor user `structure` wrappers (`structure EvilWrap where ok : Ok; boom : False`)
+        if cname in self.inductives and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+            ind = self.inductives[cname]
+            ctors = ind.get("ctors", [])
+            if len(ctors) == 1:
+                ctor = ctors[0]
+                ctor_binders, _ = self.peel_forall(ctor["type"])
+                n_params = int(ind.get("numParams", 0))
+                for f_idx, fb in enumerate(ctor_binders[n_params:]):
+                    self._inspect_hyp_expr(
+                        fb["type"],
+                        allow_checker_hyps=allow_checker_hyps,
+                        path=f"{path}->{cname}.{fb['name'] or f'f{f_idx}'}",
+                        depth=depth + 1,
+                        seen_defs=seen_defs | {cname},
+                        findings=findings,
+                    )
+
+    def compute_target_cone_digest(self, target_type_ie: int, expr_cache: dict[int, str], lvl_cache: dict[int, str]) -> str:
+        """Compute canonical SHA-256 of target type PLUS every transitive PhysProof* def/inductive in its cone."""
+        root_hash = self.expr_canon_hash(target_type_ie, expr_cache, lvl_cache)
+        seed_consts: set[str] = set()
+        self._collect_consts(target_type_ie, seed_consts, set())
+
+        visited: set[str] = set()
+        queue = sorted(c for c in seed_consts if c.startswith("PhysProof"))
+        cone_records: list[str] = [f"TARGET:{root_hash}"]
+
+        while queue:
+            cname = queue.pop(0)
+            if cname in visited:
+                continue
+            visited.add(cname)
+            extra: set[str] = set()
+            if cname in self.defs:
+                d = self.defs[cname]
+                th = self.expr_canon_hash(d["type"], expr_cache, lvl_cache, extra)
+                vh = self.expr_canon_hash(d["value"], expr_cache, lvl_cache, extra)
+                cone_records.append(f"DEF:{cname}:{th}:{vh}")
+            elif cname in self.inductives:
+                ind = self.inductives[cname]
+                th = self.expr_canon_hash(ind["type_rec"]["type"], expr_cache, lvl_cache, extra)
+                ctor_hashes = []
+                for ct in ind.get("ctors", []):
+                    ct_name = self.names[ct["name"]]
+                    ct_h = self.expr_canon_hash(ct["type"], expr_cache, lvl_cache, extra)
+                    ctor_hashes.append(f"{ct_name}={ct_h}")
+                cone_records.append(f"IND:{cname}:{th}:[{','.join(ctor_hashes)}]")
+            elif cname in self.opaques:
+                op = self.opaques[cname]
+                th = self.expr_canon_hash(op["type"], expr_cache, lvl_cache, extra)
+                cone_records.append(f"OPQ:{cname}:{th}")
+            for nxt in sorted(extra):
+                if nxt.startswith("PhysProof") and nxt not in visited:
+                    queue.append(nxt)
+
+        cone_records.sort()
+        return hashlib.sha256("\n".join(cone_records).encode("utf-8")).hexdigest()
+
+
+def audit_ndjson_bytes(
+    raw: bytes,
+    decl: str,
+    *,
+    expected_pin: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run full Layer 1 NDJSON binder, vacuity, axiom, safety, and digest-pin audit on one closure."""
+    exp = NdjsonExport.load_bytes(raw)
+    findings: list[str] = []
+
+    if exp.format_version != "3.1.0":
+        findings.append(f"unexpected lean4export format version: {exp.format_version!r} (expected '3.1.0')")
+    if exp.unsafe_decls:
+        findings.append(f"unsafe declarations in export closure: {exp.unsafe_decls[:5]}")
+    bad_axioms = sorted(a for a in exp.axioms if a not in ALLOWED_AXIOMS)
+    if bad_axioms:
+        findings.append(f"disallowed axioms in NDJSON export: {bad_axioms}")
+    if decl not in exp.thms:
+        findings.append(f"target theorem `{decl}` not found in NDJSON thm records")
+        return {"ok": False, "decl": decl, "findings": findings}
+
+    thm = exp.thms[decl]
+    target_type_ie = thm["type"]
+    expr_cache: dict[int, str] = {}
+    lvl_cache: dict[int, str] = {}
+    target_type_sha256 = exp.expr_canon_hash(target_type_ie, expr_cache, lvl_cache)
+    target_type_cone_sha256 = exp.compute_target_cone_digest(target_type_ie, expr_cache, lvl_cache)
+
+    binders, conclusion_ie = exp.peel_forall(target_type_ie)
+    allow_checker_hyps = decl in ALLOWED_CHECKER_SOUNDNESS_META_THEOREMS
+
+    # Recursive hypothesis binder inspection
+    hyp_hashes: list[tuple[str, str]] = []
+    for idx, b in enumerate(binders):
+        b_label = f"binder[{idx}:{b['name']}]"
+        exp._inspect_hyp_expr(
+            b["type"],
+            allow_checker_hyps=allow_checker_hyps,
+            path=b_label,
+            depth=0,
+            seen_defs=frozenset(),
+            findings=findings,
+        )
+        if b["binderInfo"] == "default":
+            hyp_hashes.append((b_label, exp.expr_canon_hash(b["type"], expr_cache, lvl_cache)))
+
+    # Vacuous conclusion & restated hypothesis (`P -> P`) checks
+    vac_err = exp._is_vacuous_conclusion(conclusion_ie)
+    if vac_err:
+        findings.append(f"vacuous conclusion: {vac_err}")
+    concl_hash = exp.expr_canon_hash(conclusion_ie, expr_cache, lvl_cache)
+    for b_label, h_hash in hyp_hashes:
+        if h_hash == concl_hash:
+            findings.append(f"restated hypothesis conclusion (`P -> P`): conclusion matches {b_label}")
+
+    # Optional canonical digest pin enforcement
+    if expected_pin is not None:
+        if expected_pin.get("decl") != decl:
+            findings.append(f"pin decl mismatch: expected {expected_pin.get('decl')!r}, got {decl!r}")
+        if expected_pin.get("target_type_sha256") != target_type_sha256:
+            findings.append(
+                f"target_type_sha256 drift for `{decl}`: pinned={expected_pin.get('target_type_sha256')}, "
+                f"actual={target_type_sha256}"
+            )
+        if expected_pin.get("target_type_cone_sha256") != target_type_cone_sha256:
+            findings.append(
+                f"target_type_cone_sha256 drift for `{decl}` (upstream def/structure changed): "
+                f"pinned={expected_pin.get('target_type_cone_sha256')}, actual={target_type_cone_sha256}"
+            )
+
+    return {
+        "ok": len(findings) == 0,
+        "decl": decl,
+        "binder_count": len(binders),
+        "axioms": sorted(exp.axioms.keys()),
+        "target_type_sha256": target_type_sha256,
+        "target_type_cone_sha256": target_type_cone_sha256,
+        "findings": findings,
+    }
+
+
+def _build_synthetic_ndjson(
+    *,
+    decl_name: str = "PhysProofOS.Demo.headline_ok",
+    binder_name: str = "s",
+    extra_records: list[dict[str, Any]] | None = None,
+    target_type_ie: int,
+) -> bytes:
+    """Build minimal valid lean4export 3.1.0 NDJSON fixture for --self-test negative controls."""
+    records: list[dict[str, Any]] = [
+        {"meta": {"exporter": {"name": "lean4export", "version": "3.1.0"}, "format": {"version": "3.1.0"}}},
+        # Names
+        {"in": 1, "str": {"pre": 0, "str": "Nat"}},
+        {"in": 2, "str": {"pre": 0, "str": "Bool"}},
+        {"in": 3, "str": {"pre": 0, "str": "True"}},
+        {"in": 4, "str": {"pre": 0, "str": "False"}},
+        {"in": 5, "str": {"pre": 0, "str": "And"}},
+        {"in": 6, "str": {"pre": 0, "str": "Eq"}},
+        {"in": 7, "str": {"pre": 0, "str": "Not"}},
+        {"in": 8, "str": {"pre": 0, "str": "PhysProofOS"}},
+        {"in": 9, "str": {"pre": 8, "str": "Demo"}},
+        {"in": 10, "str": {"pre": 9, "str": decl_name.split(".")[-1]}},
+        {"in": 11, "str": {"pre": 0, "str": binder_name}},
+        {"in": 12, "str": {"pre": 9, "str": "RealProp"}},
+        {"in": 13, "str": {"pre": 9, "str": "SafePre"}},
+        {"in": 14, "str": {"pre": 9, "str": "BadWrap"}},
+        {"in": 15, "str": {"pre": 14, "str": "mk"}},
+        {"in": 16, "str": {"pre": 0, "str": "PhysProofISA"}},
+        {"in": 17, "str": {"pre": 16, "str": "ConstTime"}},
+        {"in": 18, "str": {"pre": 17, "str": "checkBlockCtOk"}},
+        {"in": 19, "str": {"pre": 2, "str": "true"}},
+        {"in": 20, "str": {"pre": 9, "str": "OkPred"}},
+        # Levels
+        {"il": 1, "succ": 0},
+        # Base expressions
+        {"ie": 0, "sort": 0},  # Prop
+        {"ie": 1, "sort": 1},  # Type 0
+        {"ie": 2, "const": {"name": 1, "us": []}},   # Nat
+        {"ie": 3, "const": {"name": 2, "us": []}},   # Bool
+        {"ie": 4, "const": {"name": 3, "us": []}},   # True
+        {"ie": 5, "const": {"name": 4, "us": []}},   # False
+        {"ie": 6, "const": {"name": 5, "us": []}},   # And
+        {"ie": 7, "const": {"name": 6, "us": [1]}},  # Eq.{1}
+        {"ie": 8, "const": {"name": 7, "us": []}},   # Not
+        {"ie": 9, "const": {"name": 12, "us": []}},  # RealProp : Nat -> Prop
+        {"ie": 10, "bvar": 0},
+        {"ie": 11, "app": {"fn": 9, "arg": 10}},     # RealProp #0
+        {"ie": 12, "const": {"name": 20, "us": []}}, # OkPred : Nat -> Prop
+        {"ie": 13, "app": {"fn": 12, "arg": 10}},    # OkPred #0
+        {"ie": 14, "const": {"name": 18, "us": []}}, # PhysProofISA.ConstTime.checkBlockCtOk
+        {"ie": 15, "const": {"name": 19, "us": []}}, # Bool.true
+        {"ie": 16, "app": {"fn": 14, "arg": 10}},    # checkBlockCtOk #0
+        {"ie": 17, "app": {"fn": 7, "arg": 3}},      # Eq Bool
+        {"ie": 18, "app": {"fn": 17, "arg": 16}},    # Eq Bool (checkBlockCtOk #0)
+        {"ie": 19, "app": {"fn": 18, "arg": 15}},    # checkBlockCtOk #0 = true
+        # Legitimate negation: Not (OkPred #0)
+        {"ie": 20, "app": {"fn": 8, "arg": 13}},
+        # Clean theorem type: forall (s : Nat), Not (OkPred s) -> RealProp s
+        {"ie": 21, "forallE": {"name": 11, "type": 20, "body": 11, "binderInfo": "default"}},
+        {"ie": 22, "forallE": {"name": 11, "type": 2, "body": 21, "binderInfo": "default"}},
+        # Mutant 1: direct (h : False) -> RealProp s
+        {"ie": 30, "forallE": {"name": 11, "type": 5, "body": 11, "binderInfo": "default"}},
+        {"ie": 31, "forallE": {"name": 11, "type": 2, "body": 30, "binderInfo": "default"}},
+        # Mutant 2: wrapper def SafePre s := And (OkPred s) False
+        {"ie": 40, "app": {"fn": 6, "arg": 13}},
+        {"ie": 41, "app": {"fn": 40, "arg": 5}},     # And (OkPred #0) False
+        {"ie": 42, "lam": {"name": 11, "type": 2, "body": 41, "binderInfo": "default"}},
+        {"ie": 43, "forallE": {"name": 11, "type": 2, "body": 0, "binderInfo": "default"}},
+        {"def": {"name": 13, "all": [13], "levelParams": [], "type": 43, "value": 42, "hints": "abbrev", "safety": "safe"}},
+        {"ie": 44, "const": {"name": 13, "us": []}},
+        {"ie": 45, "app": {"fn": 44, "arg": 10}},    # SafePre #0
+        {"ie": 46, "forallE": {"name": 11, "type": 45, "body": 11, "binderInfo": "default"}},
+        {"ie": 47, "forallE": {"name": 11, "type": 2, "body": 46, "binderInfo": "default"}},
+        # Mutant 2b: wrapper structure BadWrap (s : Nat) where ok : OkPred s; boom : False
+        {"ie": 50, "const": {"name": 14, "us": []}},
+        {"ie": 51, "app": {"fn": 50, "arg": 10}},    # BadWrap #0
+        {"ie": 52, "forallE": {"name": 11, "type": 5, "body": 51, "binderInfo": "default"}},
+        {"ie": 53, "forallE": {"name": 11, "type": 13, "body": 52, "binderInfo": "default"}},
+        {"ie": 54, "forallE": {"name": 11, "type": 2, "body": 53, "binderInfo": "default"}},
+        {
+            "inductive": {
+                "types": [{"name": 14, "levelParams": [], "type": 43, "numParams": 1, "isUnsafe": False}],
+                "ctors": [{"name": 15, "induct": 14, "cidx": 0, "numParams": 1, "numFields": 2, "type": 54, "isUnsafe": False}],
+            }
+        },
+        {"ie": 55, "forallE": {"name": 11, "type": 51, "body": 11, "binderInfo": "default"}},
+        {"ie": 56, "forallE": {"name": 11, "type": 2, "body": 55, "binderInfo": "default"}},
+        # Mutant 3: leaked checkBlockCtOk #0 = true hypothesis
+        {"ie": 60, "forallE": {"name": 11, "type": 19, "body": 11, "binderInfo": "default"}},
+        {"ie": 61, "forallE": {"name": 11, "type": 2, "body": 60, "binderInfo": "default"}},
+        # Mutant 4: restated hypothesis conclusion (RealProp s -> RealProp s)
+        {"ie": 70, "forallE": {"name": 11, "type": 11, "body": 11, "binderInfo": "default"}},
+        {"ie": 71, "forallE": {"name": 11, "type": 2, "body": 70, "binderInfo": "default"}},
+        # Mutant 5: vacuous True conclusion
+        {"ie": 80, "forallE": {"name": 11, "type": 2, "body": 4, "binderInfo": "default"}},
+    ]
+    if extra_records:
+        records.extend(extra_records)
+    records.append({"thm": {"name": 10, "all": [10], "levelParams": [], "type": target_type_ie, "value": 4}})
+    return ("\n".join(json.dumps(r, separators=(",", ":")) for r in records) + "\n").encode("utf-8")
+
+
+def run_self_test() -> None:
+    """Verify 100% kill rate on all CNL-20261209-F1FD seeded mutants + 0% churn on benign renames."""
+    decl = "PhysProofOS.Demo.headline_ok"
+
+    # Positive control + alpha-invariance under benign binder rename (`s` -> `state_renamed`)
+    clean_a = audit_ndjson_bytes(_build_synthetic_ndjson(binder_name="s", target_type_ie=22), decl)
+    clean_b = audit_ndjson_bytes(_build_synthetic_ndjson(binder_name="state_renamed", target_type_ie=22), decl)
+    assert clean_a["ok"], f"Clean fixture failed: {clean_a}"
+    assert clean_b["ok"], f"Renamed fixture failed: {clean_b}"
+    assert clean_a["target_type_sha256"] == clean_b["target_type_sha256"], "Benign binder rename broke alpha-invariance!"
+    assert clean_a["target_type_cone_sha256"] == clean_b["target_type_cone_sha256"], "Benign rename broke cone hash!"
+
+    # Negative controls: all 6 adversarial mutants MUST be killed (100% kill rate)
+    mutants = [
+        ("direct_false_hyp", 31, "vacuous contradiction hypothesis `False`"),
+        ("wrapped_def_false_hyp", 47, "vacuous contradiction hypothesis `False`"),
+        ("wrapped_struct_false_hyp", 56, "vacuous contradiction hypothesis `False`"),
+        ("leaked_checker_hyp", 61, "leaked internal static-checker hypothesis"),
+        ("restated_conclusion", 71, "restated hypothesis conclusion"),
+        ("vacuous_true_conclusion", 80, "conclusion unfolds to `True`"),
+    ]
+    for label, tie, expected_substr in mutants:
+        res = audit_ndjson_bytes(_build_synthetic_ndjson(target_type_ie=tie), decl)
+        assert not res["ok"], f"Mutant `{label}` SURVIVED Layer 1 audit!"
+        joined = " | ".join(res["findings"])
+        assert expected_substr in joined, f"Mutant `{label}` failed with wrong reason: {joined}"
+
+    # Pin drift negative control
+    bad_pin = {
+        "decl": decl,
+        "target_type_sha256": "0" * 64,
+        "target_type_cone_sha256": clean_a["target_type_cone_sha256"],
+    }
+    drift_res = audit_ndjson_bytes(_build_synthetic_ndjson(target_type_ie=22), decl, expected_pin=bad_pin)
+    assert not drift_res["ok"] and any("target_type_sha256 drift" in f for f in drift_res["findings"])
+
+
+def _audit_gz_worker(task: tuple[str, str, str, dict[str, Any] | None]) -> tuple[str, str, dict[str, Any]]:
+    key, decl, gz_path_str, expected_pin = task
+    gz_path = pathlib.Path(gz_path_str)
+    if not gz_path.is_file():
+        return key, decl, {"ok": False, "decl": decl, "findings": [f"missing {gz_path}"]}
+    raw = gzip.decompress(gz_path.read_bytes())
+    return key, decl, audit_ndjson_bytes(raw, decl, expected_pin=expected_pin)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Layer 1 pure-Python lean4export 3.1.0 NDJSON signature & binder gate")
+    ap.add_argument("--self-test", action="store_true", help="Run adversarial negative-control mutant suite")
+    ap.add_argument("--audit-dir", type=pathlib.Path, default=None, help="Audit all 33 closures in directory")
+    ap.add_argument("--pins", type=pathlib.Path, default=DEFAULT_PINS_PATH, help="Canonical digest pin JSON path")
+    ap.add_argument("--update-pins", action="store_true", help="Write/refresh canonical digest pins after passing audit")
+    ap.add_argument("--jobs", type=int, default=min(8, max(1, os.cpu_count() or 1)), help="Parallel worker count for --audit-dir")
+    args = ap.parse_args(argv)
+
+    t0 = time.monotonic()
+    if args.self_test:
+        run_self_test()
+        print("Layer 1 NDJSON signature gate --self-test PASSED (7/7 adversarial mutants killed, 0% rename churn).")
+
+    if args.audit_dir is not None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import export_proofs as ep  # noqa: E402
+
+        pins_doc: dict[str, Any] = {}
+        if args.pins.is_file() and not args.update_pins:
+            pins_doc = json.loads(args.pins.read_text(encoding="utf-8")).get("proofs", {})
+
+        tasks = [
+            (spec["key"], spec["decl"], str(args.audit_dir / f"{spec['key']}.ndjson.gz"), pins_doc.get(spec["key"]) if pins_doc else None)
+            for spec in ep.SYSTEM_PROOFS
+        ]
+        if args.jobs > 1 and len(tasks) > 1:
+            with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+                results = list(pool.map(_audit_gz_worker, tasks))
+        else:
+            results = [_audit_gz_worker(t) for t in tasks]
+
+        new_pins: dict[str, Any] = {}
+        failures: list[str] = []
+        for key, decl, res in results:
+            if not res["ok"]:
+                for f in res["findings"]:
+                    failures.append(f"{key} ({decl}): {f}")
+            new_pins[key] = {
+                "decl": decl,
+                "binder_count": res.get("binder_count", 0),
+                "target_type_sha256": res.get("target_type_sha256", ""),
+                "target_type_cone_sha256": res.get("target_type_cone_sha256", ""),
+            }
+
+        if failures:
+            print(f"Layer 1 NDJSON signature gate FAILED ({len(failures)} finding(s)):", file=sys.stderr)
+            for f in failures:
+                print(f"  - {f}", file=sys.stderr)
+            return 1
+
+        if args.update_pins:
+            payload = {
+                "schema": "physproof-system-headline-signature-pins-v1",
+                "council_decision": "CNL-20261209-F1FD",
+                "exporter_format": "lean4export 3.1.0",
+                "proof_count": len(new_pins),
+                "proofs": new_pins,
+            }
+            args.pins.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            print(f"Updated {args.pins} ({len(new_pins)} canonical target-type + cone SHA-256 pins).")
+
+        dt = round(time.monotonic() - t0, 2)
+        print(
+            f"Layer 1 NDJSON signature gate PASSED ({len(new_pins)}/{len(ep.SYSTEM_PROOFS)} closures audited, "
+            f"0 vacuous binders, 0 leaked checker hyps, 0 digest drifts, {dt}s)."
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

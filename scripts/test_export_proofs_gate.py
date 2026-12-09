@@ -167,6 +167,17 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("--skip-wasm-gate", res.stderr)
 
+    def test_layer1_ndjson_signature_gate_self_test_and_pins_present(self) -> None:
+        import json
+        import ndjson_signature_gate as nsg  # noqa: E402
+
+        nsg.run_self_test()
+        pins_path = SCRIPTS_DIR / "headline_signature_pins.json"
+        self.assertTrue(pins_path.is_file(), "Missing scripts/headline_signature_pins.json")
+        doc = json.loads(pins_path.read_text(encoding="utf-8"))
+        self.assertEqual(doc.get("proof_count"), len(ep.SYSTEM_PROOFS))
+        self.assertEqual(set(doc.get("proofs", {}).keys()), {p["key"] for p in ep.SYSTEM_PROOFS})
+
 
 if __name__ == "__main__":
     unittest.main()
