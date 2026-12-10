@@ -27,7 +27,7 @@ AESOP_ATTR_RE = re.compile(r"@\[\s*aesop\b[^\]]*\]")
 FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("implemented_by", re.compile(r"(?<!`)\bimplemented_by\b")),
     ("csimp", re.compile(r"(?<!`)\bcsimp\b")),
-    ("@[extern]", re.compile(r"(?:@\[[^\]]*\bextern\b|\battribute\s*\[[^\]]*\bextern\b)")),
+    ("@[extern]", re.compile(r"(?:@\[|\battribute\s*\[)(?:[^\[\]\n]|\[[^\[\]\n]*\])*\bextern\b")),
     ("debug.skipKernelTC", re.compile(r"(?<!`)\b(?:debug\.)?skipKernelTC\b")),
     ("trustedArith", re.compile(r"(?<!`)\btrustedArith\b")),
     ("native_decide", re.compile(r"(?<!`)\bnative_decide\b")),
@@ -59,64 +59,135 @@ MANIFEST_FILENAMES = frozenset(
 )
 
 
-def lex_code_only(src: str) -> str:
-    """Return code-only view with nested block comments, line comments, and string bodies masked."""
-    n = len(src)
-    i = 0
-    depth = 0
-    out: list[str] = []
-    while i < n:
-        ch = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if depth > 0:
-            if ch == "/" and nxt == "-":
-                depth += 1
-                out.append("  ")
-                i += 2
-            elif ch == "-" and nxt == "/":
-                depth -= 1
-                out.append("  ")
-                i += 2
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-            continue
+_CHAR_LIT_RE = re.compile(r"^'(?:\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|\\.|[^'\\\n])'")
 
-        if ch == "/" and nxt == "-":
-            depth = 1
-            out.append("  ")
-            i += 2
-        elif ch == "-" and nxt == "-":
-            while i < n and src[i] != "\n":
+
+def _is_lean_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "_'₀₁₂₃₄₅₆₇₈₉ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ" or (ord(ch) > 127 and not ch.isspace())
+
+
+def _raw_str_hashes(src: str, pos: int) -> int:
+    n = len(src)
+    if pos >= n or src[pos] != "r":
+        return 0
+    if pos > 0 and _is_lean_ident_char(src[pos - 1]):
+        return 0
+    j = pos + 1
+    while j < n and src[j] == "#":
+        j += 1
+    k = j - (pos + 1)
+    return k if (k >= 1 and j < n and src[j] == '"') else 0
+
+
+def lex_code_only(src: str) -> str:
+    """Return code-only view handling Char literals, raw strings, `{...}` interpolations, and nested comments."""
+    n = len(src)
+    out: list[str] = []
+
+    def lex_span(i: int, stop_on_rbrace: bool) -> int:
+        depth = 0
+        brace_depth = 1 if stop_on_rbrace else 0
+        while i < n:
+            ch = src[i]
+            nxt = src[i + 1] if i + 1 < n else ""
+            if depth > 0:
+                if ch == "/" and nxt == "-":
+                    depth += 1
+                    out.append("  ")
+                    i += 2
+                elif ch == "-" and nxt == "/":
+                    depth -= 1
+                    out.append("  ")
+                    i += 2
+                else:
+                    out.append("\n" if ch == "\n" else " ")
+                    i += 1
+                continue
+
+            if stop_on_rbrace:
+                if ch == "{":
+                    brace_depth += 1
+                    out.append("{")
+                    i += 1
+                    continue
+                if ch == "}":
+                    brace_depth -= 1
+                    out.append("}")
+                    i += 1
+                    if brace_depth == 0:
+                        return i
+                    continue
+
+            if ch == "/" and nxt == "-":
+                depth = 1
+                out.append("  ")
+                i += 2
+                continue
+            if ch == "-" and nxt == "-":
+                while i < n and src[i] != "\n":
+                    out.append(" ")
+                    i += 1
+                continue
+
+            raw_k = _raw_str_hashes(src, i)
+            if raw_k > 0:
+                end_tok = '"' + ("#" * raw_k)
+                open_len = 2 + raw_k
+                out.append('"' + (" " * (open_len - 1)))
+                i += open_len
+                while i < n:
+                    if src.startswith(end_tok, i):
+                        out.append((" " * (len(end_tok) - 1)) + '"')
+                        i += len(end_tok)
+                        break
+                    out.append("\n" if src[i] == "\n" else " ")
+                    i += 1
+                continue
+
+            if ch == "'" and (i == 0 or not _is_lean_ident_char(src[i - 1])):
+                m_ch = _CHAR_LIT_RE.match(src[i:])
+                if m_ch:
+                    out.append(" " * len(m_ch.group(0)))
+                    i += len(m_ch.group(0))
+                    continue
+
+            if ch == '"':
+                is_interp = i >= 2 and src[i - 1] == "!" and _is_lean_ident_char(src[i - 2])
+                out.append('"')
+                i += 1
+                while i < n:
+                    c2 = src[i]
+                    if c2 == "\\" and i + 1 < n:
+                        out.append(" \n" if src[i + 1] == "\n" else "  ")
+                        i += 2
+                    elif c2 == '"':
+                        out.append('"')
+                        i += 1
+                        break
+                    elif is_interp and c2 == "{":
+                        out.append("{")
+                        i = lex_span(i + 1, stop_on_rbrace=True)
+                    else:
+                        out.append("\n" if c2 == "\n" else " ")
+                        i += 1
+                continue
+
+            if ch == "«":
                 out.append(" ")
                 i += 1
-        elif ch == '"':
-            out.append('"')
-            i += 1
-            while i < n:
-                c2 = src[i]
-                if c2 == "\\" and i + 1 < n:
-                    out.append(" \n" if src[i + 1] == "\n" else "  ")
-                    i += 2
-                elif c2 == '"':
-                    out.append('"')
+                while i < n and src[i] != "»":
+                    out.append(src[i])
                     i += 1
-                    break
-                else:
-                    out.append("\n" if c2 == "\n" else " ")
+                if i < n:
+                    out.append(" ")
                     i += 1
-        elif ch == "«":
+                continue
+
             out.append(ch)
             i += 1
-            while i < n and src[i] != "»":
-                out.append(src[i])
-                i += 1
-            if i < n:
-                out.append(src[i])
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
+        return i
+
+    lex_span(0, stop_on_rbrace=False)
     return "".join(out)
 
 

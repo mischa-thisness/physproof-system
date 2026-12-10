@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security & Parity
+- **Lexer Escape-Hatch Hardening & Cross-Stack Metric Parity (`scripts/check_trust_surface.py`, `README.md`, `formalization.yaml`):**
+  - Hardened `lex_code_only` in `scripts/check_trust_surface.py` to parse Lean 4 `Char` literals (`'"'`), raw strings (`r#"..."#`), `{...}` string interpolations, guillemet-escaped identifiers (`«unsafe»`), and nested-bracket `@[..., extern]` attributes so comment/string desynchronization cannot mask escape hatches.
+  - Synced CI axiom-gate theorem counts (`322 → 325` across `45` `.lean` files, matching `TRUST.md` post-`CNL-20261209-F1FD`) and companion ecosystem counts (`PhysProof` `1,667 + 94 = 1,761` modules, `PP-0027`–`PP-0029`; `physproof-live` `10` `#![no_std]` Rust Wasm cores).
+
 ### Changed
 - **Accessible README Technical Explainers (`README.md`):** Added unobtrusive italic conceptual explainers immediately after the header summary, throughout *What Is PhysProof System?* and *Why PhysProof System?*, and alongside the 4-package diamond architecture, Stage-3 hardware/memory map, all 5 verified subsystems (including `pp_vault_gate` Verilog and `custom-0` opcodes), SKY130A PPA/DRC/LVS signoff, 3-tier trust boundary, expandable ROM/mutant/closure/chain ledgers, CI matrix, and companion ecosystem table (`physproof-forge` added) — preserving all verified metrics, links, and `md_viewer.js`-compatible single-line italics.
 
