@@ -82,6 +82,7 @@ jobs:
           print("Diamond isolation + zero-Mathlib manifest + hoisted PhysProofISA.ConstTime gates PASSED")
           PY
           python3 scripts/check_trust_surface.py --self-test
+          python3 silicon/scripts/test_soc_loop.py
 
       - name: Detect RTL/EDA changes for SKY130A GDSII gating
         id: rtl-filter

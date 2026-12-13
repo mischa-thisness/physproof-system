@@ -287,6 +287,53 @@ REQUIRED_HW_MUTANTS = (
 )
 
 
+_MUTANT_INFRA_OR_SYNTAX_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"TIMEOUT after", re.IGNORECASE),
+    re.compile(r"unknown module prefix", re.IGNORECASE),
+    re.compile(r"bad import", re.IGNORECASE),
+    re.compile(r"object file '[^']*' of module .* does not exist", re.IGNORECASE),
+    re.compile(r"no such file or directory", re.IGNORECASE),
+    re.compile(r"error:\s+unexpected token", re.IGNORECASE),
+    re.compile(r"error:\s+unexpected end of input", re.IGNORECASE),
+    re.compile(r"error:\s+expected\s+'", re.IGNORECASE),
+    re.compile(r"error:\s+unknown identifier", re.IGNORECASE),
+    re.compile(r"error:\s+unknown constant", re.IGNORECASE),
+    re.compile(r"error:\s+invalid field", re.IGNORECASE),
+)
+
+_MUTANT_PROOF_REJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"error:\s+unsolved goals"),
+    re.compile(r"error:\s+Tactic `decide` proved that the proposition"),
+    re.compile(r"error:\s+Tactic `decide` failed"),
+    re.compile(r"error:\s+.*type mismatch"),
+    re.compile(r"error:\s+`simp` made no progress"),
+    re.compile(r"error:\s+omega could not prove"),
+    re.compile(r"error:\s+The `rfl` tactic failed"),
+)
+
+
+def classify_mutant_result(rc: int, out: str) -> tuple[bool, str, str]:
+    """Fail-closed classification of a hardware mutant Lean elaboration check.
+
+    Rejects `rc == 0` (survived), `rc == 124` (timeout), missing imports, syntax
+    errors, and unrecognized non-proof failures so only genuine Lean proof/kernel
+    rejections (`rc == 1` + proof-rejection diagnostic) count as killed.
+    """
+    err_lines = [ln.strip() for ln in out.splitlines() if "error:" in ln]
+    first_line = err_lines[0] if err_lines else (out.splitlines()[0].strip() if out.splitlines() else "")
+    diag = scrub(first_line)[:260]
+    if rc == 0:
+        return False, "survived", diag or "Mutant compiled with rc=0 (NOT killed)"
+    if rc == 124 or "TIMEOUT after" in out:
+        return False, "error_timeout", diag or f"TIMEOUT (rc={rc}) — fail-closed, NOT counted as killed"
+    for pat in _MUTANT_INFRA_OR_SYNTAX_PATTERNS:
+        if pat.search(out):
+            return False, "error_infra_or_syntax", diag or f"Infra/syntax error (rc={rc}) — NOT counted as killed"
+    if rc == 1 and any(pat.search(out) for pat in _MUTANT_PROOF_REJECTION_PATTERNS):
+        return True, "killed_proof_rejected", diag
+    return False, "error_unrecognized_failure", diag or f"Unrecognized failure (rc={rc}) — fail-closed"
+
+
 def stage_mutants(lake: str) -> dict[str, Any]:
     mut_dir = ROOT / "PhysProofSoC" / "Mutants"
     mut_files = sorted(mut_dir.glob("Mutant*.lean"))
@@ -300,22 +347,22 @@ def stage_mutants(lake: str) -> dict[str, Any]:
                 "id": pathlib.Path(name).stem,
                 "file": f"PhysProofSoC/Mutants/{name}",
                 "killed_by_lean": False,
+                "status": "error_missing_file",
                 "elapsed_s": 0.0,
                 "diagnostic": f"MISSING required hardware mutant file: {name}",
             }
         )
     for mf in mut_files:
         rc, out, dt = run_cmd([lake, "env", "lean", str(mf)])
-        killed = rc != 0
+        killed, status, diagnostic = classify_mutant_result(rc, out)
         if not killed:
             all_killed = False
-        err_lines = [ln.strip() for ln in out.splitlines() if "error:" in ln]
-        diagnostic = scrub(err_lines[0] if err_lines else (out.splitlines()[0] if out.splitlines() else ""))[:260]
         entries.append(
             {
                 "id": mf.stem,
                 "file": f"PhysProofSoC/Mutants/{mf.name}",
                 "killed_by_lean": killed,
+                "status": status,
                 "elapsed_s": dt,
                 "diagnostic": diagnostic,
             }

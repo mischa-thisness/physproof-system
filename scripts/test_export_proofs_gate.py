@@ -178,6 +178,62 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         self.assertEqual(doc.get("proof_count"), len(ep.SYSTEM_PROOFS))
         self.assertEqual(set(doc.get("proofs", {}).keys()), {p["key"] for p in ep.SYSTEM_PROOFS})
 
+    def test_publish_only_verifies_checksums_and_wasm_gate_fail_closed(self) -> None:
+        import hashlib
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            keys = ["k1", "k2"]
+            sums = []
+            for k in keys:
+                payload = f"gz-{k}".encode("utf-8")
+                (d / f"{k}.ndjson.gz").write_bytes(payload)
+                sums.append(f"{hashlib.sha256(payload).hexdigest()}  {k}.ndjson.gz")
+            (d / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+            (d / "wasm-gate-report.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "ppl-wasm-gate-v1",
+                        "passed": True,
+                        "failures": [],
+                        "proofs": [{"key": k, "status": "PASS"} for k in keys],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (d / "proofs.json").write_text(
+                json.dumps({"schema": "ppl-proofs-v1", "proofs": [{"key": k} for k in keys]}),
+                encoding="utf-8",
+            )
+
+            uploaded: list[str] = []
+
+            def fake_put(_ep: str, _tok: str, target: str, _data: bytes, _ct: str) -> None:
+                uploaded.append(target)
+
+            rc = ep.publish_verified_dir(d, "https://example.invalid", "tok", put_fn=fake_put, expected_keys=keys)
+            self.assertEqual(rc, 0)
+            self.assertEqual(uploaded, ["proofs/k1.ndjson.gz", "proofs/k2.ndjson.gz", "proofs/manifest.json"])
+
+            # Tamper artifact bytes -> SHA-256 mismatch must fail closed before any PUT
+            uploaded.clear()
+            (d / "k1.ndjson.gz").write_bytes(b"TAMPERED")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                ep.publish_verified_dir(d, "https://example.invalid", "tok", put_fn=fake_put, expected_keys=keys)
+            self.assertEqual(uploaded, [])
+
+            # Restore artifact, mark Wasm gate failed -> must fail closed before any PUT
+            (d / "k1.ndjson.gz").write_bytes(b"gz-k1")
+            (d / "wasm-gate-report.json").write_text(
+                json.dumps({"schema": "ppl-wasm-gate-v1", "passed": False, "failures": ["too big"], "proofs": []}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "wasm-gate-report.json"):
+                ep.publish_verified_dir(d, "https://example.invalid", "tok", put_fn=fake_put, expected_keys=keys)
+            self.assertEqual(uploaded, [])
+
 
 if __name__ == "__main__":
     unittest.main()

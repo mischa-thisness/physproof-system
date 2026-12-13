@@ -106,9 +106,8 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Export, native + 1T kernel.wasm 3-axis gate & optionally publish all proof closures
+      - name: Export, native + 1T kernel.wasm 3-axis gate (zero-secret elaboration)
         env:
-          PHYSPROOF_SYNC_TOKEN: ${{ secrets.PHYSPROOF_SYNC_TOKEN }}
           PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
         run: |
           node --version
@@ -117,17 +116,7 @@ jobs:
           python3 scripts/test_export_proofs_gate.py
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL
-          FLAGS="--out-dir build/proofs"
-          SHOULD_PUB="false"
-          if [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ]; then
-            SHOULD_PUB="true"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.publish_r2 }}" = "true" ]; then
-            SHOULD_PUB="true"
-          fi
-          if [ "$SHOULD_PUB" = "true" ] && [ -n "$PHYSPROOF_SYNC_TOKEN" ]; then
-            FLAGS="$FLAGS --publish"
-          fi
-          python3 scripts/export_proofs.py $FLAGS
+          python3 scripts/export_proofs.py --out-dir build/proofs
           cat build/proofs/SHA256SUMS.txt
 
       - name: Upload verified lean4export 3.1.0 + nanoda_lib 0.4.33 proof closures & 3-axis Wasm gate report
@@ -140,6 +129,39 @@ jobs:
             build/proofs/proofs.json
             build/proofs/wasm-gate-report.json
             build/proofs/SHA256SUMS.txt
+
+  publish-r2:
+    needs: [export-and-verify-proofs]
+    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.publish_r2 == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout publish script (no Lean execution)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download verified proof bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: physproof-system-proofs-v3.1.0
+          path: release-assets
+
+      - name: Verify artifact SHA-256 checksums & publish to R2 (isolated secret scope)
+        env:
+          PHYSPROOF_SYNC_TOKEN: ${{ secrets.PHYSPROOF_SYNC_TOKEN }}
+          PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
+        run: |
+          if [ -z "$PHYSPROOF_SYNC_TOKEN" ]; then
+            echo "PHYSPROOF_SYNC_TOKEN not configured; skipping R2 publish."
+            exit 0
+          fi
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
+          export PHYSPROOF_SYNC_URL
+          python3 scripts/export_proofs.py --out-dir release-assets --publish-only
 
   publish-release:
     needs: [export-and-verify-proofs]

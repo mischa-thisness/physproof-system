@@ -583,6 +583,84 @@ def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: s
     return list(DEFAULT_PHYSPROOF_ENTRIES)
 
 
+def publish_verified_dir(
+    out_dir: pathlib.Path,
+    endpoint: str,
+    token: str,
+    *,
+    put_fn: Any = put_r2,
+    expected_keys: list[str] | None = None,
+) -> int:
+    """Publish pre-verified `.ndjson.gz` closures + `proofs.json` without running Lean.
+
+    Fail-closed checks before any network PUT:
+      1. `SHA256SUMS.txt` exists, covers every expected system proof key, and matches
+         every `.ndjson.gz` byte-for-byte.
+      2. `wasm-gate-report.json` exists, has `passed == True`, `failures == []`, and
+         covers every expected proof key with status in `{"PASS", "WARN"}`.
+      3. `proofs.json` exists and parses cleanly as a `ppl-proofs-v1` manifest.
+    """
+    token = token.strip()
+    if not token:
+        raise RuntimeError("--publish-only requires PHYSPROOF_SYNC_TOKEN")
+    keys = expected_keys if expected_keys is not None else [p["key"] for p in SYSTEM_PROOFS]
+
+    sums_path = out_dir / "SHA256SUMS.txt"
+    if not sums_path.is_file():
+        raise RuntimeError(f"Missing {sums_path}")
+    recorded_sums: dict[str, str] = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            raise RuntimeError(f"Malformed SHA256SUMS line: {line!r}")
+        recorded_sums[parts[1]] = parts[0].lower()
+
+    for key in keys:
+        fname = f"{key}.ndjson.gz"
+        if fname not in recorded_sums:
+            raise RuntimeError(f"Missing checksum entry for {fname} in SHA256SUMS.txt")
+        fpath = out_dir / fname
+        if not fpath.is_file():
+            raise RuntimeError(f"Missing proof artifact: {fpath}")
+        actual = hashlib.sha256(fpath.read_bytes()).hexdigest().lower()
+        if actual != recorded_sums[fname]:
+            raise RuntimeError(f"SHA-256 mismatch for {fname}: expected {recorded_sums[fname]}, got {actual}")
+
+    gate_path = out_dir / "wasm-gate-report.json"
+    if not gate_path.is_file():
+        raise RuntimeError(f"Missing {gate_path}")
+    gate_doc = json.loads(gate_path.read_text(encoding="utf-8"))
+    if gate_doc.get("passed") is not True or gate_doc.get("failures"):
+        raise RuntimeError(f"Refusing to publish: wasm-gate-report.json did not pass ({gate_doc.get('failures')})")
+    gate_by_key = {row.get("key"): row for row in gate_doc.get("proofs", []) if isinstance(row, dict)}
+    for key in keys:
+        row = gate_by_key.get(key)
+        if not row or row.get("status") not in ("PASS", "WARN"):
+            raise RuntimeError(f"Refusing to publish: missing/failed Wasm gate entry for {key}")
+
+    manifest_path = out_dir / "proofs.json"
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Missing {manifest_path}")
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_doc = json.loads(manifest_bytes.decode("utf-8"))
+    if manifest_doc.get("schema") != "ppl-proofs-v1" or not isinstance(manifest_doc.get("proofs"), list):
+        raise RuntimeError("Invalid proofs.json manifest schema")
+
+    for key in keys:
+        gz_bytes = (out_dir / f"{key}.ndjson.gz").read_bytes()
+        put_fn(endpoint, token, f"proofs/{key}.ndjson.gz", gz_bytes, "application/gzip")
+    put_fn(endpoint, token, "proofs/manifest.json", manifest_bytes, "application/json; charset=utf-8")
+    print(
+        f"[PUBLISH-ONLY] Verified SHA-256 + Wasm gate & synced {len(keys)} proof closures + "
+        f"{len(manifest_doc['proofs'])}-proof proofs/manifest.json to R2.",
+        flush=True,
+    )
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Export, native-verify & 3-axis kernel.wasm-gate all physproof-system proof closures")
     ap.add_argument("--out-dir", type=pathlib.Path, default=REPO_ROOT / "build" / "proofs")
@@ -595,9 +673,17 @@ def main() -> int:
     ap.add_argument("--merge-manifest", type=pathlib.Path, default=None, help="Existing proofs.json to merge with (writes merged proofs.json to --out-dir and updates --write-manifest if set)")
     ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
     ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2 (blocked if 3-axis Wasm gate fails)")
+    ap.add_argument("--publish-only", action="store_true", help="Verify SHA256SUMS.txt & wasm-gate-report.json in --out-dir and publish to R2 with zero Lean/Lake execution (isolated CI job)")
     ap.add_argument("--signature-pins", type=pathlib.Path, default=REPO_ROOT / "scripts" / "headline_signature_pins.json", help="Canonical Layer 1 NDJSON target-type SHA-256 pin file")
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     args = ap.parse_args()
+
+    if args.publish_only:
+        token = (os.environ.get("PHYSPROOF_SYNC_TOKEN") or os.environ.get("SYNC_TOKEN") or "").strip()
+        try:
+            return publish_verified_dir(args.out_dir, args.endpoint, token)
+        except Exception as exc:
+            raise SystemExit(f"ERROR: {exc}") from exc
 
     if args.publish and args.skip_wasm_gate:
         raise SystemExit("ERROR: --publish cannot be combined with --skip-wasm-gate (3-axis Wasm gate is mandatory for R2 publish)")
