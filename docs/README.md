@@ -21,6 +21,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 | ID / Date | Grade · Conf | Primary Ratio | Document |
 | :--- | :---: | :---: | :--- |
+| `DR-20261213-D264` (2026-12-13) | `A` · 92% | 91% | [Proof-Carrying Global Compute: Engineering, Citizen-PoVW & Statutory Policy Blueprint](research/DR-20261213-D264_proof_carrying_global_compute_blueprint.md) |
 | `DR-20261209-0407` (2026-12-09) | `B` · 88% | 100% | [AlphaProof Code (Signal) Primary Due Diligence Across the PhysProof Stack](research/DR-20261209-0407_alphaproof_code_physproof.md) |
 | `DR-20261209-9BB2` (2026-12-09) | `B` · 82% | 99% | [End-to-End Agentic Verified Recursive Self-Improvement: Natural Language → Lean 4 → Kernel Machine Code](research/DR-20261209-9BB2_agentic_verified_rsi_nl_lean_kernel.md) |
 | `DR-20261209-7728` (2026-12-08) | `A` · 95% | 95% | [Integrating `nullg-NoCompiler` (`v0.1.5`) with the PhysProof 4-Repo Verified Stack](research/DR-20261209-7728_nocompiler_physproof_integration.md) |
