@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reproducible lean4export 3.1.0 + nanoda_lib 0.4.33 proof closure exporter & R2 publisher.
 
-Exports all 33 PhysProof System (isa/ + os/ + silicon/ + integration/) headline theorem proof closures via
+Exports all 39 PhysProof System (isa/ + os/ + silicon/ incl. 6 pure-CIC_0 cmos0_* + integration/) headline theorem proof closures via
 Lean v4.36.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
 typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify` + 1T `kernel.wasm`),
 compresses deterministically (`mtime=0`, gzip level 9), writes `system-proofs.json` and
@@ -119,9 +119,77 @@ LEGACY_WASM_CEILINGS: dict[str, dict[str, Any]] = {}
 
 WASM_ISA_FEATURES = "+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext"
 
-# Canonical 33 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json.
-SYSTEM_PROOFS: list[dict[str, str]] = [
-    # --- Layer 4: PhysProofOS (15 proofs) + Layer 3: PhysProofISA (3 proofs) ---
+# Canonical 39 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json
+# in deterministic canonical order: [6 pure-CIC_0 cmos0_*] + [33 kernel_pure ISA/OS/SoC/Integration].
+SYSTEM_PROOFS: list[dict[str, Any]] = [
+    # --- Layers 1-2: Tier-0 Pure CIC_0 CMOS Silicon Spine (6 proofs, 0 axioms / 0 Quot / 0 opaque) ---
+    {
+        "key": "cmos0_vault_gate",
+        "pkg": "silicon",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofSoC.Cmos0",
+        "decl": "PhysProofSoC.Cmos0.cmos0_vault_gate_blocks_non_mmode",
+        "summary": "Tier-0 Pure CIC_0 (0 axioms, 0 quots, 0 opaques) 64-bit CMOS transistor-level lowering of SOC-001 pp_vault_gate: non-M mode drives CE=WE=zeroize=0 and all 64 read-data wires to Low0 across the SKY130 4-valued switch lattice (77 decls, 23.3 KiB gz, 22.9 ms Wasm — 67x smaller than BitVec).",
+    },
+    {
+        "key": "cmos0_pmp_lock_byte",
+        "pkg": "silicon",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofSoC.Cmos0",
+        "decl": "PhysProofSoC.Cmos0.cmos0_pmp_lock_byte_immutable",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) 8-bit dual-phase master-slave CMOS DFF lowering of SOC-002 pp_pmp_lock_byte: locked PMP configuration byte remains immutable under non-overlapping SKY130 clock timing (95 decls, 28.5 KiB gz, 26.7 ms Wasm).",
+    },
+    {
+        "key": "cmos0_buridan_no_go",
+        "pkg": "silicon",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofSoC.Cmos0",
+        "decl": "PhysProofSoC.Cmos0.buridan_metastable_no_go",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) constructive Buridan Metastability No-Go Theorem: arbitrary-depth finite acyclic CMOS GateNets (INV/NAND2/NOR2/MUX2) fed forbidden-band MetaX inputs can never forge deterministic Low0 or High1 (68 decls, 23.5 KiB gz, 24.6 ms Wasm).",
+    },
+    {
+        "key": "cmos0_all_six_mutants",
+        "pkg": "silicon",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofSoC.CmosMutants0",
+        "decl": "PhysProofSoC.CmosMutants0.all_six_cmos_mutants_killed",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) refutation of all 6/6 mandatory CMOS hardware mutants: C1 NMOS/PMOS terminal-relative rail-death cascade (k=2 forbidden, k=3 inverted), C2 missing pull-up High-Z, C3 crowbar ShortConflict, C4 perturbed RawVoltSpec collapsed-margin band failure, C5 Buridan metastable forgery, and C6 dual-phase DFF overlap contention + setup/hold violations (300 decls, 95.5 KiB gz, 54.0 ms Wasm).",
+    },
+    {
+        "key": "cmos0_soc014_bundle",
+        "pkg": "silicon",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofSoC.CmosMutants0",
+        "decl": "PhysProofSoC.CmosMutants0.soc014_cmos0_headline_bundle",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) unified SOC-014 Silicon Spine bundle uniting L0 SKY130 mV static discipline -> L0.5 4-valued switch soundness -> Buridan No-Go -> 64-bit SOC-001 vault gate -> SOC-002 master-slave DFF -> SKY130 >500,000x Landauer floor -> 6/6 killed hardware mutants (355 decls, 117.5 KiB gz, 69.5 ms Wasm).",
+    },
+    {
+        "key": "cmos0_landauer_sky130",
+        "pkg": "silicon",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofSoC.Cmos0",
+        "decl": "PhysProofSoC.Cmos0.cmos0_landauer_slice_sky130_300k",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) thermodynamic switching-floor coupling of SOC-004 LandauerTile to SKY130 1.8 V 1 fF CMOS toggles: every erased bit dissipates > 500,000 x k_B T ln 2 at 300 K (174 decls, 44.2 KiB gz, 43.2 ms Wasm).",
+    },
+    # --- Layer 4: PhysProofOS (14 proofs) + Layer 3: PhysProofISA (4 proofs) ---
     {
         "key": "leanos_stage3_sv39_opt",
         "pkg": "os",
@@ -637,10 +705,65 @@ def put_r2(endpoint: str, token: str, target_file: str, data: bytes, content_typ
         print(f"  [R2 PUT] {target_file} ({len(data)} B) -> {resp.status} {body}", flush=True)
 
 
+SYSTEM_KEY_PREFIXES = ("leanos_", "soc_", "system_", "cmos0_")
+
+
+def build_exported_entry(
+    spec: dict[str, Any],
+    gz_bytes: int,
+    raw_bytes: int,
+    entry_tier: str = DEFAULT_TIER,
+) -> dict[str, Any]:
+    """Build a canonical manifest entry preserving pure-CIC_0 and mobile_instant metadata."""
+    key = str(spec["key"])
+    entry: dict[str, Any] = {
+        "key": key,
+        "tier": spec["tier"],
+        "module": spec["module"],
+        "decl": spec["decl"],
+        "summary": spec["summary"],
+        "url": f"/proof-{key}.ndjson.gz",
+        "gz_bytes": gz_bytes,
+        "raw_bytes": raw_bytes,
+    }
+    if entry_tier == "zero_axiom" or spec.get("zero_axioms"):
+        entry["zero_axioms"] = True
+    if spec.get("wasm_profile"):
+        entry["wasm_profile"] = str(spec["wasm_profile"])
+    return entry
+
+
+def canonicalize_merged_proofs(
+    base_entries: list[dict[str, Any]],
+    exported_entries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Deterministically order merged proofs as [PhysProof] + [cmos0_*] + [system] with 0 duplicates."""
+    seen: set[str] = set()
+    clean_base: list[dict[str, Any]] = []
+    for p in base_entries:
+        k = str(p.get("key", ""))
+        if not k or k.startswith(SYSTEM_KEY_PREFIXES) or k in seen:
+            continue
+        seen.add(k)
+        clean_base.append(p)
+    cmos_entries: list[dict[str, Any]] = []
+    other_sys: list[dict[str, Any]] = []
+    for p in exported_entries:
+        k = str(p.get("key", ""))
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        if k.startswith("cmos0_"):
+            cmos_entries.append(p)
+        else:
+            other_sys.append(p)
+    return clean_base + cmos_entries + other_sys
+
+
 def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: str) -> list[dict[str, Any]]:
     if merge_manifest and merge_manifest.is_file():
         doc = json.loads(merge_manifest.read_text(encoding="utf-8"))
-        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(("leanos_", "soc_", "system_"))]
+        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(SYSTEM_KEY_PREFIXES)]
         if entries:
             return entries
     try:
@@ -650,7 +773,7 @@ def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: s
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             doc = json.loads(resp.read().decode("utf-8"))
-        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(("leanos_", "soc_", "system_"))]
+        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(SYSTEM_KEY_PREFIXES)]
         if entries:
             return entries
     except Exception as exc:
@@ -921,18 +1044,7 @@ def main() -> int:
             f"{len(gz):,} B gz / {len(raw):,} B raw ({dt}s){wasm_note}",
             flush=True,
         )
-        exported_entries.append(
-            {
-                "key": key,
-                "tier": spec["tier"],
-                "module": mod,
-                "decl": decl,
-                "summary": spec["summary"],
-                "url": f"/proof-{key}.ndjson.gz",
-                "gz_bytes": len(gz),
-                "raw_bytes": len(raw),
-            }
-        )
+        exported_entries.append(build_exported_entry(spec, len(gz), len(raw), entry_tier))
 
     toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8").strip().replace("leanprover/lean4:", "")
     sys_manifest = {
@@ -986,7 +1098,7 @@ def main() -> int:
             "schema": "ppl-proofs-v1",
             "engine": "nanoda_lib 0.4.33 (wasm32)",
             "exporter": f"lean4export 3.1.0 (Lean {toolchain})",
-            "proofs": base_entries + exported_entries,
+            "proofs": canonicalize_merged_proofs(base_entries, exported_entries),
         }
         merged_txt = json.dumps(merged_manifest, indent=2) + "\n"
         (args.out_dir / "proofs.json").write_text(merged_txt, encoding="utf-8")

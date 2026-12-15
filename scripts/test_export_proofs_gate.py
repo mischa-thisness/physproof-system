@@ -237,8 +237,18 @@ class WasmThreeAxisGateTests(unittest.TestCase):
     def test_zero_axiom_tier_resolution_and_backward_compat(self) -> None:
         import ndjson_signature_gate as nsg  # noqa: E402
 
-        # All 33 existing SYSTEM_PROOFS resolve to kernel_pure by default
-        for spec in ep.SYSTEM_PROOFS:
+        # All 39 SYSTEM_PROOFS: 6 pure-CIC_0 cmos0_* entries default to zero_axiom; 33 kernel_pure default to kernel_pure
+        self.assertEqual(len(ep.SYSTEM_PROOFS), 39)
+        cmos_specs = [s for s in ep.SYSTEM_PROOFS if s["key"].startswith("cmos0_")]
+        non_cmos_specs = [s for s in ep.SYSTEM_PROOFS if not s["key"].startswith("cmos0_")]
+        self.assertEqual(len(cmos_specs), 6)
+        self.assertEqual(len(non_cmos_specs), 33)
+        for spec in cmos_specs:
+            self.assertEqual(ep.resolve_entry_tier(spec), "zero_axiom")
+            self.assertEqual(nsg.resolve_entry_tier(spec), "zero_axiom")
+            self.assertTrue(spec.get("zero_axioms"))
+            self.assertEqual(spec.get("wasm_profile"), "mobile_instant")
+        for spec in non_cmos_specs:
             self.assertEqual(ep.resolve_entry_tier(spec), "kernel_pure")
             self.assertEqual(nsg.resolve_entry_tier(spec), "kernel_pure")
             # CLI --tier zero_axiom overrides any entry to zero_axiom
@@ -255,6 +265,37 @@ class WasmThreeAxisGateTests(unittest.TestCase):
             ep.resolve_entry_tier({}, "bogus_tier")
         with self.assertRaises(ValueError):
             nsg.resolve_entry_tier({}, "bogus_tier")
+
+    def test_cmos0_reconciliation_no_duplicates_and_metadata_preserved(self) -> None:
+        import json
+        import tempfile
+
+        fake_base = [{"key": f"pp_{i:02d}", "tier": "PhysProof"} for i in range(46)]
+        fake_manifest_proofs = (
+            fake_base
+            + [{"key": s["key"], "tier": s["tier"]} for s in ep.SYSTEM_PROOFS]
+        )
+        with tempfile.TemporaryDirectory() as td:
+            mp = pathlib.Path(td) / "proofs.json"
+            mp.write_text(json.dumps({"schema": "ppl-proofs-v1", "proofs": fake_manifest_proofs}), encoding="utf-8")
+            loaded = ep.load_base_physproof_entries(mp, "https://example.invalid")
+            self.assertEqual(len(loaded), 46)
+            self.assertFalse(any(p["key"].startswith("cmos0_") for p in loaded))
+
+            exported = [
+                ep.build_exported_entry(s, 1000, 5000, ep.resolve_entry_tier(s))
+                for s in ep.SYSTEM_PROOFS
+            ]
+            merged = ep.canonicalize_merged_proofs(loaded, exported)
+            self.assertEqual(len(merged), 85)
+            self.assertEqual(len({p["key"] for p in merged}), 85)
+            # Deterministic order: [46 PhysProof] + [6 cmos0_*] + [33 system]
+            self.assertTrue(all(p["key"].startswith("pp_") for p in merged[:46]))
+            self.assertTrue(all(p["key"].startswith("cmos0_") for p in merged[46:52]))
+            self.assertTrue(all(p["key"].startswith(("leanos_", "soc_", "system_")) for p in merged[52:]))
+            for p in merged[46:52]:
+                self.assertIs(p.get("zero_axioms"), True)
+                self.assertEqual(p.get("wasm_profile"), "mobile_instant")
 
     def test_zero_axiom_six_conjunct_report_validation(self) -> None:
         clean_rep = {

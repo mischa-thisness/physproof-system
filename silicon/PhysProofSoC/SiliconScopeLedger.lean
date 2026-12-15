@@ -60,7 +60,7 @@ def v01Ledger : List LedgerEntry :=
     , honestScope := "Exact architectural flip-flop transition count; physical CMOS energy exceeds k_B T ln 2 floor" }
   , { id := "SOC-005"
     , layer := "Core FSM"
-    , claim := "4-phase synchronous RTL (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 (RV64IMW + Zicsr + S-mode/Sv39 + 8-PMP) and boots all 10 verified ROMs"
+    , claim := "4-phase synchronous RTL (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 (RV64IMW + Zicsr + S-mode/Sv39 + 8-PMP) and boots all verified ROMs (8 interactive Wasm ROMs / 10 ledger ROMs / 11 QEMU boot images)"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3"
     , toolGate := "Lean 4.36 kernel + Verilator + soc.wasm + QEMU virt"
@@ -126,7 +126,7 @@ def v01Ledger : List LedgerEntry :=
     , claim := "Stratified pure-CIC_0 (0 axioms, 0 Quot, 0 opaque) CMOS silicon spine (L0 Nat-mV static discipline & zero DC shoot-through -> L0.5 4-valued contention/metastability lattice & Buridan No-Go -> L1 restoring cells, dual-phase DFF & >500,000x Landauer switching floor -> L2 Fin-indexed pp_vault_gate, pp_pmp_lock_byte, pp_custom0_dec & Landauer slice) with 6/6 killed hardware mutants and Tier-1 RtlIr/LandauerTile observational bridge"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.CmosMutants0.soc014_cmos0_headline_bundle"
-    , toolGate := "Lean 4.36 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + CmosMutants0 (6/6 killed) + CmosBridge + nanoda_lib Wasm (soc_cmos0_vault_gate, soc_cmos0_all_mutants)"
+    , toolGate := "Lean 4.36 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + CmosMutants0 (6/6 killed) + CmosBridge + nanoda_lib Wasm (cmos0_vault_gate, cmos0_pmp_lock_byte, cmos0_buridan_no_go, cmos0_all_six_mutants, cmos0_soc014_bundle, cmos0_landauer_sky130)"
     , honestScope := "Covers static-discipline DC voltage bands, 4-valued switch contention/metastability, restoring standard cells, dual-phase DFF timing/non-overlap, and 1/2 C V^2 nodal switching energy; gate-level netlist equivalence stays Yosys SAT (SOC-007); analog SPICE PDEs, RC transient delay, foundry lithography, and EM/DPA side channels stay explicit Physical TCB (SOC-008)" }
   ]
 
@@ -173,8 +173,12 @@ def validSocProofKeys : List String :=
   , "soc_rtl_const_time"
   , "soc_rtl_ir_ct_mul"
   , "soc_rtl_const_time_pmp"
-  , "soc_cmos0_vault_gate"
-  , "soc_cmos0_all_mutants"
+  , "cmos0_vault_gate"
+  , "cmos0_pmp_lock_byte"
+  , "cmos0_buridan_no_go"
+  , "cmos0_all_six_mutants"
+  , "cmos0_soc014_bundle"
+  , "cmos0_landauer_sky130"
   ]
 
 /-- Canonical 18-edge Theory <-> OS <-> Silicon chain unifying all 18 `PhysProof.*`

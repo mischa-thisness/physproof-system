@@ -2,8 +2,44 @@
   "schema": "physproof-system-headline-signature-pins-v1",
   "council_decision": "CNL-20261209-F1FD",
   "exporter_format": "lean4export 3.1.0",
-  "proof_count": 33,
+  "proof_count": 39,
   "proofs": {
+    "cmos0_vault_gate": {
+      "decl": "PhysProofSoC.Cmos0.cmos0_vault_gate_blocks_non_mmode",
+      "binder_count": 5,
+      "target_type_sha256": "1bd586e679e17e0c29f74bff3e0f1ba16c54cce9dd130eb4924d7478998cf5bd",
+      "target_type_cone_sha256": "cd4d821c74f33a8e7be0152084796f8aa25c7a12833e6f515079034ebeec713a"
+    },
+    "cmos0_pmp_lock_byte": {
+      "decl": "PhysProofSoC.Cmos0.cmos0_pmp_lock_byte_immutable",
+      "binder_count": 10,
+      "target_type_sha256": "10443f123e22d42af4723aaed6a77072e4409cc4e71c5f13611e134b944ff476",
+      "target_type_cone_sha256": "87e6262ab731346733e004d89253a8f91ab4491d1323990043e37e6cdb53597d"
+    },
+    "cmos0_buridan_no_go": {
+      "decl": "PhysProofSoC.Cmos0.buridan_metastable_no_go",
+      "binder_count": 1,
+      "target_type_sha256": "5b5ed78e12f2c3a37a9e737432d12939fd1051b1038ac03daf726cdc853bbc82",
+      "target_type_cone_sha256": "b37d53c8f468befff2a8d4fdd086a74f74b8443f9c056073eec1d8ec7ba6b17b"
+    },
+    "cmos0_all_six_mutants": {
+      "decl": "PhysProofSoC.CmosMutants0.all_six_cmos_mutants_killed",
+      "binder_count": 4,
+      "target_type_sha256": "2bd9eb18a4a7f45e3b07d46cda4dfca8ab0254b050c96f0faa59db7689ed070c",
+      "target_type_cone_sha256": "caac3345f1623a72ac1c68c62e6a7c2a9a80f10dbe101118b64a7176689096d0"
+    },
+    "cmos0_soc014_bundle": {
+      "decl": "PhysProofSoC.CmosMutants0.soc014_cmos0_headline_bundle",
+      "binder_count": 15,
+      "target_type_sha256": "61700cb00a463fb83ed27883e8d90f1224a32e93a1f71834b1c72da91827b51e",
+      "target_type_cone_sha256": "eed79e2afdd2f2bed49539526a6fc432ffe01cad85c6471d46f4d93eb8d62fd7"
+    },
+    "cmos0_landauer_sky130": {
+      "decl": "PhysProofSoC.Cmos0.cmos0_landauer_slice_sky130_300k",
+      "binder_count": 2,
+      "target_type_sha256": "8950f56c11b844b58a268b7c38604360bb15ee8f7b1298f0dd952c15cf8bd0d3",
+      "target_type_cone_sha256": "44d7c5e4bf8134d199605cb6698adeb36a14e4d1d9e189d4dd62c51e468db77f"
+    },
     "leanos_stage3_sv39_opt": {
       "decl": "PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok",
       "binder_count": 0,

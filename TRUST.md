@@ -1,44 +1,83 @@
 # Trust Surface & Verification Contract (`physproof-system`)
 
-**PhysProof System** (`mischa-thisness/physproof-system`, Layers 1–4) enforces an explicit three-tier trust boundary across its 4-package zero-Mathlib core (`isa/`, `os/`, `silicon/`, `integration/`) and isolated `os-aeneas/` package. Every formal claim, external SAT check, and physical TCB assumption is paired below with its exact verification gate and mirrors `silicon/PhysProofSoC/SiliconScopeLedger.lean`.
+> **Schema:** `TRUST-SCHEMA-v1` · **Repo:** `mischa-thisness/physproof-system` · **Layer:** Layers 1–4 (Zero-Mathlib RV64IMW ISA, Stage-3 Sv39 Microkernel, Pure-`CIC_0` CMOS0 Spine, 4-Phase RTL & SKY130A Silicon) · **Status:** `ACTIVE` · **License:** `MIT`
 
-## 1. Tier 1 — Lean 4 Kernel & Independent Rust Verification
+**PhysProof System** enforces a stratified trust boundary across its 4-package zero-Mathlib core (`isa/`, `os/`, `silicon/`, `integration/`) and isolated `os-aeneas/` package. Human-ratified **Tier A** monotonic safety ratchets never weaken under automation; **Tier B** inventory pins mirror `silicon/PhysProofSoC/SiliconScopeLedger.lean` and `scripts/export_proofs.py` and are enforced offline by `Gate 15`.
 
-| Component | Scope & Guarantee | Automated Verification Gate |
+---
+
+## 1. Tier A — Constitutional Monotonic Safety Ratchets (Human-Ratified)
+
+Automation (`--stamp-trust`) **never** edits or relaxes this block.
+
+<!-- BEGIN TRUST-RATCHETS -->
+| Ratchet Key | Op | Bound | Enforcing Gate |
+| :--- | :---: | :---: | :--- |
+| `forbidden_escape_hatches` | `==` | `0` | `scripts/check_trust_surface.py --self-test` + `ci-os.yml` / `ci-silicon.yml` / `ci-proofs.yml` |
+| `native_decide_ceiling` | `==` | `0` | `scripts/check_trust_surface.py --self-test` |
+| `bv_decide_total` | `<=` | `8` | Strictly Stage-1 bitvector helpers in `Rv64Isa.lean` (`3`) + `BootProof.lean` (`5`); `0` in `Stage3Sv39Ipc`, `Superopt*`, `silicon/`, `integration/` |
+| `silicon_scope_entries` | `>=` | `14` | `SiliconScopeLedger.ledger_count_exact` (`SOC-001..SOC-014`) |
+| `hardware_mutants_killed` | `>=` | `17` | `silicon/scripts/soc_loop.py` (`11/11` RTL) + `CmosMutants0.all_six_cmos_mutants_killed` (`6/6` CMOS) |
+| `system_closures` | `>=` | `39` | `scripts/export_proofs.py` (`6` `cmos0_*` + `33` ISA/OS/SoC/Integration) + `scripts/headline_signature_pins.json` |
+| `verified_closures` | `>=` | `85` | Merged `physproof-live/public/data/proofs.json` (`46` `PhysProof` + `39` `system`) |
+| `zero_mathlib_core` | `==` | `true` | Strict 4-package diamond (`isa/`, `os/`, `silicon/`, `integration/`) — `CNL-20261207-D1C5` |
+<!-- END TRUST-RATCHETS -->
+
+---
+
+## 2. Tier B — Machine-Stamped Inventory Pins
+
+<!-- BEGIN TRUST-PINS -->
+| Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
-| **Toolchain & Diamond Parity** | `leanprover/lean4:v4.36.0` byte-identical across root and all 5 sub-packages; strict zero-Mathlib core (`isa/`, `os/`, `silicon/`, `integration/`); zero `os/` dependency in `silicon/` | `.github/workflows/ci-os.yml`, `.github/workflows/ci-silicon.yml`, `.github/workflows/ci-proofs.yml` |
-| **Standard Logic Axioms Only** | Strict `{propext, Classical.choice, Quot.sound}` across all `325` CI-gated theorems (`259` core OS/ISA + `13` Aeneas + `48` SoC/Integration + `5` `Custom0Lowering`; `0 sorryAx`, `0 Lean.ofReduceBool`, `0` custom axioms) | `#print axioms` CI gates in `ci-os.yml` (core + Aeneas), `ci-silicon.yml` (`soc_loop.py` + `Custom0Lowering`) |
-| **Escape-Hatch & Supply-Chain Ratchet (Strictly `0`)** | **0** `implemented_by`, **0** `csimp`, **0** `@[extern]`, **0** Lean `unsafe`, **0** `enableInitializersExecution`, **0** `debug.skipKernelTC`, **0** `trustedArith`, **0** `native_decide`, **0** `prelude` header directives (bare/`module prelude`/BOM), **0** `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv` (closing the `leanprover/lean4#17202` empty-environment `Bool.true` universe-level bypass), **0** direct `Lean.ofReduceBool`/`ofReduceNat`/`trustCompiler`, **0** `addDeclCore`/`doCheck := false`/`setEnv`/`sorryAx` across all 5 packages + `scripts/*.lean`, plus fail-closed `CNL-20261209-F1FD` supply-chain/copyleft deny-list (`0` `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, `GPL`) across manifests & package sources | `python3 scripts/check_trust_surface.py --self-test` in `ci-os.yml`, `ci-silicon.yml` & `ci-proofs.yml` |
-| **3-Layer Indigenous Epistemic Gate (`CNL-20261209-F1FD`, Zero `unsafe`)** | **(L1)** Pure-Python `lean4export 3.1.0` NDJSON recursive binder unfolding + alpha-invariant `target_type_sha256` / `target_type_cone_sha256` pinning across all `33` exported closures (`7/7` mutants killed, `0%` rename churn); **(L2)** zero-`unsafe`, zero-Mathlib `Lean.Meta` sweep across all `325` CI theorems (`vacuousDecl`, WHNF-unfolded contradiction & checker-leak checks, `unusedPhysicsHyp` + exact 2-sided confinement of the 3 known benign underscore binders, `12/12` mutants killed, zero TOML mirror); **(L3)** concrete non-vacuity witnesses (`nonvacuous_ctMModePmpReady_witness`, `nonvacuous_rtl_cycle_vault_noninterference_witness`, `nonvacuous_custom0_mac61_lowering_witness`, `0 B` Wasm delta) | `scripts/ndjson_signature_gate.py` (`ci-proofs.yml`), `scripts/run_epistemic_sweep.py` + `scripts/epistemic_gate_core.lean` (`ci-os.yml`, `ci-silicon.yml`) |
-| **Independent Rust Kernel (`nanoda_lib 0.4.33`) + 3-Axis Browser Wasm Gate** | Reproducible `lean4export 3.1.0` NDJSON closures (`33` system / `56` merged live) exported from `isa/`, `os/`, `silicon/`, and `integration/`, independently typechecked in CI by BOTH native `nanoda_lib 0.4.33` (`scripts/nanoda-verify/`) AND isolated single-threaded `kernel.wasm` (`scripts/nanoda-wasm/` + `scripts/wasm_verify_gate.mjs`, enforcing raw `<= 25 MiB` / warn `> 22 MiB`, peak 1T RAM `<= 256 MB`, 1T verify `<= 5,000 ms`, with **strictly `0` legacy ceilings** after eliminating all 4 pre-Phase-1 pins); dual-kernel cross-check isolates orthogonal upstream advisories (`nanoda_lib 0.4.33` constructs `Bool.true` with an empty universe-level slice and rejects `lean4#17202`, while Lean `v4.36.0` rejects upstream `nanoda_lib` issues `#94`–`#96`, `#100`–`#101`); R2 publishing runs strictly in a separate zero-Lean downstream job (`publish-r2`) | `python3 scripts/export_proofs.py` & `.github/workflows/ci-proofs.yml` |
-| **Adversarial Hardware, CT & Superopt Mutants** | Mandatory failing RTL security & CT mutants (`silicon/PhysProofSoC/Mutants/Mutant01..Mutant11`, incl. `Mutant10_RtlCtEarlyExitMul` and `Mutant11_RtlIrEarlyExitMul` directly mutating emitted `ctMulCtrlModule.wires`) plus kernel-rejected CT, `SysFramePreserved` (`uartTx`/CSR) & C-ABI frame, and superoptimizer equivalence mutants (`PhysProofISA.ConstTime`, `SuperoptEquiv.lean`, `SuperoptCerts.lean`, `SuperoptCryptoCerts.lean`) | `silicon/scripts/soc_loop.py` (`11/11` killed) & `ci-os.yml` |
-| **Compile-Time Silicon Scope Ledger** | Compile-time verified 13-entry ledger (`SOC-001`..`SOC-013`, incl. `RtlConstTime`, `pp_ct_mul_ctrl` `SOC-012`, and locked-PMP RTL CT `SOC-013`) and 18-edge theory-to-silicon chain (`chain_count_exact`, `chain_theorems_exist_in_env`) | `silicon/PhysProofSoC/SiliconScopeLedger.lean` & `integration/PhysProofSystem/EmitMain.lean` |
+| `pinned_sha` | `2ec749fdf9da4c666861b098fd8bd93e6a586877` | `physproof-system` `HEAD` |
+| `toolchain` | `leanprover/lean4:v4.36.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
+| `lean_files` | `48` | `scripts/check_trust_surface.py` |
+| `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
+| `native_decide_hits` | `0` | `scripts/check_trust_surface.py --self-test` |
+| `bv_decide_hits` | `8` | `isa/PhysProofISA/Rv64Isa.lean:1040,1045,1050` (`3`) + `os/PhysProofOS/BootProof.lean:122,128,413,420,429` (`5`) |
+| `silicon_scope_entries` | `14` | `silicon/PhysProofSoC/SiliconScopeLedger.lean` (`SOC-001..SOC-014`) |
+| `cmos0_theorems` | `111` | `silicon/PhysProofSoC/Cmos0.lean` (pure `CIC_0` `{}`) |
+| `cmos_mutants_theorems` | `16` | `silicon/PhysProofSoC/CmosMutants0.lean` (`6/6` CMOS mutants killed) |
+| `cmos_bridge_theorems` | `23` | `silicon/PhysProofSoC/CmosBridge.lean` (`4` cross-layer refinement headlines) |
+| `rtl_mutants_killed` | `11` | `silicon/PhysProofSoC/Mutants/Mutant01..Mutant11` |
+| `cmos_mutants_killed` | `6` | `silicon/PhysProofSoC/CmosMutants0.lean` |
+| `hardware_mutants_killed` | `17` | `11` RTL + `6` CMOS (`17/17` fail-closed) |
+| `system_closures` | `39` | `scripts/export_proofs.py` (`6` `cmos0_*` + `14` `PhysProofOS` + `4` `PhysProofISA` + `14` `soc_*` + `1` `system_*`) |
+| `verified_closures` | `85` | Merged `proofs.json` (`46` `PhysProof` + `39` `system`) |
+| `wasm_roms` | `8` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` |
+| `ledger_roms` | `10` | Boot ROM entries audited in `SiliconScopeLedger.lean` (`SOC-005`) |
+| `qemu_roms` | `11` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin`) |
+<!-- END TRUST-PINS -->
 
-## 2. Tier 2 — External Equivalence, Compiler & Emulation Gates (Outside Lean Kernel)
+---
 
-| Tool / Artifact | What It Checks | Trust Boundary Note |
-| :--- | :--- | :--- |
-| **Yosys Formal LEC (`yosys equiv`)** | Gate-level equivalence between emitted Verilog-2005 (`silicon/rtl/physproof_soc.v`) and synthesized ECP5/SKY130 netlists (`9/9` modules `proved_equiv`, incl. `pp_ct_mul_ctrl`, `SOC-007`) | Checked by Yosys SAT solver, outside the Lean 4 kernel |
-| **Verilator `-Wall` & Icarus Verilog TB** | RTL lint cleanliness (6 top modules, incl. `pp_ct_mul_ctrl`) and emitted Verilog gate testbench (`9/9` `RTL_TB_OK`) | Dynamic/lint verification of emitted Verilog |
-| **Live `rustc 1.100.0` Binary Parity** | `os/scripts/extract_rustc_rv64.py` extracts real `riscv64gc-unknown-none-elf` machine words from compiled ELF64 objects and verifies byte-for-byte parity against the word lists universally proved in `RustcValidation.lean` & `RustcCryptoValidation.lean` | Eliminates `rustc`/LLVM codegen trust for validated pure helpers; does not validate unextracted trap-vector glue |
-| **Charon + Aeneas Refinement (`os-aeneas/`)** | Functional refinement between Aeneas-translated Rust firmware (`PhysProofOS.Firmware`) and ISA/OS specs (`13` theorems in `FirmwareRefinement.lean`) | Isolated package (`os-aeneas/`) keeping Aeneas/Mathlib out of the zero-Mathlib core |
-| **Offline RV64IM Superoptimizers (`rv64_superopt_search.py` & `rv64_cegis_superopt.py`)** | Template-guided offline search (`64 -> 35` insns across 5 live `rustc 1.100.0` kernels, `-45.3%`, `SuperoptCerts.lean` + spliced ROM `SuperoptRomSplice.lean` `138 -> 109` insns / `164 -> 129` cyc) and CEGIS/Z3-assisted RV64IM superoptimizer (`100 -> 58` insns across 7 crypto/field/CT kernels, `-42.0%`, incl. `wc_mac_block_p61` `48 -> 18`, `SuperoptCryptoCerts.lean`) with optional `z3-solver` + deterministic pure-Python fallback | Strictly zero solver/search trust in Lean: every accepted candidate is independently proved in the Lean 4 kernel (`0 sorryAx`, `0 bv_decide`, `0 ofReduceBool`) |
-| **QEMU `virt` Bare-Metal Boot (`11` ROMs)** | Executes static ELF64-wrapped verified ROM images (`emit_roms.py`, `rv64_superopt_search.py`, `rv64_cegis_superopt.py`, `boot_superopt_rom_splice.bin`) and checks exact UART outputs (`OK`, `PMP_OK`, `SYS_OK`, `IPC_MAC_REJ_MMU_OK`, `SOPT_OK`, `SPLICE_OK`, `CEGIS_OK`) | ELF64 header wrappers and QEMU emulator sit outside Lean; ROM instruction words themselves are proved inside Lean |
-| **`emit_soc` Verilog Emitter (`integration/`)** | Pretty-prints verified `RtlIr` ASTs to `silicon/rtl/physproof_soc.v` | Thin syntactic emitter bridged to gate netlists via Tier-2 Yosys LEC + Icarus TB |
+## 3. Four-Stratum Epistemic & TCB Matrix
 
-## 3. Zero-Mathlib Core Boundary (`CNL-20261207-D1C5` Option `2A` Lock)
+| Stratum | Axiom / Trust Basis | Scope in `physproof-system` | Automated Verification Gate |
+| :--- | :--- | :--- | :--- |
+| **Stratum 0 — Pure `CIC_0` (`{}`)** | Strictly `0` axioms, `0` `Quot`, `0` `opaque`, `0` `sorry` | `Cmos0` transistor static-discipline & 4-valued switch lattice spine, `CmosMutants0` (`6/6` killed CMOS mutants), `CmosBridge` refinement headlines, and `6/6` `cmos0_*` `mobile_instant` browser Wasm closures (`SOC-014`) | Lean 4 kernel + `scripts/export_proofs.py` (`audit_tier: zero_axiom`) + `nanoda_lib 0.4.33` native & `kernel.wasm` |
+| **Stratum 1 — Standard Lean CIC (Zero-Mathlib Core)** | `{propext, Classical.choice, Quot.sound}` only (`0 sorryAx`, `0 native_decide`, `0` custom axioms) | All ISA, OS, SoC RTL, constant-time, superoptimizer certificate (`0 bv_decide`), and integration theorems across `isa/`, `os/`, `silicon/`, `integration/`, plus isolated `os-aeneas/` | `#print axioms` CI gates + 3-layer indigenous epistemic gate (`ndjson_signature_gate.py`, `epistemic_gate_core.lean`, concrete non-vacuity witnesses) |
+| **Stratum 2 — Kernel-Checked Certificates & External Equivalence** | LRAT-checked Stage-1 `bv_decide` strictly capped at `<= 8` sites (`Rv64Isa.lean:1040,1045,1050` + `BootProof.lean:122,128,413,420,429`; **`0`** in `Stage3Sv39Ipc` and **`0`** in `Superopt*`), independent `nanoda_lib 0.4.33` Wasm 3-axis gate (`<= 25 MiB` raw, `<= 256 MB` 1T RAM, `<= 5,000 ms`, `0` legacy pins), Yosys `equiv` (`SOC-007`), live `rustc` binary parity, Verilator/Icarus TB, and QEMU `virt` boot | Eliminates `rustc`/LLVM codegen trust for validated pure helpers and checks emitted Verilog-2005 equivalence against ECP5/SKY130 gate netlists (`yosys equiv` sits outside Lean kernel) | `scripts/export_proofs.py`, `silicon/scripts/soc_loop.py`, `os/scripts/extract_rustc_rv64.py`, `ci-proofs.yml` |
+| **Stratum 3 — Explicit Physical & Side-Channel TCB (`SOC-008`)** | Explicitly outside formal proof | LibreLane `3.0.17` / OpenROAD P&R, Magic DRC, Netgen LVS, OpenSTA on `sky130_fd_sc_hd`, analog SPICE PDEs, foundry lithography, analog ring-oscillator TRNG entropy (requires NIST SP 800-90B on silicon/FPGA), voltage/clock fault injection, Hamming switching counters (`erasureDelta`/`toggleDelta`), internal M-mode `vaultRdataBus`, speculation/caches, and analog EM/DPA power side channels | Documented explicitly in `SOC-008` (`SiliconScopeLedger.lean`); never conflated with digital RTL noninterference (`SOC-006`, `SOC-011..013`) |
 
-Layers 1–4 (`isa/`, `os/`, `silicon/`, `integration/`) are permanently locked to **zero-Mathlib MIT integer/`BitVec` Lean 4** to preserve `<250 ms` browser `nanoda_lib` Wasm32 verification, fast GitHub Actions CI, and zero diamond conflicts with Layer 6 `PhysProof`:
+---
 
-| Package / Layer | Mathlib Allowed? | Verified Numeric / External-Dep Policy |
-| :--- | :---: | :--- |
-| **`isa/`, `os/`, `silicon/`, `integration/`** | **No (Strictly `0`)** | Integer/`BitVec` (`RV64IMW + Zicsr + Sv39 + 8-PMP + custom-0`); **no** `FloatLib`/`SymLean`/`PDEAtlas`/`BlowupZoo` deps (`FloatLib` audit `DR-20261207-LPDE` / `CNL-20261207-D1C5`: `0/2,312` zero-Mathlib IEEE-754 files, `0` formal theorems in pure-core `P3109`/`Posit` `KernelPath`, `10× @[csimp]` in `Numerics/Kernel/Z.lean`) |
-| **`os-aeneas/` (Isolated Side Package)** | Isolated (`aeneas` only) | Quarantined outside core diamond; never imported by `isa/`, `os/`, `silicon/`, or `integration/` |
-| **Future Real / IEEE-754 Hardware Bridges** | Layer 6 or Side Package Only | Any future `BitVec ↔ ℝ` or FPU specification lives in Layer 6 `PhysProof` (`LandauerSiliconBridge` pattern) or an isolated `os-aeneas`-style side package — never inside the core diamond |
+## 4. Exact `bv_decide` Confinement & Three-Way ROM Taxonomy
 
-## 4. Tier 3 — Explicit Physical & Side-Channel TCB (`SOC-008`)
+- **Exact `bv_decide` Confinement (`<= 8` sites, Stage-1 only):**
+  - `isa/PhysProofISA/Rv64Isa.lean` lines `1040`, `1045`, `1050` (`3` sites)
+  - `os/PhysProofOS/BootProof.lean` lines `122`, `128`, `413`, `420`, `429` (`5` sites)
+  - Strictly **`0`** `bv_decide` sites in `PhysProofOS.Stage3Sv39Ipc`, `PhysProofOS.SuperoptEquiv`, `PhysProofOS.SuperoptCerts`, `PhysProofOS.SuperoptRomSplice`, `PhysProofOS.SuperoptCryptoCerts`, `silicon/`, and `integration/`.
+- **Three-Way Verified ROM Disambiguation (Zero Count Confusion):**
+  - **Interactive Browser Wasm ROMs (`wasm_roms`):** Emulated byte-identically inside `physproof-live/public/riscv.wasm` via `public/data/lean-os.json` (`baseline`, `superopt`, `isolation`, `isolation_superopt`, `microkernel`, `microkernel_superopt`, `stage3_baseline`, `stage3_superopt`).
+  - **Silicon Scope Ledger ROMs (`ledger_roms`):** Boot ROM corpus referenced in `SiliconScopeLedger.lean` (`SOC-005`).
+  - **QEMU `virt` CI Boot Images (`qemu_roms`):** Static ELF64-wrapped bare-metal boot targets verified in QEMU CI (including `boot_superopt_rom_splice.bin` and superopt/CEGIS UART suites).
 
-The following layers lie **explicitly outside formal proof**:
-- **Open-Silicon Physical Implementation:** LibreLane `3.0.17` / OpenROAD placement & routing, Magic DRC, Netgen LVS, and OpenSTA timing on `sky130_fd_sc_hd` (`tt_um_physproof_guard`).
-- **Foundry & Analog Hardware:** Silicon lithography, analog ring-oscillator TRNG entropy (requires empirical NIST SP 800-90B validation on real silicon/FPGA), voltage/clock fault injection, and analog EM/DPA power side channels.
-- **Microarchitectural Speculation / Cache / Power Side Channels:** Hoisted `isa/PhysProofISA/ConstTime.lean`, `silicon/PhysProofSoC/RtlConstTime.lean`, and emitted `pp_ct_mul_ctrl` (`silicon/PhysProofSoC/RtlIr.lean`) certify architectural, emitted-AST, and cycle-accurate digital RTL timing/control/bus-address noninterference (instruction fetch PC, FSM phase, decoded ALU/`custom-0`/fixed-4-cycle-multiply control, effective memory bus address, `div`/`rem` operands, `jalr` targets) under both unlocked (`pmpcfg0 = 0#64`) and active hardware-locked PMP M-mode ROM execution (`CtMModePmpReady` / `stage3PmpActive` with 7-entry locked `STAGE3_PMPCFG0` and Bare/Sv39 `satp`) on a non-speculative, cacheless 4-phase RV64 FSM. Hamming switching counters (`erasureDelta`/`toggleDelta`), internal M-mode Vault read-data bus values (`vaultRdataBus`), out-of-order speculation, data-memory-dependent prefetchers, and analog EM/DPA power side channels remain explicitly outside formal proof.
+---
+
+## 5. Escape-Hatch, Supply-Chain & Zero-Mathlib Core Gates
+
+- **Escape-Hatch & `lean4#17202` Ratchet (`scripts/check_trust_surface.py --self-test`):** Enforces strictly `0` `implemented_by`, `csimp`, `@[extern]`, `unsafe`, `enableInitializersExecution`, `debug.skipKernelTC`, `trustedArith`, `native_decide`, `prelude` directives (bare / `module prelude` / BOM), `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv`, direct `Lean.ofReduceBool`/`ofReduceNat`/`trustCompiler`, `addDeclCore`/`doCheck := false`/`setEnv`/`sorryAx`, and fail-closed `CNL-20261209-F1FD` supply-chain/copyleft deny-list (`0` `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, `GPL`).
+- **Zero-Mathlib Core Diamond (`CNL-20261207-D1C5` Option `2A`):** `isa/`, `os/`, `silicon/`, and `integration/` remain permanently zero-Mathlib (`silicon/` never imports `os/`; `os-aeneas/` stays strictly isolated). Any real-analysis or IEEE-754 hardware bridge belongs in Layer 6 `PhysProof` (`LandauerSiliconBridge` pattern) or an isolated side package.
+- **Canonical 39-Key Export Reconciliation (`scripts/export_proofs.py`):** Excludes `cmos0_` from base PhysProof entries (preventing duplicate merges), preserves `zero_axioms: true` and `wasm_profile: "mobile_instant"` on all pure-`CIC_0` closures, pins every `target_type_sha256` and `target_type_cone_sha256` in `scripts/headline_signature_pins.json`, and orders merged `proofs.json` deterministically as `[PhysProof] + [cmos0_*] + [system]`.
