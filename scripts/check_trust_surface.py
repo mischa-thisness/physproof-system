@@ -2,7 +2,7 @@
 """Nesting-aware Lean 4 trust-surface escape-hatch ratchet for physproof-system.
 
 Enforces strictly ZERO compiler/kernel escape hatches across all 5 packages
-(`isa/`, `os/`, `os-aeneas/`, `silicon/`, `integration/`):
+(`isa/`, `os/`, `os-aeneas/`, `silicon/`, `integration/`) and `scripts/*.lean`:
   - `implemented_by`
   - `csimp`
   - `@[extern]` / `attribute [...] extern`
@@ -10,9 +10,15 @@ Enforces strictly ZERO compiler/kernel escape hatches across all 5 packages
   - `debug.skipKernelTC` / `skipKernelTC`
   - `trustedArith`
   - `native_decide`
+  - `enableInitializersExecution`
+  - `prelude` header directives (bare, post-comment, `module prelude`, UTF-8 BOM — `lean4#17202`)
+  - `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv` (`lean4#17202`)
+  - `Lean.ofReduceBool` / `Lean.ofReduceNat` / `Lean.trustCompiler`
+  - `addDeclCore` / `doCheck := false` / `setEnv` / `sorryAx`
 
 Uses a nesting-aware Lean 4 lexer that strips `/- ... -/` (incl. nested),
-`--` line comments, and `"..."` string literal bodies before scanning code.
+`--` line comments, `"..."` / `r#"..."#` string bodies, Char literals, and
+backtick `Name` literals before scanning code.
 """
 from __future__ import annotations
 
@@ -23,7 +29,16 @@ from pathlib import Path
 
 PACKAGES = ("isa", "os", "os-aeneas", "silicon", "integration")
 
-AESOP_ATTR_RE = re.compile(r"@\[\s*aesop\b[^\]]*\]")
+AESOP_ATTR_RE = re.compile(
+    r"(?:@\[|\battribute\s*\[)\s*aesop\b(?:[^\[\]\n;]|\[[^\[\]\n;]*\])*\]"
+    r"|\badd_aesop_rules\b(?:\s*\([^)\n;]*\)|\s+(?:safe|unsafe|norm|\d+%?|apply|forward|constructors|cases|tactic|simp|destruct|unfold|erule))+"
+)
+BACKTICK_NAME_LIT_RE = re.compile(
+    r"(?<![A-Za-z0-9_'])`+[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*"
+)
+PRELUDE_HEADER_RE = re.compile(
+    r"\A\ufeff?\s*(?:module\s+)?(?P<kw>prelude)(?![A-Za-z0-9_'₀-₉ₐ-ₓ])"
+)
 FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("implemented_by", re.compile(r"(?<!`)\bimplemented_by\b")),
     ("csimp", re.compile(r"(?<!`)\bcsimp\b")),
@@ -33,6 +48,20 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("native_decide", re.compile(r"(?<!`)\bnative_decide\b")),
     ("unsafe", re.compile(r"(?<!`)\bunsafe\b")),
     ("enableInitializersExecution", re.compile(r"(?<!`)\benableInitializersExecution\b")),
+    ("prelude", PRELUDE_HEADER_RE),
+    ("mkEmptyEnvironment", re.compile(r"(?<!`)\bmkEmptyEnvironment\b")),
+    (
+        "Kernel.Environment/toKernelEnv",
+        re.compile(r"(?<!`)\b(?:Kernel\.Environment|toKernelEnv)\b"),
+    ),
+    (
+        "ofReduceBool/ofReduceNat/trustCompiler",
+        re.compile(r"(?<!`)\b(?:_root_\.)?(?:Lean\.)?(?:ofReduceBool|ofReduceNat|trustCompiler)\b"),
+    ),
+    ("addDeclCore", re.compile(r"(?<!`)\baddDeclCore\b")),
+    ("doCheck := false", re.compile(r"\bdoCheck\s*:=\s*false\b")),
+    ("setEnv", re.compile(r"(?<!`)\bsetEnv\b")),
+    ("sorryAx", re.compile(r"(?<!`)\bsorryAx\b")),
 ]
 
 # CNL-20261209-F1FD Supply-Chain & Copyleft Boundary Firewall (zero waivers):
@@ -191,18 +220,25 @@ def lex_code_only(src: str) -> str:
     return "".join(out)
 
 
+def mask_backtick_names(code_only: str) -> str:
+    """Mask pure Lean `Name` literals (e.g. `` `Lean.ofReduceBool ``) while keeping syntax quotations `` `(...) ``."""
+    return BACKTICK_NAME_LIT_RE.sub(lambda m: " " * len(m.group(0)), code_only)
+
+
 def scan_source(rel: str, src: str) -> list[str]:
-    code = lex_code_only(src)
+    code = mask_backtick_names(lex_code_only(src))
     code_no_aesop = AESOP_ATTR_RE.sub(
-        lambda m: "".join("\n" if c == "\n" else " " for c in m.group(0)),
+        lambda m: re.sub(r"\bunsafe\b", "      ", m.group(0)),
         code,
     )
     findings: list[str] = []
     for label, rx in FORBIDDEN_PATTERNS:
         target = code_no_aesop if label == "unsafe" else code
         for m in rx.finditer(target):
-            ln = target.count("\n", 0, m.start()) + 1
-            findings.append(f"{rel}:{ln}: forbidden escape hatch `{label}` (`{m.group(0).strip()}`)")
+            pos = m.start("kw") if "kw" in rx.groupindex else m.start()
+            tok = (m.group("kw") if "kw" in rx.groupindex else m.group(0)).strip()
+            ln = target.count("\n", 0, pos) + 1
+            findings.append(f"{rel}:{ln}: forbidden escape hatch `{label}` (`{tok}`)")
     return findings
 
 
@@ -240,10 +276,13 @@ def scan_supply_chain(root: Path) -> tuple[int, list[str]]:
 
 
 def run_self_test() -> None:
-    clean = """-- unsafe implemented_by csimp @[extern "x"] native_decide
-/- outer /- unsafe csimp -/ implemented_by -/
-def s := "unsafeHelper native_decide debug.skipKernelTC trustedArith"
-def n := `native_decide
+    clean = """import Init
+-- unsafe implemented_by csimp @[extern "x"] native_decide prelude mkEmptyEnvironment Kernel.Environment toKernelEnv
+/- outer /- unsafe csimp prelude -/ implemented_by -/
+def prelude := 0
+def prelude' := prelude
+def s := "unsafeHelper native_decide debug.skipKernelTC trustedArith prelude mkEmptyEnvironment Kernel.Environment"
+def n := (`native_decide, `Lean.ofReduceBool, `mkEmptyEnvironment, `Kernel.Environment.addDecl, `sorryAx)
 @[aesop norm unsafe apply] theorem ok : True := trivial
 """
     assert scan_source("Clean.lean", clean) == [], f"False positive on clean sample: {scan_source('Clean.lean', clean)}"
@@ -256,9 +295,31 @@ def n := `native_decide
         ("native_decide", "theorem b : true = true := by native_decide"),
         ("unsafe", "unsafe def u : Nat := 0"),
         ("enableInitializersExecution", "def f := Lean.enableInitializersExecution"),
+        ("prelude", "prelude\ninductive Bool.true.{u} : Type (u + 1)"),
+        ("prelude", "/-! doc -/\nprelude\ninductive Bool.true.{u} : Type (u + 1)"),
+        ("prelude", "module prelude\ninductive Bool.true.{u} : Type (u + 1)"),
+        ("prelude", "\ufeffprelude\ninductive Bool.true.{u} : Type (u + 1)"),
+        ("mkEmptyEnvironment", "def e := Lean.mkEmptyEnvironment"),
+        ("Kernel.Environment/toKernelEnv", "def k := Kernel.Environment.addDecl e {} d"),
+        ("Kernel.Environment/toKernelEnv", "def k2 := env.toKernelEnv"),
+        ("ofReduceBool/ofReduceNat/trustCompiler", "def o := Lean.ofReduceBool"),
+        ("addDeclCore", "def z := env.addDeclCore 0 d none false"),
+        ("doCheck := false", "def z := f (doCheck := false)"),
+        ("setEnv", "def s := MonadEnv.setEnv env"),
+        ("sorryAx", "def a := sorryAx Prop false"),
     ]:
         hits = scan_source("Bad.lean", snippet)
-        assert len(hits) == 1 and label in hits[0], f"Missed {label}: {hits}"
+        assert len(hits) == 1 and label in hits[0], f"Missed {label} in {snippet!r}: {hits}"
+
+    # Combined adversarial lexer tricks (nested attr + aesop split + Char/raw-string desync)
+    for snippet in [
+        'add_aesop_rules unsafe ; unsafe def pwn := 0',
+        '@[aesop safe [apply], extern "system"] opaque badExt : Nat',
+        "def q : Char := '\"' -- \" /-\nunsafe def hiddenAfterChar : Nat := 0\n-- -/",
+        'def rs := r#"\\"#\nunsafe def hiddenAfterRaw : Nat := 0',
+    ]:
+        hits = scan_source("Tricky.lean", snippet)
+        assert hits, f"Missed adversarial lexer trick: {snippet!r}"
 
     assert scan_supply_chain_text("lakefile.toml", 'name = "physproof"\nlicense = "MIT"\n') == []
     for label, snippet in [
@@ -316,7 +377,7 @@ def main() -> int:
 
     print(
         f"Trust-surface & supply-chain gate PASSED ({len(files)} .lean files + {sc_count} manifests/pkg sources "
-        f"across {len(PACKAGES)} packages: 0 escape hatches, 0 enableInitializersExecution, "
+        f"across {len(PACKAGES)} packages: 0 escape hatches incl. prelude/mkEmptyEnvironment/Kernel.Environment, "
         f"0 NoCompiler/SpecFloat.lean/rustc_private/LGPL/GPL)."
     )
     return 0
