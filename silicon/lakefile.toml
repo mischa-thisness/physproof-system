@@ -8,6 +8,9 @@ defaultTargets = [
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
   "PhysProofSoC.RtlConstTime",
+  "PhysProofSoC.Cmos0",
+  "PhysProofSoC.CmosMutants0",
+  "PhysProofSoC.CmosBridge",
   "PhysProofSoC.SiliconScopeLedger"
 ]
 
@@ -25,5 +28,8 @@ roots = [
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
   "PhysProofSoC.RtlConstTime",
+  "PhysProofSoC.Cmos0",
+  "PhysProofSoC.CmosMutants0",
+  "PhysProofSoC.CmosBridge",
   "PhysProofSoC.SiliconScopeLedger"
 ]

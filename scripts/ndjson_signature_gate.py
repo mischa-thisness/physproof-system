@@ -33,6 +33,28 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_PINS_PATH = REPO_ROOT / "scripts" / "headline_signature_pins.json"
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+SUPPORTED_TIERS = frozenset({"kernel_pure", "zero_axiom"})
+DEFAULT_TIER = "kernel_pure"
+
+
+def resolve_entry_tier(spec: dict[str, Any] | None = None, cli_tier: str = DEFAULT_TIER) -> str:
+    """Resolve effective audit tier from CLI `--tier` and optional per-entry config."""
+    if cli_tier not in SUPPORTED_TIERS:
+        raise ValueError(f"Unsupported tier {cli_tier!r} (expected one of {sorted(SUPPORTED_TIERS)})")
+    if cli_tier == "zero_axiom":
+        return "zero_axiom"
+    if spec is not None:
+        audit_tier = spec.get("audit_tier")
+        if audit_tier is not None:
+            if audit_tier not in SUPPORTED_TIERS:
+                raise ValueError(
+                    f"Unsupported per-entry audit_tier {audit_tier!r} "
+                    f"(expected one of {sorted(SUPPORTED_TIERS)})"
+                )
+            return str(audit_tier)
+        if spec.get("tier") == "zero_axiom":
+            return "zero_axiom"
+    return "kernel_pure"
 
 # Soundness meta-theorems whose mathematical statement legitimately quantifies over a checker returning true/some.
 ALLOWED_CHECKER_SOUNDNESS_META_THEOREMS = frozenset(
@@ -74,6 +96,7 @@ class NdjsonExport:
         self.inductives: dict[str, dict[str, Any]] = {}
         self.axioms: dict[str, dict[str, Any]] = {}
         self.opaques: dict[str, dict[str, Any]] = {}
+        self.quots: dict[str, dict[str, Any]] = {}
         self.unsafe_decls: list[str] = []
 
     @classmethod
@@ -143,6 +166,10 @@ class NdjsonExport:
                 exp.opaques[name] = op
                 if op.get("isUnsafe"):
                     exp.unsafe_decls.append(f"opaque:{name}")
+            elif "quot" in obj:
+                q = obj["quot"]
+                name = exp.names[q["name"]]
+                exp.quots[name] = q
             elif "meta" in obj:
                 exp.format_version = obj["meta"].get("format", {}).get("version", "")
         return exp
@@ -540,8 +567,11 @@ def audit_ndjson_bytes(
     decl: str,
     *,
     expected_pin: dict[str, Any] | None = None,
+    tier: str = DEFAULT_TIER,
 ) -> dict[str, Any]:
-    """Run full Layer 1 NDJSON binder, vacuity, axiom, safety, and digest-pin audit on one closure."""
+    """Run full Layer 1 NDJSON binder, vacuity, axiom, safety, tier, and digest-pin audit on one closure."""
+    if tier not in SUPPORTED_TIERS:
+        raise ValueError(f"Unsupported tier {tier!r} (expected one of {sorted(SUPPORTED_TIERS)})")
     exp = NdjsonExport.load_bytes(raw)
     findings: list[str] = []
 
@@ -549,12 +579,39 @@ def audit_ndjson_bytes(
         findings.append(f"unexpected lean4export format version: {exp.format_version!r} (expected '3.1.0')")
     if exp.unsafe_decls:
         findings.append(f"unsafe declarations in export closure: {exp.unsafe_decls[:5]}")
-    bad_axioms = sorted(a for a in exp.axioms if a not in ALLOWED_AXIOMS)
-    if bad_axioms:
-        findings.append(f"disallowed axioms in NDJSON export: {bad_axioms}")
-    if decl not in exp.thms:
-        findings.append(f"target theorem `{decl}` not found in NDJSON thm records")
-        return {"ok": False, "decl": decl, "findings": findings}
+
+    sorted_axioms = sorted(exp.axioms.keys())
+    sorted_quots = sorted(exp.quots.keys())
+    sorted_opaques = sorted(exp.opaques.keys())
+
+    if tier == "zero_axiom":
+        if sorted_axioms:
+            findings.append(f"zero_axiom tier forbids axioms in NDJSON export: {sorted_axioms}")
+        if sorted_quots:
+            findings.append(f"zero_axiom tier forbids quot declarations in NDJSON export: {sorted_quots}")
+        if sorted_opaques:
+            findings.append(f"zero_axiom tier forbids opaque declarations in NDJSON export: {sorted_opaques}")
+    else:
+        bad_axioms = [a for a in sorted_axioms if a not in ALLOWED_AXIOMS]
+        if bad_axioms:
+            findings.append(f"disallowed axioms in NDJSON export: {bad_axioms}")
+
+    target_is_proof = decl in exp.thms
+    if not target_is_proof:
+        if decl in exp.defs:
+            findings.append(f"target `{decl}` is a `def` (non-proof; target_is_proof=False)")
+        else:
+            findings.append(f"target theorem `{decl}` not found in NDJSON thm records")
+        return {
+            "ok": False,
+            "decl": decl,
+            "tier": tier,
+            "target_is_proof": False,
+            "axioms": sorted_axioms,
+            "quots": sorted_quots,
+            "opaques": sorted_opaques,
+            "findings": findings,
+        }
 
     thm = exp.thms[decl]
     target_type_ie = thm["type"]
@@ -608,8 +665,12 @@ def audit_ndjson_bytes(
     return {
         "ok": len(findings) == 0,
         "decl": decl,
+        "tier": tier,
+        "target_is_proof": True,
         "binder_count": len(binders),
-        "axioms": sorted(exp.axioms.keys()),
+        "axioms": sorted_axioms,
+        "quots": sorted_quots,
+        "opaques": sorted_opaques,
         "target_type_sha256": target_type_sha256,
         "target_type_cone_sha256": target_type_cone_sha256,
         "findings": findings,
@@ -622,6 +683,7 @@ def _build_synthetic_ndjson(
     binder_name: str = "s",
     extra_records: list[dict[str, Any]] | None = None,
     target_type_ie: int,
+    target_kind: str = "thm",
 ) -> bytes:
     """Build minimal valid lean4export 3.1.0 NDJSON fixture for --self-test negative controls."""
     records: list[dict[str, Any]] = [
@@ -713,12 +775,29 @@ def _build_synthetic_ndjson(
     ]
     if extra_records:
         records.extend(extra_records)
-    records.append({"thm": {"name": 10, "all": [10], "levelParams": [], "type": target_type_ie, "value": 4}})
+    if target_kind == "thm":
+        records.append({"thm": {"name": 10, "all": [10], "levelParams": [], "type": target_type_ie, "value": 4}})
+    elif target_kind == "def":
+        records.append(
+            {
+                "def": {
+                    "name": 10,
+                    "all": [10],
+                    "levelParams": [],
+                    "type": target_type_ie,
+                    "value": 4,
+                    "hints": "abbrev",
+                    "safety": "safe",
+                }
+            }
+        )
+    else:
+        raise ValueError(f"Unsupported target_kind: {target_kind!r}")
     return ("\n".join(json.dumps(r, separators=(",", ":")) for r in records) + "\n").encode("utf-8")
 
 
 def run_self_test() -> None:
-    """Verify 100% kill rate on all CNL-20261209-F1FD seeded mutants + 0% churn on benign renames."""
+    """Verify 100% kill rate on all CNL-20261209-F1FD + CNL-20261214-7FEF seeded mutants + 0% rename churn."""
     decl = "PhysProofOS.Demo.headline_ok"
 
     # Positive control + alpha-invariance under benign binder rename (`s` -> `state_renamed`)
@@ -728,6 +807,11 @@ def run_self_test() -> None:
     assert clean_b["ok"], f"Renamed fixture failed: {clean_b}"
     assert clean_a["target_type_sha256"] == clean_b["target_type_sha256"], "Benign binder rename broke alpha-invariance!"
     assert clean_a["target_type_cone_sha256"] == clean_b["target_type_cone_sha256"], "Benign rename broke cone hash!"
+
+    # Positive control for zero_axiom (CIC_0): 0 axioms, 0 quots, 0 opaques, target_is_proof=True
+    cic0_ok = audit_ndjson_bytes(_build_synthetic_ndjson(target_type_ie=22), decl, tier="zero_axiom")
+    assert cic0_ok["ok"] and cic0_ok["target_is_proof"], f"Clean CIC_0 fixture failed zero_axiom: {cic0_ok}"
+    assert cic0_ok["axioms"] == [] and cic0_ok["quots"] == [] and cic0_ok["opaques"] == []
 
     # Negative controls: all 6 adversarial mutants MUST be killed (100% kill rate)
     mutants = [
@@ -744,6 +828,46 @@ def run_self_test() -> None:
         joined = " | ".join(res["findings"])
         assert expected_substr in joined, f"Mutant `{label}` failed with wrong reason: {joined}"
 
+    # Zero-axiom (CIC_0) negative controls: propext, quot, opaque (String.Internal.append), and def target
+    propext_raw = _build_synthetic_ndjson(
+        target_type_ie=22,
+        extra_records=[
+            {"in": 90, "str": {"pre": 0, "str": "propext"}},
+            {"axiom": {"name": 90, "levelParams": [], "type": 0, "isUnsafe": False}},
+        ],
+    )
+    assert audit_ndjson_bytes(propext_raw, decl, tier="kernel_pure")["ok"], "propext should pass kernel_pure"
+    res_px = audit_ndjson_bytes(propext_raw, decl, tier="zero_axiom")
+    assert not res_px["ok"] and any("forbids axioms" in f for f in res_px["findings"]), res_px
+
+    quot_raw = _build_synthetic_ndjson(
+        target_type_ie=22,
+        extra_records=[
+            {"in": 91, "str": {"pre": 0, "str": "Quot"}},
+            {"quot": {"name": 91, "levelParams": [], "kind": "type", "type": 1}},
+        ],
+    )
+    assert audit_ndjson_bytes(quot_raw, decl, tier="kernel_pure")["ok"], "Quot should pass kernel_pure"
+    res_qt = audit_ndjson_bytes(quot_raw, decl, tier="zero_axiom")
+    assert not res_qt["ok"] and any("forbids quot" in f for f in res_qt["findings"]), res_qt
+
+    opaque_raw = _build_synthetic_ndjson(
+        target_type_ie=22,
+        extra_records=[
+            {"in": 92, "str": {"pre": 0, "str": "String"}},
+            {"in": 93, "str": {"pre": 92, "str": "Internal"}},
+            {"in": 94, "str": {"pre": 93, "str": "append"}},
+            {"opaque": {"name": 94, "all": [94], "levelParams": [], "type": 2, "value": 4, "isUnsafe": False}},
+        ],
+    )
+    assert audit_ndjson_bytes(opaque_raw, decl, tier="kernel_pure")["ok"], "opaque should pass kernel_pure"
+    res_op = audit_ndjson_bytes(opaque_raw, decl, tier="zero_axiom")
+    assert not res_op["ok"] and any("forbids opaque" in f for f in res_op["findings"]), res_op
+
+    def_raw = _build_synthetic_ndjson(target_type_ie=22, target_kind="def")
+    res_def = audit_ndjson_bytes(def_raw, decl, tier="zero_axiom")
+    assert not res_def["ok"] and not res_def["target_is_proof"] and any("target_is_proof=False" in f for f in res_def["findings"]), res_def
+
     # Pin drift negative control
     bad_pin = {
         "decl": decl,
@@ -754,13 +878,13 @@ def run_self_test() -> None:
     assert not drift_res["ok"] and any("target_type_sha256 drift" in f for f in drift_res["findings"])
 
 
-def _audit_gz_worker(task: tuple[str, str, str, dict[str, Any] | None]) -> tuple[str, str, dict[str, Any]]:
-    key, decl, gz_path_str, expected_pin = task
+def _audit_gz_worker(task: tuple[str, str, str, dict[str, Any] | None, str]) -> tuple[str, str, dict[str, Any]]:
+    key, decl, gz_path_str, expected_pin, tier = task
     gz_path = pathlib.Path(gz_path_str)
     if not gz_path.is_file():
-        return key, decl, {"ok": False, "decl": decl, "findings": [f"missing {gz_path}"]}
+        return key, decl, {"ok": False, "decl": decl, "tier": tier, "findings": [f"missing {gz_path}"]}
     raw = gzip.decompress(gz_path.read_bytes())
-    return key, decl, audit_ndjson_bytes(raw, decl, expected_pin=expected_pin)
+    return key, decl, audit_ndjson_bytes(raw, decl, expected_pin=expected_pin, tier=tier)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -769,13 +893,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--audit-dir", type=pathlib.Path, default=None, help="Audit all 33 closures in directory")
     ap.add_argument("--pins", type=pathlib.Path, default=DEFAULT_PINS_PATH, help="Canonical digest pin JSON path")
     ap.add_argument("--update-pins", action="store_true", help="Write/refresh canonical digest pins after passing audit")
+    ap.add_argument(
+        "--tier",
+        choices=("kernel_pure", "zero_axiom"),
+        default=DEFAULT_TIER,
+        help="Verification trust tier (default: kernel_pure; zero_axiom enforces CIC_0)",
+    )
     ap.add_argument("--jobs", type=int, default=min(8, max(1, os.cpu_count() or 1)), help="Parallel worker count for --audit-dir")
     args = ap.parse_args(argv)
 
     t0 = time.monotonic()
     if args.self_test:
         run_self_test()
-        print("Layer 1 NDJSON signature gate --self-test PASSED (7/7 adversarial mutants killed, 0% rename churn).")
+        print("Layer 1 NDJSON signature gate --self-test PASSED (11/11 adversarial mutants killed, 0% rename churn).")
 
     if args.audit_dir is not None:
         sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -786,7 +916,13 @@ def main(argv: list[str] | None = None) -> int:
             pins_doc = json.loads(args.pins.read_text(encoding="utf-8")).get("proofs", {})
 
         tasks = [
-            (spec["key"], spec["decl"], str(args.audit_dir / f"{spec['key']}.ndjson.gz"), pins_doc.get(spec["key"]) if pins_doc else None)
+            (
+                spec["key"],
+                spec["decl"],
+                str(args.audit_dir / f"{spec['key']}.ndjson.gz"),
+                pins_doc.get(spec["key"]) if pins_doc else None,
+                resolve_entry_tier(spec, args.tier),
+            )
             for spec in ep.SYSTEM_PROOFS
         ]
         if args.jobs > 1 and len(tasks) > 1:

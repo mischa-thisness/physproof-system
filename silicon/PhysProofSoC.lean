@@ -4,4 +4,7 @@ import PhysProofSoC.LandauerTile
 import PhysProofSoC.SocCore
 import PhysProofSoC.RefinementProof
 import PhysProofSoC.RtlConstTime
+import PhysProofSoC.Cmos0
+import PhysProofSoC.CmosMutants0
+import PhysProofSoC.CmosBridge
 import PhysProofSoC.SiliconScopeLedger

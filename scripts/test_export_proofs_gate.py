@@ -234,6 +234,61 @@ class WasmThreeAxisGateTests(unittest.TestCase):
                 ep.publish_verified_dir(d, "https://example.invalid", "tok", put_fn=fake_put, expected_keys=keys)
             self.assertEqual(uploaded, [])
 
+    def test_zero_axiom_tier_resolution_and_backward_compat(self) -> None:
+        import ndjson_signature_gate as nsg  # noqa: E402
+
+        # All 33 existing SYSTEM_PROOFS resolve to kernel_pure by default
+        for spec in ep.SYSTEM_PROOFS:
+            self.assertEqual(ep.resolve_entry_tier(spec), "kernel_pure")
+            self.assertEqual(nsg.resolve_entry_tier(spec), "kernel_pure")
+            # CLI --tier zero_axiom overrides any entry to zero_axiom
+            self.assertEqual(ep.resolve_entry_tier(spec, "zero_axiom"), "zero_axiom")
+            self.assertEqual(nsg.resolve_entry_tier(spec, "zero_axiom"), "zero_axiom")
+
+        # Per-entry tier: "zero_axiom" and audit_tier: "zero_axiom" both activate zero_axiom
+        self.assertEqual(ep.resolve_entry_tier({"tier": "zero_axiom"}), "zero_axiom")
+        self.assertEqual(nsg.resolve_entry_tier({"tier": "zero_axiom"}), "zero_axiom")
+        self.assertEqual(ep.resolve_entry_tier({"tier": "UI Label", "audit_tier": "zero_axiom"}), "zero_axiom")
+        self.assertEqual(nsg.resolve_entry_tier({"tier": "UI Label", "audit_tier": "zero_axiom"}), "zero_axiom")
+
+        with self.assertRaises(ValueError):
+            ep.resolve_entry_tier({}, "bogus_tier")
+        with self.assertRaises(ValueError):
+            nsg.resolve_entry_tier({}, "bogus_tier")
+
+    def test_zero_axiom_six_conjunct_report_validation(self) -> None:
+        clean_rep = {
+            "ok": True,
+            "target_found": True,
+            "target_is_proof": True,
+            "standard_axioms_only": True,
+            "axioms": [],
+        }
+        clean_sig = {"target_is_proof": True, "axioms": [], "quots": [], "opaques": []}
+        self.assertEqual(ep.validate_verify_report_for_tier(clean_rep, "k", "zero_axiom", sig_res=clean_sig), [])
+
+        # propext allowed in kernel_pure, rejected in zero_axiom
+        propext_rep = {**clean_rep, "axioms": ["propext"]}
+        self.assertEqual(ep.validate_verify_report_for_tier(propext_rep, "k", "kernel_pure"), [])
+        errs_ax = ep.validate_verify_report_for_tier(propext_rep, "k", "zero_axiom", sig_res=clean_sig)
+        self.assertTrue(any("forbids axioms" in e for e in errs_ax), errs_ax)
+
+        # quots rejected in zero_axiom (via either verifier report or Layer 1 sig_res)
+        errs_q1 = ep.validate_verify_report_for_tier({**clean_rep, "quots": 1}, "k", "zero_axiom", sig_res=clean_sig)
+        self.assertTrue(any("forbids quots" in e for e in errs_q1), errs_q1)
+        errs_q2 = ep.validate_verify_report_for_tier(clean_rep, "k", "zero_axiom", sig_res={**clean_sig, "quots": ["Quot"]})
+        self.assertTrue(any("forbids quots" in e for e in errs_q2), errs_q2)
+
+        # opaques rejected in zero_axiom (including String.Internal.append)
+        errs_o1 = ep.validate_verify_report_for_tier({**clean_rep, "opaques": ["String.Internal.append"]}, "k", "zero_axiom", sig_res=clean_sig)
+        self.assertTrue(any("forbids opaques" in e for e in errs_o1), errs_o1)
+        errs_o2 = ep.validate_verify_report_for_tier(clean_rep, "k", "zero_axiom", sig_res={**clean_sig, "opaques": ["String.Internal.append"]})
+        self.assertTrue(any("forbids opaques" in e for e in errs_o2), errs_o2)
+
+        # target_is_proof=False rejected in zero_axiom
+        errs_np = ep.validate_verify_report_for_tier({**clean_rep, "target_is_proof": False}, "k", "zero_axiom", sig_res=clean_sig)
+        self.assertTrue(any("target_is_proof=False" in e for e in errs_np), errs_np)
+
 
 if __name__ == "__main__":
     unittest.main()

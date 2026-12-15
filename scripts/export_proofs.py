@@ -28,6 +28,81 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_ENDPOINT = "https://physproof.thisness.us"
 USER_AGENT = "physproof-system-export/0.6"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+SUPPORTED_TIERS = frozenset({"kernel_pure", "zero_axiom"})
+DEFAULT_TIER = "kernel_pure"
+
+
+def resolve_entry_tier(spec: dict[str, Any] | None = None, cli_tier: str = DEFAULT_TIER) -> str:
+    """Resolve verification trust tier from CLI `--tier` and optional per-entry config."""
+    if cli_tier not in SUPPORTED_TIERS:
+        raise ValueError(f"Unsupported tier {cli_tier!r} (expected one of {sorted(SUPPORTED_TIERS)})")
+    if cli_tier == "zero_axiom":
+        return "zero_axiom"
+    if spec is not None:
+        audit_tier = spec.get("audit_tier")
+        if audit_tier is not None:
+            if audit_tier not in SUPPORTED_TIERS:
+                raise ValueError(
+                    f"Unsupported per-entry audit_tier {audit_tier!r} "
+                    f"(expected one of {sorted(SUPPORTED_TIERS)})"
+                )
+            return str(audit_tier)
+        if spec.get("tier") == "zero_axiom":
+            return "zero_axiom"
+    return "kernel_pure"
+
+
+def _count_or_list_nonempty(val: Any) -> bool:
+    if isinstance(val, int):
+        return val > 0
+    if isinstance(val, (list, tuple, set, frozenset, dict)):
+        return len(val) > 0
+    return bool(val)
+
+
+def validate_verify_report_for_tier(
+    rep: dict[str, Any],
+    key: str,
+    tier: str = DEFAULT_TIER,
+    *,
+    sig_res: dict[str, Any] | None = None,
+    engine_label: str = "nanoda_lib 0.4.33",
+) -> list[str]:
+    """Validate a native/wasm verifier JSON report against the 6-conjunct CIC_0 or kernel_pure policy."""
+    if tier not in SUPPORTED_TIERS:
+        raise ValueError(f"Unsupported tier {tier!r} (expected one of {sorted(SUPPORTED_TIERS)})")
+    errors: list[str] = []
+    if not rep.get("ok"):
+        errors.append(f"{engine_label} ok=False for {key}: {rep.get('error')}")
+    if not rep.get("target_found"):
+        errors.append(f"{engine_label} target_found=False for {key}")
+    if not rep.get("target_is_proof"):
+        errors.append(f"{engine_label} target_is_proof=False for {key}")
+
+    axioms = list(rep.get("axioms", []))
+    if tier == "zero_axiom":
+        if axioms:
+            errors.append(f"{engine_label} zero_axiom forbids axioms in {key}: {axioms}")
+        if "quots" in rep and _count_or_list_nonempty(rep["quots"]):
+            errors.append(f"{engine_label} zero_axiom forbids quots in {key}: {rep['quots']}")
+        if "opaques" in rep and _count_or_list_nonempty(rep["opaques"]):
+            errors.append(f"{engine_label} zero_axiom forbids opaques in {key}: {rep['opaques']}")
+        if sig_res is not None:
+            if not sig_res.get("target_is_proof"):
+                errors.append(f"Layer 1 zero_axiom target_is_proof=False for {key}")
+            if sig_res.get("axioms"):
+                errors.append(f"Layer 1 zero_axiom forbids axioms in {key}: {sig_res['axioms']}")
+            if sig_res.get("quots"):
+                errors.append(f"Layer 1 zero_axiom forbids quots in {key}: {sig_res['quots']}")
+            if sig_res.get("opaques"):
+                errors.append(f"Layer 1 zero_axiom forbids opaques in {key}: {sig_res['opaques']}")
+    else:
+        if not rep.get("standard_axioms_only"):
+            errors.append(f"{engine_label} standard_axioms_only=False for {key}: {axioms}")
+        bad_ax = [a for a in axioms if a not in ALLOWED_AXIOMS]
+        if bad_ax:
+            errors.append(f"{engine_label} disallowed axioms in {key}: {bad_ax}")
+    return errors
 
 # Council-approved single-threaded browser `kernel.wasm` (`nanoda_lib 0.4.33`) 3-axis gate:
 #   1. Raw NDJSON size <= 25 MiB (emit warning above 22 MiB)
@@ -675,6 +750,12 @@ def main() -> int:
     ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2 (blocked if 3-axis Wasm gate fails)")
     ap.add_argument("--publish-only", action="store_true", help="Verify SHA256SUMS.txt & wasm-gate-report.json in --out-dir and publish to R2 with zero Lean/Lake execution (isolated CI job)")
     ap.add_argument("--signature-pins", type=pathlib.Path, default=REPO_ROOT / "scripts" / "headline_signature_pins.json", help="Canonical Layer 1 NDJSON target-type SHA-256 pin file")
+    ap.add_argument(
+        "--tier",
+        choices=("kernel_pure", "zero_axiom"),
+        default=DEFAULT_TIER,
+        help="Verification trust tier (default: kernel_pure; zero_axiom enforces CIC_0)",
+    )
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     args = ap.parse_args()
 
@@ -764,10 +845,16 @@ def main() -> int:
         if fmt_ver != "3.1.0":
             raise RuntimeError(f"Expected lean4export format 3.1.0, got {fmt_ver!r} for {key}")
 
-        # Layer 1 Epistemic Gate (CNL-20261209-F1FD): recursive NDJSON binder audit + canonical SHA-256 pin check
-        sig_res = nsg.audit_ndjson_bytes(raw, decl, expected_pin=sig_pins.get(key) if sig_pins else None)
+        # Layer 1 Epistemic Gate (CNL-20261209-F1FD + CNL-20261214-7FEF): recursive NDJSON binder/tier audit + SHA-256 pin check
+        entry_tier = resolve_entry_tier(spec, args.tier)
+        sig_res = nsg.audit_ndjson_bytes(
+            raw,
+            decl,
+            expected_pin=sig_pins.get(key) if sig_pins else None,
+            tier=entry_tier,
+        )
         if not sig_res["ok"]:
-            raise RuntimeError(f"Layer 1 NDJSON signature gate REJECTED {key} ({decl}): {sig_res['findings']}")
+            raise RuntimeError(f"Layer 1 NDJSON signature gate REJECTED {key} ({decl}, tier={entry_tier}): {sig_res['findings']}")
 
         gz = deterministic_gzip(raw)
         out_gz = args.out_dir / f"{key}.ndjson.gz"
@@ -783,11 +870,11 @@ def main() -> int:
             sys.stderr.write(vproc.stdout + "\n" + vproc.stderr + "\n")
             raise RuntimeError(f"nanoda_lib 0.4.33 REJECTED {key} ({decl})")
         vrep = json.loads(vproc.stdout.strip())
-        if not (vrep.get("ok") and vrep.get("target_found") and vrep.get("target_is_proof") and vrep.get("standard_axioms_only")):
-            raise RuntimeError(f"nanoda_lib 0.4.33 audit failed for {key}: {vrep}")
-        bad_ax = [a for a in vrep.get("axioms", []) if a not in ALLOWED_AXIOMS]
-        if bad_ax:
-            raise RuntimeError(f"Disallowed axioms in {key}: {bad_ax}")
+        v_errs = validate_verify_report_for_tier(
+            vrep, key, entry_tier, sig_res=sig_res, engine_label="nanoda_lib 0.4.33"
+        )
+        if v_errs:
+            raise RuntimeError(f"nanoda_lib 0.4.33 audit failed for {key} (tier={entry_tier}): {v_errs}")
 
         wasm_note = ""
         if node_bin and wasm_bin:
@@ -801,11 +888,11 @@ def main() -> int:
                 sys.stderr.write(wproc.stdout + "\n" + wproc.stderr + "\n")
                 raise RuntimeError(f"kernel.wasm (nanoda_lib 0.4.33) REJECTED {key} ({decl})")
             wrep = json.loads(wproc.stdout.strip())
-            if not (wrep.get("ok") and wrep.get("target_found") and wrep.get("target_is_proof") and wrep.get("standard_axioms_only")):
-                raise RuntimeError(f"kernel.wasm audit failed for {key}: {wrep}")
-            bad_wax = [a for a in wrep.get("axioms", []) if a not in ALLOWED_AXIOMS]
-            if bad_wax:
-                raise RuntimeError(f"kernel.wasm disallowed axioms in {key}: {bad_wax}")
+            w_errs = validate_verify_report_for_tier(
+                wrep, key, entry_tier, sig_res=sig_res, engine_label="kernel.wasm"
+            )
+            if w_errs:
+                raise RuntimeError(f"kernel.wasm audit failed for {key} (tier={entry_tier}): {w_errs}")
             eval_row = evaluate_wasm_gate(
                 key,
                 len(raw),
