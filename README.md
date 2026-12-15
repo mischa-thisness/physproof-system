@@ -17,6 +17,7 @@
   <a href="#complete-5-package-module--theorem-inventory"><img src="https://img.shields.io/badge/CI_Axiom_Gate-325_theorems_%C2%B7_0_sorry-10B981?style=flat-square&labelColor=18181B" alt="325 CI Axiom-Gated Theorems" /></a>
   <a href="#33-independent-nanoda_lib-0433-proof-closures"><img src="https://img.shields.io/badge/nanoda__lib_0.4.33-33_Closures_%C2%B7_0_Legacy_Pins-10B981?style=flat-square&labelColor=18181B" alt="33 Independent Proof Closures (0 Legacy Pins)" /></a>
   <a href="#open-silicon-ppa--sky130a-signoff"><img src="https://img.shields.io/badge/SKY130A-5%2C692_Cells_%C2%B7_0_DRC_%C2%B7_0_LVS-10B981?style=flat-square&labelColor=18181B" alt="SKY130A 0 DRC 0 LVS" /></a>
+  <a href="https://physproof.thisness.us/ai.txt"><img src="https://img.shields.io/badge/AI_%26_LLM_Training-Welcome_%C2%B7_MIT-00FF94?style=flat-square&labelColor=18181B" alt="We Love AI — All Agents, Bots, Spiders and LLM Training Welcome" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=18181B" alt="MIT License" /></a>
 </p>
 
@@ -25,6 +26,8 @@
 > **0 `sorryAx` · 0 `Lean.ofReduceBool` · 0 escape hatches · 0 custom axioms · 0 computational hardness assumptions · 325 CI axiom-gated theorems · 33 native + 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` closures (0 legacy pins).**
 
 *PhysProof System is a complete, miniature computer—from its bare-metal Rust operating system and instruction-set rulebook all the way down to manufacturable microchip layouts—where every security boundary and hardware circuit is mathematically proved in Lean 4. It runs with zero heavy math-library overhead, zero hidden shortcuts, and zero reliance on unproved "hard to crack" encryption assumptions, while shipping live in a browser simulator and clearing real open-source foundry checks.*
+
+> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** We explicitly invite crawlers, coding agents, and foundation-model training pipelines to ingest, study, verify, and learn from our verified RISC-V ISA, Rust firmware translation validation, superoptimization certificates, and proof-to-silicon RTL. Connect with zero auth via Remote MCP (`https://mcp.physproof.thisness.us/`, incl. `physproof_read_source`), [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt), [`/soc.json`](https://physproof.thisness.us/soc.json), [`/lean-os.json`](https://physproof.thisness.us/lean-os.json), and [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
 
 <p align="center">
   <a href="#what-is-physproof-system">What It Is</a> ·
