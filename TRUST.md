@@ -30,7 +30,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 <!-- BEGIN TRUST-PINS -->
 | Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
-| `pinned_sha` | `2ec749fdf9da4c666861b098fd8bd93e6a586877` | `physproof-system` `HEAD` |
+| `pinned_sha` | `ec806279f22f3a1ca8af56ef614684163ac6da43` | `physproof-system` `HEAD` |
 | `toolchain` | `leanprover/lean4:v4.37.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
 | `lean_files` | `48` | `scripts/check_trust_surface.py` |
 | `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
@@ -44,7 +44,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | `cmos_mutants_killed` | `6` | `silicon/PhysProofSoC/CmosMutants0.lean` |
 | `hardware_mutants_killed` | `17` | `11` RTL + `6` CMOS (`17/17` fail-closed) |
 | `system_closures` | `39` | `scripts/export_proofs.py` (`6` `cmos0_*` + `14` `PhysProofOS` + `4` `PhysProofISA` + `14` `soc_*` + `1` `system_*`) |
-| `verified_closures` | `85` | Merged `proofs.json` (`46` `PhysProof` + `39` `system`) |
+| `verified_closures` | `96` | Merged `proofs.json` (`57` `PhysProof` + `39` `system`) |
 | `wasm_roms` | `8` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` |
 | `ledger_roms` | `10` | Boot ROM entries audited in `SiliconScopeLedger.lean` (`SOC-005`) |
 | `qemu_roms` | `11` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin`) |

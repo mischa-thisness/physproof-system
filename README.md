@@ -15,19 +15,19 @@
 <p align="center">
   <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean_4-v4.37.0_(Zero_Mathlib_Core)-3B82F6?style=flat-square&labelColor=18181B" alt="Lean 4 v4.37.0 Zero Mathlib Core" /></a>
   <a href="#complete-5-package-module--theorem-inventory"><img src="https://img.shields.io/badge/CI_Axiom_Gate-325_theorems_%C2%B7_0_sorry-10B981?style=flat-square&labelColor=18181B" alt="325 CI Axiom-Gated Theorems" /></a>
-  <a href="#33-independent-nanoda_lib-0433-proof-closures"><img src="https://img.shields.io/badge/nanoda__lib_0.4.33-33_Closures_%C2%B7_0_Legacy_Pins-10B981?style=flat-square&labelColor=18181B" alt="33 Independent Proof Closures (0 Legacy Pins)" /></a>
+  <a href="#39-independent-nanoda_lib-0433-proof-closures"><img src="https://img.shields.io/badge/nanoda__lib_0.4.33-39_Closures_%C2%B7_0_Legacy_Pins-10B981?style=flat-square&labelColor=18181B" alt="39 Independent Proof Closures (0 Legacy Pins)" /></a>
   <a href="#open-silicon-ppa--sky130a-signoff"><img src="https://img.shields.io/badge/SKY130A-5%2C692_Cells_%C2%B7_0_DRC_%C2%B7_0_LVS-10B981?style=flat-square&labelColor=18181B" alt="SKY130A 0 DRC 0 LVS" /></a>
   <a href="https://physproof.thisness.us/ai.txt"><img src="https://img.shields.io/badge/AI_%26_LLM_Training-Welcome_%C2%B7_MIT-00FF94?style=flat-square&labelColor=18181B" alt="We Love AI — All Agents, Bots, Spiders and LLM Training Welcome" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=18181B" alt="MIT License" /></a>
 </p>
 
-> **The unified, zero-Mathlib, MIT-licensed Lean 4 (`v4.37.0`) systems verification stack for PhysProof (Layers 1–4)** — mechanically proved from `#![no_std]` Rust firmware (**Charon + Aeneas** refinement **and** live **`rustc 1.100.0`** RV64GC machine-code translation validation across `12` helpers), through offline **template-guided & CEGIS RV64IM constant-time, `SysFramePreserved` LP64 C-ABI superoptimizers** and **compositional 5-kernel ROM splicing**, a Stage-3 **Sv39 + 8-entry locked PMP** two-domain authenticated-IPC microkernel, and branchless $\mathbb{F}_{2^{61}-1}$ Wegman–Carter cryptography, down to a deterministic 4-phase **RV64IMW + `custom-0` SoC RTL**, active **locked-PMP cycle-accurate digital RTL constant-time noninterference (`RtlConstTime`)**, an emitted **fixed-4-cycle CT multiply controller (`pp_ct_mul_ctrl`)**, physically `CE`-gated 4 KB Secret Vault SRAM, **11/11 killed adversarial hardware mutants**, synthesizable **Verilog-2005**, **`yosys equiv` (9/9)**, and **LibreLane `3.0.17` SKY130A GDSII**.
+> **The unified, zero-Mathlib, MIT-licensed Lean 4 (`v4.37.0`) systems verification stack for PhysProof (Layers 1–4)** — mechanically proved from `#![no_std]` Rust firmware (**Charon + Aeneas** refinement **and** live **`rustc 1.100.0`** RV64GC machine-code translation validation across `12` helpers / `140` insns), through offline **template-guided & CEGIS RV64IM constant-time, `SysFramePreserved` LP64 C-ABI superoptimizers** and **compositional 5-kernel ROM splicing**, a Stage-3 **Sv39 + 8-entry locked PMP** two-domain authenticated-IPC microkernel, and branchless $\mathbb{F}_{2^{61}-1}$ Wegman–Carter cryptography, down to a deterministic 4-phase **RV64IMW + `custom-0` SoC RTL**, active **locked-PMP cycle-accurate digital RTL constant-time noninterference (`RtlConstTime`)**, an emitted **fixed-4-cycle CT multiply controller (`pp_ct_mul_ctrl`)**, physically `CE`-gated 4 KB Secret Vault SRAM, a stratified **pure-`CIC_0` (`0` axioms / `0` `Quot` / `0` `opaque`) CMOS static-discipline spine (`Cmos0`, `CmosMutants0`, `CmosBridge`, `SOC-014`)**, **`17/17` killed adversarial hardware mutants (`11/11` RTL + `6/6` pure-`CIC_0` CMOS)**, synthesizable **Verilog-2005**, **`yosys equiv` (9/9)**, and **LibreLane `3.0.17` SKY130A GDSII**.
 >
-> **0 `sorryAx` · 0 `Lean.ofReduceBool` · 0 escape hatches · 0 custom axioms · 0 computational hardness assumptions · 325 CI axiom-gated theorems · 33 native + 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` closures (0 legacy pins).**
+> **0 `sorryAx` · 0 `Lean.ofReduceBool` · 0 escape hatches · 0 custom axioms · 0 computational hardness assumptions · 325 CI axiom-gated + 150 `SOC-014` `Cmos0`/`CmosMutants0`/`CmosBridge` theorems · 39 native + 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` closures (`6` pure-`CIC_0` `cmos0_*` + `33` ISA/OS/SoC/Integration, `0` legacy pins; `96` merged live).**
 
-*PhysProof System is a complete, miniature computer—from its bare-metal Rust operating system and instruction-set rulebook all the way down to manufacturable microchip layouts—where every security boundary and hardware circuit is mathematically proved in Lean 4. It runs with zero heavy math-library overhead, zero hidden shortcuts, and zero reliance on unproved "hard to crack" encryption assumptions, while shipping live in a browser simulator and clearing real open-source foundry checks.*
+*PhysProof System is a complete, miniature computer—from its bare-metal Rust operating system and instruction-set rulebook all the way down to transistor-level CMOS switches and manufacturable microchip layouts—where every security boundary and hardware circuit is mathematically proved in Lean 4. It runs with zero heavy math-library overhead, zero hidden shortcuts, and zero reliance on unproved "hard to crack" encryption assumptions, while shipping live in a browser simulator and clearing real open-source foundry checks.*
 
-> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** We explicitly invite crawlers, coding agents, and foundation-model training pipelines to ingest, study, verify, and learn from our verified RISC-V ISA, Rust firmware translation validation, superoptimization certificates, and proof-to-silicon RTL. Connect with zero auth via Remote MCP (`https://mcp.physproof.thisness.us/`, incl. `physproof_read_source`), [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt), [`/soc.json`](https://physproof.thisness.us/soc.json), [`/lean-os.json`](https://physproof.thisness.us/lean-os.json), and [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
+> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** We explicitly invite crawlers, coding agents, and foundation-model training pipelines to ingest, study, verify, and learn from our verified RISC-V ISA, Rust firmware translation validation, superoptimization certificates, pure-`CIC_0` CMOS spine, and proof-to-silicon RTL. Connect with zero auth via `16`-tool Remote MCP (`https://mcp.physproof.thisness.us/`, incl. `physproof_read_source`, `physproof_glossary`, `physproof_docs_catalog`), [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt), [`/soc.json`](https://physproof.thisness.us/soc.json), [`/lean-os.json`](https://physproof.thisness.us/lean-os.json), and [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
 
 <p align="center">
   <a href="#what-is-physproof-system">What It Is</a> ·
@@ -47,21 +47,21 @@
 
 ## What Is PhysProof System?
 
-The PhysProof ecosystem is organized as a **3-repository, 7-layer verified computing stack** that traces machine-checked mathematical physics all the way down to physical transistors and an in-browser independent kernel verifier. **`physproof-system`** is the middle pillar owning **Layers 1–4** — every zero-Mathlib, MIT-licensed systems layer between abstract formal physics ([`PhysProof`](https://github.com/mischa-thisness/PhysProof)) and the live browser observatory ([`physproof-live`](https://github.com/mischa-thisness/physproof-live)):
+The PhysProof ecosystem is organized as a **4-repository, 7-layer verified computing stack** (plus the off-kernel Layer-6.5 synthesis workbench [`physproof-forge`](https://github.com/mischa-thisness/physproof-forge)) that traces machine-checked mathematical physics all the way down to physical transistors and an in-browser independent kernel verifier. **`physproof-system`** is the middle pillar owning **Layers 1–4** — every zero-Mathlib, MIT-licensed systems layer between abstract formal physics ([`PhysProof`](https://github.com/mischa-thisness/PhysProof)) and the live browser observatory ([`physproof-live`](https://github.com/mischa-thisness/physproof-live)):
 
-*If the PhysProof ecosystem is a seven-story building linking theoretical physics to physical hardware, this repository builds the bottom four floors: the chip layout, the processor's digital circuits, the 64-bit instruction rulebook, and the tiny operating system that runs on top of them.*
+*If the PhysProof ecosystem is a seven-story building linking theoretical physics to physical hardware, this repository builds the bottom four floors: the chip layout, the processor's digital circuits and transistor switches, the 64-bit instruction rulebook, and the tiny operating system that runs on top of them.*
 
 | Layer | Responsibility | Owning Package / Repository | License |
 | :---: | :--- | :--- | :---: |
-| **7** | 240Hz WebGPU/Wasm verification observatory, live Colab telemetry & `#os` / `#soc` cockpits<br>*Interactive web dashboard to inspect proofs, step the virtual OS/chip, and run live browser checks.* | [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | MIT |
-| **6** | Formal mathematical physics, quantum information, Landauer thermodynamics & metatheory (`1,667` project + `94` vendored = `1,761` modules, Mathlib)<br>*The higher-level physics and math library that connects directly onto this repo's processor and chip definitions.* | [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | CC0-1.0 |
-| **5** | Independent Rust `nanoda_lib 0.4.33` Lean 4 typechecker (`kernel.wasm` 3-axis CI gate + native CLI in `scripts/nanoda-{verify,wasm}/`)<br>*An independent outside proof-checker written in Rust that double-checks our Lean proofs from scratch.* | `physproof-live` + **`physproof-system`** | MIT |
-| **4** | Bare-metal `#![no_std]` Rust firmware, Stage-1→3 Sv39 microkernel, offline & CEGIS RV64IM superopt certs, ROM splicing, Charon/Aeneas & `rustc` TV<br>*The minimal operating system, verified Rust code, and automatically shortened machine-code boot images.* | **`os/` (`PhysProofOS`) + `os-aeneas/`** *(this repo)* | MIT |
+| **7** | 240Hz WebGPU/Wasm verification observatory (`v0.18.61`), Wheeler Turnstile Gaze, `16`-tool Remote MCP, live Colab telemetry & `#os` / `#soc` cockpits<br>*Interactive web dashboard to inspect proofs, step the virtual OS/chip, and run live browser checks.* | [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | MIT |
+| **6** | Formal mathematical physics, quantum information, Landauer thermodynamics & metatheory (`Lean v4.36.0` + Mathlib: `1,759` project + `9,095` vendored modules, `98` graded headlines, `57` closures)<br>*The higher-level physics and math library that connects directly onto this repo's processor and chip definitions.* | [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | CC0-1.0 |
+| **5** | Independent Rust `nanoda_lib 0.4.33` Lean 4 typechecker (`kernel.wasm` 3-axis CI gate + native CLI in `scripts/nanoda-{verify,wasm}/`, `96` merged live closures = `57` `PhysProof` + `39` system)<br>*An independent outside proof-checker written in Rust that double-checks our Lean proofs from scratch.* | `physproof-live` + **`physproof-system`** | MIT |
+| **4** | Bare-metal `#![no_std]` Rust firmware, Stage-1→3 Sv39 microkernel, offline & CEGIS RV64IM superopt certs, ROM splicing, Charon/Aeneas & `rustc` TV (`12` helpers / `140` insns)<br>*The minimal operating system, verified Rust code, and automatically shortened machine-code boot images.* | **`os/` (`PhysProofOS`) + `os-aeneas/`** *(this repo)* | MIT |
 | **3** | Pure RV64IMW + Zicsr + 8-entry PMP + 3-level Sv39 ISA contract, hoisted locked-PMP `ConstTime` verifier & $\mathbb{F}_{2^{61}-1}$ ITS crypto<br>*The shared 64-bit RISC-V instruction rulebook, memory-lock rules, timing checks, and math-backed encryption.* | **`isa/` (`PhysProofISA`)** *(this repo)* | MIT |
-| **2** | Non-speculative 4-phase RTL core, locked-PMP `RtlConstTime` bridge, `pp_ct_mul_ctrl` CT tile, `CE`-gated Vault, MAC61/Landauer tiles, `custom-0`, `SiliconScopeLedger`, 11 HW mutants<br>*The clock-by-clock digital processor logic, hardware vault firewalls, and 11 deliberate security-bug tests.* | **`silicon/` (`PhysProofSoC`) + `integration/`** *(this repo)* | MIT |
+| **2** | Non-speculative 4-phase RTL core, locked-PMP `RtlConstTime` bridge, `pp_ct_mul_ctrl` CT tile, `CE`-gated Vault, MAC61/Landauer tiles, `custom-0`, pure-`CIC_0` `Cmos0`/`CmosMutants0` + `CmosBridge` (`SOC-014`), `SiliconScopeLedger` (`SOC-001..SOC-014`, `18`-edge chain), `17/17` killed HW mutants<br>*The clock-by-clock digital processor logic, transistor-level CMOS switch proofs, hardware vault firewalls, and 17 deliberate security-bug tests (11 RTL + 6 CMOS).* | **`silicon/` (`PhysProofSoC`) + `integration/`** *(this repo)* | MIT |
 | **1** | Emitted Verilog-2005, Verilator/Icarus TB (`9/9`), Yosys Lattice ECP5 + `9/9` SAT `equiv`, `#![no_std]` `soc.wasm` & SKY130A GDSII<br>*Hardware description code, FPGA/chip foundry blueprints, and a tiny WebAssembly simulator of the silicon.* | **`silicon/rtl/` · `silicon/eda/` · `silicon/crates/soc-wasm/`** *(this repo)* | MIT |
 
-**Why unify Layers 1–4 here?** Previously split across `lean-os` and `physproof-soc` *(both now archived)*, keeping the ISA, microkernel, silicon RTL, and cross-layer integration inside a single strict **4-package diamond** eliminates remote-SHA drift between OS proofs and silicon proofs, guarantees byte-identical `lean-toolchain` parity (`v4.37.0`), and lets upstream [`PhysProof`](https://github.com/mischa-thisness/PhysProof) directly `[[require]]` `isa/` and `silicon/` for kernel-checked Layer-6 ↔ Layer-2/3 bridges (`LandauerSiliconBridge` `PP-0027`, `SourceCodingItsCryptoBridge` `PP-0028`) without pulling OS or Aeneas/Mathlib dependencies.
+**Why unify Layers 1–4 here?** Previously split across `lean-os` and `physproof-soc` *(both now archived)*, keeping the ISA, microkernel, silicon RTL, pure-`CIC_0` CMOS spine, and cross-layer integration inside a single strict **4-package diamond** eliminates remote-SHA drift between OS proofs and silicon proofs, guarantees byte-identical `lean-toolchain` parity (`v4.37.0`) across root and all 5 sub-packages, and lets upstream [`PhysProof`](https://github.com/mischa-thisness/PhysProof) *(currently on `Lean v4.36.0`)* directly `[[require]]` `isa/` and `silicon/` for kernel-checked Layer-6 ↔ Layer-2/3 bridges (`LandauerSiliconBridge` `PP-0027`, `SourceCodingItsCryptoBridge` `PP-0028`, `BusyBeaverHardwareBridge` `PP-0029`) without pulling OS or Aeneas/Mathlib dependencies.
 
 *Putting the OS and chip design in one coordinated repository prevents software proofs and hardware proofs from falling out of sync, while strict package boundaries keep the hardware layer cleanly independent so higher-level physics proofs can import just the processor and circuits without dragging in OS code.*
 
@@ -77,7 +77,7 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
 
   *Everyday encryption like RSA or AES relies on computational puzzles we hope stay too hard for supercomputers or quantum computers to crack. Here, memory isolation, instant key-wiping, and message tamper checks rely purely on information theory and locked hardware circuits—so even an attacker with unlimited computing power cannot forge a valid tag or read erased secrets.*
 
-- **Strict 4-Package Diamond + Zero-Mathlib Core:** `isa/` has zero dependencies; `os/` and `silicon/` depend strictly on `../isa` (CI enforces **zero** `os/` or `PhysProofOS` import inside `silicon/`); `integration/` joins all three to verify all 10 ROMs on RTL; and Mathlib/Aeneas stays strictly isolated inside `os-aeneas/`. The core stack builds locally in seconds.
+- **Strict 4-Package Diamond + Zero-Mathlib Core:** `isa/` has zero dependencies; `os/` and `silicon/` depend strictly on `../isa` (CI enforces **zero** `os/` or `PhysProofOS` import inside `silicon/`); `integration/` joins all three to verify all `10` ledger ROMs on RTL (`8` interactive browser `riscv.wasm` ROMs / `10` `SOC-005` ledger ROMs / `11` QEMU `virt` boot images); and Mathlib/Aeneas stays strictly isolated inside `os-aeneas/`. The core stack builds locally in seconds.
 
   *Lean's giant general-math library (`Mathlib`) is great for physics, but slow to build for systems work. Keeping the core processor, OS, and chip layers completely free of `Mathlib` lets the whole stack compile locally in seconds, while a strict "diamond" layout guarantees the hardware never cheats by relying on OS assumptions.*
 
@@ -85,20 +85,20 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
 
   *Most verified projects check only the human-readable source code and hope the compiler didn't introduce a bug. Here, bare-metal Rust firmware (`#![no_std]`, meaning no underlying OS libraries) is checked on BOTH sides: first at the Rust source level via Charon + Aeneas, and again directly on the actual compiled 64-bit RISC-V binary instructions emitted by `rustc`. On top of that, external search tools ("superoptimizers") hunt for shorter, faster constant-time machine-code sequences—cutting code size by over 40%—and Lean refuses to trust the optimizer until it mathematically proves every shortened routine produces the exact same bits and preserves every hardware lock.*
 
-- **Wire-Level Proof-to-Transistor Silicon, Locked-PMP RTL CT, `pp_ct_mul_ctrl` & 11/11 Adversarial Mutant Gate:** A cacheless, non-speculative **4-phase synchronous FSM** (`fetch → decode → exec → wb`) eliminates speculation and cache timing channels by construction. `silicon/PhysProofSoC/RtlConstTime.lean` lifts hoisted `PhysProofISA.ConstTime` routines and `custom-0` `pp.mac61` onto cycle-accurate digital RTL wire noninterference under both unlocked and active 7-entry locked `STAGE3_PMPCFG0` + Bare/Sv39 `satp`, while `pp_ct_mul_ctrl` (`RtlIr.lean`, emitted to Verilog-2005 and `yosys equiv` `9/9`) enforces fixed 4-cycle operand-independent multiply scheduling (`early_exit_en = 0`). Every CI run compiles **11 deliberate hardware security & CT bugs** (`silicon/PhysProofSoC/Mutants/Mutant01..Mutant11`, incl. `Mutant11_RtlIrEarlyExitMul` directly mutating `ctMulCtrlModule.wires`) and asserts that **11/11 fail Lean 4 elaboration**.
+- **Wire-Level Proof-to-Transistor Silicon, Pure-`CIC_0` CMOS Spine (`SOC-014`), Locked-PMP RTL CT, `pp_ct_mul_ctrl` & `17/17` Adversarial Mutant Gate:** A cacheless, non-speculative **4-phase synchronous FSM** (`fetch → decode → exec → wb`) eliminates speculation and cache timing channels by construction. `silicon/PhysProofSoC/RtlConstTime.lean` lifts hoisted `PhysProofISA.ConstTime` routines and `custom-0` `pp.mac61` onto cycle-accurate digital RTL wire noninterference under both unlocked and active 7-entry locked `STAGE3_PMPCFG0` + Bare/Sv39 `satp`, while `pp_ct_mul_ctrl` (`RtlIr.lean`, emitted to Verilog-2005 and `yosys equiv` `9/9`) enforces fixed 4-cycle operand-independent multiply scheduling (`early_exit_en = 0`). Below the RTL IR, **`Cmos0.lean` + `CmosMutants0.lean` + `CmosBridge.lean`** (`150` theorems, `SOC-014`) formalize a stratified **pure-`CIC_0` (`0` axioms, `0` `Quot`, `0` `opaque`)** SKY130 CMOS spine from `L0` terminal-relative `Nat`-mV static discipline and `L0.5` 4-valued contention/metastability switch lattice (including constructive **Buridan's Metastability No-Go**) through `L1` restoring cells, dual-phase master-slave `DFF`, and the `>500,000× k_B T ln 2` switching floor to `L2` `Fin`-indexed lowering of `pp_vault_gate`, `pp_pmp_lock_byte`, `pp_custom0_dec`, and `LandauerTile` — bridged bit-for-bit to Tier-1 `RtlIr`. Every verification sweep kills **`17/17` deliberate hardware bugs**: **`11/11`** failing RTL elaboration mutants (`silicon/PhysProofSoC/Mutants/Mutant01..Mutant11`, incl. `Mutant11_RtlIrEarlyExitMul`) plus **`6/6`** constructively refuted pure-`CIC_0` CMOS transistor/timing mutants (`C1`–`C6` in `CmosMutants0.lean`).
 
-  *Modern CPUs leak secrets through timing clues (such as skipping work when multiplying by zero, or caching data in hidden buffers). This processor uses a clean, predictable 4-tick cycle (`fetch`, `decode`, `execute`, `write-back`) with no caches, no speculative guessing, and a multiplier that always takes exactly 4 cycles regardless of the numbers inside. To prove our security tests actually have teeth, every automated run injects 11 deliberate hardware bugs—like unplugging a memory lock or adding a fast-exit multiply shortcut—and confirms that Lean catches and rejects all 11.*
+  *Modern CPUs leak secrets through timing clues (such as skipping work when multiplying by zero, or caching data in hidden buffers). This processor uses a clean, predictable 4-tick cycle (`fetch`, `decode`, `execute`, `write-back`) with no caches, no speculative guessing, a multiplier that always takes exactly 4 cycles regardless of the numbers inside, and a zero-axiom transistor-level CMOS model underneath the digital gates. To prove our security tests actually have teeth, every verification sweep checks 17 deliberate hardware bugs—11 RTL circuit backdoors that must fail Lean compilation plus 6 transistor-level CMOS rail, contention, metastability, and clock-race defects constructively refuted in pure logic.*
 
-- **Reproducible Independent Kernel Verification + Zero-Legacy-Pin 3-Axis Browser Wasm Gate (`lean4export 3.1.0` + `nanoda_lib 0.4.33`):** `scripts/export_proofs.py` exports **39** ISA/OS/SoC/Integration theorem closures via Lean `v4.37.0`'s built-in `leanexport`, independently typechecks every closure with BOTH native Rust **`nanoda_lib 0.4.33`** AND isolated single-threaded **`kernel.wasm`** (enforcing raw `<= 25 MiB`, peak 1T RAM `<= 256 MB`, 1T verify `<= 5,000 ms` across **100% of closures with `0` legacy ceilings**), and publishes deterministic `.ndjson.gz` archives + `SHA256SUMS.txt` to [GitHub Releases](https://github.com/mischa-thisness/physproof-system/releases) and [`physproof.thisness.us/#verify`](https://physproof.thisness.us/#verify).
+- **Reproducible Independent Kernel Verification + Zero-Legacy-Pin 3-Axis Browser Wasm Gate (`lean4export 3.1.0` + `nanoda_lib 0.4.33`):** `scripts/export_proofs.py` exports **`39`** ISA/OS/SoC/Integration theorem closures (`6` pure-`CIC_0` `cmos0_*` `<70 ms` `mobile_instant` closures + `33` `kernel_pure` closures; merged with `57` `PhysProof` closures for **`96` total live closures**) via Lean `v4.37.0`'s built-in `leanexport`, independently typechecks every closure with BOTH native Rust **`nanoda_lib 0.4.33`** AND isolated single-threaded **`kernel.wasm`** (enforcing raw `<= 25 MiB`, peak 1T RAM `<= 256 MB`, 1T verify `<= 5,000 ms` across **100% of closures with `0` legacy ceilings**), pins every target-type & transitive-cone SHA-256 digest in `scripts/headline_signature_pins.json`, and publishes deterministic `.ndjson.gz` archives + `SHA256SUMS.txt` to [GitHub Releases](https://github.com/mischa-thisness/physproof-system/releases) and [`physproof.thisness.us/#verify`](https://physproof.thisness.us/#verify).
 
-  *Every single one of the 33 flagship proofs is exported as a compact, standalone logic file and re-checked from scratch by an independent Rust proof checker—both on native servers and inside a strict single-threaded browser WebAssembly sandbox capped at 25 MB file size, 256 MB memory, and 5 seconds—so anyone can re-verify them in a normal browser tab.*
+  *Every single one of the 39 flagship proofs is exported as a compact, standalone logic file and re-checked from scratch by an independent Rust proof checker—both on native servers and inside a strict single-threaded browser WebAssembly sandbox capped at 25 MB file size, 256 MB memory, and 5 seconds (with the six pure-`CIC_0` transistor proofs clearing in under 70 milliseconds even on mobile)—so anyone can re-verify them in a normal browser tab.*
 
 ---
 
 <!-- oled-neon:showcase:start -->
 ## Live Observatory Showcase
 
-> Inspect every verified ROM, trigger live adversarial faults (Vault read, PMP lock bypass, W^X data exec, forged `ECALL` capability, cross-domain Sv39/MAC tamper), step the cycle-accurate 240Hz `soc.wasm` logic analyzer, zoom the 5,692-cell SKY130A die (`1×`–`16×`), trace the 18-edge Theory↔Silicon chain, and re-check all 33 system proof closures in browser WebAssembly via `nanoda_lib 0.4.33` at [**`https://physproof.thisness.us/#os`**](https://physproof.thisness.us/#os) and [**`https://physproof.thisness.us/#soc`**](https://physproof.thisness.us/#soc).
+> Inspect every verified ROM, trigger live adversarial faults (Vault read, PMP lock bypass, W^X data exec, forged `ECALL` capability, cross-domain Sv39/MAC tamper), step the cycle-accurate 240Hz `soc.wasm` logic analyzer, zoom the 5,692-cell SKY130A die (`1×`–`16×`), trace the 18-edge Theory↔Silicon chain, and re-check all `39` system proof closures (`96` total merged with `PhysProof`) in browser WebAssembly via `nanoda_lib 0.4.33` at [**`https://physproof.thisness.us/#os`**](https://physproof.thisness.us/#os) and [**`https://physproof.thisness.us/#soc`**](https://physproof.thisness.us/#soc).
 
 <p align="center">
   <a href="https://physproof.thisness.us/#os">
@@ -108,13 +108,13 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
 
 <p align="center">
   <a href="https://physproof.thisness.us/#soc">
-    <img src="docs/assets/showcase-silicon.png" alt="PhysProof System — Live Silicon Verification Observatory with 3x3 Block Schematic, 9/9 Mutant Kill-Feed & 240Hz Logic Analyzer" width="100%" />
+    <img src="docs/assets/showcase-silicon.png" alt="PhysProof System — Live Silicon Verification Observatory with 3x3 Block Schematic, 17/17 Mutant Kill-Feed & 240Hz Logic Analyzer" width="100%" />
   </a>
 </p>
 
 <p align="center">
   <a href="https://physproof.thisness.us/#soc">
-    <img src="docs/assets/showcase-silicon-die.png" alt="PhysProof System — Real SKY130A 5,692-Cell Physical Die (0 DRC / 0 LVS) and 16-Edge Theory-to-ISA/OS-to-Silicon Traceability Chain" width="100%" />
+    <img src="docs/assets/showcase-silicon-die.png" alt="PhysProof System — Real SKY130A 5,692-Cell Physical Die (0 DRC / 0 LVS) and 18-Edge Theory-to-ISA/OS-to-Silicon Traceability Chain" width="100%" />
   </a>
 </p>
 <!-- oled-neon:showcase:end -->
@@ -141,8 +141,8 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
                  │ os/ · PhysProofOS  │       │ silicon/ · PhysProofSoC│◄── Direct Lake [[require]]
                  │ (zero Mathlib)     │       │ (ZERO os/ dep — CI     │    from PhysProof (Layer 6)
                  │ Stage-1..3 Micro-  │       │  enforced, zero Mathlib│
-                 │ kernel, rustc TV,  │       │  RTL IR, FSM, Mutants, │
-                 │ #![no_std] FW, ROMs│       │  SKY130A, soc.wasm)    │
+                 │ kernel, rustc TV,  │       │  Cmos0/Bridge, RTL IR, │
+                 │ #![no_std] FW, ROMs│       │  17/17 Mutants, SKY130)│
                  └────────┬───────────┘       └───────────┬────────────┘
                           │                               │
           ┌───────────────┴───────────────┐               │
@@ -155,8 +155,8 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
                                                     ▼
                        ┌───────────────────────────────────────────────┐
                        │ scripts/export_proofs.py + nanoda-{verify,wasm}
-                       │ 33 lean4export 3.1.0 -> nanoda_lib 0.4.33     │
-                       │ (native + 1T kernel.wasm, 0 legacy pins) -> R2│
+                       │ 39 lean4export 3.1.0 -> nanoda_lib 0.4.33     │
+                       │ (6 CIC_0 cmos0_* + 33 sys, 0 legacy pins)->R2 │
                        └───────────────────────────────────────────────┘
 ```
 
@@ -166,15 +166,18 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
 physproof-system/
 ├── lean-toolchain                    # Pinned leanprover/lean4:v4.37.0 (CI-checked plain-text parity across all 5 packages)
 ├── formalization.yaml                # Unified v0.4 formalization manifest (mathlib-initiative schema)
+├── TRUST.md                          # Two-Tier TRUST-SCHEMA-v1 safety ratchets & inventory pins
 ├── CITATION.cff                      # Standardized citation metadata
 ├── physproof-system.code-workspace   # Multi-root VS Code / Antigravity workspace
 ├── .github/workflows/                # SHA-pinned, least-privilege, path-filtered CI
-│   ├── ci-os.yml                     #   258 core + 13 Aeneas axioms, rustc 1.100.0 TV (12/12), 11-ROM QEMU virt, CEGIS & superopt
-│   ├── ci-silicon.yml                #   Diamond isolation, 47 SoC/int + 4 Custom0Lowering axioms, 11/11 mutants, 9/9 equiv & SKY130A
-│   └── ci-proofs.yml                 #   33 lean4export 3.1.0 + native & 1T kernel.wasm nanoda_lib 0.4.33 closures (0 legacy pins) -> R2
+│   ├── ci-os.yml                     #   259 core + 13 Aeneas axioms, Layer-2 epistemic sweep, rustc 1.100.0 TV (12/12), 11-ROM QEMU virt, CEGIS & superopt
+│   ├── ci-silicon.yml                #   Diamond isolation, 48 SoC/int + 5 Custom0Lowering axioms, 11/11 RTL (+ 6/6 CMOS) mutants, 9/9 equiv & SKY130A
+│   └── ci-proofs.yml                 #   39 lean4export 3.1.0 (6 cmos0_* + 33 sys) + native & 1T kernel.wasm nanoda_lib 0.4.33 (0 legacy pins) -> isolated publish-r2
 ├── scripts/
-│   ├── check_trust_surface.py        # Nesting-aware zero-escape-hatch ratchet across all 5 packages + scripts/ (45 .lean files)
-│   ├── export_proofs.py              # Reproducible 33-closure exporter, native + 3-axis 1T Wasm gate (0 legacy pins) & R2 publisher
+│   ├── check_trust_surface.py        # Nesting-aware zero-escape-hatch + supply-chain ratchet across all 5 packages + scripts/ (48 .lean files)
+│   ├── epistemic_gate_core.lean      # Layer-2 zero-unsafe Lean.Meta epistemic sweep (run_epistemic_sweep.py across 325 CI theorems)
+│   ├── ndjson_signature_gate.py      # Layer-1 pure-Python NDJSON binder & SHA-256 cone pin gate (headline_signature_pins.json: 39 pins)
+│   ├── export_proofs.py              # Reproducible 39-closure exporter, native + 3-axis 1T Wasm gate (0 legacy pins) & R2 publisher
 │   ├── wasm_verify_gate.mjs          # Isolated 1T WebAssembly.Instance RAM/latency verifier (<=25 MiB / 256 MB / 5s)
 │   ├── nanoda-verify/                # Native Rust verifier pinned to upstream nanoda_lib 0.4.33 (rev 7aa17cf)
 │   └── nanoda-wasm/                  # Hermetic wasm32-unknown-unknown nanoda_lib 0.4.33 verifier
@@ -184,17 +187,17 @@ physproof-system/
 │   ├── firmware/                     #   #![no_std] Rust firmware crate + rv64-bin staticlib target
 │   ├── build/                        #   Tracked verified ROM binaries & manifests
 │   └── scripts/                      #   emit_roms.py, extract_rustc_rv64.py, lean_os_superopt.py, rv64_{superopt_search,cegis_superopt}.py
-├── os-aeneas/                        # Isolated Aeneas refinement package (PhysProofOSAeneas):
+├── os-aeneas/                        # Isolated Aeneas refinement package (PhysProofOSAeneas, Mathlib v4.37.0 + aeneas compat fork):
 │   └── PhysProofOS/                  #   Firmware.lean (Charon+Aeneas) & FirmwareRefinement.lean (13 theorems)
 ├── silicon/                          # Layers 1–2 (PhysProofSoC, depends ONLY on ../isa — ZERO os/ dep):
-│   ├── PhysProofSoC/                 #   RtlIr, Mac61Tile, LandauerTile, SocCore, RefinementProof, RtlConstTime, SiliconScopeLedger
-│   ├── PhysProofSoC/Mutants/         #   11 mandatory failing adversarial hardware bug proofs (11/11 killed by Lean 4)
+│   ├── PhysProofSoC/                 #   Cmos0, CmosMutants0, CmosBridge, RtlIr, Mac61Tile, LandauerTile, SocCore, RefinementProof, RtlConstTime, SiliconScopeLedger
+│   ├── PhysProofSoC/Mutants/         #   11 mandatory failing RTL bug proofs (11/11 killed; + 6/6 pure-CIC_0 CMOS in CmosMutants0 = 17/17)
 │   ├── rtl/                          #   Emitted synthesizable Verilog-2005 (physproof_soc.v) & testbench (9/9 tests)
 │   ├── crates/soc-wasm/              #   #![no_std] Rust -> wasm32-unknown-unknown cycle-accurate RTL twin (15.5 KB)
 │   ├── eda/sky130_guard.json         #   LibreLane 3.0.17 SKY130A RTL-to-GDSII signoff configuration
 │   └── scripts/                      #   soc_loop.py gatekeeper & extract_sky130_ppls.py DEF/LEF -> PPLS v1 extractor
 └── integration/                      # Cross-layer bridge (PhysProofSystem, depends on ../isa, ../os, ../silicon):
-    └── PhysProofSystem/              #   BootVerification.lean (10 ROMs on RTL), Custom0Lowering.lean & EmitMain.lean
+    └── PhysProofSystem/              #   BootVerification.lean (10 ledger ROMs on RTL), Custom0Lowering.lean & EmitMain.lean
 ```
 
 ---
@@ -246,7 +249,7 @@ Zero-dependency Layer-3 contract shared by `os/`, `silicon/`, `integration/`, an
 ### 2. Dual-Verified `#![no_std]` Rust Firmware & Stage-1→3 Microkernel (`os/` & `os-aeneas/`)
 `os/firmware/src/lib.rs` is verified on **both** ends of the Rust toolchain:
 - **Source/MIR Functional Refinement (`os-aeneas/`):** Zero-axiom Charon + Aeneas extraction (`26` globals, `53` functions in `PhysProofOS.Firmware`) proved panic-free and bit-exact to `PhysProofISA` specs (`13` CI-gated theorems in `PhysProofOS.FirmwareRefinement`, isolated in `os-aeneas/` so core packages stay Mathlib-free).
-- **Live `rustc 1.100.0` Binary Translation Validation (`os/PhysProofOS/RustcValidation.lean`):** Compiles `firmware/rv64-bin` live with `rustc 1.100.0 --target riscv64gc-unknown-none-elf`, verifies byte-for-byte ELF64 parity (`10` symbols, `90` instructions, `360 B`, `0` relocations), and universally proves machine-code equivalence (`rustc_stage1_contract_end_to_end`).
+- **Live `rustc 1.100.0` Binary Translation Validation (`os/PhysProofOS/RustcValidation.lean` & `RustcCryptoValidation.lean`):** Compiles `firmware/rv64-bin` live with `rustc 1.100.0 --target riscv64gc-unknown-none-elf`, verifies byte-for-byte ELF64 parity across all **`12` exported pure firmware helpers (`140` instructions, `560 B`, `0` relocations)** — `10` core PMP/capability/Sv39 helpers (`90` insns / `360 B` in `RustcValidation.lean`) plus `2` branchless constant-time crypto helpers (`rv64_vault_otp_seal_byte` `2` insns / `8 B` + `rv64_wc_mac_block` `48` insns / `192 B` = `50` insns / `200 B` in `RustcCryptoValidation.lean`) — and universally proves machine-code equivalence (`rustc_stage1_contract_end_to_end`, `rustc_crypto_bundle_valid`).
 - **Autonomous Kernel-Gated Superoptimization (`os/scripts/lean_os_superopt.py`):** A 19-candidate loop proves tighter RV64GC ROMs directly against the Lean 4 kernel — cutting Stage-3 code size by **`-29.8%`** (`275 → 193` insns) and cycles by **`-7.9%`** (`328 → 302` cyc) while rejecting **11 defective security and correctness mutants** with real kernel counterexamples.
 
 *The operating-system firmware is verified before compiling (proving the Rust code can never crash or deviate from the math) AND after compiling (checking the exact binary machine instructions `rustc` produced, so you don't even have to trust the compiler blindly). An automated optimizer then shrinks the boot code by nearly 30%, while Lean throws out any optimization that weakens a single security check.*
@@ -271,61 +274,73 @@ assign vault_rdata_bus = vault_ce ? vault_raw_rdata : 64'h0;
 
 *The processor adds two custom hardware instructions: `pp.mac61` computes a constant-time authentication seal in one hardware step instead of dozens of software instructions, and `pp.zeroize` wipes a secret key slot in a single clock cycle while reporting exactly how many `1` bits were erased (if untrusted code tries to call it, the chip triggers an illegal-instruction trap). Built-in hardware counters also tally every irreversible bit erasure, connecting directly to Landauer's thermodynamic heat law in `PhysProof`.*
 
-### 5. Reproducible `lean4export 3.1.0` + `nanoda_lib 0.4.33` Independent Proof Pipeline (`scripts/`)
-`scripts/export_proofs.py` invokes Lean `v4.37.0`'s built-in `leanexport` (`lean4export 3.1.0` NDJSON format) across `isa/`, `os/`, and `silicon/`, independently typechecks every single closure using unmodified upstream Rust **`nanoda_lib 0.4.33`** (`scripts/nanoda-verify/`, pinned to commit `7aa17cf6`), enforces standard axioms strictly `⊆ {propext, Classical.choice, Quot.sound}`, writes deterministic `mtime=0` gzip archives + `SHA256SUMS.txt` + merged `proofs.json`, and publishes them via `.github/workflows/ci-proofs.yml` to [GitHub Releases](https://github.com/mischa-thisness/physproof-system/releases) and [`https://physproof.thisness.us/`](https://physproof.thisness.us/#verify).
+### 5. Stratified Pure-`CIC_0` CMOS Static-Discipline Spine (`Cmos0`, `CmosMutants0`, `CmosBridge` — `SOC-014`)
+Strictly `import Init` with **`0` axioms (`{}`), `0` `Quot`, `0` `opaque`, and `0` `sorry`** (`127` pure-`CIC_0` theorems across `Cmos0.lean` and `CmosMutants0.lean` + `23` Tier-1 observational-equivalence theorems in `CmosBridge.lean` = **`150` `SOC-014` theorems**):
+- **`L0 → L0.5 → L1 → L2` CMOS Spine (`Cmos0.lean`, `111` theorems):** Models `L0` terminal-relative SKY130 `Nat`-mV static discipline (`1.8 V`, positive noise margins, zero DC shoot-through, fanout resistive-divider monotonicity) → `L0.5` 4-valued contention/metastability switch lattice (`SwitchVal4 = {low0, high1, metaX, shortConflict}`) + `l0_to_l05_sound` + constructive **Buridan's Metastability No-Go Theorem** (`buridan_metastable_no_go` for arbitrary-depth acyclic CMOS `GateNet`s) → `L1` restoring `INV`/`NAND2`/`NOR2`/`MUX2`, dual-phase master-slave `DFF`, and the SKY130 `300 K` `>500,000× k_B T ln 2` switching-floor theorem → `L2` `Fin`-indexed lowering of `SOC-001` (`pp_vault_gate`), `SOC-002` (`pp_pmp_lock_byte`), `SOC-009` (`pp_custom0_dec`), and `SOC-004` (`LandauerTile` 64-bit slice).
+- **`6/6` Killed CMOS Hardware Mutants & Tier-1 Bridge (`CmosMutants0.lean` `16` thms + `CmosBridge.lean` `23` thms):** Constructively refutes all 6 mandatory transistor/timing mutants (`C1` swapped-rail threshold drop & multi-stage NMOS cascade rail-death, `C2` missing pull-up High-Z, `C3` crowbar `shortConflict`, `C4` collapsed noise-margin corners, `C5` Buridan metastable forgery, `C6` dual-phase DFF overlap contention & setup/hold races) via `all_six_cmos_mutants_killed` and proves bit-exact Tier-1 observational equivalence to `RtlIr` & `LandauerTile` (`cmos_vault_gate_refines_rtlIr`, `cmos_pmp_lock_byte_refines_rtlIr`, `cmos_custom0_dec_refines_rtlIr`, `cmos_landauer_slice_refines_landauerTile`). All `6` exported `cmos0_*` closures clear browser `kernel.wasm` in `22.9–69.5 ms` (`mobile_instant`).
 
-*Instead of asking anyone to trust Lean's compiler or our CI logs, this automated pipeline exports every major proof as a standalone data file, re-verifies it with an independent Rust typechecker, hashes every output with SHA-256, and publishes the proof bundles for 1-click checking in any web browser.*
+*Beneath the digital ones and zeros of the processor, this zero-axiom transistor spine proves why real SKY130 CMOS switches obey digital logic at all—showing that valid voltage bands prevent short circuits, proving no finite gate network can magically turn a borderline metastable voltage into a guaranteed `0` or `1`, establishing that every physical flip dissipates over 500,000 times Landauer's heat minimum, refuting 6 transistor-level failure modes, and matching the higher-level Verilog gates bit-for-bit.*
+
+### 6. Reproducible `lean4export 3.1.0` + `nanoda_lib 0.4.33` Independent Proof Pipeline (`scripts/`)
+`scripts/export_proofs.py` invokes Lean `v4.37.0`'s built-in `leanexport` (`lean4export 3.1.0` NDJSON format) across `isa/`, `os/`, `silicon/`, and `integration/` for all **`39` system closures** (`6` pure-`CIC_0` `cmos0_*` with `audit_tier: zero_axiom` + `33` `kernel_pure` ISA/OS/SoC/Integration closures; merged with `57` `PhysProof` closures for **`96` total live closures**), independently typechecks every closure using unmodified upstream Rust **`nanoda_lib 0.4.33`** (`scripts/nanoda-verify/` + isolated 1T `scripts/nanoda-wasm/`, pinned to commit `7aa17cf6`), enforces `scripts/ndjson_signature_gate.py` + `scripts/headline_signature_pins.json` (`39` SHA-256 target-type & transitive-cone pins) and Layer-2 `scripts/epistemic_gate_core.lean` (zero-`unsafe` `Lean.Meta` sweep across `325` CI theorems), writes deterministic `mtime=0` gzip archives + `SHA256SUMS.txt` + canonical `[PhysProof] + [cmos0_*] + [system]` `proofs.json`, and publishes them via `.github/workflows/ci-proofs.yml` (zero-secret elaboration + isolated `publish-r2`) to [GitHub Releases](https://github.com/mischa-thisness/physproof-system/releases) and [`https://physproof.thisness.us/`](https://physproof.thisness.us/#verify).
+
+*Instead of asking anyone to trust Lean's compiler or our CI logs, this automated pipeline exports all 39 major proofs as standalone data files, re-verifies every one with an independent Rust typechecker in both native and single-threaded browser WebAssembly modes, pins every statement's SHA-256 fingerprint against silent drift, and publishes the bundles for 1-click checking in any web browser.*
 
 ---
 
 ## Complete 5-Package Module & Theorem Inventory
 
-Across **29 core Lean 4 modules** (`38,701` core/gate LOC + `439` LOC across 11 failing hardware mutants = **`39,140` Lean LOC**, **`1,284` core theorems**, **`0` `sorryAx`**, **`0` `Lean.ofReduceBool`**, **`0` escape hatches**, **`0` custom axioms** across `45` `.lean` files), **325 headline theorems** are audited via `#print axioms` on every CI run (`83` ISA + `176` OS + `13` Aeneas + `41` SoC + `12` Integration), and **33 closures** are independently re-checked by BOTH native and single-threaded `kernel.wasm` `nanoda_lib 0.4.33` with **0 legacy ceilings**:
+Across **`32` core Lean 4 modules** (`44,341` core LOC across 5 packages + `439` LOC across `11` failing RTL hardware mutants = **`44,780` package Lean LOC**, plus `787` LOC in `scripts/epistemic_gate_core.lean` = **`45,567` total Lean LOC across `48` `.lean` files**; **`1,579` core theorems** / **`1,590` total `theorem` declarations** incl. `11` failing RTL mutants; **`0` `sorryAx`**, **`0` `Lean.ofReduceBool`**, **`0` escape hatches**, **`0` custom axioms**), **`325` headline theorems** are audited via `#print axioms` + Layer-2 `Lean.Meta` epistemic sweep on every CI run (`83` ISA + `176` OS + `13` Aeneas + `41` SoC + `12` Integration), joined by **`150` `SOC-014` CMOS-spine theorems** (`127` pure-`CIC_0` `{}` in `Cmos0`/`CmosMutants0` + `23` Tier-1 `CmosBridge`) and **`17/17` killed hardware mutants** (`11/11` RTL + `6/6` CMOS), while **`39` closures** (`6` pure-`CIC_0` `cmos0_*` + `33` ISA/OS/SoC/Integration) are independently re-checked by BOTH native and single-threaded `kernel.wasm` `nanoda_lib 0.4.33` with **0 legacy ceilings**:
 
-*This table inventories all 39,140 lines of Lean proof code across the repository: `0 sorryAx` means zero unfinished placeholders, `0 Lean.ofReduceBool` and `0 escape hatches` mean zero compiler shortcuts, and every single automated test run prints and audits the underlying assumptions of all 325 headline theorems.*
+*This table inventories all 44,780 lines of package Lean proof code across the 5 packages (48 `.lean` files total including the Layer-2 epistemic sweep script): `0 sorryAx` means zero unfinished placeholders, `0 Lean.ofReduceBool` and `0 escape hatches` mean zero compiler shortcuts, and every automated run audits the underlying axioms of all 325 CI headline theorems alongside 150 `SOC-014` transistor-to-RTL theorems and 17 killed hardware mutants.*
 
-| Package / Module | LOC | Total Thms | CI Axiom Gate | Role & Headline Verified Theorems |
+| Package / Module | LOC | Total Thms | CI / Epistemic Gate | Role & Headline Verified Theorems |
 | :--- | ---: | ---: | :---: | :--- |
-| **`isa/` (`PhysProofISA` — zero deps)** | **6,634** | **218** | **82** | **Layer 3 pure ISA, hoisted locked-PMP `ConstTime` & ITS crypto (imported directly by Layer-6 `PhysProof`)** |
+| **`isa/` (`PhysProofISA` — zero deps, 6 files)** | **6,658** | **219** | **83** | **Layer 3 pure ISA, hoisted locked-PMP `ConstTime` & ITS crypto (imported directly by Layer-6 `PhysProof`)** |
 | [`isa/PhysProofISA/Rv64Isa.lean`](isa/PhysProofISA/Rv64Isa.lean) | 1,194 | 19 | 10 | `BitVec 64` RV64I + Zicsr + `mret`/`ecall`/`wfi` + 4-entry NAPOT/TOR/NA4 PMP (`stage1_napot0_iff..3_iff`) |
 | [`isa/PhysProofISA/ItsCrypto.lean`](isa/PhysProofISA/ItsCrypto.lean) | 1,598 | 91 | 28 | Zero-Mathlib OTP (`otp_unique_key`), Pocklington primality `p61_prime`, multi-block `wcPolyMac61_forgery_keys_le` ($\le d/P_{61}$) |
 | [`isa/PhysProofISA/Sv39Mmu.lean`](isa/PhysProofISA/Sv39Mmu.lean) | 1,093 | 42 | 12 | Pure 3-level Sv39 MMU (4 KB/2 MB/1 GB), SMEP/SMAP, W^X, `SFENCE.VMA` TLB coherence, disjoint PT isolation |
 | [`isa/PhysProofISA/Stage3Isa.lean`](isa/PhysProofISA/Stage3Isa.lean) | 996 | 12 | 7 | RV64M + RV64W + `sfence.vma` + 8-entry locked PMP (`pmp6` RO PT arena) + live Sv39 (`translateStage3_denies_rom_and_vault`) |
-| [`isa/PhysProofISA/ConstTime.lean`](isa/PhysProofISA/ConstTime.lean) | 1,748 | 54 | 25 | Hoisted unlocked & locked-PMP (`CtMModePmpReady`) architectural CT taint verifier (`checkBlockCt_trace_sound{_pmp,_stage3Pmp}`, `checkLeafCt_*`, `checkLoopCt_*`) + 8 kernel-rejected mutants |
-| **`os/` (`PhysProofOS` — `../isa` only)** | **21,380** | **828** | **176** | **Layer 4 microkernel, `rustc` TV, `SysFramePreserved` superopt, CEGIS crypto certs & ROM splicing** |
+| [`isa/PhysProofISA/ConstTime.lean`](isa/PhysProofISA/ConstTime.lean) | 1,772 | 55 | 26 | Hoisted unlocked & locked-PMP (`CtMModePmpReady`) architectural CT taint verifier (`checkBlockCt_trace_sound{_pmp,_stage3Pmp}`, `checkLeafCt_*`, `checkLoopCt_*`), non-vacuity witness & 8 kernel-rejected mutants |
+| **`os/` (`PhysProofOS` — `../isa` only, 13 files)** | **24,345** | **973** | **176** | **Layer 4 microkernel, `rustc` TV, `SysFramePreserved` superopt, CEGIS crypto certs & ROM splicing** |
 | [`os/PhysProofOS/BootProof.lean`](os/PhysProofOS/BootProof.lean) | 431 | 13 | 13 | Phase-1 (`17→12` insns) & Stage-1 (`58→44` insns) ROM proofs (`superopt_equiv_baseline`, `isolation_superopt_traps_and_boots_ok`) |
-| [`os/PhysProofOS/SecurityProof.lean`](os/PhysProofOS/SecurityProof.lean) | 1,558 | 62 | 19 | Universal `P=NP`/`P=BQP`-invariant isolation (`locked_pmp_immutable`, `wx_enforced_umode`, `umode_secret_noninterference`, `sv39_vault_unmapped_pmp_layered`) |
+| [`os/PhysProofOS/SecurityProof.lean`](os/PhysProofOS/SecurityProof.lean) | 1,558 | 87 | 19 | Universal `P=NP`/`P=BQP`-invariant isolation (`locked_pmp_immutable`, `wx_enforced_umode`, `umode_secret_noninterference`, `sv39_vault_unmapped_pmp_layered`; incl. `25` `@[simp] private` projection lemmas) |
 | [`os/PhysProofOS/Microkernel.lean`](os/PhysProofOS/Microkernel.lean) | 1,367 | 50 | 14 | Stage-2 capability `ECALL` kernel, `roundtrip_ecall_noninterference`, `two_domain_ipc_isolation`, checkpointed Stage-2 ROMs (`96→72` insns, `96 MB` Wasm RAM) |
 | [`os/PhysProofOS/P61Rv64Mac.lean`](os/PhysProofOS/P61Rv64Mac.lean) | 1,463 | 48 | 10 | Branchless constant-time RV64M $\mathbb{F}_{2^{61}-1}$ mul (`16` insns), MAC (`21` insns), verify (`23` insns): `wcMac61Routine_universal_unique_key`, `routines_are_pure_constant_time_alu` |
-| [`os/PhysProofOS/RustcValidation.lean`](os/PhysProofOS/RustcValidation.lean) | 2,102 | 89 | 16 | Universal translation validation + LP64 frame proofs over 10 live `rustc 1.100.0` RV64GC ELF64 helpers (`90` insns / `360 B`) |
-| [`os/PhysProofOS/RustcCryptoValidation.lean`](os/PhysProofOS/RustcCryptoValidation.lean) | 1,314 | 79 | 5 | Universal crypto compiler TCB closure over live `rustc 1.100.0` `rv64_vault_otp_seal_byte` (`2` insns) + `rv64_wc_mac_block` (`48` insns) |
+| [`os/PhysProofOS/RustcValidation.lean`](os/PhysProofOS/RustcValidation.lean) | 2,102 | 89 | 16 | Universal translation validation + LP64 frame proofs over `10` live `rustc 1.100.0` RV64GC ELF64 core helpers (`90` insns / `360 B`) |
+| [`os/PhysProofOS/RustcCryptoValidation.lean`](os/PhysProofOS/RustcCryptoValidation.lean) | 1,484 | 83 | 5 | Universal crypto compiler TCB closure over `2` live `rustc 1.100.0` helpers: `rv64_vault_otp_seal_byte` (`2` insns) + `rv64_wc_mac_block` (`48` insns) = `50` insns / `200 B` (`12` helpers / `140` insns / `560 B` combined) |
 | [`os/PhysProofOS/ConstTime.lean`](os/PhysProofOS/ConstTime.lean) | 73 | — | — | Backwards-compatible re-export shim strictly importing `PhysProofISA.ConstTime` (incl. locked-PMP API) |
 | [`os/PhysProofOS/SuperoptEquiv.lean`](os/PhysProofOS/SuperoptEquiv.lean) | 2,816 | 149 | 28 | Strengthened LP64 C-ABI + `SysFramePreserved` (`uartTx`/CSR) + CT equivalence (`48→21` MAC, `12→6` branchless Sv39 leaf, Horner `wcPolyHash` loop) + 9/9 rejected mutants |
 | [`os/PhysProofOS/SuperoptCerts.lean`](os/PhysProofOS/SuperoptCerts.lean) | 826 | 26 | 16 | Offline RV64I superoptimizer pure-Lean 4 certificates (`64→35` insns across 5 live `rustc` kernels, `-45.3%`) + 3 kernel-killed mutants |
 | [`os/PhysProofOS/SuperoptRomSplice.lean`](os/PhysProofOS/SuperoptRomSplice.lean) | 4,395 | 91 | 10 | Compositional 5-kernel superopt ROM splicing under locked `STAGE1_PMPCFG0` (`138→109` insns `-21.0%`, `164→129` cyc `-21.3%`, `SPLICE_OK`) |
-| [`os/PhysProofOS/SuperoptCryptoCerts.lean`](os/PhysProofOS/SuperoptCryptoCerts.lean) | 2,620 | 158 | 34 | Offline CEGIS RV64IM superoptimizer pure-Lean 4 certificates (`100→58` insns `-42.0%` across 7 crypto/field/CT kernels, incl. `wc_mac_block_p61` `48→18`) + 4 kernel-killed mutants |
-| [`os/PhysProofOS/Stage3Sv39Ipc.lean`](os/PhysProofOS/Stage3Sv39Ipc.lean) | 2,403 | 63 | 11 | Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs (`WordTree`/page-dispatched checkpoints: `182–200 MB` 1T Wasm RAM, `-94.9%`) |
-| **`os-aeneas/` (`PhysProofOSAeneas` — isolated)** | **1,030** | **13** | **13** | **Isolated Charon + Aeneas `#![no_std]` Rust → Lean 4 refinement** |
+| [`os/PhysProofOS/SuperoptCryptoCerts.lean`](os/PhysProofOS/SuperoptCryptoCerts.lean) | 2,755 | 158 | 34 | Offline CEGIS RV64IM superoptimizer pure-Lean 4 certificates (`100→58` insns `-42.0%` across 7 crypto/field/CT kernels, incl. `wc_mac_block_p61` `48→18`) + 4 kernel-killed mutants |
+| [`os/PhysProofOS/Stage3Sv39Ipc.lean`](os/PhysProofOS/Stage3Sv39Ipc.lean) | 5,063 | 179 | 11 | Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs (`WordTree`/page-dispatched checkpoints: `132–133 MB` 1T Wasm RAM, `-96.3%`, `0` legacy pins) |
+| **`os-aeneas/` (`PhysProofOSAeneas` — isolated, 2 files)** | **1,030** | **13** | **13** | **Isolated Charon + Aeneas `#![no_std]` Rust → Lean 4 refinement (Mathlib `v4.37.0` + `aeneas` compat pin)** |
 | [`os-aeneas/PhysProofOS/Firmware.lean`](os-aeneas/PhysProofOS/Firmware.lean) & [`FirmwareRefinement.lean`](os-aeneas/PhysProofOS/FirmwareRefinement.lean) | 772 + 258 | 13 | 13 | Zero-axiom extraction of `os/firmware/src/lib.rs` (26 globals, 53 fns) + 13 functional refinement theorems (`rust_wc_mac_block_refines_wcMac61`) |
-| **`silicon/` (`PhysProofSoC` — `../isa` only, zero `os/`)** | **8,640** | **200 (+11)** | **40** | **Layers 1–2 Proof-to-Transistor RTL, locked-PMP RTL CT, `pp_ct_mul_ctrl` tile, Scope Ledger & 11 HW mutants** |
+| **`silicon/` (`PhysProofSoC` — `../isa` only, zero `os/`, 22 files)** | **11,584** | **351 (+11)** | **41 (+150 `SOC-014`)** | **Layers 1–2 pure-`CIC_0` CMOS spine, Proof-to-Transistor RTL, locked-PMP RTL CT, `pp_ct_mul_ctrl`, Scope Ledger & `17/17` HW mutants** |
+| [`silicon/PhysProofSoC/Cmos0.lean`](silicon/PhysProofSoC/Cmos0.lean) | 1,629 | 111 | pure `CIC_0` `{}` | Stratified `L0 → L0.5 → L1 → L2` SKY130 CMOS static discipline, 4-valued switch lattice, Buridan No-Go, dual-phase DFF, `>500,000×` Landauer floor & `Fin`-indexed RTL lowering (`4` `cmos0_*` closures) |
+| [`silicon/PhysProofSoC/CmosMutants0.lean`](silicon/PhysProofSoC/CmosMutants0.lean) | 469 | 16 | pure `CIC_0` `{}` (`6/6` CMOS) | Constructive pure-`CIC_0` refutation of `6/6` CMOS hardware mutants (`C1`–`C6`, `all_six_cmos_mutants_killed`) + unified `soc014_cmos0_headline_bundle` (`2` `cmos0_*` closures) |
+| [`silicon/PhysProofSoC/CmosBridge.lean`](silicon/PhysProofSoC/CmosBridge.lean) | 787 | 23 | Tier-1 bridge | Observational equivalence bridging `Cmos0` to `RtlIr` (`SOC-001`, `SOC-002`, `SOC-009`) & `LandauerTile` (`SOC-004`) (`4` public refinement headlines) |
 | [`silicon/PhysProofSoC/RtlIr.lean`](silicon/PhysProofSoC/RtlIr.lean) | 623 | 7 | 6 | Typed `BitVec` RTL IR & Verilog-2005 emitter: `pp_vault_gate`, `pp_pmp_lock_byte`, `pp_custom0_dec`, and fixed-4-cycle `pp_ct_mul_ctrl` (`ir_ct_mul_ctrl_operand_independent`) |
 | [`silicon/PhysProofSoC/Mac61Tile.lean`](silicon/PhysProofSoC/Mac61Tile.lean) | 236 | 9 | 3 | Constant-time Mersenne-61 hardware fold & MAC unit: `hwMersenne61Fold_toNat_eq_mod`, `hwMac61_eq_wcMac61`, `hwMac61_universal_unique_key` |
 | [`silicon/PhysProofSoC/LandauerTile.lean`](silicon/PhysProofSoC/LandauerTile.lean) | 122 | 12 | 2 | Hardware `1 → 0` erasure & toggle accounting: `bitErasures_le_bitToggles`, `bitErasures_zeroize_exact` (`PP-0027` bridge target) |
 | [`silicon/PhysProofSoC/SocCore.lean`](silicon/PhysProofSoC/SocCore.lean) | 997 | — | — | Cycle-accurate 4-phase Stage-3 RV64IMW + Sv39 + 8-PMP + `custom-0` synchronous FSM (`rtlStep`) & `RtlSignals` wires |
-| [`silicon/PhysProofSoC/RefinementProof.lean`](silicon/PhysProofSoC/RefinementProof.lean) | 3,954 | 125 | 15 | End-to-end refinement & wire noninterference (`soc_cycle_ni` refactored `27.84 → 19.50 MiB`): `rtl_inst_refines_stepStage3`, `rtl_sv39_separates_page_fault_from_vault_pmp_fault`, `rtl_cycle_vault_noninterference`, `rtl_custom0_*` |
+| [`silicon/PhysProofSoC/RefinementProof.lean`](silicon/PhysProofSoC/RefinementProof.lean) | 3,997 | 126 | 16 | End-to-end refinement, wire noninterference (`soc_cycle_ni` `27.84 → 19.50 MiB`) & non-vacuity witness: `rtl_inst_refines_stepStage3`, `rtl_sv39_separates_page_fault_from_vault_pmp_fault`, `rtl_cycle_vault_noninterference`, `rtl_custom0_*` |
 | [`silicon/PhysProofSoC/RtlConstTime.lean`](silicon/PhysProofSoC/RtlConstTime.lean) | 1,900 | 40 | 14 | Cycle-accurate unlocked & active locked-PMP (`STAGE3_PMPCFG0` + Bare/Sv39 `satp`) digital RTL CT bridge (`PhysProofISA.ConstTime → RefinementProof → SocCore`) |
-| [`silicon/PhysProofSoC/SiliconScopeLedger.lean`](silicon/PhysProofSoC/SiliconScopeLedger.lean) | 362 | 7 | — | Compile-time 3-tier audit ledger (`SOC-001`..`SOC-013`) + **18-edge** Theory↔ISA/OS↔Silicon chain (`chain_count_exact`, `chain_physproof_modules_nodup`) |
-| [`silicon/PhysProofSoC/Mutants/`](silicon/PhysProofSoC/Mutants) | 439 | 11 *(fail)* | 11/11 killed | **11 adversarial hardware security & CT bug mutants** (incl. `Mutant11_RtlIrEarlyExitMul`) — every mutant MUST fail Lean 4 elaboration in CI |
-| **`integration/` (`PhysProofSystem` — diamond join)** | **1,096** | **22** | **11** | **Cross-layer 10-ROM RTL boot proofs, `custom-0` lowering & Verilog/ledger emitter** |
-| [`integration/PhysProofSystem/BootVerification.lean`](integration/PhysProofSystem/BootVerification.lean) | 499 | 17 | 7 | Pure-kernel `decide` 4-phase RTL boot proofs for all **10 ROMs** + `rtl_domB_sv39_separates_page_fault_from_vault_pmp_fault` |
-| [`integration/PhysProofSystem/Custom0Lowering.lean`](integration/PhysProofSystem/Custom0Lowering.lean) | 176 | 4 | 4 | Cross-layer silicon lowering: 1-insn `pp.mac61` universally lowers `wcMac61Routine` (`21×`) and live `rustc` `rv64_wc_mac_block` (`48×`) |
+| [`silicon/PhysProofSoC/SiliconScopeLedger.lean`](silicon/PhysProofSoC/SiliconScopeLedger.lean) | 375 | 7 | — | Compile-time audit ledger (**`14` entries `SOC-001`..`SOC-014`**) + **18-edge** Theory↔ISA/OS↔Silicon chain (`ledger_count_exact`, `chain_count_exact`, `chain_physproof_modules_nodup`) |
+| [`silicon/PhysProofSoC/Mutants/`](silicon/PhysProofSoC/Mutants) | 439 | 11 *(fail)* | 11/11 RTL killed | **11 mandatory failing RTL security & CT bug mutants** (`Mutant01..Mutant11`, incl. `Mutant11_RtlIrEarlyExitMul`) — every mutant MUST fail Lean 4 elaboration in CI (`+ 6/6` CMOS = `17/17`) |
+| **`integration/` (`PhysProofSystem` — diamond join, 4 files)** | **1,163** | **23** | **12** | **Cross-layer 10-ROM RTL boot proofs, `custom-0` lowering & Verilog/ledger emitter** |
+| [`integration/PhysProofSystem/BootVerification.lean`](integration/PhysProofSystem/BootVerification.lean) | 499 | 17 | 7 | Pure-kernel `decide` 4-phase RTL boot proofs for all **`10` ledger ROMs** + `rtl_domB_sv39_separates_page_fault_from_vault_pmp_fault` |
+| [`integration/PhysProofSystem/Custom0Lowering.lean`](integration/PhysProofSystem/Custom0Lowering.lean) | 243 | 5 | 5 | Cross-layer silicon lowering + non-vacuity witness: 1-insn `pp.mac61` universally lowers `wcMac61Routine` (`21×`) and live `rustc` `rv64_wc_mac_block` (`48×`) |
 | [`integration/PhysProofSystem/EmitMain.lean`](integration/PhysProofSystem/EmitMain.lean) | 419 | 1 | — | Deterministic `emit_soc` emitting `silicon/rtl/physproof_soc.v` (11 modules, incl. `pp_ct_mul_ctrl`), `roms_manifest.json` & `ledger.json` |
-| **Rust Crates, Verilog & Tooling** | **13,600+** | **CI-gated** | **33 closures** | `os/firmware/`, `silicon/crates/soc-wasm/` (`15.5 KB` Wasm), `scripts/nanoda-{verify,wasm}/`, `scripts/wasm_verify_gate.mjs`, `silicon/rtl/`, Python CEGIS/superopt/export/trust pipelines |
+| **Epistemic Gate, Rust Crates, Verilog & Tooling** | **14,400+** | **CI-gated** | **39 closures** | [`scripts/epistemic_gate_core.lean`](scripts/epistemic_gate_core.lean) (`787` LOC, 48th `.lean` file), `scripts/ndjson_signature_gate.py`, `os/firmware/`, `silicon/crates/soc-wasm/` (`15.5 KB` Wasm), `scripts/nanoda-{verify,wasm}/`, `scripts/wasm_verify_gate.mjs`, `silicon/rtl/`, Python CEGIS/superopt/export/trust pipelines |
+
+*(Package LOC subtotals include the 4 thin root barrel files: `isa/PhysProofISA.lean` `5` LOC, `os/PhysProofOS.lean` `12` LOC, `silicon/PhysProofSoC.lean` `10` LOC, `integration/PhysProofSystem.lean` `2` LOC.)*
 
 <details>
-<summary><strong>10 Verified Boot ROMs &amp; Autonomous Superoptimization (-29.8% Size, 11 Mutants Caught)</strong></summary>
+<summary><strong>Verified Boot ROMs (8 Interactive Wasm / 10 Ledger RTL / 11 QEMU <code>virt</code>) &amp; Autonomous Superoptimization (-29.8% Size, 11 Mutants Caught)</strong></summary>
 
-All **8 OS ROMs** execute byte-identically across Lean 4, QEMU `virt` (`-bios none`), `riscv.wasm`, and the 4-phase RTL core (`integration/PhysProofSystem/BootVerification.lean`), joined by **2 SoC hardware self-test ROMs** (total **10 RTL-verified ROMs**):
+Three-way verified ROM taxonomy (matching [`TRUST.md`](TRUST.md) & `SOC-005`): **`8` interactive browser `riscv.wasm` ROMs** (`lean-os.json`, the 4 Stage baseline/superopt pairs below) execute byte-identically across Lean 4, QEMU `virt` (`-bios none`), `riscv.wasm`, and the 4-phase RTL core (`integration/PhysProofSystem/BootVerification.lean`), joined by **`2` SoC hardware self-test ROMs** for **`10` RTL-verified ledger ROMs (`SOC-005`)**, plus **`3` superopt/splice/CEGIS verification ROMs** (`boot_superopt_certs.elf` → `SOPT_OK`, `boot_superopt_rom_splice.elf` → `SPLICE_OK`, `boot_superopt_crypto_certs.elf` → `CEGIS_OK`) for **`11` QEMU `virt` CI boot images**:
 
 *Each row compares a readable baseline boot image against its automatically shortened ("superoptimized") twin—showing exact savings in instruction count and clock cycles while proving both produce the exact same serial console output and preserve every security check.*
 
@@ -343,13 +358,13 @@ All **8 OS ROMs** execute byte-identically across Lean 4, QEMU `virt` (`-bios no
 </details>
 
 <details>
-<summary><strong>11/11 Mandatory Failing Adversarial Hardware Mutants (<code>silicon/PhysProofSoC/Mutants/</code>)</strong></summary>
+<summary><strong>17/17 Killed Adversarial Hardware Mutants (11/11 RTL <code>Mutants/</code> + 6/6 Pure-<code>CIC_0</code> CMOS <code>CmosMutants0.lean</code>)</strong></summary>
 
-Every push runs all 11 deliberate hardware security & constant-time defects against the exact theorem statements and asserts **11/11 Lean 4 elaboration failures**:
+Every verification sweep runs **`11/11` deliberate RTL hardware security & constant-time defects** against the exact theorem statements (asserting **11/11 fail-closed Lean 4 proof rejections** via `classify_mutant_result`) alongside **`6/6` pure-`CIC_0` CMOS transistor/timing mutant refutations** in [`CmosMutants0.lean`](silicon/PhysProofSoC/CmosMutants0.lean) (`all_six_cmos_mutants_killed`, exported as `cmos0_all_six_mutants`):
 
-*Think of these 11 "mutants" as deliberate fire drills for the verifier: each one injects a realistic chip backdoor or timing leak and confirms that Lean catches and fails the build every single time.*
+*Think of these 17 "mutants" as deliberate fire drills for the verifier: 11 inject realistic digital RTL backdoors or timing leaks and confirm Lean fails the build every time, while 6 inject transistor-level CMOS rail, contention, metastability, and clock-race defects and prove constructively in zero-axiom logic that each one fails.*
 
-| Mutant | Injected Hardware Defect | Rejected Theorem / Gate |
+| RTL Mutant (`silicon/PhysProofSoC/Mutants/`) | Injected Hardware Defect | Rejected Theorem / Gate |
 | :--- | :--- | :--- |
 | `Mutant01_DropPmpLockLatch` | Drops `L=1` retention latch on `pmpcfg0` write (`next_cfg = new_cfg`) | `ir_pmp_lock_byte_immutable` |
 | `Mutant02_VaultCeLeakInUmode` | Omits `priv_mode == M` from physical Vault `CE` gate | `ir_vault_gate_blocks_non_mmode` |
@@ -363,17 +378,32 @@ Every push runs all 11 deliberate hardware security & constant-time defects agai
 | `Mutant10_RtlCtEarlyExitMul` | Retires `mul` in 3 cycles (skipping `.wb`) when `rs1 == 0`, breaking `Zkt` RTL CT | `rtl_early_exit_mul_mutant_breaks_ct` |
 | `Mutant11_RtlIrEarlyExitMul` | Injects data-dependent `rs1_val == 0` early-exit bypass directly into `ctMulCtrlModule.wires` | `ir_ct_mul_ctrl_operand_independent` |
 
+| CMOS Mutant (`silicon/PhysProofSoC/CmosMutants0.lean`) | Injected Transistor / Timing Defect | Pure-`CIC_0` `{}` Refutation Theorem |
+| :--- | :--- | :--- |
+| `C1` Swapped-Rail Threshold Drop | Pulls up with NMOS or pulls down with PMOS (`nmosConducts`/`pmosConducts`, `k=2` forbidden / `k=3` inverted SKY130 cascade) | `mutantC1_swapped_rail_drop_killed` |
+| `C2` Missing Pull-Up High-Z | Disconnects pull-up network, leaving floating `metaX` node instead of `high1` | `mutantC2_missing_pullup_highz_killed` |
+| `C3` Crowbar Shoot-Through | Simultaneous pull-up and pull-down conduction yields `shortConflict` | `mutantC3_crowbar_short_killed` |
+| `C4` Collapsed Noise Margin | Perturbed `RawVoltSpec` corners (`vOH < vIH` or `vIL < vOL`) break stage-to-stage restoration | `mutantC4_collapsed_noise_margin_killed` |
+| `C5` Metastable Input Forgery | Feeds forbidden-band `(vIL, vIH)` (`900 mV` SKY130) into finite acyclic `GateNet` | `mutantC5_metastable_input_forgery_killed` |
+| `C6` DFF Setup/Hold/Overlap Race | Overlapping two-phase clocks (`shortConflict`) or setup/hold violation (`metaX`) on master-slave DFF | `mutantC6_dff_setup_hold_overlap_race_killed` |
+
 </details>
 
-<details id="33-independent-nanoda_lib-0433-proof-closures">
-<summary><strong>33 Independent <code>lean4export 3.1.0</code> + <code>nanoda_lib 0.4.33</code> Proof Closures (3-Axis 1T <code>kernel.wasm</code> Gated · 0 Legacy Pins)</strong></summary>
+<details id="39-independent-nanoda_lib-0433-proof-closures">
+<summary><strong>39 Independent <code>lean4export 3.1.0</code> + <code>nanoda_lib 0.4.33</code> Proof Closures (6 Pure-<code>CIC_0</code> <code>cmos0_*</code> + 33 ISA/OS/SoC/Integration · 3-Axis 1T <code>kernel.wasm</code> Gated · 0 Legacy Pins)</strong></summary>
 
-Every closure is deterministically exported from `isa/`, `os/`, `silicon/`, or `integration/`, verified in CI by BOTH native Rust `nanoda_lib 0.4.33` AND isolated single-threaded `kernel.wasm` (raw `<= 25 MiB`, peak 1T RAM `<= 256 MB`, 1T verify `<= 5,000 ms`, **0 legacy ceilings**), and re-checkable in your browser at [`physproof.thisness.us/#verify`](https://physproof.thisness.us/#verify):
+Every closure is deterministically exported from `isa/`, `os/`, `silicon/`, or `integration/` (merged with `57` `PhysProof` closures for **`96` total live closures**), pinned in `scripts/headline_signature_pins.json`, verified in CI by BOTH native Rust `nanoda_lib 0.4.33` AND isolated single-threaded `kernel.wasm` (raw `<= 25 MiB`, peak 1T RAM `<= 256 MB`, 1T verify `<= 5,000 ms`, **0 legacy ceilings**; the `6` pure-`CIC_0` `cmos0_*` closures clear in `22.9–69.5 ms` with `0` axioms / `0` `Quot` / `0` `opaque`), and re-checkable in your browser at [`physproof.thisness.us/#verify`](https://physproof.thisness.us/#verify):
 
-*Each entry below is a self-contained exported proof bundle that any browser tab can download and verify locally from scratch in under five seconds using an independent Rust typechecker.*
+*Each entry below is a self-contained exported proof bundle that any browser tab can download and verify locally from scratch in under five seconds using an independent Rust typechecker (with the six zero-axiom CMOS bundles clearing in under 70 milliseconds).*
 
-| Proof Key | Pkg | Verified Lean 4 Declaration |
+| Proof Key | Pkg / Tier | Verified Lean 4 Declaration |
 | :--- | :---: | :--- |
+| `cmos0_vault_gate` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Cmos0.cmos0_vault_gate_blocks_non_mmode` |
+| `cmos0_pmp_lock_byte` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Cmos0.cmos0_pmp_lock_byte_immutable` |
+| `cmos0_buridan_no_go` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Cmos0.buridan_metastable_no_go` |
+| `cmos0_all_six_mutants` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.CmosMutants0.all_six_cmos_mutants_killed` |
+| `cmos0_soc014_bundle` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.CmosMutants0.soc014_cmos0_headline_bundle` |
+| `cmos0_landauer_sky130` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Cmos0.cmos0_landauer_slice_sky130_300k` |
 | `leanos_p61_prime` | `isa` | `PhysProofISA.ItsCrypto.p61_prime` |
 | `leanos_wc_mac61` | `isa` | `PhysProofISA.ItsCrypto.wcMac61_universal_unique_key` |
 | `leanos_wc_poly_bound` | `isa` | `PhysProofISA.ItsCrypto.wcPolyMac61_forgery_keys_le` |
@@ -464,15 +494,16 @@ All metrics below come directly from verified Linux EDA & physical silicon signo
 
 ## Honest Trust Boundary
 
-We separate what is machine-checked in the Lean 4 kernel from what is SAT-checked by external EDA tools and what remains in the physical/toolchain TCB (`silicon/PhysProofSoC/SiliconScopeLedger.lean`):
+We separate what is machine-checked in pure `CIC_0` (`{}`) and the Lean 4 kernel from what is SAT-checked by external EDA tools and what remains in the physical/toolchain TCB ([`TRUST.md`](TRUST.md) & [`silicon/PhysProofSoC/SiliconScopeLedger.lean`](silicon/PhysProofSoC/SiliconScopeLedger.lean), `SOC-001`..`SOC-014`):
 
-*No computer proof can reach all the way into physics at a semiconductor factory. This table draws an honest boundary around the Trusted Computing Base (TCB)—the components you still have to trust—splitting what is mathematically proved inside Lean (Tier 1), what is checked by external chip-verification tools (Tier 2), and what belongs to physical engineering like lithography and analog radio/power noise (Tier 3).*
+*No computer proof can reach all the way into physics at a semiconductor factory. This table draws an honest boundary around the Trusted Computing Base (TCB)—the components you still have to trust—splitting what is mathematically proved with zero axioms (Stratum 0) or standard Lean logic (Stratum 1), what is checked by external chip-verification tools (Stratum 2), and what belongs to physical engineering like lithography and analog radio/power noise (Stratum 3).*
 
-| Epistemic Tier | Scope / Ledger IDs | What Is Covered & How It Is Checked |
+| Epistemic Stratum | Scope / Ledger IDs | What Is Covered & How It Is Checked |
 | :--- | :--- | :--- |
-| **Tier 1 · Lean 4 Kernel Proved** | `SOC-001`..`SOC-006`, `SOC-009`..`SOC-013`, all 325 CI-gated theorems | Exact RV64IMW+Sv39+8-PMP ISA semantics, hoisted unlocked & locked-PMP `PhysProofISA.ConstTime`, Pocklington $P_{61}$ primality, multi-block Wegman–Carter forgery bounds, universal U-mode & round-trip `ECALL` noninterference, Charon+Aeneas Rust firmware refinement, live `rustc 1.100.0` ELF64 validation of 12 pure helpers, `SysFramePreserved` LP64 C-ABI offline & CEGIS RV64IM superoptimizer certificates (`SuperoptEquiv`, `SuperoptCerts`, `SuperoptCryptoCerts`) & compositional 5-kernel ROM splicing (`SuperoptRomSplice`), emitted `pp_vault_gate`/`pp_pmp_lock_byte`/`pp_custom0_dec`/`pp_ct_mul_ctrl` IR ASTs, 4-phase RTL refinement, cycle-accurate unlocked & locked-PMP M-mode RTL CT (`RtlConstTime`), Sv39 Page Fault vs. Vault PMP1 Access Fault separation, wire-level Vault noninterference, `custom-0` lowering, and 10 RTL-verified boot ROMs (`0 sorryAx`, `0 ofReduceBool`, `0` escape hatches, `33` native + 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` closures with `0` legacy pins). |
-| **Tier 2 · Gate Equivalence Checked** | `SOC-007` | Emitted Verilog-2005 (`silicon/rtl/physproof_soc.v`) vs. Yosys synthesized ECP5/SKY130 gate netlists across 9 modules (incl. `pp_ct_mul_ctrl`) via SAT equivalence (`yosys equiv`, outside the Lean kernel). |
-| **Tier 3 · Explicit Physical & Toolchain TCB** | `SOC-008` + Loader / Side Channels | OpenROAD/LibreLane placement & routing, SKY130A/ECP5 foundry lithography, analog ring-oscillator TRNG entropy (requires NIST SP 800-90B validation on silicon), and analog EM/DPA power side channels lie explicitly **outside formal proof**. `rustc` TV covers the 10 exported pure firmware helpers (`90` insns / `360 B`) rather than full trap-vector LLVM codegen (the 8 boot ROMs are proved directly as exact RV64GC machine-word lists); `os/scripts/emit_roms.py` wraps verified ROM words in minimal static ELF64 headers solely for QEMU `-kernel` loading. |
+| **Stratum 0 · Pure `CIC_0` (`{}`)** | `SOC-014` (`Cmos0`, `CmosMutants0`, `6/6` `cmos0_*` closures) | Strictly `0` axioms, `0` `Quot`, `0` `opaque`, `0` `sorry`: SKY130 `L0` `Nat`-mV static discipline & zero DC shoot-through, `L0.5` 4-valued switch lattice & constructive Buridan Metastability No-Go, `L1` restoring cells, dual-phase master-slave DFF & `>500,000×` Landauer switching floor, `L2` `Fin`-indexed lowering of `pp_vault_gate`/`pp_pmp_lock_byte`/`pp_custom0_dec`/Landauer slice, and `6/6` killed CMOS mutants (`127` pure-`CIC_0` theorems, `6` `mobile_instant` `nanoda_lib` Wasm closures `<70 ms`). |
+| **Stratum 1 · Lean 4 Kernel Proved** | `SOC-001`..`SOC-006`, `SOC-009`..`SOC-013`, all `325` CI-gated + `23` `CmosBridge` theorems | Exact RV64IMW+Sv39+8-PMP ISA semantics, hoisted unlocked & locked-PMP `PhysProofISA.ConstTime`, Pocklington $P_{61}$ primality, multi-block Wegman–Carter forgery bounds, universal U-mode & round-trip `ECALL` noninterference, Charon+Aeneas Rust firmware refinement, live `rustc 1.100.0` ELF64 validation of `12` pure helpers (`140` insns / `560 B`), `SysFramePreserved` LP64 C-ABI offline & CEGIS RV64IM superoptimizer certificates (`SuperoptEquiv`, `SuperoptCerts`, `SuperoptCryptoCerts`) & compositional 5-kernel ROM splicing (`SuperoptRomSplice`), `CmosBridge` Tier-1 observational equivalence, emitted `pp_vault_gate`/`pp_pmp_lock_byte`/`pp_custom0_dec`/`pp_ct_mul_ctrl` IR ASTs, 4-phase RTL refinement, cycle-accurate unlocked & locked-PMP M-mode RTL CT (`RtlConstTime`), Sv39 Page Fault vs. Vault PMP1 Access Fault separation, wire-level Vault noninterference, `custom-0` lowering, `11/11` failing RTL mutants (`17/17` total with CMOS), and `10` RTL-verified ledger ROMs (`0 sorryAx`, `0 ofReduceBool`, `0` escape hatches, `39` native + 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` closures with `0` legacy pins). |
+| **Stratum 2 · Gate Equivalence & Certs Checked** | `SOC-007` + Stage-1 `bv_decide` (`<= 8` sites) | Emitted Verilog-2005 (`silicon/rtl/physproof_soc.v`) vs. Yosys synthesized ECP5/SKY130 gate netlists across `9` modules (incl. `pp_ct_mul_ctrl`) via SAT equivalence (`yosys equiv`, outside the Lean kernel); LRAT-checked `bv_decide` strictly confined to `8` Stage-1 bitvector sites (`Rv64Isa.lean` `3` + `BootProof.lean` `5`; `0` in `Stage3Sv39Ipc`, `Superopt*`, `silicon/`, `integration/`). |
+| **Stratum 3 · Explicit Physical & Toolchain TCB** | `SOC-008` + Loader / Side Channels | OpenROAD/LibreLane placement & routing, analog SPICE PDEs, SKY130A/ECP5 foundry lithography, analog ring-oscillator TRNG entropy (requires NIST SP 800-90B validation on silicon), Hamming switching counters (`erasureDelta`/`toggleDelta`), internal M-mode `vaultRdataBus`, and analog EM/DPA power side channels lie explicitly **outside formal proof**. `rustc` TV covers the `12` exported pure firmware helpers (`140` insns / `560 B`: `10` core in `RustcValidation.lean` + `2` crypto in `RustcCryptoValidation.lean`) rather than full trap-vector LLVM codegen (the verified boot ROMs — `8` interactive Wasm / `10` ledger / `11` QEMU `virt` — are proved directly as exact RV64GC machine-word lists); `os/scripts/emit_roms.py` wraps verified ROM words in minimal static ELF64 headers solely for QEMU `-kernel` loading. |
 
 ---
 
@@ -484,7 +515,7 @@ We separate what is machine-checked in the Lean 4 kernel from what is SAT-checke
 
 - **Lean 4 (`v4.37.0`)** via [`elan`](https://github.com/leanprover/elan) *(zero Mathlib in core diamond — builds locally in seconds)*
 - **Rust (`stable` + `wasm32-unknown-unknown`)**; optionally **`rustc 1.100.0` (`riscv64gc-unknown-none-elf`)** for live ELF64 binary parity checks
-- **Python 3.10+** and *(optional)* **`qemu-system-riscv64`** for bare-metal 8-ROM boot checks
+- **Python 3.10+** and *(optional)* **`qemu-system-riscv64`** for bare-metal `11`-ROM boot checks
 - *(Optional, Linux/CI)* `verilator`, `iverilog`, `yosys`, `wasm-opt` (Binaryen), and `librelane==3.0.17` for full open-silicon EDA & SKY130A GDSII hardening
 
 ### Local Verification Commands
@@ -493,20 +524,22 @@ We separate what is machine-checked in the Lean 4 kernel from what is SAT-checke
 # 1. Layer 3: Pure ISA & ITS Crypto (zero dependencies)
 (cd isa && lake build)
 
-# 2. Layer 4: OS & Firmware (135 core axioms + #![no_std] Rust unit tests + rustc 1.100.0 ELF64 parity)
+# 2. Layer 4: OS & Firmware (259 core ISA/OS axioms + #![no_std] Rust unit tests + rustc 1.100.0 ELF64 parity 12/12)
 (cd os && lake build)
 (cd os/firmware && cargo test && cargo test --features aeneas)
-(cd os && RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean)
+(cd os && RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py \
+  --verify-against PhysProofOS/RustcValidation.lean \
+  --verify-against PhysProofOS/RustcCryptoValidation.lean)
 
 # 3. Layer 4 (Isolated): Charon + Aeneas Rust -> Lean Refinement (13 theorems)
 (cd os-aeneas && lake build PhysProofOS.Firmware PhysProofOS.FirmwareRefinement)
 
-# 4. Layers 1–2: Silicon RTL, 9/9 Killed Mutants, Cross-Layer Integration & soc.wasm
+# 4. Layers 1–2: Pure-CIC_0 CMOS0 Spine, Silicon RTL, 17/17 Killed HW Mutants (11 RTL + 6 CMOS), Integration & soc.wasm
 (cd silicon && lake build && cargo test --manifest-path crates/soc-wasm/Cargo.toml)
 (cd integration && lake build && lake exe emit_soc)
 (cd silicon && python3 scripts/soc_loop.py --out build/soc.json)
 
-# 5. Boot all 8 verified OS ROMs in QEMU virt ("OK" / "PMP_OK" / "SYS_OK" / "IPC_MAC_REJ_MMU_OK")
+# 5. Boot the 8 core interactive OS ROMs in QEMU virt (CI verifies all 11 incl. SOPT_OK, SPLICE_OK, CEGIS_OK)
 (cd os && python3 scripts/emit_roms.py && \
   for rom in boot_baseline boot_superopt boot_isolation boot_isolation_superopt \
              boot_microkernel boot_microkernel_superopt boot_stage3 boot_stage3_superopt; do
@@ -514,7 +547,7 @@ We separate what is machine-checked in the Lean 4 kernel from what is SAT-checke
     timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf"
   done)
 
-# 6. Reproducibly export & independently typecheck all 23 ISA/OS/SoC closures (lean4export 3.1.0 + nanoda_lib 0.4.33)
+# 6. Reproducibly export & independently typecheck all 39 ISA/OS/SoC/Integration closures (6 cmos0_* + 33 sys)
 python3 scripts/export_proofs.py --out-dir build/proofs
 ```
 
@@ -524,25 +557,24 @@ python3 scripts/export_proofs.py --out-dir build/proofs
 
 | Workflow | Trigger Scope | Enforced Gates |
 | :--- | :--- | :--- |
-| [`.github/workflows/ci-os.yml`](.github/workflows/ci-os.yml) | `isa/**`, `os/**`, `os-aeneas/**`, `lean-toolchain` | 5-pkg `lean-toolchain` parity · zero-Mathlib core manifest & `check_trust_surface.py` · `258` core + `13` Aeneas `#print axioms` gates · `cargo test` · live `rustc 1.100.0` RV64GC parity (`12/12`) · `11`-ROM QEMU `virt` boot (incl. `SOPT_OK`, `SPLICE_OK`, `CEGIS_OK`) · offline & CEGIS superopt tests & R2 sync |
-| [`.github/workflows/ci-silicon.yml`](.github/workflows/ci-silicon.yml) | `isa/**`, `os/**`, `silicon/**`, `integration/**` | 5-pkg `lean-toolchain` parity · strict zero-`os/` & zero-Mathlib diamond check · `47` SoC/int + `4` `Custom0Lowering` axioms · `11/11` killed HW mutants · `soc.wasm` · Verilator `-Wall` (`6` tops) · Icarus `9/9` · Yosys ECP5 + `9/9` `equiv` · RTL-gated LibreLane `3.0.17` SKY130A GDSII |
-| [`.github/workflows/ci-proofs.yml`](.github/workflows/ci-proofs.yml) | `isa/**`, `os/**`, `silicon/**`, `scripts/**`, `v*` tags | `lean4export 3.1.0` export + native & isolated 1T `kernel.wasm` 3-axis gate (`<=25 MiB / 256 MB / 5s`, `0` legacy pins) over all `33` closures · `10/10` gate unit tests · deterministic `SHA256SUMS.txt` · R2 `proofs/manifest.json` sync & GitHub Release publishing |
+| [`.github/workflows/ci-os.yml`](.github/workflows/ci-os.yml) | `isa/**`, `os/**`, `os-aeneas/**`, `lean-toolchain` | 5-pkg `lean-toolchain` parity · zero-Mathlib core manifest & `check_trust_surface.py` (`48` `.lean` files) · `259` core + `13` Aeneas `#print axioms` gates · Layer-2 `run_epistemic_sweep.py` · `cargo test` · live `rustc 1.100.0` RV64GC parity (`12/12`) · `11`-ROM QEMU `virt` boot (incl. `SOPT_OK`, `SPLICE_OK`, `CEGIS_OK`) · offline & CEGIS superopt tests & R2 sync |
+| [`.github/workflows/ci-silicon.yml`](.github/workflows/ci-silicon.yml) | `isa/**`, `os/**`, `silicon/**`, `integration/**` | 5-pkg `lean-toolchain` parity · strict zero-`os/` & zero-Mathlib diamond check · `48` SoC/int + `5` `Custom0Lowering` axioms (+ `150` `SOC-014` `Cmos0`/`CmosMutants0`/`CmosBridge`) · Layer-2 `run_epistemic_sweep.py` · `17/17` killed HW mutants (`11/11` fail-closed RTL + `6/6` pure-`CIC_0` CMOS) · `soc.wasm` · Verilator `-Wall` (`6` tops) · Icarus `9/9` · Yosys ECP5 + `9/9` `equiv` · RTL-gated LibreLane `3.0.17` SKY130A GDSII |
+| [`.github/workflows/ci-proofs.yml`](.github/workflows/ci-proofs.yml) | `isa/**`, `os/**`, `silicon/**`, `scripts/**`, `v*` tags | Zero-secret elaboration · `ndjson_signature_gate.py --self-test` (`11/11` mutants) · `15/15` `test_export_proofs_gate.py` tests · `lean4export 3.1.0` export + native & isolated 1T `kernel.wasm` 3-axis gate (`<=25 MiB / 256 MB / 5s`, `0` legacy pins) over all `39` closures (`6` pure-`CIC_0` `cmos0_*` + `33` ISA/OS/SoC/Int) · deterministic `SHA256SUMS.txt` · isolated `publish-r2` & GitHub Release publishing |
 
 ---
 
-## PhysProof 3-Repo Ecosystem
+## PhysProof 4-Repo Ecosystem
 
 *This repository handles the verified computer layers (Layers 1–4) inside the broader PhysProof stack, pairing with abstract physics proofs above, off-kernel proof search beside it, and a live browser observatory on top:*
 
 | Repository | Layer | Role & Stack | License |
 | :--- | :---: | :--- | :---: |
-| [**`mischa-thisness/PhysProof`**](https://github.com/mischa-thisness/PhysProof) | Layer 6 | Standalone Lean `v4.37.0` + Mathlib formalization of mathematical physics, quantum information & metatheory (`1,759` + `9,095` modules), directly importing `isa/` & `silicon/` via Lake `[[require]]` (`PP-0027`–`PP-0029`). | CC0-1.0 |
-| [**`mischa-thisness/physproof-system`**](https://github.com/mischa-thisness/physproof-system) *(this repo)* | **Layers 1–4** | Unified zero-Mathlib Lean `v4.37.0` RISC-V ISA, `#![no_std]` Rust firmware, Stage-3 Sv39 microkernel, offline & CEGIS RV64IM superoptimizers, Proof-to-Transistor RTL SoC, SKY130A silicon & 39-closure zero-legacy-pin 3-axis Wasm-gated `nanoda_lib` export pipeline. | MIT |
-| [**`mischa-thisness/physproof-forge`**](https://github.com/mischa-thisness/physproof-forge) | Layer 6.5 | Zero-trust off-kernel Python/GPU synthesis & Gate-0 anti-Goodhart guard workbench producing verified certificates for `PhysProof`. | MIT |
-| [**`mischa-thisness/physproof-live`**](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7 | Single-URL bare-metal observatory ([`physproof.thisness.us`](https://physproof.thisness.us/)): 10 `#![no_std]` Rust Wasm SIMD128 cores, 240Hz WebGPU DAG, in-browser `nanoda_lib 0.4.33` verifier, live `#os`/`#soc` cockpits & Cloudflare Workers/R2 telemetry. | MIT |
-| [**`mischa-thisness/lean-quantum-info`**](https://github.com/mischa-thisness/lean-quantum-info) | Support | Standalone PhysProof compatibility fork of `Timeroot/Lean-QuantumInfo`. | MIT |
+| [**`mischa-thisness/PhysProof`**](https://github.com/mischa-thisness/PhysProof) | Layer 6 | Standalone Lean `v4.36.0` + Mathlib formalization of mathematical physics, quantum information & metatheory (`1,759` project + `9,095` vendored modules, `98` graded headlines, `57` closures), directly importing `isa/` & `silicon/` via Lake `[[require]]` (`PP-0027`–`PP-0029`). | CC0-1.0 |
+| [**`mischa-thisness/physproof-system`**](https://github.com/mischa-thisness/physproof-system) *(this repo)* | **Layers 1–4** | Unified zero-Mathlib Lean `v4.37.0` RISC-V ISA, `#![no_std]` Rust firmware, Stage-3 Sv39 microkernel, offline & CEGIS RV64IM superoptimizers, pure-`CIC_0` `Cmos0` CMOS spine (`SOC-014`), Proof-to-Transistor RTL SoC, `17/17` killed HW mutants, SKY130A silicon & `39`-closure (`6` `cmos0_*` + `33` sys) zero-legacy-pin 3-axis Wasm-gated `nanoda_lib` export pipeline. | MIT |
+| [**`mischa-thisness/physproof-forge`**](https://github.com/mischa-thisness/physproof-forge) | Layer 6.5 | Zero-trust off-kernel Python/GPU synthesis & Gate-0 anti-Goodhart guard workbench (`150/150` tests, `69/69` mutants) producing verified Q4.11 CROWN BaB & physics certificates for `PhysProof`. | MIT |
+| [**`mischa-thisness/physproof-live`**](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7 | Single-URL bare-metal observatory (`v0.18.61`, [`physproof.thisness.us`](https://physproof.thisness.us/)): `10` `#![no_std]` Rust Wasm SIMD128 cores, 240Hz WebGPU DAG, Wheeler Turnstile Gaze, in-browser `nanoda_lib 0.4.33` verifier (`96` closures = `57` `PhysProof` + `39` system), live `#os`/`#soc` cockpits, `16`-tool Remote MCP & Cloudflare Workers/R2 telemetry. | MIT |
 
-*Archived lineage consolidated into this stack:* [`lean-os`](https://github.com/mischa-thisness/lean-os) *(now `isa/`, `os/`, `os-aeneas/`)* · [`physproof-soc`](https://github.com/mischa-thisness/physproof-soc) *(now `silicon/`, `integration/`)* · [`physproof-site`](https://github.com/mischa-thisness/physproof-site) *(superseded by `physproof-live`)* · [`PhysProof-early`](https://github.com/mischa-thisness/PhysProof-early) *(1,062-session historical research archive)*.
+*Archived lineage consolidated into this stack:* [`lean-os`](https://github.com/mischa-thisness/lean-os) *(now `isa/`, `os/`, `os-aeneas/`)* · [`physproof-soc`](https://github.com/mischa-thisness/physproof-soc) *(now `silicon/`, `integration/`)* · [`lean-quantum-info`](https://github.com/mischa-thisness/lean-quantum-info) *(archived 2026-12-15, folded into `PhysProof`)* · [`physproof-site`](https://github.com/mischa-thisness/physproof-site) *(superseded by `physproof-live`)* · [`PhysProof-early`](https://github.com/mischa-thisness/PhysProof-early) *(1,062-session historical research archive)*.
 
 ---
 
@@ -550,8 +582,8 @@ python3 scripts/export_proofs.py --out-dir build/proofs
 
 This repository is directed, architected, and maintained by **Mischa** ([`mischa-thisness`](https://github.com/mischa-thisness)) in direct collaboration with AI research and coding agents (**Gemini** via **Google Antigravity**, recorded in [`formalization.yaml`](formalization.yaml)).
 
-- **Machine-Checked Verification:** Every theorem count, 325-theorem CI `#print axioms` gate (`0 sorryAx`, `0 Lean.ofReduceBool`, `0` escape hatches, `0` custom axioms), 33-closure native & 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` check (`0` legacy ceilings), Charon + Aeneas refinement, live `rustc 1.100.0` RV64GC parity check (`12/12`), 11/11 killed hardware mutant suite, 11-ROM QEMU `virt` boot, Verilator/Icarus/Yosys `9/9` SAT equivalence check, and LibreLane `3.0.17` SKY130A DRC/LVS/STA signoff metric is mechanically verified in CI rather than estimated.
-- **Research, Council & Blueprint Archive:** [docs/README.md](docs/README.md) *(Tacit Research Deep Research `DR-20261206-TACIT`, Phase 1 Zero-Churn Council `CNL-20261207-3370`, and PhysProof-SoC Blueprint)*
+- **Machine-Checked Verification:** Every theorem count, `325`-theorem CI `#print axioms` + Layer-2 `Lean.Meta` epistemic gate (`+ 150` `SOC-014` `Cmos0`/`CmosMutants0`/`CmosBridge` theorems; `0 sorryAx`, `0 Lean.ofReduceBool`, `0` escape hatches across `48` `.lean` files, `0` custom axioms), `39`-closure native & 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` check (`6` pure-`CIC_0` `cmos0_*` + `33` ISA/OS/SoC/Integration, `0` legacy ceilings), Charon + Aeneas refinement, live `rustc 1.100.0` RV64GC parity check (`12/12` helpers / `140` insns), `17/17` killed hardware mutant suite (`11/11` RTL + `6/6` pure-`CIC_0` CMOS), `11`-ROM QEMU `virt` boot, Verilator/Icarus/Yosys `9/9` SAT equivalence check, and LibreLane `3.0.17` SKY130A DRC/LVS/STA signoff metric is mechanically verified in CI rather than estimated.
+- **Research, Council & Blueprint Archive:** [docs/README.md](docs/README.md) *(`4` Executive Council decision records, `5` primary-source Deep Research dossiers, and `1` architectural blueprint)*
 - **Formalization Manifest (`v0.4`):** [formalization.yaml](formalization.yaml)
 - **Trust Surface & Verification Contract:** [TRUST.md](TRUST.md)
 - **Citation Metadata:** [CITATION.cff](CITATION.cff)
