@@ -2,7 +2,7 @@
 """Reproducible lean4export 3.1.0 + nanoda_lib 0.4.33 proof closure exporter & R2 publisher.
 
 Exports all 39 PhysProof System (isa/ + os/ + silicon/ incl. 6 pure-CIC_0 cmos0_* + integration/) headline theorem proof closures via
-Lean v4.36.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
+Lean v4.37.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
 typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify` + 1T `kernel.wasm`),
 compresses deterministically (`mtime=0`, gzip level 9), writes `system-proofs.json` and
 `SHA256SUMS.txt`, and optionally publishes verified closures + merged `proofs/manifest.json`

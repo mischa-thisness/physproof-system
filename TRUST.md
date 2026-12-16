@@ -31,7 +31,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
 | `pinned_sha` | `2ec749fdf9da4c666861b098fd8bd93e6a586877` | `physproof-system` `HEAD` |
-| `toolchain` | `leanprover/lean4:v4.36.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
+| `toolchain` | `leanprover/lean4:v4.37.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
 | `lean_files` | `48` | `scripts/check_trust_surface.py` |
 | `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `native_decide_hits` | `0` | `scripts/check_trust_surface.py --self-test` |
@@ -78,6 +78,6 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 
 ## 5. Escape-Hatch, Supply-Chain & Zero-Mathlib Core Gates
 
-- **Escape-Hatch & `lean4#17202` Ratchet (`scripts/check_trust_surface.py --self-test`):** Enforces strictly `0` `implemented_by`, `csimp`, `@[extern]`, `unsafe`, `enableInitializersExecution`, `debug.skipKernelTC`, `trustedArith`, `native_decide`, `prelude` directives (bare / `module prelude` / BOM), `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv`, direct `Lean.ofReduceBool`/`ofReduceNat`/`trustCompiler`, `addDeclCore`/`doCheck := false`/`setEnv`/`sorryAx`, and fail-closed `CNL-20261209-F1FD` supply-chain/copyleft deny-list (`0` `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, `GPL`).
+- **Escape-Hatch & Dual-Kernel Orthogonality (`scripts/check_trust_surface.py --self-test`):** Enforces strictly `0` `implemented_by`, `csimp`, `@[extern]`, `unsafe`, `enableInitializersExecution`, `debug.skipKernelTC`, `trustedArith`, `native_decide`, `prelude` directives (bare / `module prelude` / BOM), `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv`, direct `Lean.ofReduceBool`/`ofReduceNat`/`trustCompiler`, `addDeclCore`/`doCheck := false`/`setEnv`/`sorryAx`, and fail-closed `CNL-20261209-F1FD` supply-chain/copyleft deny-list (`0` `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, `GPL`). Lean `v4.37.0` closes `#17054` (`leanchecker --from-export` partial-declaration bypass) and `#17051` (`lake comparator --paranoid` `Expr.lit` axiom bypass), while `PRELUDE_HEADER_RE` plus orthogonal `nanoda_lib 0.4.33` replay continue to neutralize `lean4#17202` (`Bool.true` empty-env universe-level fast-path patched post-`v4.37.0` tag) alongside upstream `nanoda_lib` advisories `#94`–`#96` and `#100`–`#101`.
 - **Zero-Mathlib Core Diamond (`CNL-20261207-D1C5` Option `2A`):** `isa/`, `os/`, `silicon/`, and `integration/` remain permanently zero-Mathlib (`silicon/` never imports `os/`; `os-aeneas/` stays strictly isolated). Any real-analysis or IEEE-754 hardware bridge belongs in Layer 6 `PhysProof` (`LandauerSiliconBridge` pattern) or an isolated side package.
 - **Canonical 39-Key Export Reconciliation (`scripts/export_proofs.py`):** Excludes `cmos0_` from base PhysProof entries (preventing duplicate merges), preserves `zero_axioms: true` and `wasm_profile: "mobile_instant"` on all pure-`CIC_0` closures, pins every `target_type_sha256` and `target_type_cone_sha256` in `scripts/headline_signature_pins.json`, and orders merged `proofs.json` deterministically as `[PhysProof] + [cmos0_*] + [system]`.

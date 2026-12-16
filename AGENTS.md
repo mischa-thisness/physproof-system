@@ -1,6 +1,6 @@
 # PhysProof System — Agent Charter (`mischa-thisness/physproof-system`)
 
-Unified zero-Mathlib Lean 4 (`leanprover/lean4:v4.36.0`), `#![no_std]` Rust, Verilog-2005, and SKY130A formal verification stack covering Layers 1–4 of the PhysProof ecosystem.
+Unified zero-Mathlib Lean 4 (`leanprover/lean4:v4.37.0`), `#![no_std]` Rust, Verilog-2005, and SKY130A formal verification stack covering Layers 1–4 of the PhysProof ecosystem.
 
 ## 1. Epistemic Integrity Rules (Non-Negotiable)
 - **Zero `sorryAx`, Zero `ofReduceBool`, Zero Custom Axioms, Zero Escape Hatches ([`TRUST.md`](TRUST.md)):** Every verified theorem across `isa/`, `os/`, `os-aeneas/`, `silicon/`, and `integration/` must depend strictly on `{propext, Classical.choice, Quot.sound}` with strictly `0` `implemented_by`, `csimp`, `@[extern]`, `unsafe`, `debug.skipKernelTC`, `trustedArith`, and `native_decide` (gated in CI by `python scripts/check_trust_surface.py`). Never weaken a statement or add vacuous premises.

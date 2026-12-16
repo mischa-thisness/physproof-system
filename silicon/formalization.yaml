@@ -51,7 +51,7 @@ automation:
     - method: agent
       models: [Gemini]
       framework: Google Antigravity
-      tool_setup: "Zero-Mathlib Lean 4 (v4.36.0), Verilator, Icarus Verilog, Yosys ECP5 + yosys equiv (9/9), LibreLane 3.0.17 SKY130A PnR, and #![no_std] Rust soc.wasm"
+      tool_setup: "Zero-Mathlib Lean 4 (v4.37.0), Verilator, Icarus Verilog, Yosys ECP5 + yosys equiv (9/9), LibreLane 3.0.17 SKY130A PnR, and #![no_std] Rust soc.wasm"
     - method: manual
       prompting_notes: "Mischa directs non-speculative 4-phase RTL architecture, Stage-3 Sv39 + 8-PMP defense-in-depth, verified custom-0 ISA extensions, SiliconScopeLedger honesty tiers, and adversarial hardware mutant gates."
   notes: Deterministic gatekeeper (scripts/soc_loop.py) checks Lean build, 47 headline #print axioms gates (+4 Custom0Lowering in CI), 11/11 killed HW mutants, lake exe emit_soc, soc.wasm, and Linux EDA (9/9 yosys equiv).
@@ -102,4 +102,4 @@ alignment:
     - {source: "SOC-012: Synthesizable Zkt RV64M / pp.mac61 fixed 4-cycle CT multiply controller AST (pp_ct_mul_ctrl) & Mutant11", lean: PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent, module: PhysProofSoC.RtlIr, status: proved, note: "Emitted pp_ct_mul_ctrl AST; early_exit_en=0; 11/11 HW mutants killed; yosys equiv 9/9; proof_key soc_rtl_ir_ct_mul."}
     - {source: "SOC-013: Locked-PMP cycle-accurate digital RTL CT under active 7-entry STAGE3_PMPCFG0 + Bare/Sv39 satp", lean: PhysProofSoC.RtlConstTime.rtl_const_time_stage3Pmp_headline_bundle, module: PhysProofSoC.RtlConstTime, status: proved, note: "Generalizes SOC-011 to live locked STAGE3_PMPCFG0 + arbitrary satp; proof_key soc_rtl_const_time_pmp."}
     - {source: "Unified 18-edge PhysProof <-> PhysProofISA/OS <-> PhysProofSoC traceability chain", lean: PhysProofSoC.SiliconScopeLedger.theoremToSiliconChain, module: PhysProofSoC.SiliconScopeLedger, status: proved, note: "18 unique PhysProof modules (including L6<->L2/L3 bridges PP-0027, PP-0028, and PP-0029) serialized by PhysProofSystem.EmitMain into build/ledger.json and soc.json."}
-acknowledgements: "Built with Lean 4 (v4.36.0), lean-os, Verilator, Icarus Verilog, Yosys, LibreLane/OpenROAD (SKY130A), Rust/wasm32, lean4export, and nanoda_lib."
+acknowledgements: "Built with Lean 4 (v4.37.0), lean-os, Verilator, Icarus Verilog, Yosys, LibreLane/OpenROAD (SKY130A), Rust/wasm32, lean4export, and nanoda_lib."

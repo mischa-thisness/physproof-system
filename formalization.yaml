@@ -2,7 +2,7 @@
 version: v0.4
 project:
   name: physproof-system
-  description: "Unified zero-Mathlib MIT-licensed Lean 4 (v4.36.0) 4-package diamond formal verification stack covering PhysProof Layers 1-4: pure RV64IMW + 8-entry PMP + Sv39 ISA, hoisted locked-PMP architectural Constant-Time taint verifier & F_{2^61-1} ITS cryptography (isa/ PhysProofISA), dual-verified #![no_std] Rust firmware (Charon+Aeneas in os-aeneas/ + live rustc 1.100.0 ELF64 validation across 12 helpers), SysFramePreserved LP64 C-ABI offline & CEGIS RV64IM superoptimization certificates, compositional 5-kernel ROM splicing & Stage-3 Sv39 microkernel (os/ PhysProofOS), non-speculative 4-phase Proof-to-Transistor SoC RTL + locked-PMP cycle-accurate RTL CT bridge + emitted pp_ct_mul_ctrl CT tile + CE-gated Secret Vault + custom-0 opcodes + Landauer CSRs + SKY130A GDSII (silicon/ PhysProofSoC, zero os/ dep), 10-ROM integration + custom-0 lowering (integration/ PhysProofSystem), and 33 lean4export 3.1.0 + nanoda_lib 0.4.33 3-axis browser-Wasm-gated proof closures with zero legacy ceilings."
+  description: "Unified zero-Mathlib MIT-licensed Lean 4 (v4.37.0) 4-package diamond formal verification stack covering PhysProof Layers 1-4: pure RV64IMW + 8-entry PMP + Sv39 ISA, hoisted locked-PMP architectural Constant-Time taint verifier & F_{2^61-1} ITS cryptography (isa/ PhysProofISA), dual-verified #![no_std] Rust firmware (Charon+Aeneas in os-aeneas/ + live rustc 1.100.0 ELF64 validation across 12 helpers), SysFramePreserved LP64 C-ABI offline & CEGIS RV64IM superoptimization certificates, compositional 5-kernel ROM splicing & Stage-3 Sv39 microkernel (os/ PhysProofOS), non-speculative 4-phase Proof-to-Transistor SoC RTL + locked-PMP cycle-accurate RTL CT bridge + emitted pp_ct_mul_ctrl CT tile + CE-gated Secret Vault + custom-0 opcodes + Landauer CSRs + SKY130A GDSII (silicon/ PhysProofSoC, zero os/ dep), 10-ROM integration + custom-0 lowering (integration/ PhysProofSystem), and 39 lean4export 3.1.0 + nanoda_lib 0.4.33 3-axis browser-Wasm-gated proof closures with zero legacy ceilings."
   authors: [Mischa]
   responsible_maintainers: [Mischa]
   license: MIT
@@ -60,7 +60,7 @@ automation:
     - method: agent
       models: [Gemini]
       framework: Google Antigravity
-      tool_setup: "Zero-Mathlib Lean 4 (v4.36.0), Charon + Aeneas, rustc 1.100.0 riscv64gc, offline CEGIS RV64IM superoptimizer (zero Lean solver trust), QEMU virt, Verilator, Icarus Verilog, Yosys ECP5 + 9/9 equiv, LibreLane 3.0.17 SKY130A, lean4export 3.1.0, nanoda_lib 0.4.33"
+      tool_setup: "Zero-Mathlib Lean 4 (v4.37.0), Charon + Aeneas, rustc 1.100.0 riscv64gc, offline CEGIS RV64IM superoptimizer (zero Lean solver trust), QEMU virt, Verilator, Icarus Verilog, Yosys ECP5 + 9/9 equiv, LibreLane 3.0.17 SKY130A, lean4export 3.1.0, nanoda_lib 0.4.33"
     - method: manual
       prompting_notes: "Mischa directs the 4-package diamond architecture, Stage-1/2/3 microkernel, non-speculative 4-phase RTL core, CE-gated Vault, custom-0 ISA extensions, SiliconScopeLedger honesty tiers, and adversarial mutant gates."
   notes: Three SHA-pinned path-filtered CI workflows (ci-os.yml, ci-silicon.yml, ci-proofs.yml) verify all 5 packages, 325 CI axiom gates, 0 escape hatches across 45 .lean files, 11/11 killed HW mutants, 11-ROM QEMU virt boots, 9/9 Yosys equiv, SKY130A GDSII, and 33 native + 3-axis 1T kernel.wasm nanoda_lib 0.4.33 closures with 0 legacy ceilings.
@@ -105,4 +105,4 @@ fidelity:
 review:
   status: agent-reviewed
   notes: "CI enforces 5-package lean-toolchain parity, zero-Mathlib core manifests (CNL-20261207-D1C5 Option 2A), strict zero-os/ diamond isolation in silicon/, 0 escape hatches (check_trust_surface.py --self-test), 322 #print axioms checks (258 core + 13 Aeneas + 47 SoC/integration + 4 Custom0Lowering), 11/11 killed HW mutants, live rustc 1.100.0 parity (12/12), 11-ROM QEMU virt boots, Verilator/Icarus/Yosys 9/9 equiv, LibreLane 3.0.17 SKY130A DRC/LVS signoff, and 33 native + 3-axis 1T kernel.wasm nanoda_lib 0.4.33 closures (0 legacy ceilings)."
-acknowledgements: "Built with Lean 4 (v4.36.0), Charon and Aeneas (AeneasVerif), Rust rustc riscv64gc-unknown-none-elf, QEMU virt, Verilator, Icarus Verilog, Yosys, LibreLane/OpenROAD (SKY130A), lean4export, and nanoda_lib."
+acknowledgements: "Built with Lean 4 (v4.37.0), Charon and Aeneas (AeneasVerif), Rust rustc riscv64gc-unknown-none-elf, QEMU virt, Verilator, Icarus Verilog, Yosys, LibreLane/OpenROAD (SKY130A), lean4export, and nanoda_lib."

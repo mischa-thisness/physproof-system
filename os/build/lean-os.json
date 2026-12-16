@@ -2,7 +2,7 @@
   "schema": "lean-os-v1",
   "stage": 3,
   "repo": "mischa-thisness/physproof-system",
-  "lean_version": "v4.36.0",
+  "lean_version": "v4.37.0",
   "axioms": [
     "propext",
     "Classical.choice",

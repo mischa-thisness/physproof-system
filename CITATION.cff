@@ -24,7 +24,7 @@ keywords:
   - landauer
   - physproof
 abstract: >-
-  Unified zero-Mathlib Lean 4 (v4.36.0) formal verification stack covering
+  Unified zero-Mathlib Lean 4 (v4.37.0) formal verification stack covering
   PhysProof Layers 1-4: pure RV64IMW + 8-entry PMP + 3-level Sv39 ISA and
   F_{2^61-1} information-theoretic cryptography (PhysProofISA), dual-verified
   #![no_std] Rust firmware (Charon+Aeneas refinement and live rustc 1.100.0

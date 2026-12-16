@@ -35,42 +35,42 @@ def v01Ledger : List LedgerEntry :=
     , claim := "Vault CE, WE, read-data bus, and zeroize strobe are identically 0 in non-M mode"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode"
-    , toolGate := "Lean 4.36 kernel + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + nanoda_lib Wasm"
     , honestScope := "Proved over exact AST emitted to Verilog-2005 pp_vault_gate" }
   , { id := "SOC-002"
     , layer := "RTL IR Gate"
     , claim := "PMP L=1 lock byte unconditionally retains configuration until hardware reset"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlIr.ir_pmp_lock_byte_immutable"
-    , toolGate := "Lean 4.36 kernel + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + nanoda_lib Wasm"
     , honestScope := "Proved over exact AST emitted to Verilog-2005 pp_pmp_lock_byte" }
   , { id := "SOC-003"
     , layer := "MAC61 Tile"
     , claim := "Branchless 2-stage Mersenne-61 hardware fold equals exact Wegman-Carter MAC over F_{2^61-1} with 1/(2^61-1) P=NP-invariant forgery bound"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61"
-    , toolGate := "Lean 4.36 kernel + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + nanoda_lib Wasm"
     , honestScope := "Bit-exact against PhysProofISA.ItsCrypto.wcMac61 and Pocklington primality of 2^61 - 1" }
   , { id := "SOC-004"
     , layer := "Landauer Tile"
     , claim := "Hardware bit-erasure counter satisfies erasure <= toggle <= 64, idle = 0, zeroize = popcount(secret)"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.LandauerTile.bitErasures_zeroize_exact"
-    , toolGate := "Lean 4.36 kernel + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + nanoda_lib Wasm"
     , honestScope := "Exact architectural flip-flop transition count; physical CMOS energy exceeds k_B T ln 2 floor" }
   , { id := "SOC-005"
     , layer := "Core FSM"
     , claim := "4-phase synchronous RTL (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 (RV64IMW + Zicsr + S-mode/Sv39 + 8-PMP) and boots all verified ROMs (8 interactive Wasm ROMs / 10 ledger ROMs / 11 QEMU boot images)"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3"
-    , toolGate := "Lean 4.36 kernel + Verilator + soc.wasm + QEMU virt"
+    , toolGate := "Lean 4.37 kernel + Verilator + soc.wasm + QEMU virt"
     , honestScope := "Exact for RV64IMW+Zicsr+S-mode+Sv39+8-PMP+DRAM+UART0 with backward-compatible stepSecure projection" }
   , { id := "SOC-006"
     , layer := "Core FSM"
     , claim := "Cycle-accurate wire-level noninterference under live 3-level Sv39 + 8-PMP + custom-0: U-mode signals, registers, UART, mmuWalks, and merasure/mtoggle leak 0 bits of the 4 KB Secret Vault"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"
-    , toolGate := "Lean 4.36 kernel + 11 mandatory failing HW mutants + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + 11 mandatory failing HW mutants + nanoda_lib Wasm"
     , honestScope := "Covers digital synchronous RTL wires, Sv39 PTW reads, and cycle counts; analog EM/DPA power channels are Physical TCB" }
   , { id := "SOC-007"
     , layer := "Gate Synthesis"
@@ -91,42 +91,42 @@ def v01Ledger : List LedgerEntry :=
     , claim := "custom-0 (0x0B) pp.mac61 equals PhysProofISA.ItsCrypto.wcMac61 in 1 instruction; pp.zeroize is M-mode-only with exact Landauer popcount and unconditionally traps mcause=2 with zeroize_en=0 in U/S-mode"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode"
-    , toolGate := "Lean 4.36 kernel + pp_custom0_dec Verilog AST + Mutant09 + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + pp_custom0_dec Verilog AST + Mutant09 + nanoda_lib Wasm"
     , honestScope := "Proved over both pp_custom0_dec IR AST and 4-phase RTL execution across all registers and memory states" }
   , { id := "SOC-010"
     , layer := "Sv39 + 8-PMP Defense-in-Depth"
     , claim := "Live 3-level Sv39 page-table walk strictly separates unmapped Page Faults (mcause=12/13/15) from physical Vault PMP1 Access Fault (mcause=5, vault_ce=0 on all 4 cycles)"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault"
-    , toolGate := "Lean 4.36 kernel + Mutant07 + Mutant08 + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + Mutant07 + Mutant08 + nanoda_lib Wasm"
     , honestScope := "Proved for all 4096-byte unmapped Domain-A VAs and all 4096-byte adversarial Vault-alias VAs under 8-entry locked PMP" }
   , { id := "SOC-011"
     , layer := "Cycle-Accurate RTL Constant-Time"
     , claim := "Hoisted PhysProofISA.ConstTime routines (blocks, leaf kernels, multi-iteration DRAM-load loops) and custom-0 pp.mac61 execute on SocCore RTL with secret-independent cycle-by-cycle PC, FSM phase, bus address, and control strobes"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle"
-    , toolGate := "Lean 4.36 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time)"
+    , toolGate := "Lean 4.37 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time)"
     , honestScope := "M-mode ROM (pmpcfg0=0) digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
   , { id := "SOC-012"
     , layer := "RTL IR Constant-Time"
     , claim := "Synthesizable Zkt RV64M / pp.mac61 multiply controller (pp_ct_mul_ctrl) enforces a fixed 4-cycle schedule (0->1->2->3->0) with operand-independent mul_busy/mul_stall/mul_done/next_cycle_cnt and hardwired early_exit_en = 0"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent"
-    , toolGate := "Lean 4.36 kernel + Mutant11 (11/11 killed) + yosys equiv (9/9) + 3-axis nanoda_lib Wasm (soc_rtl_ir_ct_mul)"
+    , toolGate := "Lean 4.37 kernel + Mutant11 (11/11 killed) + yosys equiv (9/9) + 3-axis nanoda_lib Wasm (soc_rtl_ir_ct_mul)"
     , honestScope := "Proved over exact AST emitted to Verilog-2005 pp_ct_mul_ctrl across arbitrary (rs1_val, rs2_val); gate equivalence via Yosys SAT (SOC-007); analog EM/DPA stays Physical TCB (SOC-008)" }
   , { id := "SOC-013"
     , layer := "Locked-PMP RTL Constant-Time"
     , claim := "Cycle-accurate SocCore digital RTL constant-time noninterference generalizes to active 7-entry hardware-locked STAGE3_PMPCFG0 and arbitrary Bare/Sv39 satp across blocks, leaf routines, DRAM-load loops, and custom-0 pp.mac61"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlConstTime.rtl_const_time_stage3Pmp_headline_bundle"
-    , toolGate := "Lean 4.36 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time_pmp)"
+    , toolGate := "Lean 4.37 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time_pmp)"
     , honestScope := "Active locked-PMP M-mode ROM digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
   , { id := "SOC-014"
     , layer := "CMOS Static Discipline (CIC_0)"
     , claim := "Stratified pure-CIC_0 (0 axioms, 0 Quot, 0 opaque) CMOS silicon spine (L0 Nat-mV static discipline & zero DC shoot-through -> L0.5 4-valued contention/metastability lattice & Buridan No-Go -> L1 restoring cells, dual-phase DFF & >500,000x Landauer switching floor -> L2 Fin-indexed pp_vault_gate, pp_pmp_lock_byte, pp_custom0_dec & Landauer slice) with 6/6 killed hardware mutants and Tier-1 RtlIr/LandauerTile observational bridge"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.CmosMutants0.soc014_cmos0_headline_bundle"
-    , toolGate := "Lean 4.36 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + CmosMutants0 (6/6 killed) + CmosBridge + nanoda_lib Wasm (cmos0_vault_gate, cmos0_pmp_lock_byte, cmos0_buridan_no_go, cmos0_all_six_mutants, cmos0_soc014_bundle, cmos0_landauer_sky130)"
+    , toolGate := "Lean 4.37 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + CmosMutants0 (6/6 killed) + CmosBridge + nanoda_lib Wasm (cmos0_vault_gate, cmos0_pmp_lock_byte, cmos0_buridan_no_go, cmos0_all_six_mutants, cmos0_soc014_bundle, cmos0_landauer_sky130)"
     , honestScope := "Covers static-discipline DC voltage bands, 4-valued switch contention/metastability, restoring standard cells, dual-phase DFF timing/non-overlap, and 1/2 C V^2 nodal switching energy; gate-level netlist equivalence stays Yosys SAT (SOC-007); analog SPICE PDEs, RC transient delay, foundry lithography, and EM/DPA side channels stay explicit Physical TCB (SOC-008)" }
   ]
 
