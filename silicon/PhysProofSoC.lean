@@ -7,4 +7,5 @@ import PhysProofSoC.RtlConstTime
 import PhysProofSoC.Cmos0
 import PhysProofSoC.CmosMutants0
 import PhysProofSoC.CmosBridge
+import PhysProofSoC.Lrat0
 import PhysProofSoC.SiliconScopeLedger

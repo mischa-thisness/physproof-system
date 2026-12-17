@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Pure-`CIC_0` `PhysProofSoC.Lrat0` Formalization of Verified Metal's `stage0-lrat-check` & In-TCB `VCG -> CNF` Gate (`DR-20261217-28F2` — `silicon/PhysProofSoC/Lrat0.lean`, `silicon/PhysProofSoC.lean` — 2026-12-17):**
+  - Formalized Verified Metal's `#![no_std]` zero-heap linear-time RUP + `Add`/`Delete` `LRAT` checker (`verifyLrat0`) and M-mode `VCG -> CNF + VMP1` exact clause-binding gate (`verifyStage0VcgLrat0`) strictly in pure `CIC_0` (`import Init` only: `0` axioms, `0` `Quot`, `0` `opaque`, `0` `ofReduceBool`, `0` `native_decide`).
+  - Proved universal unsatisfiability soundness (`verifyLrat0_sound_unsat` and `verifyStage0VcgLrat0_sound_unsat` over all `v : Nat -> Bool`), certified the concrete 6-obligation, 7-clause Stage-0 RV64IM VCG witness (`stage0KernelVcgWitness_verified`), and constructively killed all `4/4` mutants (`mutantL1_dummy_cnf_forgery_killed`, `mutantL2_tampered_rup_hint_killed`, `mutantL3_use_after_delete_killed`, `mutantL4_missing_empty_clause_killed`) inside `lrat0_stage0_cic0_headline_bundle`.
+
 ### Changed
 - **2026-12-16 Documentation, `TRUST.md`, `CITATION.cff`, Formalization Manifest & Visual Asset Parity Refresh (`README.md`, `TRUST.md`, `CITATION.cff`, `formalization.yaml`, `silicon/formalization.yaml`, `docs/assets/`):**
   - Reconciled all system metrics across `README.md`, `CITATION.cff`, and root/`silicon/` `formalization.yaml` against `HEAD`: `39` independent `lean4export 3.1.0` + `nanoda_lib 0.4.33` closures (adding all `6` pure-`CIC_0` `cmos0_*` rows; `96` merged live with `57` `PhysProof` closures), `Cmos0`/`CmosMutants0`/`CmosBridge` (`150` `SOC-014` theorems: `127` pure-`CIC_0` `{}` + `23` Tier-1 bridge) alongside `325` CI axiom-gated theorems (`259` core + `13` Aeneas + `48` SoC/int + `5` `Custom0Lowering`), `17/17` killed hardware mutants (`11/11` RTL + `6/6` pure-`CIC_0` CMOS), `SOC-001..SOC-014` + `18`-edge chain, `48` `.lean` files (`44,780` pkg LOC, `1,579` core / `1,590` total theorems), `12` live `rustc 1.100.0` helpers (`140` insns / `560 B`), 3-way ROM taxonomy (`8` Wasm / `10` ledger / `11` QEMU `virt`), and `docs/` archive counts (`4` council, `5` research, `1` blueprint).
