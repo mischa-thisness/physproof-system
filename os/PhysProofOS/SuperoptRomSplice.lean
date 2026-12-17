@@ -1,11 +1,15 @@
 import PhysProofISA.Rv64Isa
 import PhysProofISA.Sv39Mmu
 import PhysProofISA.Stage3Isa
+import PhysProofISA.ItsCrypto
 import PhysProofISA.ConstTime
 import PhysProofOS.Microkernel
+import PhysProofOS.P61Rv64Mac
 import PhysProofOS.RustcValidation
+import PhysProofOS.RustcCryptoValidation
 import PhysProofOS.SuperoptEquiv
 import PhysProofOS.SuperoptCerts
+import PhysProofOS.SuperoptCryptoCerts
 
 /-!
 # PhysProofOS.SuperoptRomSplice — Compositional Superopt ROM Splicing & Stage-1/2/3 Wrapper Verification
@@ -4391,5 +4395,394 @@ theorem superopt_rom_splice_headline_bundle :
    spliced_rom_equiv_baseline_obs,
    spliced_rom_strictly_smaller_and_faster.2.2.1,
    spliced_rom_strictly_smaller_and_faster.2.2.2.2.2.2.2⟩
+
+/-! ### Section 6: CEGIS-Superoptimized `P61` Crypto (`p61_mul` & `wc_mac_block_p61`) Stage-3 ROM Splicing -/
+
+private theorem checkBlockCt_append_splice {ws1 ws2 : List (BitVec 32)} {m0 m1 m2 : TaintMask}
+    (hAlu : ws1.all isStraightLineCtAlu = true)
+    (h1 : checkBlockCt ws1 m0 = some m1) (h2 : checkBlockCt ws2 m1 = some m2) :
+    checkBlockCt (ws1 ++ ws2) m0 = some m2 := by
+  induction ws1 generalizing m0 with
+  | nil => cases h1; exact h2
+  | cons w rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at hAlu
+    have hsw : isStraightLineCtStep w = true := by simp [isStraightLineCtStep, hAlu.1]
+    cases rest with
+    | nil =>
+      cases ws2 with
+      | nil => cases h2; exact h1
+      | cons w2 ws2' =>
+        simp only [List.cons_append, List.nil_append, checkBlockCt, hsw, ↓reduceIte]
+        unfold checkBlockCt at h1
+        rw [h1]; exact h2
+    | cons r1 rs =>
+      simp only [List.cons_append, checkBlockCt, hsw, ↓reduceIte] at h1 ⊢
+      cases hw : checkInstrCt m0 w with
+      | none => simp [hw] at h1
+      | some m' =>
+        simp only [hw] at h1
+        exact ih hAlu.2 h1
+
+private theorem list_all_take_drop_eq {α : Type} (p : α → Bool) (xs : List α) (k : Nat)
+    (h1 : (xs.take k).all p = true) (h2 : (xs.drop k).all p = true) :
+    xs.all p = true := by
+  have hsp : xs = xs.take k ++ xs.drop k := (List.take_append_drop k xs).symm
+  rw [hsp, List.all_append, h1, h2]; rfl
+
+theorem ref_p61_mul_body_reloc_free :
+    P61Rv64Mac.p61MulRoutine.all isRelocFreeAluInstr = true := by
+  apply list_all_take_drop_eq _ _ 8
+  · simp only [P61Rv64Mac.p61MulRoutine, List.take]; prove_all_decide
+  · simp only [P61Rv64Mac.p61MulRoutine, List.drop]; prove_all_decide
+
+theorem opt_p61_mul_body_reloc_free :
+    SuperoptCryptoCerts.opt_p61_mul_body.all isRelocFreeAluInstr = true := by
+  simp only [SuperoptCryptoCerts.opt_p61_mul_body]; prove_all_decide
+
+theorem ref_p61_mul_reloc_free :
+    checkRelocFreeLeaf SuperoptCryptoCerts.ref_p61_mul_words = true :=
+  checkRelocFreeLeaf_of_pure_ret P61Rv64Mac.p61MulRoutine (by decide) ref_p61_mul_body_reloc_free
+
+theorem opt_p61_mul_reloc_free :
+    checkRelocFreeLeaf SuperoptCryptoCerts.opt_p61_mul_words = true := by
+  have hEq : SuperoptCryptoCerts.opt_p61_mul_words =
+      SuperoptCryptoCerts.opt_p61_mul_body ++ [0x00008067#32] := rfl
+  rw [hEq]
+  exact checkRelocFreeLeaf_of_pure_ret SuperoptCryptoCerts.opt_p61_mul_body (by decide) opt_p61_mul_body_reloc_free
+
+private def rv64_wc_mac_block_body : List (BitVec 32) :=
+  RustcCryptoValidation.rv64_wc_mac_block_words.take 47
+
+private theorem rv64_wc_mac_block_words_eq_body :
+    RustcCryptoValidation.rv64_wc_mac_block_words = rv64_wc_mac_block_body ++ [0x00008067#32] := rfl
+
+private theorem opt_wc_mac_block_words_eq_body :
+    SuperoptCryptoCerts.opt_wc_mac_block_words =
+      SuperoptCryptoCerts.opt_wc_mac_block_body ++ [0x00008067#32] := rfl
+
+theorem rv64_wc_mac_block_body_reloc_free :
+    rv64_wc_mac_block_body.all isRelocFreeAluInstr = true := by
+  apply list_all_take_drop_eq _ _ 24
+  · apply list_all_take_drop_eq _ _ 12
+    · decide
+    · decide
+  · apply list_all_take_drop_eq _ _ 12
+    · decide
+    · decide
+
+theorem opt_wc_mac_block_body_reloc_free :
+    SuperoptCryptoCerts.opt_wc_mac_block_body.all isRelocFreeAluInstr = true := by
+  apply list_all_take_drop_eq _ _ 9
+  · decide
+  · decide
+
+theorem rv64_wc_mac_block_reloc_free :
+    checkRelocFreeLeaf RustcCryptoValidation.rv64_wc_mac_block_words = true := by
+  rw [rv64_wc_mac_block_words_eq_body]
+  exact checkRelocFreeLeaf_of_pure_ret rv64_wc_mac_block_body (by decide) rv64_wc_mac_block_body_reloc_free
+
+theorem opt_wc_mac_block_reloc_free :
+    checkRelocFreeLeaf SuperoptCryptoCerts.opt_wc_mac_block_words = true := by
+  rw [opt_wc_mac_block_words_eq_body]
+  exact checkRelocFreeLeaf_of_pure_ret SuperoptCryptoCerts.opt_wc_mac_block_body (by decide) opt_wc_mac_block_body_reloc_free
+
+/-- Upgraded `LeafFuncSysCtEquiv` certificate for CEGIS-superoptimized `p61_mul` (`17 → 13` insns,
+    `-23.5%`, `0` branches) including locked-PMP (`CtMModePmpReady`) dynamic CT trace noninterference. -/
+theorem opt_p61_mul_sys_ct_equiv :
+    LeafFuncSysCtEquiv SuperoptCryptoCerts.ref_p61_mul_words SuperoptCryptoCerts.opt_p61_mul_words
+      20 16 10#5 (taintMaskOf [10#5, 11#5])
+      (fun regs => regs 1#5 = RustcValidation.RET_ADDR ∧
+        (regs 10#5).toNat < PhysProofISA.ItsCrypto.P61 ∧ (regs 11#5).toNat < PhysProofISA.ItsCrypto.P61) := by
+  have hFrA : checkLeafAbiFrame SuperoptCryptoCerts.ref_p61_mul_words = true := by
+    have h1 : (P61Rv64Mac.p61MulRoutine.take 8).all isPureStraightLineAbiInstr = true := by decide
+    have h2 : (P61Rv64Mac.p61MulRoutine.drop 8).all isPureStraightLineAbiInstr = true := by decide
+    exact checkLeafAbiFrame_of_pure_ret P61Rv64Mac.p61MulRoutine (by decide)
+      (list_all_take_drop_eq _ _ 8 h1 h2)
+  have hFrB : checkLeafAbiFrame SuperoptCryptoCerts.opt_p61_mul_words = true := by
+    have hEq : SuperoptCryptoCerts.opt_p61_mul_words =
+        SuperoptCryptoCerts.opt_p61_mul_body ++ [0x00008067#32] := rfl
+    rw [hEq]
+    exact checkLeafAbiFrame_of_pure_ret SuperoptCryptoCerts.opt_p61_mul_body (by decide) (by decide)
+  have hAbi := leafFuncAbiEquiv_of_checkLeafAbiFrame SuperoptCryptoCerts.opt_p61_mul_abi_equiv
+    hFrA hFrB (fun _ h => h.1)
+  have hEq : SuperoptCryptoCerts.opt_p61_mul_words =
+      SuperoptCryptoCerts.opt_p61_mul_body ++ [0x00008067#32] := rfl
+  rw [hEq] at hAbi ⊢
+  exact leafFuncSysCtEquiv_of_retLeaf hAbi (by decide)
+    (mOut := taintMaskOf [10#5, 11#5, 14#5, 15#5]) (by decide)
+
+/-- Upgraded `LeafFuncSysCtEquiv` certificate for CEGIS-superoptimized `wc_mac_block_p61`
+    (`48 → 18` insns vs live `rustc 1.100.0`, `-62.5%`, `0` branches) including locked-PMP
+    (`CtMModePmpReady`) dynamic CT trace noninterference. -/
+theorem opt_wc_mac_block_p61_sys_ct_equiv :
+    LeafFuncSysCtEquiv RustcCryptoValidation.rv64_wc_mac_block_words SuperoptCryptoCerts.opt_wc_mac_block_words
+      48 18 10#5 (taintMaskOf [10#5, 11#5, 12#5])
+      (fun regs => regs 1#5 = RustcValidation.RET_ADDR ∧
+        (regs 10#5).toNat < PhysProofISA.ItsCrypto.P61 ∧ (regs 11#5).toNat < PhysProofISA.ItsCrypto.P61 ∧
+        (regs 12#5).toNat < PhysProofISA.ItsCrypto.P61) := by
+  have hFrA : checkLeafAbiFrame RustcCryptoValidation.rv64_wc_mac_block_words = true := by
+    rw [rv64_wc_mac_block_words_eq_body]
+    have hPre : rv64_wc_mac_block_body.all isPureStraightLineAbiInstr = true := by
+      apply list_all_take_drop_eq _ _ 24
+      · apply list_all_take_drop_eq _ _ 12 <;> decide
+      · apply list_all_take_drop_eq _ _ 12 <;> decide
+    exact checkLeafAbiFrame_of_pure_ret rv64_wc_mac_block_body (by decide) hPre
+  have hFrB : checkLeafAbiFrame SuperoptCryptoCerts.opt_wc_mac_block_words = true := by
+    rw [opt_wc_mac_block_words_eq_body]
+    have hPre : SuperoptCryptoCerts.opt_wc_mac_block_body.all isPureStraightLineAbiInstr = true := by
+      apply list_all_take_drop_eq _ _ 9 <;> decide
+    exact checkLeafAbiFrame_of_pure_ret SuperoptCryptoCerts.opt_wc_mac_block_body (by decide) hPre
+  have hAbi := leafFuncAbiEquiv_of_checkLeafAbiFrame SuperoptCryptoCerts.opt_wc_mac_block_abi_equiv
+    hFrA hFrB (fun _ h => h.1)
+  have hAluB : SuperoptCryptoCerts.opt_wc_mac_block_body.all isStraightLineCtAlu = true := by
+    apply list_all_take_drop_eq _ _ 9 <;> decide
+  have hCtB : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body ++ [0x00008067#32])
+      (taintMaskOf [10#5, 11#5, 12#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by
+    have hAlu1 : (SuperoptCryptoCerts.opt_wc_mac_block_body.take 9).all isStraightLineCtAlu = true := by decide
+    have h1 : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body.take 9)
+        (taintMaskOf [10#5, 11#5, 12#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by decide
+    have h2 : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body.drop 9 ++ [0x00008067#32])
+        (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by decide
+    have hsp : SuperoptCryptoCerts.opt_wc_mac_block_body ++ [0x00008067#32] =
+        SuperoptCryptoCerts.opt_wc_mac_block_body.take 9 ++
+          (SuperoptCryptoCerts.opt_wc_mac_block_body.drop 9 ++ [0x00008067#32]) := rfl
+    rw [hsp]
+    exact checkBlockCt_append_splice hAlu1 h1 h2
+  rw [opt_wc_mac_block_words_eq_body] at hAbi ⊢
+  exact leafFuncSysCtEquiv_of_retLeaf hAbi hAluB hCtB
+
+/-- **Stage-3 ROM Splice Functional & Locked-PMP Constant-Time Equivalence for `p61_mul`
+    (`opt_p61_mul_rom_splice_ct_equiv`):**
+    Splicing CEGIS-superoptimized `opt_p61_mul_words` (`13` insns) in place of `ref_p61_mul_words`
+    (`17` insns, `-23.5%`) at ANY 4-byte-aligned M-mode Stage-3 ROM offset under ANY
+    `CtMModePmpReady` configuration (including hardware-locked `STAGE3_PMPCFG0` + live Sv39 `satp`):
+    1. Preserves bit-identical `a0` return value `(a * b) mod (2^61 - 1)` for ALL `a, b < P61`,
+       clean return to `retAddr`, callee-saved regs, memory, `SysFramePreserved`, and `PmpRegsEq`,
+    2. Strictly reduces call latency from `17` cycles down to `13` cycles (`-4` cycles),
+    3. Satisfies static `ConstTime.checkBlockCtOk` AND locked-PMP dynamic `collectCtTrace`
+       constant-time noninterference across secret `(a0, a1)` operands! -/
+theorem opt_p61_mul_rom_splice_ct_equiv :
+    (∀ (subBaseA subBaseB retAddrA retAddrB : BitVec 64) (stA stB : Stage3State),
+      stA.privMode = PRIV_M → stA.halted = false → stA.trapped = false →
+      stB.privMode = PRIV_M → stB.halted = false → stB.trapped = false →
+      stA.pc = subBaseA → stB.pc = subBaseB →
+      0x80000000 ≤ subBaseA.toNat → subBaseA.toNat + 4 * SuperoptCryptoCerts.ref_p61_mul_words.length ≤ 0x80001000 →
+      0x80000000 ≤ subBaseB.toNat → subBaseB.toNat + 4 * SuperoptCryptoCerts.opt_p61_mul_words.length ≤ 0x80001000 →
+      retAddrA &&& ~~~1#64 = retAddrA → retAddrB &&& ~~~1#64 = retAddrB →
+      (retAddrA.toNat < subBaseA.toNat ∨ subBaseA.toNat + 4 * SuperoptCryptoCerts.ref_p61_mul_words.length ≤ retAddrA.toNat) →
+      (retAddrB.toNat < subBaseB.toNat ∨ subBaseB.toNat + 4 * SuperoptCryptoCerts.opt_p61_mul_words.length ≤ retAddrB.toNat) →
+      readReg3 stA 1#5 = retAddrA → readReg3 stB 1#5 = retAddrB →
+      CtMModePmpReady stA → CtMModePmpReady stB →
+      ctCodeAt stA.mem subBaseA SuperoptCryptoCerts.ref_p61_mul_words →
+      ctCodeAt stB.mem subBaseB SuperoptCryptoCerts.opt_p61_mul_words →
+      (∀ r : BitVec 5, r ≠ 1#5 → readReg3 stA r = readReg3 stB r) →
+      (readReg3 stA 10#5).toNat < PhysProofISA.ItsCrypto.P61 →
+      (readReg3 stA 11#5).toNat < PhysProofISA.ItsCrypto.P61 →
+      let endA := execUntilRet retAddrA 20 stA
+      let endB := execUntilRet retAddrB 16 stB
+      endA.pc = retAddrA ∧ endB.pc = retAddrB ∧
+      endA.trapped = false ∧ endB.trapped = false ∧
+      endA.halted = false ∧ endB.halted = false ∧
+      readReg3 endA 10#5 = readReg3 endB 10#5 ∧
+      (∀ r : BitVec 5, isCalleeSavedReg r = true → r ≠ 1#5 →
+        readReg3 endA r = readReg3 stA r ∧ readReg3 endB r = readReg3 stB r) ∧
+      endA.mem = stA.mem ∧ endB.mem = stB.mem ∧
+      SysFramePreserved stA endA ∧ SysFramePreserved stB endB ∧
+      PmpRegsEq endA stA ∧ PmpRegsEq endB stB ∧
+      stepsToRet retAddrA 20 stA = 17 ∧
+      stepsToRet retAddrB 16 stB = 13) ∧
+    checkBlockCtOk SuperoptCryptoCerts.opt_p61_mul_words (taintMaskOf [10#5, 11#5]) = true ∧
+    (∀ st1 st2 : Stage3State,
+      RegLowEquiv (taintMaskOf [10#5, 11#5]) st1 st2 →
+      st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
+      0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * SuperoptCryptoCerts.opt_p61_mul_words.length ≤ 0x80001000 →
+      CtMModePmpReady st1 → CtMModePmpReady st2 →
+      ctCodeAt st1.mem st1.pc SuperoptCryptoCerts.opt_p61_mul_words →
+      ctCodeAt st2.mem st2.pc SuperoptCryptoCerts.opt_p61_mul_words →
+      collectCtTrace SuperoptCryptoCerts.opt_p61_mul_words.length st1 =
+        collectCtTrace SuperoptCryptoCerts.opt_p61_mul_words.length st2) := by
+  refine ⟨?_, opt_p61_mul_sys_ct_equiv.2.1, opt_p61_mul_sys_ct_equiv.2.2⟩
+  intro subBaseA subBaseB retAddrA retAddrB stA stB
+    hPrivA hHA hTA hPrivB hHB hTB hPcA hPcB hLoA hHiA hLoB hHiB
+    hAlA hAlB hDisjA hDisjB hRaA hRaB hPmpA hPmpB hCodeA hCodeB hRegsEq hA10 hA11
+  have hPre : (fun r => if r == 1#5 then RustcValidation.RET_ADDR else readReg3 stA r) 1#5 = RustcValidation.RET_ADDR ∧
+      ((fun r => if r == 1#5 then RustcValidation.RET_ADDR else readReg3 stA r) 10#5).toNat < PhysProofISA.ItsCrypto.P61 ∧
+      ((fun r => if r == 1#5 then RustcValidation.RET_ADDR else readReg3 stA r) 11#5).toNat < PhysProofISA.ItsCrypto.P61 :=
+    ⟨rfl, hA10, hA11⟩
+  have hSpl := splice_leaf_call_equiv opt_p61_mul_sys_ct_equiv.1 ref_p61_mul_reloc_free opt_p61_mul_reloc_free
+    (by decide) subBaseA subBaseB retAddrA retAddrB stA stB
+    hPrivA hHA hTA hPrivB hHB hTB hPcA hPcB hLoA hHiA hLoB hHiB
+    hAlA hAlB hDisjA hDisjB hRaA hRaB hPmpA hPmpB hCodeA hCodeB hRegsEq hPre
+  have hSimA := exec_spliced_subroutine_refines_execRv64Func SuperoptCryptoCerts.ref_p61_mul_words 20
+    subBaseA retAddrA stA ref_p61_mul_reloc_free hPrivA hHA hTA hPcA hLoA hHiA hAlA hDisjA hRaA hPmpA hCodeA
+  have hSimB := exec_spliced_subroutine_refines_execRv64Func SuperoptCryptoCerts.opt_p61_mul_words 16
+    subBaseB retAddrB stB opt_p61_mul_reloc_free hPrivB hHB hTB hPcB hLoB hHiB hAlB hDisjB hRaB hPmpB hCodeB
+  have hCycA : stepsToRet retAddrA 20 stA = 17 := by
+    rw [hSimA.2.1]
+    exact execRv64Func_straightLine_mcycle P61Rv64Mac.p61MulRoutine 20 _ (by decide) (by decide)
+      ref_p61_mul_body_reloc_free rfl
+  have hCycB : stepsToRet retAddrB 16 stB = 13 := by
+    rw [hSimB.2.1]
+    exact execRv64Func_straightLine_mcycle SuperoptCryptoCerts.opt_p61_mul_body 16 _ (by decide) (by decide)
+      opt_p61_mul_body_reloc_free rfl
+  exact ⟨hSpl.1, hSpl.2.1, hSpl.2.2.1, hSpl.2.2.2.1, hSpl.2.2.2.2.1, hSpl.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
+         hCycA, hCycB⟩
+
+/-- **Stage-3 ROM Splice Functional & Locked-PMP Constant-Time Equivalence for `wc_mac_block_p61`
+    (`opt_wc_mac_block_p61_rom_splice_ct_equiv`):**
+    Splicing CEGIS-superoptimized `opt_wc_mac_block_words` (`18` insns) in place of live
+    `rustc 1.100.0` `rv64_wc_mac_block_words` (`48` insns, `-62.5%` / `-120 B`) at ANY
+    4-byte-aligned M-mode Stage-3 ROM offset under ANY `CtMModePmpReady` configuration
+    (including hardware-locked `STAGE3_PMPCFG0` + live Sv39 `satp`):
+    1. Preserves bit-identical `a0` MAC tag `(k1 * msg + k2) mod (2^61 - 1)` for ALL `k1, k2, msg < P61`,
+       clean return to `retAddr`, callee-saved regs, memory, `SysFramePreserved`, and `PmpRegsEq`,
+    2. Strictly reduces call latency from `48` cycles down to `18` cycles (`-30` cycles),
+    3. Satisfies static `ConstTime.checkBlockCtOk` AND locked-PMP dynamic `collectCtTrace`
+       constant-time noninterference across secret `(a0=k1, a1=k2, a2=msg)` operands! -/
+theorem opt_wc_mac_block_p61_rom_splice_ct_equiv :
+    (∀ (subBaseA subBaseB retAddrA retAddrB : BitVec 64) (stA stB : Stage3State),
+      stA.privMode = PRIV_M → stA.halted = false → stA.trapped = false →
+      stB.privMode = PRIV_M → stB.halted = false → stB.trapped = false →
+      stA.pc = subBaseA → stB.pc = subBaseB →
+      0x80000000 ≤ subBaseA.toNat → subBaseA.toNat + 4 * RustcCryptoValidation.rv64_wc_mac_block_words.length ≤ 0x80001000 →
+      0x80000000 ≤ subBaseB.toNat → subBaseB.toNat + 4 * SuperoptCryptoCerts.opt_wc_mac_block_words.length ≤ 0x80001000 →
+      retAddrA &&& ~~~1#64 = retAddrA → retAddrB &&& ~~~1#64 = retAddrB →
+      (retAddrA.toNat < subBaseA.toNat ∨ subBaseA.toNat + 4 * RustcCryptoValidation.rv64_wc_mac_block_words.length ≤ retAddrA.toNat) →
+      (retAddrB.toNat < subBaseB.toNat ∨ subBaseB.toNat + 4 * SuperoptCryptoCerts.opt_wc_mac_block_words.length ≤ retAddrB.toNat) →
+      readReg3 stA 1#5 = retAddrA → readReg3 stB 1#5 = retAddrB →
+      CtMModePmpReady stA → CtMModePmpReady stB →
+      ctCodeAt stA.mem subBaseA RustcCryptoValidation.rv64_wc_mac_block_words →
+      ctCodeAt stB.mem subBaseB SuperoptCryptoCerts.opt_wc_mac_block_words →
+      (∀ r : BitVec 5, r ≠ 1#5 → readReg3 stA r = readReg3 stB r) →
+      (readReg3 stA 10#5).toNat < PhysProofISA.ItsCrypto.P61 →
+      (readReg3 stA 11#5).toNat < PhysProofISA.ItsCrypto.P61 →
+      (readReg3 stA 12#5).toNat < PhysProofISA.ItsCrypto.P61 →
+      let endA := execUntilRet retAddrA 48 stA
+      let endB := execUntilRet retAddrB 18 stB
+      endA.pc = retAddrA ∧ endB.pc = retAddrB ∧
+      endA.trapped = false ∧ endB.trapped = false ∧
+      endA.halted = false ∧ endB.halted = false ∧
+      readReg3 endA 10#5 = readReg3 endB 10#5 ∧
+      (∀ r : BitVec 5, isCalleeSavedReg r = true → r ≠ 1#5 →
+        readReg3 endA r = readReg3 stA r ∧ readReg3 endB r = readReg3 stB r) ∧
+      endA.mem = stA.mem ∧ endB.mem = stB.mem ∧
+      SysFramePreserved stA endA ∧ SysFramePreserved stB endB ∧
+      PmpRegsEq endA stA ∧ PmpRegsEq endB stB ∧
+      stepsToRet retAddrA 48 stA = 48 ∧
+      stepsToRet retAddrB 18 stB = 18) ∧
+    checkBlockCtOk SuperoptCryptoCerts.opt_wc_mac_block_words (taintMaskOf [10#5, 11#5, 12#5]) = true ∧
+    (∀ st1 st2 : Stage3State,
+      RegLowEquiv (taintMaskOf [10#5, 11#5, 12#5]) st1 st2 →
+      st1.privMode = PRIV_M → st1.halted = false → st1.trapped = false →
+      0x80000000 ≤ st1.pc.toNat → st1.pc.toNat + 4 * SuperoptCryptoCerts.opt_wc_mac_block_words.length ≤ 0x80001000 →
+      CtMModePmpReady st1 → CtMModePmpReady st2 →
+      ctCodeAt st1.mem st1.pc SuperoptCryptoCerts.opt_wc_mac_block_words →
+      ctCodeAt st2.mem st2.pc SuperoptCryptoCerts.opt_wc_mac_block_words →
+      collectCtTrace SuperoptCryptoCerts.opt_wc_mac_block_words.length st1 =
+        collectCtTrace SuperoptCryptoCerts.opt_wc_mac_block_words.length st2) := by
+  refine ⟨?_, opt_wc_mac_block_p61_sys_ct_equiv.2.1, opt_wc_mac_block_p61_sys_ct_equiv.2.2⟩
+  intro subBaseA subBaseB retAddrA retAddrB stA stB
+    hPrivA hHA hTA hPrivB hHB hTB hPcA hPcB hLoA hHiA hLoB hHiB
+    hAlA hAlB hDisjA hDisjB hRaA hRaB hPmpA hPmpB hCodeA hCodeB hRegsEq hA10 hA11 hA12
+  have hPre : (fun r => if r == 1#5 then RustcValidation.RET_ADDR else readReg3 stA r) 1#5 = RustcValidation.RET_ADDR ∧
+      ((fun r => if r == 1#5 then RustcValidation.RET_ADDR else readReg3 stA r) 10#5).toNat < PhysProofISA.ItsCrypto.P61 ∧
+      ((fun r => if r == 1#5 then RustcValidation.RET_ADDR else readReg3 stA r) 11#5).toNat < PhysProofISA.ItsCrypto.P61 ∧
+      ((fun r => if r == 1#5 then RustcValidation.RET_ADDR else readReg3 stA r) 12#5).toNat < PhysProofISA.ItsCrypto.P61 :=
+    ⟨rfl, hA10, hA11, hA12⟩
+  have hSpl := splice_leaf_call_equiv opt_wc_mac_block_p61_sys_ct_equiv.1
+    rv64_wc_mac_block_reloc_free opt_wc_mac_block_reloc_free
+    (by decide) subBaseA subBaseB retAddrA retAddrB stA stB
+    hPrivA hHA hTA hPrivB hHB hTB hPcA hPcB hLoA hHiA hLoB hHiB
+    hAlA hAlB hDisjA hDisjB hRaA hRaB hPmpA hPmpB hCodeA hCodeB hRegsEq hPre
+  have hSimA := exec_spliced_subroutine_refines_execRv64Func RustcCryptoValidation.rv64_wc_mac_block_words 48
+    subBaseA retAddrA stA rv64_wc_mac_block_reloc_free hPrivA hHA hTA hPcA hLoA hHiA hAlA hDisjA hRaA hPmpA hCodeA
+  have hSimB := exec_spliced_subroutine_refines_execRv64Func SuperoptCryptoCerts.opt_wc_mac_block_words 18
+    subBaseB retAddrB stB opt_wc_mac_block_reloc_free hPrivB hHB hTB hPcB hLoB hHiB hAlB hDisjB hRaB hPmpB hCodeB
+  have hCycA : stepsToRet retAddrA 48 stA = 48 := by
+    rw [hSimA.2.1, rv64_wc_mac_block_words_eq_body]
+    exact execRv64Func_straightLine_mcycle rv64_wc_mac_block_body 48 _ (by decide) (by decide)
+      rv64_wc_mac_block_body_reloc_free rfl
+  have hCycB : stepsToRet retAddrB 18 stB = 18 := by
+    rw [hSimB.2.1, opt_wc_mac_block_words_eq_body]
+    exact execRv64Func_straightLine_mcycle SuperoptCryptoCerts.opt_wc_mac_block_body 18 _ (by decide) (by decide)
+      opt_wc_mac_block_body_reloc_free rfl
+  exact ⟨hSpl.1, hSpl.2.1, hSpl.2.2.1, hSpl.2.2.2.1, hSpl.2.2.2.2.1, hSpl.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+         hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
+         hCycA, hCycB⟩
+
+/-- Concrete Stage-3 M-mode ROM with CEGIS-superoptimized `p61_mul` (`+0x1B4`, 13 insns) and
+    `wc_mac_block_p61` (`+0x1E8`, 18 insns) spliced directly after `superoptSplicedRom` (`109` insns),
+    fitting cleanly in `140` insns (`560 B <= 4096 B` M-mode ROM). -/
+def stage3P61SpliceRom : List (BitVec 32) :=
+  superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words ++ SuperoptCryptoCerts.opt_wc_mac_block_words
+
+/-- Concrete Stage-3 baseline M-mode ROM carrying `ref_p61_mul_words` (`17` insns) and live
+    `rustc 1.100.0` `rv64_wc_mac_block_words` (`48` insns) after `baselineSplicedRom` (`138` insns). -/
+def stage3P61BaselineRom : List (BitVec 32) :=
+  baselineSplicedRom ++ SuperoptCryptoCerts.ref_p61_mul_words ++ RustcCryptoValidation.rv64_wc_mac_block_words
+
+def STAGE3_P61_MUL_BASE : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * 109)
+def STAGE3_WC_MAC_P61_BASE : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * 122)
+
+/-- Concrete Stage-3 ROM layout & size-compression certificate for `stage3P61SpliceRom`
+    (`140 < 203` insns, `-63` insns / `-252 B` = `-31.0%` whole ROM; `31 < 65` P61 crypto insns = `-52.3%`). -/
+theorem stage3_p61_splice_rom_layout_ok :
+    stage3P61SpliceRom.length = 140 ∧
+    stage3P61BaselineRom.length = 203 ∧
+    stage3P61SpliceRom.length < stage3P61BaselineRom.length ∧
+    4 * stage3P61SpliceRom.length ≤ 0x1000 ∧
+    ctCodeAt (initStage3Mem stage3P61SpliceRom [] []) STAGE3_P61_MUL_BASE SuperoptCryptoCerts.opt_p61_mul_words ∧
+    ctCodeAt (initStage3Mem stage3P61SpliceRom [] []) STAGE3_WC_MAC_P61_BASE SuperoptCryptoCerts.opt_wc_mac_block_words := by
+  have hLenOpt : superoptSplicedRom.length = 109 := by
+    unfold superoptSplicedRom; rw [buildSplicedRom_len]; rfl
+  have hLenBase : baselineSplicedRom.length = 138 := by
+    unfold baselineSplicedRom; rw [buildSplicedRom_len]; rfl
+  have hLenS : stage3P61SpliceRom.length = 140 := by
+    simp [stage3P61SpliceRom, hLenOpt, SuperoptCryptoCerts.opt_p61_mul_words, SuperoptCryptoCerts.opt_wc_mac_block_words]
+  have hLenB : stage3P61BaselineRom.length = 203 := by
+    simp [stage3P61BaselineRom, hLenBase, SuperoptCryptoCerts.ref_p61_mul_words,
+          P61Rv64Mac.p61MulRoutine, RustcCryptoValidation.rv64_wc_mac_block_words]
+  refine ⟨hLenS, hLenB, by omega, by omega, ?_, ?_⟩
+  · intro i w hi
+    have hiLt : i < SuperoptCryptoCerts.opt_p61_mul_words.length :=
+      Nat.lt_of_not_ge fun hGe => by rw [List.getElem?_eq_none hGe] at hi; cases hi
+    have hAt : stage3P61SpliceRom[109 + i]? = some w := by
+      unfold stage3P61SpliceRom
+      rw [List.append_assoc, List.getElem?_append_right (by rw [hLenOpt]; omega)]
+      have hSub : 109 + i - superoptSplicedRom.length = i := by rw [hLenOpt]; omega
+      rw [hSub, List.getElem?_append_left hiLt]; exact hi
+    have hAddr : STAGE3_P61_MUL_BASE + BitVec.ofNat 64 (4 * i) = MROM_BASE + BitVec.ofNat 64 (4 * (109 + i)) := by
+      unfold STAGE3_P61_MUL_BASE MROM_BASE
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+      have hLen13 : SuperoptCryptoCerts.opt_p61_mul_words.length = 13 := rfl
+      omega
+    rw [hAddr]
+    exact readU32_initStage3Mem_at stage3P61SpliceRom (109 + i) w (by omega) hAt
+  · intro i w hi
+    have hAt : stage3P61SpliceRom[122 + i]? = some w := by
+      unfold stage3P61SpliceRom
+      have hPreLen : (superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words).length = 122 := by
+        simp [hLenOpt, SuperoptCryptoCerts.opt_p61_mul_words]
+      rw [List.getElem?_append_right (by omega)]
+      have hSub : 122 + i - (superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words).length = i := by omega
+      rw [hSub]; exact hi
+    have hiLt : i < SuperoptCryptoCerts.opt_wc_mac_block_words.length :=
+      Nat.lt_of_not_ge fun hGe => by rw [List.getElem?_eq_none hGe] at hi; cases hi
+    have hAddr : STAGE3_WC_MAC_P61_BASE + BitVec.ofNat 64 (4 * i) = MROM_BASE + BitVec.ofNat 64 (4 * (122 + i)) := by
+      unfold STAGE3_WC_MAC_P61_BASE MROM_BASE
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
+      have hLen18 : SuperoptCryptoCerts.opt_wc_mac_block_words.length = 18 := rfl
+      omega
+    rw [hAddr]
+    exact readU32_initStage3Mem_at stage3P61SpliceRom (122 + i) w (by omega) hAt
 
 end PhysProofOS.SuperoptRomSplice

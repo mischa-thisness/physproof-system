@@ -10,3 +10,4 @@ import PhysProofOS.SuperoptCerts
 import PhysProofOS.SuperoptRomSplice
 import PhysProofOS.SuperoptCryptoCerts
 import PhysProofOS.Stage3Sv39Ipc
+import PhysProofOS.Stage0LratValidation
