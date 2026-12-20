@@ -706,6 +706,7 @@ def put_r2(endpoint: str, token: str, target_file: str, data: bytes, content_typ
 
 
 SYSTEM_KEY_PREFIXES = ("leanos_", "soc_", "system_", "cmos0_")
+SYSTEM_EXPORTED_KEYS = frozenset(p["key"] for p in SYSTEM_PROOFS)
 
 
 def build_exported_entry(
@@ -740,9 +741,10 @@ def canonicalize_merged_proofs(
     """Deterministically order merged proofs as [PhysProof] + [cmos0_*] + [system] with 0 duplicates."""
     seen: set[str] = set()
     clean_base: list[dict[str, Any]] = []
+    exported_keys = {str(p.get("key", "")) for p in exported_entries} | SYSTEM_EXPORTED_KEYS
     for p in base_entries:
         k = str(p.get("key", ""))
-        if not k or k.startswith(SYSTEM_KEY_PREFIXES) or k in seen:
+        if not k or k in exported_keys or k in seen:
             continue
         seen.add(k)
         clean_base.append(p)
@@ -763,7 +765,7 @@ def canonicalize_merged_proofs(
 def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: str) -> list[dict[str, Any]]:
     if merge_manifest and merge_manifest.is_file():
         doc = json.loads(merge_manifest.read_text(encoding="utf-8"))
-        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(SYSTEM_KEY_PREFIXES)]
+        entries = [p for p in doc.get("proofs", []) if p.get("key") not in SYSTEM_EXPORTED_KEYS]
         if entries:
             return entries
     try:
@@ -773,7 +775,7 @@ def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: s
         )
         with urllib.request.urlopen(req, timeout=15) as resp:
             doc = json.loads(resp.read().decode("utf-8"))
-        entries = [p for p in doc.get("proofs", []) if not p["key"].startswith(SYSTEM_KEY_PREFIXES)]
+        entries = [p for p in doc.get("proofs", []) if p.get("key") not in SYSTEM_EXPORTED_KEYS]
         if entries:
             return entries
     except Exception as exc:
