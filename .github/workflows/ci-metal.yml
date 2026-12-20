@@ -47,7 +47,7 @@ jobs:
       - name: Install LLVM objcopy & QEMU system emulators
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends llvm qemu-system-misc qemu-system-arm qemu-system-x86
+          sudo apt-get install -y --no-install-recommends llvm qemu-system-riscv qemu-system-arm qemu-system-x86
 
       - name: Run zero-dep Rust workspace tests (incl. PR-0b VCG adversarial negative controls)
         working-directory: metal
