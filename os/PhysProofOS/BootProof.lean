@@ -1,4 +1,3 @@
-import Std.Tactic.BVDecide
 import PhysProofISA.Rv64Isa
 
 /-!
@@ -116,16 +115,17 @@ theorem superopt_strictly_faster :
     (run bootSuperoptRom 20 {}).mcycle < (run bootBaselineRom 20 {}).mcycle := by
   decide
 
-/-- Bit-vector SAT proof (`bv_decide`) that WARL 54-bit masking of `-1` equals `(-1) >>> 10`. -/
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`) that WARL 54-bit masking of `-1` equals `(-1) >>> 10`. -/
 theorem warl_pmpaddr_equiv_shift :
     (((-1#12).signExtend 64) &&& 0x003FFFFFFFFFFFFF#64) = (((-1#12).signExtend 64) >>> 10) := by
-  bv_decide
+  decide
 
-/-- Bit-vector SAT proof (`bv_decide`) that 5-instruction PMP flag OR chain equals `CSRRWI 0x1F`. -/
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`) that 5-instruction PMP flag OR chain equals `CSRRWI 0x1F`. -/
 theorem csrrwi_pmpcfg_equiv_baseline :
     ∀ (x : BitVec 64),
       (((0x01#64 ||| 0x02#64) ||| 0x04#64) ||| 0x18#64) &&& x = (0x1F#5).zeroExtend 64 &&& x := by
-  bv_decide
+  intro x
+  rw [pmp_cfg_fusion_bv]
 
 /-!
 ## Stage-1 Locked-PMP Isolation & Adversarial U-Mode Trap ROMs (`P = NP`-Invariant)
@@ -405,27 +405,27 @@ theorem isolation_superopt_strictly_faster :
       (runSecure 64 (mkSecureState bootIsolationRom umodeAttackPayload)).mcycle := by
   decide
 
-/-- Bit-vector SAT proof (`bv_decide`): 3-instruction half-shift synthesis produces exact unsigned
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`): 3-instruction half-shift synthesis produces exact unsigned
     64-bit `STAGE1_PMPCFG0 = 0x0000_0000_9B9D_1818` without RV64 bit-31 sign-extension. -/
 theorem pmpcfg0_half_shift_bv :
     (((0x4DCE9#20 ++ 0#12).signExtend 64 + (0xC0C#12).signExtend 64) <<< 1) = STAGE1_PMPCFG0 := by
   unfold STAGE1_PMPCFG0
-  bv_decide
+  decide
 
-/-- Bit-vector SAT proof (`bv_decide`): reusing `STAGE1_PMPCFG0` in `CSRRC mstatus` clears
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`): reusing `STAGE1_PMPCFG0` in `CSRRC mstatus` clears
     `mstatus.MPP` (`0x1800`) while preserving `UXL/SXL` identically to masking with `0x1800`. -/
 theorem csrrc_mstatus_pmpcfg_reuse_bv :
     (0x0000000A00001800#64 &&& ~~~STAGE1_PMPCFG0) = (0x0000000A00001800#64 &&& ~~~0x1800#64) := by
   unfold STAGE1_PMPCFG0
-  bv_decide
+  decide
 
-/-- Bit-vector SAT proof (`bv_decide`): incremental `+0x400` stepping generates `STAGE1_PMPADDR1..3`
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`): incremental `+0x400` stepping generates `STAGE1_PMPADDR1..3`
     from `STAGE1_PMPADDR0`. -/
 theorem pmpaddr_step_400_bv :
     STAGE1_PMPADDR0 + 0x400#64 = STAGE1_PMPADDR1 ∧
     STAGE1_PMPADDR1 + 0x400#64 = STAGE1_PMPADDR2 ∧
     STAGE1_PMPADDR2 + 0x400#64 = STAGE1_PMPADDR3 := by
   unfold STAGE1_PMPADDR0 STAGE1_PMPADDR1 STAGE1_PMPADDR2 STAGE1_PMPADDR3
-  bv_decide
+  decide
 
 end PhysProofOS.BootProof

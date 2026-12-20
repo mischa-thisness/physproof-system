@@ -4,6 +4,8 @@ members = [
     "tcb/stage0-lrat-check",
     "tcb/vm-pcbm-format",
     "tcb/vm-isa-rv64",
+    "tcb/noetheron-core-bdag",
+    "tcb/noetheron-ext-edag",
     "experimental/vm-isa-aarch64",
     "experimental/vm-isa-x86_64",
     "synth/metal-smt",
@@ -13,6 +15,7 @@ members = [
 ]
 exclude = [
     "tcb/vm-stage0",
+    "integration/noetheron-wasm",
     "experimental/vm-stage0-aarch64",
     "experimental/vm-stage0-x86_64",
 ]

@@ -1,0 +1,10 @@
+[package]
+name = "noetheron-ext-edag"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-allocation #![no_std] #![forbid(unsafe_code)] Noetheron Ext-EDAG empirical certificate verifier (Z^7 observable balance, Stoch_QBS CalAncestors disjointness, >3 sigma BranchedConstant quarantine, ArbBall DyadicLBInt, and compositional SAVI e-process product)."
+
+[dependencies]
+noetheron-core-bdag = { path = "../noetheron-core-bdag", default-features = false }
+vm-pcbm-format = { path = "../vm-pcbm-format", default-features = false }

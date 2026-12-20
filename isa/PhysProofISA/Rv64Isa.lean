@@ -1,5 +1,3 @@
-import Std.Tactic.BVDecide
-
 /-!
 # PhysProofISA.Rv64Isa — Formal RISC-V `rv64gc` (RV64I + Zicsr + 4-Entry Locked PMP + NS16550A UART)
 
@@ -1023,7 +1021,7 @@ def runUmode : Nat → SecureState → SecureState
   | 0, st => st
   | n + 1, st => runUmode n (stepWhileUmode st)
 
-/-! ### Architectural Invariants & `bv_decide` Bit-Vector Verification Lemmas -/
+/-! ### Architectural Invariants & Pure-Kernel Bit-Vector Verification Lemmas (0 `bv_decide`) -/
 
 /-- Architectural invariant: `x0` is hardwired to zero after every write (Phase-1). -/
 theorem readReg_x0_zero (st : MachineState) : readReg st 0#5 = 0#64 := by
@@ -1033,21 +1031,21 @@ theorem readReg_x0_zero (st : MachineState) : readReg st 0#5 = 0#64 := by
 theorem readRegSecure_x0_zero (st : SecureState) : readRegSecure st 0#5 = 0#64 := by
   rfl
 
-/-- Bit-vector proof via `bv_decide`: `LUI` shifts 20-bit upper immediate cleanly to bits `[31:12]`. -/
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`): `LUI` shifts 20-bit upper immediate cleanly to bits `[31:12]`. -/
 theorem lui_uart_base_bv :
     ((0x10000#20 ++ 0#12).signExtend 64) = UART0_BASE := by
   unfold UART0_BASE
-  bv_decide
+  decide
 
-/-- Bit-vector proof via `bv_decide`: `(-1 : BitVec 64) >>> 10` equals full 54-bit NAPOT `pmpaddr0`. -/
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`): `(-1 : BitVec 64) >>> 10` equals full 54-bit NAPOT `pmpaddr0`. -/
 theorem pmp_napot_shift_bv :
     (((-1#12).signExtend 64) >>> 10) = 0x003FFFFFFFFFFFFF#64 := by
-  bv_decide
+  decide
 
-/-- Bit-vector proof via `bv_decide`: bit-by-bit PMP flag OR assembly equals single constant `0x1F`. -/
+/-- Pure-kernel bit-vector proof (0 `bv_decide`, 0 `ofReduceBool`): bit-by-bit PMP flag OR assembly equals single constant `0x1F`. -/
 theorem pmp_cfg_fusion_bv :
     ((((0x01#64 ||| 0x02#64) ||| 0x04#64) ||| 0x18#64)) = (0x1F#5).zeroExtend 64 := by
-  bv_decide
+  decide
 
 /-- Bit-vector proof: general `encJal 0#5 (-4#21)` matches legacy `encJalBack4`. -/
 theorem encJal_back4_eq : encJal 0#5 (-4#21) = encJalBack4 := by

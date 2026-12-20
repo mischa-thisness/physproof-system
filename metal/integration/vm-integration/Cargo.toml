@@ -8,6 +8,8 @@ description = "End-to-end Verified Metal integration: 3-ISA RV64IM + AArch64 EL2
 [dependencies]
 metal-smt = { path = "../../synth/metal-smt" }
 stage0-lrat-check = { path = "../../tcb/stage0-lrat-check" }
+noetheron-core-bdag = { path = "../../tcb/noetheron-core-bdag", features = ["std"] }
+noetheron-ext-edag = { path = "../../tcb/noetheron-ext-edag" }
 vm-pcbm-format = { path = "../../tcb/vm-pcbm-format", features = ["std"] }
 vm-isa-rv64 = { path = "../../tcb/vm-isa-rv64" }
 vm-isa-aarch64 = { path = "../../experimental/vm-isa-aarch64" }

@@ -14,10 +14,16 @@ path = "src/main.rs"
 name = "vm-stage0-flight"
 path = "src/bin/vm_stage0_flight.rs"
 
+[[bin]]
+name = "noetheron-rv64-self-verify"
+path = "src/bin/noetheron_rv64_self_verify.rs"
+
 [dependencies]
 vm-pcbm-format = { path = "../vm-pcbm-format" }
 vm-isa-rv64 = { path = "../vm-isa-rv64", default-features = false }
 stage0-lrat-check = { path = "../stage0-lrat-check" }
+noetheron-core-bdag = { path = "../noetheron-core-bdag", default-features = false }
+noetheron-ext-edag = { path = "../noetheron-ext-edag" }
 
 [profile.release]
 opt-level = "s"

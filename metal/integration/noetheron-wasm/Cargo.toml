@@ -1,0 +1,20 @@
+[package]
+name = "noetheron-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Lazy-loaded #![no_std] WebAssembly 3-function C ABI wrapper for Noetheron Core-BDAG + Ext-EDAG verifiers (zero external deps, +0 B cold boot)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+noetheron-core-bdag = { path = "../../tcb/noetheron-core-bdag", default-features = false }
+noetheron-ext-edag = { path = "../../tcb/noetheron-ext-edag", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
