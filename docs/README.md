@@ -1,6 +1,6 @@
 # PhysProof System — Executive Council Decisions, Deep Research & Blueprints
 
-Public archive of adversarial Executive Council deliberations, primary-source Deep Research dossiers, and hardware/OS blueprints governing **`mischa-thisness/physproof-system`** (Layers 1–4: zero-Mathlib `PhysProofISA`, `PhysProofOS`, `PhysProofSoC`, and `PhysProofSystem`).
+Public archive of adversarial Executive Council deliberations, primary-source Deep Research dossiers, and hardware/OS blueprints governing **`mischa-thisness/physproof-system`** (Layers 1–4: zero-Mathlib `PhysProofISA`, `PhysProofOS`, `PhysProofSoC`, consolidated `metal/`, and `PhysProofSystem`), built collaboratively by **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity).
 
 All documents in this archive have been scrubbed of local workstation paths, hostnames, private endpoints, and personal metadata.
 
@@ -41,4 +41,5 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 - **[`PhysProof/docs/`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md)** — Includes `CNL-20261207-D1C5` (locking `physproof-system` to permanent zero-Mathlib 2A), `DR-20261207-LPDE` (LeanPDE audit), `DR-20261208-35C9` (8-layer RSI), `DR-20261208-DDFC` / `CNL-20261208-CE02` (2026 stack upgrades), `2026-12-06_ergodis_council_evaluation.md`, `2026-12-06_physproof_monorepo_council_audit.md` (which created `physproof-system`), and the 8-layer full-stack report.
 - **[`physproof-live/docs/`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md)** — Observatory UI Council, bare-metal benchmark dossier, and live telemetry audits.
+- **[`physproof-forge/docs/`](https://github.com/mischa-thisness/physproof-forge/blob/main/docs/README.md)** — Layer 6.5 off-kernel CEGIS, CROWN BaB, Waves 0–3 empirical campaign blueprints, and Gate-0 anti-Goodhart guard specifications.
 - **[`nullg/docs/`](https://github.com/mischa-thisness/nullg/blob/main/docs/README.md)** — Companion Apple Silicon distro Council audits and Gate 0A–0C hardware qualification records.

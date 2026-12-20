@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation & Portfolio Alignment
+- **M-Gemini Provenance, `metal/` Subsystem Documentation, `41`-Closure Parity & Legacy Stub Cleanup (`README.md`, `AGENTS.md`, `TRUST.md`, `formalization.yaml`, `docs/README.md`, `{os,silicon}/{README,AGENTS}.md`, `docs/assets/{hero-banner,social-preview,architecture}.png` — 2026-12-19):**
+  - Added upfront and bottom **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity) team attribution across root docs and regenerated 2× Retina OLED graphics (`hero-banner`, `social-preview`, `architecture`).
+  - Added dedicated Section 7 documenting consolidated `metal/` (`12` zero-dep Rust crates, RV64GC `E1` locked-PMP Stage-0 monitor, `6/6` `PR-0b` VCG controls, `ci-metal.yml` 4-workflow CI matrix), inventoried pure-`CIC_0` `Lrat0.lean` (`903` LOC, `40` thms) & `Stage0LratValidation.lean` (`1,270` LOC, `56` thms) across `50` `.lean` files and `41` live `nanoda_lib` closures (`112` merged live), synced all companion repo versions (`Lean v4.37.0` full-stack, `physproof-forge` `231/231` tests / `84/84` mutants, `physproof-live` `v0.18.89` / `13` Wasm cores), and replaced frozen pre-consolidation `os/{README,AGENTS}.md` & `silicon/{README,AGENTS}.md` stubs with clean pointers to root docs.
+
 ### Added & Hardened
+- **`CNL-20261220-BEA0` Gate `G0-1` Canonical 3-Axiom & Structural `Name` NDJSON Gate Hardening (`scripts/ndjson_signature_gate.py` — 2026-12-19):**
+  - Hardened `scripts/ndjson_signature_gate.py` against upstream `nanoda_lib#94` single-component dotted-name flattening spoofing (`«propext»` / `«Classical.choice»` structural `Name` segment escaping), forged non-canonical `propext` / `Classical.choice` / `Quot.sound` axiom types (verifying exact kernel type ASTs against canonical prelude `Eq` / `Iff` / `Nonempty` / `Quot` / `Quot.mk` declarations), duplicate declaration records, and unsupported Lean `v4.38.0+` `byteArrayVal` expression kinds.
+  - Upgraded `--self-test` fixtures to genuine canonical prelude axioms plus `4` new adversarial forging/escaping/schema mutants (`15/15` mutants killed, `33/33` exported `build/proofs/*.ndjson.gz` closures PASS).
 - **Retired Predecessor Link Cleanup (`README.md` — 2026-12-19):** Replaced links to retired/deleted predecessor repositories with clean historical lineage prose while preserving the live public link to [`PhysProof-early`](https://github.com/mischa-thisness/PhysProof-early).
 - **`CNL-20261220-BC75` `PR-0b` + `PR-1` Full Bare-Metal Silicon Consolidation (`metal/{tcb,experimental,synth,integration}/`, `scripts/check_trust_surface.py`, `.github/workflows/ci-metal.yml`, `TRUST.md`, `README.md` — 2026-12-19):**
   - Consolidated all `12` zero-external-dependency bare-metal Rust crates directly into the 4-way mechanical TCB topology `metal/{tcb,experimental,synth,integration}/` (`metal/tcb/` strictly restricted to the 4 hardware-enforcing RV64GC PMP crates; AArch64 & x86-64 `E0` stubs quarantined in `metal/experimental/`; untrusted `metal-smt` & `vm-trace-learn` isolated in `metal/synth/`).

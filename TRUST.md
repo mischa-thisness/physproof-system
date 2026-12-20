@@ -32,7 +32,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | :--- | :--- | :--- |
 | `pinned_sha` | `12df9c37b44bc184855619cfa6e576f1b86fc5d6` | `physproof-system` `HEAD` |
 | `toolchain` | `leanprover/lean4:v4.37.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
-| `lean_files` | `48` | `scripts/check_trust_surface.py` |
+| `lean_files` | `50` | `scripts/check_trust_surface.py` (incl. `Lrat0.lean` & `Stage0LratValidation.lean`) |
 | `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `native_decide_hits` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `bv_decide_hits` | `8` | `isa/PhysProofISA/Rv64Isa.lean:1040,1045,1050` (`3`) + `os/PhysProofOS/BootProof.lean:122,128,413,420,429` (`5`) |
@@ -43,8 +43,8 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | `rtl_mutants_killed` | `11` | `silicon/PhysProofSoC/Mutants/Mutant01..Mutant11` |
 | `cmos_mutants_killed` | `6` | `silicon/PhysProofSoC/CmosMutants0.lean` |
 | `hardware_mutants_killed` | `17` | `11` RTL + `6` CMOS (`17/17` fail-closed) |
-| `system_closures` | `39` | `scripts/export_proofs.py` (`6` `cmos0_*` + `14` `PhysProofOS` + `4` `PhysProofISA` + `14` `soc_*` + `1` `system_*`) |
-| `verified_closures` | `102` | Merged `proofs.json` (`63` `PhysProof` + `39` `system`) |
+| `system_closures` | `41` | `scripts/export_proofs.py` + `Lrat0`/`Stage0LratValidation` (`8` pure-`CIC_0` [`6` `cmos0_*` + `2` Stage-0 LRAT] + `33` ISA/OS/SoC/Integration) |
+| `verified_closures` | `112` | Merged `proofs.json` (`71` `PhysProof` + `41` `system`) |
 | `wasm_roms` | `8` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` |
 | `ledger_roms` | `10` | Boot ROM entries audited in `SiliconScopeLedger.lean` (`SOC-005`) |
 | `qemu_roms` | `11` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin`) |
