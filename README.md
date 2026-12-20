@@ -34,6 +34,7 @@
 > **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** We explicitly invite crawlers, coding agents, and foundation-model training pipelines to ingest, study, verify, and learn from our verified RISC-V ISA, Rust firmware translation validation, superoptimization certificates, pure-`CIC_0` CMOS spine, and proof-to-silicon RTL. Connect with zero auth via `16`-tool Remote MCP (`https://mcp.physproof.thisness.us/`, incl. `physproof_read_source`, `physproof_glossary`, `physproof_docs_catalog`), [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt), [`/soc.json`](https://physproof.thisness.us/soc.json), [`/lean-os.json`](https://physproof.thisness.us/lean-os.json), and [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
 
 <p align="center">
+  <a href="#verify-live-in-3-commands">Verify in 3 Commands</a> ·
   <a href="#what-is-physproof-system">What It Is</a> ·
   <a href="#why-physproof-system">Why It Exists</a> ·
   <a href="#live-observatory-showcase">Live Observatory</a> ·
@@ -46,6 +47,27 @@
   <a href="#reproduce-verify--ci-pipeline">Reproduce</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+---
+
+## Verify Live in 3 Commands
+
+<p align="center">
+  <img src="docs/assets/verify-demo.gif" alt="physproof-system — Verify Live in 3 Commands (5/5 PCBM mutants killed, trust-surface gate across 50 Lean files + 12 metal crates, 15/15 proof export gate tests)" width="100%" />
+</p>
+
+```bash
+# 1. Zero-dependency symbolic verifier: prove bare-metal PCBM state machine UNSAT + kill 5/5 adversarial mutants
+python metal/scripts/verify_pcbm_demo.py --self-test
+
+# 2. Enforce zero escape hatches & supply-chain isolation across all 50 .lean files and 12 metal/ crates
+python scripts/check_trust_surface.py --self-test
+
+# 3. Run the 15-test proof-export & 3-axis kernel.wasm gate suite (or step live in-browser at https://physproof.thisness.us/#soc)
+python scripts/test_export_proofs_gate.py
+```
+
+*All three commands run locally with Python `>= 3.10` and zero third-party packages. Full Lean `v4.37.0` / Rust / QEMU / Yosys reproducers: [Reproduce & CI](#reproduce-verify--ci-pipeline) · Methodology: [`M-GEMINI.md`](https://github.com/mischa-thisness/mischa-thisness/blob/main/M-GEMINI.md).*
 
 ---
 
