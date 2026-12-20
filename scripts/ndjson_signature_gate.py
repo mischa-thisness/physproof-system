@@ -108,14 +108,27 @@ class NdjsonExport:
         self.unsafe_decls: list[str] = []
         self.unknown_expr_kinds: list[str] = []
         self.duplicate_decls: list[str] = []
+        self.schema_violations: list[str] = []
 
     @classmethod
     def load_bytes(cls, raw: bytes) -> "NdjsonExport":
         exp = cls()
-        for raw_line in raw.splitlines():
+        kind_keys = frozenset({"meta", "in", "il", "ie", "thm", "def", "axiom", "opaque", "quot", "inductive"})
+        for lineno, raw_line in enumerate(raw.splitlines(), start=1):
             if not raw_line:
                 continue
             obj = json.loads(raw_line)
+            if not isinstance(obj, dict):
+                exp.schema_violations.append(f"L{lineno}:non_object")
+                continue
+            matched_kinds = kind_keys.intersection(obj.keys())
+            if len(matched_kinds) != 1:
+                exp.schema_violations.append(f"L{lineno}:nanoda_96_multi_kind:{sorted(matched_kinds)}")
+                continue
+            rec_kind = next(iter(matched_kinds))
+            if rec_kind in ("meta", "thm", "def", "axiom", "opaque", "quot", "inductive") and len(obj) != 1:
+                exp.schema_violations.append(f"L{lineno}:nanoda_96_extra_keys:{rec_kind}:{sorted(obj.keys())}")
+                continue
             if "in" in obj:
                 idx = obj["in"]
                 if "str" in obj:
@@ -894,6 +907,8 @@ def audit_ndjson_bytes(
 
     if exp.format_version != "3.1.0":
         findings.append(f"unexpected lean4export format version: {exp.format_version!r} (expected '3.1.0')")
+    if exp.schema_violations:
+        findings.append(f"NDJSON schema/single-kind violations (nanoda_lib#96): {exp.schema_violations[:5]}")
     if exp.unknown_expr_kinds:
         findings.append(f"unsupported expr record kinds in NDJSON export: {exp.unknown_expr_kinds[:5]}")
     if exp.duplicate_decls:

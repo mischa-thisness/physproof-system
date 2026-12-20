@@ -85,17 +85,21 @@ jobs:
         with:
           workspaces: os/firmware
 
-      - name: Install elan & Lean 4 toolchain
+      - name: Install elan, Lean 4 toolchain & bubblewrap (bwrap --unshare-net)
         run: |
           if [ ! -x "$HOME/.elan/bin/lake" ]; then
             curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          if ! command -v bwrap >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 259-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
-          (cd ../isa && lake build)
-          lake build
+          (cd ../isa && ../scripts/run_bwrap_lake.sh lake build)
+          ../scripts/run_bwrap_lake.sh lake build
           cat > /tmp/ci_axioms.lean <<'EOF'
           import PhysProofISA.Rv64Isa
           import PhysProofISA.ItsCrypto

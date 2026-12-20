@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added & Hardened
+- **`CNL-20261220-3702` Wave 0 (`G0-P0`) — `nanoda_lib #96` Single-Kind Gate, `bwrap --unshare-net` CI Containment & Trust Surface Parity (`scripts/{ndjson_signature_gate.py,run_bwrap_lake.sh}`, `.github/workflows/{ci-os,ci-silicon,ci-proofs}.yml`, `TRUST.md` — 2026-12-20):**
+  - Hardened `scripts/ndjson_signature_gate.py` against upstream `nanoda_lib#96` opposite-precedence dual-key NDJSON records (`matched_kinds == 1`, exact top-level key count, `--self-test` `15/15` PASS).
+  - Added `scripts/run_bwrap_lake.sh` and wrapped `lake build` steps in `ci-os.yml`, `ci-silicon.yml`, and `ci-proofs.yml` inside `bwrap --unshare-net` (with AppArmor unprivileged userns enabled) to block network egress during Lean elaboration.
+  - Updated `TRUST.md` with full `7/7` advisory coverage (`#17202`, `#94`–`#96`, `#100`–`#102`), `116/116` `con-ron --verified` Arena parity (`41` `physproof-system` closures including `stage0_lrat_rv64_cic0`), and `in-toto v1.2` `epistemic_manifest.json` synchronization.
+
 ### Documentation & Portfolio Alignment
 - **M-Gemini Provenance, `metal/` Subsystem Documentation, `41`-Closure Parity & Legacy Stub Cleanup (`README.md`, `AGENTS.md`, `TRUST.md`, `formalization.yaml`, `docs/README.md`, `{os,silicon}/{README,AGENTS}.md`, `docs/assets/{hero-banner,social-preview,architecture}.png` — 2026-12-19):**
   - Added upfront and bottom **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity) team attribution across root docs and regenerated 2× Retina OLED graphics (`hero-banner`, `social-preview`, `architecture`).

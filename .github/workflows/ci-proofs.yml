@@ -99,12 +99,16 @@ jobs:
             physproof-proofs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'os/lakefile.toml', 'silicon/lakefile.toml', 'integration/lakefile.toml') }}-
             physproof-proofs-${{ runner.os }}-
 
-      - name: Install elan & Lean 4 toolchain
+      - name: Install elan, Lean 4 toolchain & bubblewrap (bwrap --unshare-net)
         run: |
           if [ ! -x "$HOME/.elan/bin/lake" ]; then
             curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          if ! command -v bwrap >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Export, native + 1T kernel.wasm 3-axis gate (zero-secret elaboration)
         env:
@@ -116,7 +120,7 @@ jobs:
           python3 scripts/test_export_proofs_gate.py
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL
-          python3 scripts/export_proofs.py --out-dir build/proofs
+          ./scripts/run_bwrap_lake.sh python3 scripts/export_proofs.py --out-dir build/proofs
           cat build/proofs/SHA256SUMS.txt
 
       - name: Upload verified lean4export 3.1.0 + nanoda_lib 0.4.33 proof closures & 3-axis Wasm gate report
