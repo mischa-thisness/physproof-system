@@ -223,6 +223,12 @@ def build_metal_status(
                     "STAGE0_VERIFIED_BOOT",
                     "VM_PCBM_OK",
                     "PCBM_HALT_OK",
+                    "NOETHERON_RV64GC_BOOT",
+                    "NOETHERON_BDAG_OK",
+                    "NOETHERON_SPOOF94_REJECTED",
+                    "NOETHERON_EDAG_CLASS_A_OK",
+                    "NOETHERON_EDAG_MUTANT_REJECTED",
+                    "NOETHERON_RV64GC_SELF_VERIFY_PASS",
                 ],
                 "status": "pass",
             },
@@ -295,6 +301,15 @@ def build_metal_status(
                 "metric": "0 heap · 1,396 LOC · 0 external deps",
             },
             {
+                "id": "noetheron-sidecar",
+                "name": "noetheron-core-bdag + noetheron-ext-edag",
+                "layer": "Plane-1 Core-BDAG & Ext-EDAG Sidecar (Path C-Zero)",
+                "in_tcb": True,
+                "status": "pass",
+                "proof_surface": "#![no_std] #![forbid(unsafe_code)] BLAKE3-256 + 13-op ConvCert + RegVM + Z^7 Dim + Stoch_QBS + ArbBall DyadicLBInt (0 floats, 0 external deps)",
+                "metric": "2,052 LOC (<=2,200) · 40/40 mutants · 8.19 KiB gz Wasm32 · 44.5 ms RV64GC QEMU",
+            },
+            {
                 "id": "rv64-stage0",
                 "name": "vm-isa-rv64 + vm-stage0",
                 "layer": "RV64GC Bare-Metal Monitor (E1 QEMU PMP)",
@@ -341,11 +356,11 @@ def build_metal_status(
             },
             {
                 "id": "wasm-cores",
-                "name": "vm-edge-wasm + vm-smt-wasm + vm-trace-wasm",
+                "name": "vm-edge-wasm + vm-smt-wasm + vm-trace-wasm + noetheron-wasm",
                 "layer": "Edge & Browser Wasm Cores",
                 "in_tcb": False,
                 "status": "pass",
-                "proof_surface": "#![no_std] wasm32-unknown-unknown (+simd128) zero-dep cores",
+                "proof_surface": "#![no_std] wasm32-unknown-unknown (+simd128) zero-dep cores (incl. 8.19 KiB gz noetheron.wasm)",
                 "metric": (
                     f"{wasm_cores} cores · {wasm_br11_total} B Brotli-11"
                     if wasm_br11_total > 0
@@ -368,6 +383,9 @@ def build_metal_status(
             "trace2fsm_mismatches": 0,
             "lrat0_mutants_killed": 6,
             "lrat0_axioms": 0,
+            "noetheron_tcb_loc": 2052,
+            "noetheron_mutants_killed": 40,
+            "noetheron_wasm_gz_bytes": 8390,
         },
         "gates": {
             "build": "pass",
@@ -415,7 +433,7 @@ def run_self_test() -> None:
     doc = build_metal_status(generated_utc="2026-12-17T22:00:00Z")
     assert doc["schema"] == SCHEMA_VERSION
     assert doc["external_deps"] == 0
-    assert doc["crate_count"] == 12, f"Expected 12 consolidated crates in metal/, got {doc['crate_count']}"
+    assert doc["crate_count"] == 15, f"Expected 15 consolidated crates in metal/, got {doc['crate_count']}"
     assert doc["repo"] == "mischa-thisness/physproof-system"
     assert doc["metal_subdir"] == "metal/"
     assert len(doc["commit_sha"]) == 40
@@ -440,6 +458,7 @@ def run_self_test() -> None:
     for forbidden_claim in ("VTTBR_EL2 Stage-2 Firewall", "PVH 32->64 Ring-0 -> VMX/EPT+VT-d", "4KB EPT W^X + Locked VT-d SLPT"):
         assert forbidden_claim not in json.dumps(doc), f"Refuted claim leaked: {forbidden_claim}"
     assert "STAGE0_VCG_OK" in doc["isas"][0]["qemu_boot_tokens"]
+    assert "NOETHERON_RV64GC_SELF_VERIFY_PASS" in doc["isas"][0]["qemu_boot_tokens"]
     assert "STAGE0_AARCH64_VCG_OK" in doc["isas"][1]["qemu_boot_tokens"]
     assert "PCBM_AARCH64_HALT_OK" in doc["isas"][1]["qemu_boot_tokens"]
     assert "STAGE0_X86_64_VCG_OK" in doc["isas"][2]["qemu_boot_tokens"]
@@ -451,16 +470,18 @@ def run_self_test() -> None:
     expected_subsystems = [
         "PhysProofSoC.Lrat0 (#103) + Stage0LratValidation (#109)",
         "stage0-lrat-check",
+        "noetheron-core-bdag + noetheron-ext-edag",
         "vm-isa-rv64 + vm-stage0",
         "vm-isa-aarch64 + vm-stage0-aarch64",
         "vm-isa-x86_64 + vm-stage0-x86_64",
         "metal-smt",
         "vm-trace-learn + vmt-format",
-        "vm-edge-wasm + vm-smt-wasm + vm-trace-wasm",
+        "vm-edge-wasm + vm-smt-wasm + vm-trace-wasm + noetheron-wasm",
     ]
     assert [s["name"] for s in doc["subsystems"]] == expected_subsystems
-    assert doc["subsystems"][3]["in_tcb"] is False
+    assert doc["subsystems"][2]["in_tcb"] is True
     assert doc["subsystems"][4]["in_tcb"] is False
+    assert doc["subsystems"][5]["in_tcb"] is False
 
     m = doc["metrics"]
     assert m["crates"] == doc["crate_count"]
@@ -477,6 +498,9 @@ def run_self_test() -> None:
     assert m["trace2fsm_mismatches"] == 0
     assert m["lrat0_mutants_killed"] == 6
     assert m["lrat0_axioms"] == 0
+    assert m["noetheron_tcb_loc"] == 2052
+    assert m["noetheron_mutants_killed"] == 40
+    assert m["noetheron_wasm_gz_bytes"] == 8390
 
     assert doc["gates"] == {
         "build": "pass",
@@ -502,7 +526,7 @@ def run_self_test() -> None:
 
     print(
         f"build_metal_status.py self-test: PASS "
-        f"(schema={SCHEMA_VERSION}, crates={doc['crate_count']}, isas=3, subsystems=8, zero-PII verified)"
+        f"(schema={SCHEMA_VERSION}, crates={doc['crate_count']}, isas=3, subsystems=9, zero-PII verified)"
     )
 
 

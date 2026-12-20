@@ -57,10 +57,10 @@ jobs:
         working-directory: metal
         run: node scripts/build_stage0.mjs
 
-      - name: Boot RV64GC Stage-0 Monitor + 100-Step Flight Controller on QEMU virt
+      - name: Boot RV64GC Stage-0 Monitor, Flight Controller & Noetheron Self-Verifier on QEMU virt
         working-directory: metal
         run: |
-          cargo build --manifest-path tcb/vm-stage0/Cargo.toml --bin vm-stage0-flight --target riscv64gc-unknown-none-elf --release
+          cargo build --manifest-path tcb/vm-stage0/Cargo.toml --bin vm-stage0-flight --bin noetheron-rv64-self-verify --target riscv64gc-unknown-none-elf --release
           OUT=$(timeout 8s qemu-system-riscv64 -machine virt -bios none -nographic -serial mon:stdio -kernel tcb/vm-stage0/target/riscv64gc-unknown-none-elf/release/vm-stage0 || true)
           echo "$OUT"
           for tok in STAGE0_VCG_OK STAGE0_LRAT_OK STAGE0_VERIFIED_BOOT VM_PCBM_OK PCBM_HALT_OK; do
@@ -70,6 +70,11 @@ jobs:
           echo "$FOUT"
           for tok in STAGE0_TAMPER_REJECT_OK STAGE0_VCG_OK STAGE0_LRAT_OK STAGE0_VERIFIED_BOOT; do
             echo "$FOUT" | grep -q "$tok" || { echo "Missing RV64 flight token: $tok"; exit 1; }
+          done
+          NOUT=$(timeout 10s qemu-system-riscv64 -machine virt -bios none -nographic -serial mon:stdio -kernel tcb/vm-stage0/target/riscv64gc-unknown-none-elf/release/noetheron-rv64-self-verify || true)
+          echo "$NOUT"
+          for tok in NOETHERON_RV64GC_BOOT NOETHERON_BDAG_OK NOETHERON_SPOOF94_REJECTED NOETHERON_EDAG_CLASS_A_OK NOETHERON_EDAG_MUTANT_REJECTED NOETHERON_RV64GC_SELF_VERIFY_PASS; do
+            echo "$NOUT" | grep -q "$tok" || { echo "Missing Noetheron RV64 token: $tok"; exit 1; }
           done
 
       - name: Run Python self-tests & generate metal-status.json artifact
