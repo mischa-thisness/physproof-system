@@ -37,7 +37,23 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 ---
 
-## 4. Cross-Stack Research & Council Archives
+## 4. Consolidated Bare-Metal Specifications & Receipts (`docs/metal/`)
+
+Migrated from the archived `verified-metal` repository into `physproof-system` per `CNL-20261220-BC75`:
+
+| Date | Type | Document |
+| :--- | :--- | :--- |
+| 2026-12-18 | Receipt | [Bare-Metal 3-ISA Control Flight & Real Headless QEMU `qtest` Interleaved BBC Receipt](metal/BARE_METAL_FLIGHT_AND_QTEST_BBC_RECEIPT.md) |
+| 2026-12-17 | Receipt | [3-ISA `x86_64` (`EPT`+`VT-d`), Interleaved BBC Active $L^*$ & `U3` Scale-Up Fuzzing Receipt](metal/X86_64_BBC_AND_U3_SCALE_RECEIPT.md) |
+| 2026-12-17 | Receipt | [Dual-ISA AArch64 (`EL2`) & `U3` `metal-smt` Differential Fuzzing Receipt](metal/AARCH64_AND_U3_FUZZ_RECEIPT.md) |
+| 2026-12-16 | Blueprint | [Verified Metal — Deep Architectural Specification (`v0.1.0`)](metal/ARCHITECTURE.md) |
+| 2026-12-16 | Blueprint | [Top 90% Global Hardware Target Matrix (`HARDWARE_90PCT.md`)](metal/HARDWARE_90PCT.md) |
+| 2026-12-16 | Blueprint | [Custom `QF_ABV` SMT Solver (`metal-smt`) — From-Scratch Engineering Plan](metal/SMT_SOLVER_PLAN.md) |
+| 2026-12-16 | Blueprint | [Custom Automated Hypervisor Trace Learning (`Trace2FSM`) — Engineering Build Plan](metal/TRACE2FSM_PLAN.md) |
+
+---
+
+## 5. Cross-Stack Research & Council Archives
 
 - **[`PhysProof/docs/`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md)** — Includes `CNL-20261207-D1C5` (locking `physproof-system` to permanent zero-Mathlib 2A), `DR-20261207-LPDE` (LeanPDE audit), `DR-20261208-35C9` (8-layer RSI), `DR-20261208-DDFC` / `CNL-20261208-CE02` (2026 stack upgrades), `2026-12-06_ergodis_council_evaluation.md`, `2026-12-06_physproof_monorepo_council_audit.md` (which created `physproof-system`), and the 8-layer full-stack report.
 - **[`physproof-live/docs/`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md)** — Observatory UI Council, bare-metal benchmark dossier, and live telemetry audits.

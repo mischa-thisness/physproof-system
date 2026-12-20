@@ -5,7 +5,7 @@
 
 > **Status:** Locked via `/grill-me` (2026-12-05)  
 > **Repository:** `mischa-thisness/physproof-soc` (public MIT)  
-> **Golden Specs:** [`mischa-thisness/lean-os`](https://github.com/mischa-thisness/lean-os) (`LeanOS.Rv64Isa`, `LeanOS.SecurityProof`, `LeanOS.ItsCrypto`, `LeanOS.Stage3Isa`) & [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) (`InformationThermodynamics`, `QuantumDarwinism`, `Metatheory`)  
+> **Golden Specs:** [`mischa-thisness/physproof-system/os`](https://github.com/mischa-thisness/physproof-system/tree/main/os) *(consolidated from `lean-os`: `PhysProofISA.Rv64Isa`, `PhysProofOS.SecurityProof`, `PhysProofISA.ItsCrypto`, `PhysProofISA.Stage3Isa`)* & [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) (`InformationThermodynamics`, `QuantumDarwinism`, `Metatheory`)  
 > **Live Observatory:** [`https://physproof.thisness.us/#soc`](https://physproof.thisness.us/#soc) via [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live)
 
 ---

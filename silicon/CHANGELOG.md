@@ -63,6 +63,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cycle-Accurate Rust/Wasm Twin (`crates/soc-wasm/`)**: `#![no_std]` `wasm32-unknown-unknown` RTL simulator exposing clock-by-clock `RtlSignals` ring buffer for `physproof.thisness.us/#soc`.
 - **Autonomous Loop Gatekeeper (`scripts/soc_loop.py`) & Linux EDA CI (`.github/workflows/ci.yml`)**: Automated Lean kernel + `#print axioms` + mutant rejection + Rust/Wasm + Verilator + Yosys (`ECP5` & `SKY130`) + `yosys equiv` verification and live `?ch=live&room=soc` telemetry emission.
 
-[Unreleased]: https://github.com/mischa-thisness/physproof-soc/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/mischa-thisness/physproof-soc/releases/tag/v0.2.0
+[Unreleased]: https://github.com/mischa-thisness/physproof-system/tree/main/silicon
+[0.2.0]: https://github.com/mischa-thisness/physproof-system/tree/main/silicon
 
