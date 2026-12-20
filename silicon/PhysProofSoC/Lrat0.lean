@@ -734,30 +734,35 @@ theorem lrat0_stage0_cic0_headline_bundle :
    verifyStage0VcgLrat0_sound_unsat,
    rfl, rfl, rfl, rfl, rfl⟩
 
-/-! ### Dual-ISA AArch64 EL2 Stage-0 VCG Witness, Parity & Mutant `L5` -/
+/-! ### Canonical Wire-Codec Self-Test Fixture (`AArch64` Wire Parity & Mutant `L5`)
 
-/-- Exact 6-obligation, 7-clause Stage-0 AArch64 EL2 refutation CNF from
-    `verified-metal/crates/vm-isa-aarch64/src/stage0_vcg.rs`:
-    6 discharged capability/WCET unit clauses `[+1]..[+6]`
-    (1: CFI / A64 decode, 2: Stage-2 Arena bounds, 3: PL011 MMIO aperture,
-     4: EL2 Monitor RAM disjointness, 5: bounded WCET, 6: authorized `SVC #0` `x8==93` exit)
-    + negated conjunction `[-1..-6]`. -/
+**Epistemic Boundary (`CNL-20261220-BC75` PR-0a):** The definitions below formalize ONLY the
+canonical 7-clause wire-codec fixture (`[+1]..[+6], [-1..-6]`) and exact CNF-equality rejection
+of forged dummy containers (`verifyStage0VcgLrat0`). They do **NOT** formally verify any
+imperative Rust VCG analyzer, and do **NOT** attest AArch64 hardware `VTTBR_EL2` Stage-2,
+`DART`, or `SMMUv3` isolation (current `vm-stage0-aarch64` runs an `E0` MMU-off EL0 UART stub). -/
+
+/-- Canonical 7-clause wire-codec self-test fixture mirroring the 19-byte constant CNF wire
+    format used by `verified-metal`'s experimental AArch64 VCG stub (`E0`, unverified imperative
+    analyzer; does NOT attest hardware Stage-2 isolation). -/
 def aarch64Stage0KernelVcgCnf : List (List Lit0) :=
   [ [pos 1], [pos 2], [pos 3], [pos 4], [pos 5], [pos 6],
     [neg 1, neg 2, neg 3, neg 4, neg 5, neg 6] ]
 
-/-- Exact 1-step binary LRAT proof for the AArch64 EL2 Stage-0 VCG refutation CNF. -/
+/-- Canonical 1-step binary LRAT wire-codec self-test proof for the 7-clause fixture. -/
 def aarch64Stage0KernelLratSteps : List StepKind0 :=
   [ .add 8 [] [1, 2, 3, 4, 5, 6, 7] ]
 
-/-- **Dual-ISA Structural Canonical Wire Identity (`dualIsaStage0VcgCnf_eq`)**:
-    Proves that the RV64GC M-mode and AArch64 EL2 Stage-0 VCGs emit the exact same
-    6-obligation, 7-clause canonical wire refutation CNF. -/
+/-- **Wire-Fixture Definitional Equality (`dualIsaStage0VcgCnf_eq`)**:
+    Records that the RV64GC and AArch64 wire-codec fixtures share the identical 7-clause
+    constant CNF literal (`rfl`); this is strictly a wire-codec fixture identity, not a
+    hardware-isolation or binary-safety proof. -/
 theorem dualIsaStage0VcgCnf_eq : aarch64Stage0KernelVcgCnf = stage0KernelVcgCnf := rfl
 
-/-- **AArch64 EL2 Stage-0 VCG Witness (`aarch64Stage0KernelVcgWitness_verified`)**:
-    The Stage-0 VCG-bound LRAT gate deterministically accepts the AArch64 EL2 7-clause CNF +
-    1-step LRAT proof and establishes universal unsatisfiability over all `v : Nat → Bool`. -/
+/-- **Wire-Codec Self-Test Witness (`aarch64Stage0KernelVcgWitness_verified`)**:
+    Checks that `verifyStage0VcgLrat0` accepts the 7-clause wire fixture + 1-step LRAT proof
+    and derives propositional unsatisfiability of that fixture over all `v : Nat → Bool`
+    (does NOT verify binary semantics or AArch64 Stage-2 hardware isolation). -/
 theorem aarch64Stage0KernelVcgWitness_verified :
     verifyStage0VcgLrat0 aarch64Stage0KernelVcgCnf aarch64Stage0KernelVcgCnf aarch64Stage0KernelLratSteps = true ∧
     (∀ v : Nat → Bool, evalCnf v aarch64Stage0KernelVcgCnf = true → False) :=
@@ -765,19 +770,19 @@ theorem aarch64Stage0KernelVcgWitness_verified :
     aarch64Stage0KernelVcgCnf aarch64Stage0KernelVcgCnf aarch64Stage0KernelLratSteps rfl).2⟩
 
 /-- **Mutant `L5` (`mutantL5_aarch64_dummy_cnf_forgery_killed`)**:
-    Forged 2-clause dummy UNSAT CNF `[[+1], [-1]]` + valid 1-step LRAT passes unbound LRAT
-    (`verifyLrat0 = true`), YET is deterministically rejected (`= false`) by `verifyStage0VcgLrat0`
-    when bound to the AArch64 EL2 Stage-0 VCG CNF! -/
+    Wire-binding negative control: a forged 2-clause dummy CNF `[[+1], [-1]]` + 1-step LRAT
+    passes unbound `verifyLrat0` (`= true`), yet is rejected (`= false`) by `verifyStage0VcgLrat0`
+    when bound to the 7-clause wire fixture `aarch64Stage0KernelVcgCnf`. -/
 theorem mutantL5_aarch64_dummy_cnf_forgery_killed :
     verifyLrat0 forgedDummyCnf forgedDummySteps = true ∧
     verifyStage0VcgLrat0 aarch64Stage0KernelVcgCnf forgedDummyCnf forgedDummySteps = false :=
   ⟨rfl, rfl⟩
 
-/-- **Dual-ISA Pure-`CIC_0` Headline Bundle (`lrat0_dual_isa_stage0_cic0_bundle`)**:
-    Packages universal LRAT soundness, universal Stage-0 VCG-binding soundness, concrete
-    RV64GC M-mode & AArch64 EL2 Stage-0 witness verifications, canonical Dual-ISA wire
-    identity (`dualIsaStage0VcgCnf_eq`), and all `5/5` mutant kills (`L1..L5`) under
-    strictly `0` axioms / `0` `Quot` / `0` `opaque`. -/
+/-- **Pure-`CIC_0` LRAT & Wire-Binding Bundle (`lrat0_dual_isa_stage0_cic0_bundle`)**:
+    Packages universal `verifyLrat0` RUP soundness, universal `verifyStage0VcgLrat0` exact-CNF
+    binding soundness, canonical 7-clause wire-codec self-tests, fixture identity
+    (`dualIsaStage0VcgCnf_eq`), and `5/5` wire-binding mutant controls (`L1..L5`) under strictly
+    `0` axioms / `0` `Quot` / `0` `opaque`. Does NOT verify Rust VCGs or hardware Stage-2. -/
 theorem lrat0_dual_isa_stage0_cic0_bundle :
     (∀ orig steps, verifyLrat0 orig steps = true → ∀ v, evalCnf v orig = true → False) ∧
     (∀ expectedCnf containerCnf steps,
@@ -806,38 +811,39 @@ theorem lrat0_dual_isa_stage0_cic0_bundle :
    mutantL4_missing_empty_clause_killed,
    mutantL5_aarch64_dummy_cnf_forgery_killed⟩
 
-/-! ### Tri-ISA x86-64 VMX Stage-0 VCG Witness, Parity & Mutant `L6` -/
+/-! ### Canonical Wire-Codec Self-Test Fixture (`x86-64` Wire Parity & Mutant `L6`)
 
-/-- Exact 6-obligation, 7-clause Stage-0 x86-64 VMX refutation CNF from
-    `verified-metal/crates/vm-isa-x86_64/src/stage0_vcg.rs`:
-    6 discharged capability/WCET unit clauses `[+1]..[+6]`
-    (1: CFI instruction-boundary alignment, zero privileged/timing ops `RDTSC`/`CR*`/`WRMSR`,
-        and zero secret-dependent conditional branches / `CMOVcc` only,
-     2: 4KB `EPT` W^X Arena bounds + mandatory `LFENCE` speculation barriers,
-     3: authorized MMIO & `VT-d` DMA aperture containment + mandatory `MFENCE` before DMA doorbells,
-     4: strict disjointness of all effective & DMA addresses from Stage-0 VMX-Root Monitor RAM,
-     5: counted/acyclic loops & proved total WCET `<= header.wcet_cycles`,
-     6: authorized VMX guest termination `VMCALL`/`HLT` with `RAX == 93`)
-    + negated safety conjunction `[-1..-6]`. -/
+**Epistemic Boundary (`CNL-20261220-BC75` PR-0a):** The definitions below formalize ONLY the
+canonical 7-clause wire-codec fixture (`[+1]..[+6], [-1..-6]`) and exact CNF-equality rejection
+of forged dummy containers (`verifyStage0VcgLrat0`). They do **NOT** formally verify any
+imperative Rust VCG analyzer, and do **NOT** attest x86-64 hardware `VMX`, `EPT`, or `VT-d`
+isolation (current `vm-stage0-x86_64` runs an `E0` Ring-0 Rust software interpreter over `.bss`
+`GUEST_RAM` with zero hardware `VMXON`/`VMLAUNCH`/`EPT`/`VT-d` execution). -/
+
+/-- Canonical 7-clause wire-codec self-test fixture mirroring the 19-byte constant CNF wire
+    format used by `verified-metal`'s experimental x86-64 VCG stub (`E0`, unverified imperative
+    analyzer; does NOT attest hardware `VMX`/`EPT`/`VT-d` isolation). -/
 def x86_64Stage0KernelVcgCnf : List (List Lit0) :=
   [ [pos 1], [pos 2], [pos 3], [pos 4], [pos 5], [pos 6],
     [neg 1, neg 2, neg 3, neg 4, neg 5, neg 6] ]
 
-/-- Exact 1-step binary LRAT proof for the x86-64 VMX Stage-0 VCG refutation CNF
+/-- Canonical 1-step binary LRAT wire-codec self-test proof for the 7-clause fixture
     (`STAGE0_VCG_CANONICAL_LRAT = [b'a', 8, 0, 1, 2, 3, 4, 5, 6, 7, 0]`). -/
 def x86_64Stage0KernelLratSteps : List StepKind0 :=
   [ .add 8 [] [1, 2, 3, 4, 5, 6, 7] ]
 
-/-- **Tri-ISA Structural Canonical Wire Identity (`triIsaStage0VcgCnf_eq`)**:
-    Proves that the RV64GC M-mode, AArch64 EL2, and x86-64 VMX Stage-0 VCGs all emit
-    the exact same 6-obligation, 7-clause canonical wire refutation CNF. -/
+/-- **Wire-Fixture Definitional Equality (`triIsaStage0VcgCnf_eq`)**:
+    Records that the RV64GC, AArch64, and x86-64 wire-codec fixtures all share the identical
+    7-clause constant CNF literal (`⟨rfl, rfl⟩`); strictly a wire-codec fixture identity, not
+    a multi-ISA hardware-isolation or binary-safety proof. -/
 theorem triIsaStage0VcgCnf_eq :
     aarch64Stage0KernelVcgCnf = stage0KernelVcgCnf ∧
     x86_64Stage0KernelVcgCnf = stage0KernelVcgCnf := ⟨rfl, rfl⟩
 
-/-- **x86-64 VMX Stage-0 VCG Witness (`x86_64Stage0KernelVcgWitness_verified`)**:
-    The Stage-0 VCG-bound LRAT gate deterministically accepts the x86-64 VMX 7-clause CNF +
-    1-step LRAT proof and establishes universal unsatisfiability over all `v : Nat → Bool`. -/
+/-- **Wire-Codec Self-Test Witness (`x86_64Stage0KernelVcgWitness_verified`)**:
+    Checks that `verifyStage0VcgLrat0` accepts the 7-clause wire fixture + 1-step LRAT proof
+    and derives propositional unsatisfiability of that fixture over all `v : Nat → Bool`
+    (does NOT verify binary semantics or x86-64 hardware `VMX`/`EPT`/`VT-d` isolation). -/
 theorem x86_64Stage0KernelVcgWitness_verified :
     verifyStage0VcgLrat0 x86_64Stage0KernelVcgCnf x86_64Stage0KernelVcgCnf x86_64Stage0KernelLratSteps = true ∧
     (∀ v : Nat → Bool, evalCnf v x86_64Stage0KernelVcgCnf = true → False) :=
@@ -845,19 +851,20 @@ theorem x86_64Stage0KernelVcgWitness_verified :
     x86_64Stage0KernelVcgCnf x86_64Stage0KernelVcgCnf x86_64Stage0KernelLratSteps rfl).2⟩
 
 /-- **Mutant `L6` (`mutantL6_x86_64_dummy_cnf_forgery_killed`)**:
-    Forged 2-clause dummy UNSAT CNF `[[+1], [-1]]` + valid 1-step LRAT passes unbound LRAT
-    (`verifyLrat0 = true`), YET is deterministically rejected (`= false`) by `verifyStage0VcgLrat0`
-    when bound to the x86-64 VMX Stage-0 VCG CNF! -/
+    Wire-binding negative control: a forged 2-clause dummy CNF `[[+1], [-1]]` + 1-step LRAT
+    passes unbound `verifyLrat0` (`= true`), yet is rejected (`= false`) by `verifyStage0VcgLrat0`
+    when bound to the 7-clause wire fixture `x86_64Stage0KernelVcgCnf`. -/
 theorem mutantL6_x86_64_dummy_cnf_forgery_killed :
     verifyLrat0 forgedDummyCnf forgedDummySteps = true ∧
     verifyStage0VcgLrat0 x86_64Stage0KernelVcgCnf forgedDummyCnf forgedDummySteps = false :=
   ⟨rfl, rfl⟩
 
-/-- **Tri-ISA Pure-`CIC_0` Headline Bundle (`lrat0_tri_isa_stage0_cic0_bundle`)**:
-    Packages universal LRAT soundness, universal Stage-0 VCG-binding soundness, concrete
-    RV64GC M-mode, AArch64 EL2, and x86-64 VMX Stage-0 witness verifications, canonical
-    Tri-ISA wire identity (`triIsaStage0VcgCnf_eq`), and all `6/6` mutant kills (`L1..L6`)
-    under strictly `0` axioms / `0` `Quot` / `0` `opaque`. -/
+/-- **Pure-`CIC_0` LRAT & Wire-Binding Bundle (`lrat0_tri_isa_stage0_cic0_bundle`)**:
+    Packages universal `verifyLrat0` RUP soundness, universal `verifyStage0VcgLrat0` exact-CNF
+    binding soundness, canonical 7-clause wire-codec self-tests, wire-fixture equality
+    (`triIsaStage0VcgCnf_eq`), and `6/6` wire-binding mutant controls (`L1..L6`) under strictly
+    `0` axioms / `0` `Quot` / `0` `opaque`. Formally verifies ONLY the propositional LRAT checker
+    and exact-CNF binding gate — NOT imperative Rust VCGs or AArch64/x86-64 hardware isolation. -/
 theorem lrat0_tri_isa_stage0_cic0_bundle :
     (∀ orig steps, verifyLrat0 orig steps = true → ∀ v, evalCnf v orig = true → False) ∧
     (∀ expectedCnf containerCnf steps,

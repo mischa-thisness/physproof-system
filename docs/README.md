@@ -10,6 +10,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 | ID / Date | Verdict | Consensus | Paired Dossier | Document |
 | :--- | :--- | :---: | :--- | :--- |
+| `CNL-20261220-BC75` (2026-12-19) | `APPROVE_WITH_GATES` (91%) | 7/7 | [DR-20261220-1C48](research/DR-20261220-1C48_verified_metal_physproof_synthesis.md) | [Consolidate Verified Metal via Modified Option A+ Behind Hard PR-0 Gate](council/CNL-20261220-BC75_verified_metal_consolidation.md) |
 | `CNL-20261209-2612` (2026-12-09) | `APPROVE_WITH_GATES` (91%) | 6/7 | [DR-20261209-0407](research/DR-20261209-0407_alphaproof_code_physproof.md) | [AlphaProof Code Clean-Room Integration Charter Across the PhysProof Stack](council/CNL-20261209-2612_alphaproof_code_charter.md) |
 | `CNL-20261212-8DD8` (2026-12-12) | `DEFER_FOR_TEST` (88%) | 5/7 *(2/7 `REJECT` trigger)* | [DR-20261209-9BB2](research/DR-20261209-9BB2_agentic_verified_rsi_nl_lean_kernel.md) | [Defer Four-Plane Kernel RSI; Hold Option C, Then 3-Card RV64 Spike](council/CNL-20261212-8DD8_verified_kernel_rsi_charter.md) |
 | `CNL-20261209-F1FD` (2026-12-08) | `REJECT` (94%) | 7/7 | [DR-20261209-7728](research/DR-20261209-7728_nocompiler_physproof_integration.md) | [Reject NoCompiler Integration & Pattern A; Ship Indigenous PhysProof Epistemic Gates](council/CNL-20261209-F1FD_nocompiler_rejection_epistemic_gates.md) |
@@ -21,6 +22,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 | ID / Date | Grade · Conf | Primary Ratio | Document |
 | :--- | :---: | :---: | :--- |
+| `DR-20261220-1C48` (2026-12-19) | `A` · 91% | 88% | [Verified Metal & PhysProof: Architecture, Mission, Systems SOTA & Engine Synthesis](research/DR-20261220-1C48_verified_metal_physproof_synthesis.md) |
 | `DR-20261213-D264` (2026-12-13) | `A` · 92% | 91% | [Proof-Carrying Global Compute: Engineering, Citizen-PoVW & Statutory Policy Blueprint](research/DR-20261213-D264_proof_carrying_global_compute_blueprint.md) |
 | `DR-20261209-0407` (2026-12-09) | `B` · 88% | 100% | [AlphaProof Code (Signal) Primary Due Diligence Across the PhysProof Stack](research/DR-20261209-0407_alphaproof_code_physproof.md) |
 | `DR-20261209-9BB2` (2026-12-09) | `B` · 82% | 99% | [End-to-End Agentic Verified Recursive Self-Improvement: Natural Language → Lean 4 → Kernel Machine Code](research/DR-20261209-9BB2_agentic_verified_rsi_nl_lean_kernel.md) |

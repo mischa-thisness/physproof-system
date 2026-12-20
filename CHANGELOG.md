@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added & Hardened
+- **`CNL-20261220-BC75` PR-0a Epistemic Scrub & Published Research/Council Archive (`silicon/PhysProofSoC/Lrat0.lean`, `docs/research/DR-20261220-1C48_verified_metal_physproof_synthesis.md`, `docs/council/CNL-20261220-BC75_verified_metal_consolidation.md`, `docs/README.md` — 2026-12-19):**
+  - Published scrubbed Grade-A Deep Research Monograph `DR-20261220-1C48` (`91%` confidence, `88.3%` primary non-snippet across `77` sources) and unanimous `7/7` Executive Council Decision Record `CNL-20261220-BC75` (`APPROVE_WITH_GATES` Modified Option A+ 4-repo consolidation behind Hard PR-0a/PR-0b Pre-Gates and Pre-PR-2 Wasm spike) to `docs/research/`, `docs/council/`, and `docs/README.md`.
+  - Scrubbed `silicon/PhysProofSoC/Lrat0.lean:737-895` docstrings (preserving all exported theorem names, types, and `nanoda_lib` digest pins byte-identically) so the 7-clause constant CNF fixtures (`aarch64Stage0KernelVcgCnf`, `x86_64Stage0KernelVcgCnf`, `triIsaStage0VcgCnf_eq`) are explicitly labeled wire-codec equality self-tests rather than AArch64 Stage-2 or x86-64 `VMX`/`EPT`/`VT-d` hardware-isolation proofs.
+
 ### Added
 - **Pure-`CIC_0` Tri-ISA `PhysProofSoC.Lrat0` Stage-0 VCG & Parity Proofs (`RV64GC` + `AArch64 EL2` + `x86-64 VMX` — `silicon/PhysProofSoC/Lrat0.lean` — 2026-12-17):**
   - Extended `PhysProofSoC.Lrat0` strictly in pure `CIC_0` (`import Init` only: `0` axioms, `0` `Quot`, `0` `opaque`) with concrete Dual-ISA (`AArch64 EL2`) and Tri-ISA (`x86-64 VMX`) Stage-0 VCG witnesses (`aarch64Stage0KernelVcgWitness_verified`, `x86_64Stage0KernelVcgWitness_verified`), definitional cross-ISA CNF parity (`triIsaStage0VcgCnf_eq : ⟨rfl, rfl⟩`), and `6/6` constructive mutant kills (`L1..L6`, adding `mutantL5` & `mutantL6`) bundled in `lrat0_tri_isa_stage0_cic0_bundle`.
