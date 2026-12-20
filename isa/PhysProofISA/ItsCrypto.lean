@@ -1595,4 +1595,195 @@ theorem wcPolyMacLen61_forgery_keys_le
     kps.length ≤ max m1.length m2.length + 1 :=
   wcPolyMacLen_forgery_keys_le P61 p61_prime m1 m2 h1lt h2lt hne t1 t2 kps hnodup hmatch
 
+/-! ### Part 5: 244-Bit Independent Dual-`P61` Wegman–Carter MAC (`≤ 1.881 × 10⁻³⁷ · d²`) -/
+
+/-- 244-bit independent dual-`P61` key (`4 × 61 = 244` bits across independent lanes A and B). -/
+abbrev DualMac61Key := (Fin P61 × Fin P61) × (Fin P61 × Fin P61)
+
+/-- 122-bit dual-`P61` authentication tag `(tagA, tagB)`. -/
+abbrev DualMac61Tag := Fin P61 × Fin P61
+
+/-- Single-block independent dual-`P61` Wegman–Carter MAC (`244`-bit key, `122`-bit tag). -/
+def dualWcMac61 (k : DualMac61Key) (m : Fin P61) : DualMac61Tag :=
+  (wcMac61 k.1.1 k.1.2 m, wcMac61 k.2.1 k.2.2 m)
+
+/-- Multi-block independent dual-`P61` polynomial MAC (`244`-bit key, `122`-bit tag). -/
+def dualWcPolyMac61 (k : DualMac61Key) (blocks : List (Fin P61)) : DualMac61Tag :=
+  (wcPolyMac61 k.1.1 k.1.2 blocks, wcPolyMac61 k.2.1 k.2.2 blocks)
+
+/-- Variable-length domain-separated independent dual-`P61` polynomial MAC (`244`-bit key). -/
+def dualWcPolyMacLen61 (k : DualMac61Key) (blocks : List (Fin P61)) : DualMac61Tag :=
+  (wcPolyMacLen61 k.1.1 k.1.2 blocks, wcPolyMacLen61 k.2.1 k.2.2 blocks)
+
+/-- Exact numerical certificate: `1 / P61^2 < 1.881 × 10^-37` (`10^40 < 1881 * P61^2`).
+    (Exact `1 / (2^61 - 1)^2 ≈ 1.880791 × 10^-37`.) -/
+theorem dual_p61_forgery_bound_lt_1881e37 :
+    10 ^ 40 < 1881 * (P61 * P61) := by
+  decide
+
+/-- Single-tag uniformity for the multi-block 244-bit dual-`P61` polynomial MAC:
+    for ANY fixed `(k1A, k1B) : Fin P61 × Fin P61`, ANY message `blocks`, and ANY dual tag `t`,
+    there exists a UNIQUE additive mask pair `(k2A, k2B) : Fin P61 × Fin P61` yielding tag `t`.
+    Hence conditioning on `(m1, t1)` leaves exactly `P61^2` equiprobable 244-bit keys. -/
+theorem dualWcPolyMac61_single_uniform (k1A k1B : Fin P61)
+    (blocks : List (Fin P61)) (t : DualMac61Tag) :
+    ∃ k2 : Fin P61 × Fin P61,
+      dualWcPolyMac61 ((k1A, k2.1), (k1B, k2.2)) blocks = t ∧
+      ∀ k2' : Fin P61 × Fin P61,
+        dualWcPolyMac61 ((k1A, k2'.1), (k1B, k2'.2)) blocks = t → k2' = k2 := by
+  rcases wcPolyMac_single_uniform P61 k1A blocks t.1 with ⟨k2A, hA, hAuniq⟩
+  rcases wcPolyMac_single_uniform P61 k1B blocks t.2 with ⟨k2B, hB, hBuniq⟩
+  refine ⟨(k2A, k2B), Prod.ext hA hB, ?_⟩
+  rintro ⟨k2A', k2B'⟩ heq
+  exact Prod.ext (hAuniq k2A' (congrArg Prod.fst heq)) (hBuniq k2B' (congrArg Prod.snd heq))
+
+/-- Single-tag uniformity for the variable-length 244-bit dual-`P61` polynomial MAC. -/
+theorem dualWcPolyMacLen61_single_uniform (k1A k1B : Fin P61)
+    (blocks : List (Fin P61)) (t : DualMac61Tag) :
+    ∃ k2 : Fin P61 × Fin P61,
+      dualWcPolyMacLen61 ((k1A, k2.1), (k1B, k2.2)) blocks = t ∧
+      ∀ k2' : Fin P61 × Fin P61,
+        dualWcPolyMacLen61 ((k1A, k2'.1), (k1B, k2'.2)) blocks = t → k2' = k2 :=
+  dualWcPolyMac61_single_uniform k1A k1B (wcLenPad P61 blocks) t
+
+/-- Single-block 244-bit independent dual-`P61` key-uniqueness theorem:
+    for ANY two distinct messages `m1 ≠ m2` and ANY dual tags `t1, t2 : DualMac61Tag`,
+    there exists a UNIQUE 244-bit key `k : DualMac61Key` mapping `m1 ↦ t1` and `m2 ↦ t2`,
+    giving unconditional forgery probability `1 / (2^61 - 1)^2 < 1.881 × 10^-37`. -/
+theorem dualWcMac61_universal_unique_key (m1 m2 : Fin P61) (t1 t2 : DualMac61Tag) (hne : m1 ≠ m2) :
+    ∃ k : DualMac61Key,
+      (dualWcMac61 k m1 = t1 ∧ dualWcMac61 k m2 = t2) ∧
+      ∀ k' : DualMac61Key, dualWcMac61 k' m1 = t1 ∧ dualWcMac61 k' m2 = t2 → k' = k := by
+  rcases wcMac61_universal_unique_key m1 m2 t1.1 t2.1 hne with ⟨kA, ⟨hA1, hA2⟩, hAuniq⟩
+  rcases wcMac61_universal_unique_key m1 m2 t1.2 t2.2 hne with ⟨kB, ⟨hB1, hB2⟩, hBuniq⟩
+  refine ⟨(kA, kB), ⟨Prod.ext hA1 hB1, Prod.ext hA2 hB2⟩, ?_⟩
+  rintro ⟨kA', kB'⟩ ⟨h1, h2⟩
+  have hkA : kA' = kA := hAuniq kA' ⟨congrArg Prod.fst h1, congrArg Prod.fst h2⟩
+  have hkB : kB' = kB := hBuniq kB' ⟨congrArg Prod.snd h1, congrArg Prod.snd h2⟩
+  exact Prod.ext hkA hkB
+
+private def dedupList {α : Type} [DecidableEq α] : List α → List α
+  | [] => []
+  | x :: xs =>
+    let rest := dedupList xs
+    if x ∈ rest then rest else x :: rest
+
+private theorem mem_dedupList_iff {α : Type} [DecidableEq α] (x : α) :
+    ∀ xs : List α, x ∈ dedupList xs ↔ x ∈ xs
+  | [] => by simp [dedupList]
+  | y :: ys => by
+    simp only [dedupList]
+    split
+    · rename_i hy
+      rw [mem_dedupList_iff x ys]
+      constructor
+      · intro hx; exact List.Mem.tail y hx
+      · intro hx
+        cases hx with
+        | head => exact (mem_dedupList_iff x ys).mp hy
+        | tail _ h => exact h
+    · simp only [List.mem_cons, mem_dedupList_iff x ys]
+
+private theorem dedupList_nodup {α : Type} [DecidableEq α] :
+    ∀ xs : List α, (dedupList xs).Nodup
+  | [] => List.nodup_nil
+  | y :: ys => by
+    simp only [dedupList]
+    split
+    · exact dedupList_nodup ys
+    · rename_i hny
+      exact List.nodup_cons.mpr ⟨hny, dedupList_nodup ys⟩
+
+private theorem nodup_length_le_of_subset {α : Type} [DecidableEq α] :
+    ∀ (xs ys : List α), xs.Nodup → (∀ x ∈ xs, x ∈ ys) → xs.length ≤ ys.length
+  | [], _, _, _ => Nat.zero_le _
+  | x :: xs, ys, hnd, hsub => by
+    have ⟨hx_not_in, hxs_nd⟩ := List.nodup_cons.mp hnd
+    have hx_in : x ∈ ys := hsub x (List.Mem.head xs)
+    have hsub_erase : ∀ z ∈ xs, z ∈ ys.erase x := by
+      intro z hz
+      have hne : z ≠ x := fun heq => hx_not_in (heq ▸ hz)
+      exact (List.mem_erase_of_ne hne).mpr (hsub z (List.Mem.tail x hz))
+    have hih := nodup_length_le_of_subset xs (ys.erase x) hxs_nd hsub_erase
+    have herase_len : (ys.erase x).length + 1 = ys.length := by
+      rw [List.length_erase_of_mem hx_in]
+      have hpos : 0 < ys.length := List.length_pos_of_mem hx_in
+      omega
+    simp only [List.length_cons]
+    omega
+
+private theorem product_nodup_length_le {α β : Type} [DecidableEq α] [DecidableEq β]
+    (kps : List (α × β)) (hnodup : kps.Nodup) (aBound bBound : Nat)
+    (ha : (dedupList (kps.map Prod.fst)).length ≤ aBound)
+    (hb : (dedupList (kps.map Prod.snd)).length ≤ bBound) :
+    kps.length ≤ aBound * bBound := by
+  let lA := dedupList (kps.map Prod.fst)
+  let lB := dedupList (kps.map Prod.snd)
+  let prodList := lA.flatMap (fun a => lB.map (fun b => (a, b)))
+  have hsub : ∀ p ∈ kps, p ∈ prodList := by
+    rintro ⟨a, b⟩ hp
+    have ha_mem : a ∈ lA := (mem_dedupList_iff a _).mpr (List.mem_map.mpr ⟨(a, b), hp, rfl⟩)
+    have hb_mem : b ∈ lB := (mem_dedupList_iff b _).mpr (List.mem_map.mpr ⟨(a, b), hp, rfl⟩)
+    exact List.mem_flatMap.mpr ⟨a, ha_mem, List.mem_map.mpr ⟨b, hb_mem, rfl⟩⟩
+  have hlen_prod : prodList.length = lA.length * lB.length := by
+    have hflat : ∀ (xs : List α) (ys : List β),
+        (xs.flatMap (fun a => ys.map (fun b => (a, b)))).length = xs.length * ys.length := by
+      intro xs ys
+      induction xs with
+      | nil => simp
+      | cons x xs ih =>
+        simp only [List.flatMap_cons, List.length_append, List.length_map, ih, List.length_cons,
+                   Nat.succ_mul, Nat.add_comm]
+    exact hflat lA lB
+  have hle1 := nodup_length_le_of_subset kps prodList hnodup hsub
+  rw [hlen_prod] at hle1
+  exact Nat.le_trans hle1 (Nat.mul_le_mul ha hb)
+
+/-- **244-Bit Multi-Block Independent Dual-`P61` Forgery Bound**:
+    For ANY two distinct same-length messages `m1 ≠ m2 : List (Fin P61)` of length `d`,
+    ANY target dual tags `t1, t2 : DualMac61Tag`, and ANY duplicate-free list of candidate
+    244-bit keys `kps : List DualMac61Key`, at most `d^2` keys simultaneously authenticate
+    both `(m1, t1)` and `(m2, t2)` — yielding unconditional forgery probability
+    `≤ d^2 / (2^61 - 1)^2 < 1.881 × 10^-37 · d^2` even against unbounded `P=NP`/`P=BQP`. -/
+theorem dualWcPolyMac61_forgery_keys_le
+    (m1 m2 : List (Fin P61)) (hlen : m1.length = m2.length) (hne : m1 ≠ m2)
+    (t1 t2 : DualMac61Tag) (kps : List DualMac61Key) (hnodup : kps.Nodup)
+    (hmatch : ∀ kp ∈ kps, dualWcPolyMac61 kp m1 = t1 ∧ dualWcPolyMac61 kp m2 = t2) :
+    kps.length ≤ m1.length * m1.length := by
+  have ha : (dedupList (kps.map Prod.fst)).length ≤ m1.length := by
+    apply wcPolyMac61_forgery_keys_le m1 m2 hlen hne t1.1 t2.1 _ (dedupList_nodup _)
+    intro kA hkA
+    have hkA' := (mem_dedupList_iff kA _).mp hkA
+    rcases List.mem_map.mp hkA' with ⟨kp, hkp, rfl⟩
+    exact ⟨congrArg Prod.fst (hmatch kp hkp).1, congrArg Prod.fst (hmatch kp hkp).2⟩
+  have hb : (dedupList (kps.map Prod.snd)).length ≤ m1.length := by
+    apply wcPolyMac61_forgery_keys_le m1 m2 hlen hne t1.2 t2.2 _ (dedupList_nodup _)
+    intro kB hkB
+    have hkB' := (mem_dedupList_iff kB _).mp hkB
+    rcases List.mem_map.mp hkB' with ⟨kp, hkp, rfl⟩
+    exact ⟨congrArg Prod.snd (hmatch kp hkp).1, congrArg Prod.snd (hmatch kp hkp).2⟩
+  exact product_nodup_length_le kps hnodup m1.length m1.length ha hb
+
+/-- **244-Bit Variable-Length Domain-Separated Dual-`P61` Forgery Bound**:
+    At most `(max m1.length m2.length + 1)^2` 244-bit keys simultaneously authenticate
+    two distinct variable-length messages `m1 ≠ m2` (`< P61` blocks). -/
+theorem dualWcPolyMacLen61_forgery_keys_le
+    (m1 m2 : List (Fin P61)) (h1lt : m1.length < P61) (h2lt : m2.length < P61) (hne : m1 ≠ m2)
+    (t1 t2 : DualMac61Tag) (kps : List DualMac61Key) (hnodup : kps.Nodup)
+    (hmatch : ∀ kp ∈ kps, dualWcPolyMacLen61 kp m1 = t1 ∧ dualWcPolyMacLen61 kp m2 = t2) :
+    kps.length ≤ (max m1.length m2.length + 1) * (max m1.length m2.length + 1) := by
+  have ha : (dedupList (kps.map Prod.fst)).length ≤ max m1.length m2.length + 1 := by
+    apply wcPolyMacLen61_forgery_keys_le m1 m2 h1lt h2lt hne t1.1 t2.1 _ (dedupList_nodup _)
+    intro kA hkA
+    have hkA' := (mem_dedupList_iff kA _).mp hkA
+    rcases List.mem_map.mp hkA' with ⟨kp, hkp, rfl⟩
+    exact ⟨congrArg Prod.fst (hmatch kp hkp).1, congrArg Prod.fst (hmatch kp hkp).2⟩
+  have hb : (dedupList (kps.map Prod.snd)).length ≤ max m1.length m2.length + 1 := by
+    apply wcPolyMacLen61_forgery_keys_le m1 m2 h1lt h2lt hne t1.2 t2.2 _ (dedupList_nodup _)
+    intro kB hkB
+    have hkB' := (mem_dedupList_iff kB _).mp hkB
+    rcases List.mem_map.mp hkB' with ⟨kp, hkp, rfl⟩
+    exact ⟨congrArg Prod.snd (hmatch kp hkp).1, congrArg Prod.snd (hmatch kp hkp).2⟩
+  exact product_nodup_length_le kps hnodup _ _ ha hb
+
 end PhysProofISA.ItsCrypto

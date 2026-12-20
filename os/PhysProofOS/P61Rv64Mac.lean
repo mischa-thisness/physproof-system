@@ -1460,4 +1460,193 @@ theorem wcMac61Routine_universal_unique_key (m1 m2 t1 t2 : Fin P61) (hne : m1 �
       rwa [finBvToNat, finBvToNat] at h
     exact huniq k' ⟨heq1, heq2⟩
 
+/-! ### Part 6: 244-Bit Independent Dual-`P61` RV64GC Verification (`< 1.881 × 10⁻³⁷`) -/
+
+/-- Branchless constant-time dual-`P61` tag verification (`1#64` iff BOTH independent lanes match). -/
+def dualWcVerify61Bv (k1A k2A k1B k2B msg tagA tagB : BitVec 64) : BitVec 64 :=
+  wcVerify61Bv k1A msg k2A tagA &&& wcVerify61Bv k1B msg k2B tagB
+
+/-- Constant-time dual-`P61` verifier returns `1#64` iff BOTH lane A and lane B tags match. -/
+theorem dualWcVerify61Bv_eq_one_iff (k1A k2A k1B k2B msg tagA tagB : BitVec 64) :
+    dualWcVerify61Bv k1A k2A k1B k2B msg tagA tagB = 1#64 ↔
+      wcVerify61Bv k1A msg k2A tagA = 1#64 ∧ wcVerify61Bv k1B msg k2B tagB = 1#64 := by
+  unfold dualWcVerify61Bv wcVerify61Bv
+  by_cases hA : (wcMac61Bv k1A msg k2A ^^^ tagA).ult 1#64 = true <;>
+    by_cases hB : (wcMac61Bv k1B msg k2B ^^^ tagB).ult 1#64 = true <;>
+    simp [hA, hB]
+
+/-- Dual-lane bare-metal RV64GC verification accepts authentic 122-bit tags on BOTH independent
+    lanes via `wcVerify61Routine`, returning `1#64 &&& 1#64 = 1#64`. -/
+theorem dualWcVerify61Routine_accepts_authentic
+    (stA stB : Stage3State) (k1A k2A k1B k2B msg1 : BitVec 64)
+    (hk1A_lt : k1A.toNat < P61) (hk2A : k2A.toNat < P61)
+    (hk1B_lt : k1B.toNat < P61) (hk2B : k2B.toNat < P61)
+    (hm1 : msg1.toNat < P61)
+    (hRA : MModeRomExecReady stA wcVerify61Routine)
+    (hRB : MModeRomExecReady stB wcVerify61Routine)
+    (hAa0 : readReg3 stA 10#5 = k1A) (hAa1 : readReg3 stA 11#5 = msg1)
+    (hAa2 : readReg3 stA 12#5 = k2A) (hAa3 : readReg3 stA 13#5 = wcMac61Bv k1A msg1 k2A)
+    (hBa0 : readReg3 stB 10#5 = k1B) (hBa1 : readReg3 stB 11#5 = msg1)
+    (hBa2 : readReg3 stB 12#5 = k2B) (hBa3 : readReg3 stB 13#5 = wcMac61Bv k1B msg1 k2B) :
+    (readReg3 (runStage3 wcVerify61Routine.length stA) 10#5 &&&
+      readReg3 (runStage3 wcVerify61Routine.length stB) 10#5) = 1#64 := by
+  have hAccA := wcVerify61Routine_accepts_authentic stA k1A k2A msg1
+    hk1A_lt hk2A hm1 hRA hAa0 hAa1 hAa2 (hAa3.trans (wcMac61_math_exact k1A k2A msg1 hk1A_lt hk2A hm1))
+  have hAccB := wcVerify61Routine_accepts_authentic stB k1B k2B msg1
+    hk1B_lt hk2B hm1 hRB hBa0 hBa1 hBa2 (hBa3.trans (wcMac61_math_exact k1B k2B msg1 hk1B_lt hk2B hm1))
+  rw [hAccA, hAccB]
+  decide
+
+/-- Dual-lane bare-metal RV64GC verification rejects any tampered message `msg2 ≠ msg1` on BOTH
+    independent lanes via `wcVerify61Routine`, returning `0#64 &&& 0#64 = 0#64`. -/
+theorem dualWcVerify61Routine_rejects_tamper
+    (stA stB : Stage3State) (k1A k2A k1B k2B msg1 msg2 : BitVec 64)
+    (hk1A_lt : k1A.toNat < P61) (hk1A_pos : 0 < k1A.toNat) (hk2A : k2A.toNat < P61)
+    (hk1B_lt : k1B.toNat < P61) (hk1B_pos : 0 < k1B.toNat) (hk2B : k2B.toNat < P61)
+    (hm1 : msg1.toNat < P61) (hm2 : msg2.toNat < P61) (hne : msg2 ≠ msg1)
+    (hRA : MModeRomExecReady stA wcVerify61Routine)
+    (hRB : MModeRomExecReady stB wcVerify61Routine)
+    (hAa0 : readReg3 stA 10#5 = k1A) (hAa1 : readReg3 stA 11#5 = msg2)
+    (hAa2 : readReg3 stA 12#5 = k2A) (hAa3 : readReg3 stA 13#5 = wcMac61Bv k1A msg1 k2A)
+    (hBa0 : readReg3 stB 10#5 = k1B) (hBa1 : readReg3 stB 11#5 = msg2)
+    (hBa2 : readReg3 stB 12#5 = k2B) (hBa3 : readReg3 stB 13#5 = wcMac61Bv k1B msg1 k2B) :
+    (readReg3 (runStage3 wcVerify61Routine.length stA) 10#5 &&&
+      readReg3 (runStage3 wcVerify61Routine.length stB) 10#5) = 0#64 := by
+  have hRejA := wcVerify61Routine_rejects_any_tamper stA k1A k2A msg1 msg2
+    hk1A_lt (Nat.ne_of_gt hk1A_pos) hk2A hm1 hm2 hne.symm hRA hAa0 hAa1 hAa2
+    (hAa3.trans (wcMac61_math_exact k1A k2A msg1 hk1A_lt hk2A hm1))
+  have hRejB := wcVerify61Routine_rejects_any_tamper stB k1B k2B msg1 msg2
+    hk1B_lt (Nat.ne_of_gt hk1B_pos) hk2B hm1 hm2 hne.symm hRB hBa0 hBa1 hBa2
+    (hBa3.trans (wcMac61_math_exact k1B k2B msg1 hk1B_lt hk2B hm1))
+  rw [hRejA, hRejB]
+  decide
+
+/-- Combined non-vacuity theorem: dual-lane bare-metal RV64GC verification BOTH accepts authentic
+    122-bit tags (`= 1#64`) AND unconditionally rejects tampered messages (`= 0#64`). -/
+theorem dualWcVerify61Routine_accepts_and_rejects_tamper
+    (stAuthA stAuthB stTampA stTampB : Stage3State) (k1A k2A k1B k2B msg1 msg2 : BitVec 64)
+    (hk1A_lt : k1A.toNat < P61) (hk1A_pos : 0 < k1A.toNat) (hk2A : k2A.toNat < P61)
+    (hk1B_lt : k1B.toNat < P61) (hk1B_pos : 0 < k1B.toNat) (hk2B : k2B.toNat < P61)
+    (hm1 : msg1.toNat < P61) (hm2 : msg2.toNat < P61) (hne : msg2 ≠ msg1)
+    (hRAuthA : MModeRomExecReady stAuthA wcVerify61Routine)
+    (hRAuthB : MModeRomExecReady stAuthB wcVerify61Routine)
+    (hRTampA : MModeRomExecReady stTampA wcVerify61Routine)
+    (hRTampB : MModeRomExecReady stTampB wcVerify61Routine)
+    (hAuthAa0 : readReg3 stAuthA 10#5 = k1A) (hAuthAa1 : readReg3 stAuthA 11#5 = msg1)
+    (hAuthAa2 : readReg3 stAuthA 12#5 = k2A) (hAuthAa3 : readReg3 stAuthA 13#5 = wcMac61Bv k1A msg1 k2A)
+    (hAuthBa0 : readReg3 stAuthB 10#5 = k1B) (hAuthBa1 : readReg3 stAuthB 11#5 = msg1)
+    (hAuthBa2 : readReg3 stAuthB 12#5 = k2B) (hAuthBa3 : readReg3 stAuthB 13#5 = wcMac61Bv k1B msg1 k2B)
+    (hTampAa0 : readReg3 stTampA 10#5 = k1A) (hTampAa1 : readReg3 stTampA 11#5 = msg2)
+    (hTampAa2 : readReg3 stTampA 12#5 = k2A) (hTampAa3 : readReg3 stTampA 13#5 = wcMac61Bv k1A msg1 k2A)
+    (hTampBa0 : readReg3 stTampB 10#5 = k1B) (hTampBa1 : readReg3 stTampB 11#5 = msg2)
+    (hTampBa2 : readReg3 stTampB 12#5 = k2B) (hTampBa3 : readReg3 stTampB 13#5 = wcMac61Bv k1B msg1 k2B) :
+    (readReg3 (runStage3 wcVerify61Routine.length stAuthA) 10#5 &&&
+      readReg3 (runStage3 wcVerify61Routine.length stAuthB) 10#5) = 1#64 ∧
+    (readReg3 (runStage3 wcVerify61Routine.length stTampA) 10#5 &&&
+      readReg3 (runStage3 wcVerify61Routine.length stTampB) 10#5) = 0#64 :=
+  ⟨dualWcVerify61Routine_accepts_authentic stAuthA stAuthB k1A k2A k1B k2B msg1
+      hk1A_lt hk2A hk1B_lt hk2B hm1 hRAuthA hRAuthB
+      hAuthAa0 hAuthAa1 hAuthAa2 hAuthAa3 hAuthBa0 hAuthBa1 hAuthBa2 hAuthBa3,
+   dualWcVerify61Routine_rejects_tamper stTampA stTampB k1A k2A k1B k2B msg1 msg2
+      hk1A_lt hk1A_pos hk2A hk1B_lt hk1B_pos hk2B hm1 hm2 hne hRTampA hRTampB
+      hTampAa0 hTampAa1 hTampAa2 hTampAa3 hTampBa0 hTampBa1 hTampBa2 hTampBa3⟩
+
+/-- Full bare-metal RV64GC execution uniqueness for single-block 244-bit dual-`P61` MAC:
+    lifts `dualWcMac61_universal_unique_key` directly to `Stage3State` execution of
+    `wcMac61Routine` across lanes A and B (`1 / P61^2 < 1.881 × 10^-37`). -/
+theorem dualWcMac61Routine_exec_and_unique_key (m1 m2 : Fin P61) (t1 t2 : DualMac61Tag) (hne : m1 ≠ m2) :
+    ∃ k : DualMac61Key,
+      (∀ st1A st1B st2A st2B : Stage3State,
+        MModeRomExecReady st1A wcMac61Routine →
+        MModeRomExecReady st1B wcMac61Routine →
+        MModeRomExecReady st2A wcMac61Routine →
+        MModeRomExecReady st2B wcMac61Routine →
+        readReg3 st1A 10#5 = BitVec.ofNat 64 k.1.1.val →
+        readReg3 st1A 11#5 = BitVec.ofNat 64 m1.val →
+        readReg3 st1A 12#5 = BitVec.ofNat 64 k.1.2.val →
+        readReg3 st1B 10#5 = BitVec.ofNat 64 k.2.1.val →
+        readReg3 st1B 11#5 = BitVec.ofNat 64 m1.val →
+        readReg3 st1B 12#5 = BitVec.ofNat 64 k.2.2.val →
+        readReg3 st2A 10#5 = BitVec.ofNat 64 k.1.1.val →
+        readReg3 st2A 11#5 = BitVec.ofNat 64 m2.val →
+        readReg3 st2A 12#5 = BitVec.ofNat 64 k.1.2.val →
+        readReg3 st2B 10#5 = BitVec.ofNat 64 k.2.1.val →
+        readReg3 st2B 11#5 = BitVec.ofNat 64 m2.val →
+        readReg3 st2B 12#5 = BitVec.ofNat 64 k.2.2.val →
+        readReg3 (runStage3 wcMac61Routine.length st1A) 10#5 = BitVec.ofNat 64 t1.1.val ∧
+        readReg3 (runStage3 wcMac61Routine.length st1B) 10#5 = BitVec.ofNat 64 t1.2.val ∧
+        readReg3 (runStage3 wcMac61Routine.length st2A) 10#5 = BitVec.ofNat 64 t2.1.val ∧
+        readReg3 (runStage3 wcMac61Routine.length st2B) 10#5 = BitVec.ofNat 64 t2.2.val) ∧
+      ∀ k' : DualMac61Key,
+        (∀ st1A st1B st2A st2B : Stage3State,
+          MModeRomExecReady st1A wcMac61Routine →
+          MModeRomExecReady st1B wcMac61Routine →
+          MModeRomExecReady st2A wcMac61Routine →
+          MModeRomExecReady st2B wcMac61Routine →
+          readReg3 st1A 10#5 = BitVec.ofNat 64 k'.1.1.val →
+          readReg3 st1A 11#5 = BitVec.ofNat 64 m1.val →
+          readReg3 st1A 12#5 = BitVec.ofNat 64 k'.1.2.val →
+          readReg3 st1B 10#5 = BitVec.ofNat 64 k'.2.1.val →
+          readReg3 st1B 11#5 = BitVec.ofNat 64 m1.val →
+          readReg3 st1B 12#5 = BitVec.ofNat 64 k'.2.2.val →
+          readReg3 st2A 10#5 = BitVec.ofNat 64 k'.1.1.val →
+          readReg3 st2A 11#5 = BitVec.ofNat 64 m2.val →
+          readReg3 st2A 12#5 = BitVec.ofNat 64 k'.1.2.val →
+          readReg3 st2B 10#5 = BitVec.ofNat 64 k'.2.1.val →
+          readReg3 st2B 11#5 = BitVec.ofNat 64 m2.val →
+          readReg3 st2B 12#5 = BitVec.ofNat 64 k'.2.2.val →
+          readReg3 (runStage3 wcMac61Routine.length st1A) 10#5 = BitVec.ofNat 64 t1.1.val ∧
+          readReg3 (runStage3 wcMac61Routine.length st1B) 10#5 = BitVec.ofNat 64 t1.2.val ∧
+          readReg3 (runStage3 wcMac61Routine.length st2A) 10#5 = BitVec.ofNat 64 t2.1.val ∧
+          readReg3 (runStage3 wcMac61Routine.length st2B) 10#5 = BitVec.ofNat 64 t2.2.val) →
+        k' = k := by
+  rcases wcMac61Routine_universal_unique_key m1 m2 t1.1 t2.1 hne with ⟨kA, hAexec, hAuniq⟩
+  rcases wcMac61Routine_universal_unique_key m1 m2 t1.2 t2.2 hne with ⟨kB, hBexec, hBuniq⟩
+  refine ⟨(kA, kB), ?_, ?_⟩
+  · intro st1A st1B st2A st2B hR1A hR1B hR2A hR2B h1Aa0 h1Aa1 h1Aa2 h1Ba0 h1Ba1 h1Ba2 h2Aa0 h2Aa1 h2Aa2 h2Ba0 h2Ba1 h2Ba2
+    have ⟨r1A, r2A⟩ := hAexec st1A st2A hR1A hR2A h1Aa0 h1Aa1 h1Aa2 h2Aa0 h2Aa1 h2Aa2
+    have ⟨r1B, r2B⟩ := hBexec st1B st2B hR1B hR2B h1Ba0 h1Ba1 h1Ba2 h2Ba0 h2Ba1 h2Ba2
+    exact ⟨r1A, r1B, r2A, r2B⟩
+  · rintro ⟨kA', kB'⟩ hall
+    let baseSt := mkStage3State wcMac61Routine [] []
+    have hRb : MModeRomExecReady baseSt wcMac61Routine :=
+      mmodeRomExecReady_mkStage3State wcMac61Routine [] [] (by decide)
+    have hkA : kA' = kA := by
+      apply hAuniq kA'
+      intro st1A st2A hR1A hR2A h1Aa0 h1Aa1 h1Aa2 h2Aa0 h2Aa1 h2Aa2
+      let st1B : Stage3State :=
+        { baseSt with regs := fun r =>
+            if r == 10#5 then BitVec.ofNat 64 kB'.1.val
+            else if r == 11#5 then BitVec.ofNat 64 m1.val
+            else if r == 12#5 then BitVec.ofNat 64 kB'.2.val
+            else 0#64 }
+      let st2B : Stage3State :=
+        { baseSt with regs := fun r =>
+            if r == 10#5 then BitVec.ofNat 64 kB'.1.val
+            else if r == 11#5 then BitVec.ofNat 64 m2.val
+            else if r == 12#5 then BitVec.ofNat 64 kB'.2.val
+            else 0#64 }
+      have ⟨r1A, _, r2A, _⟩ := hall st1A st1B st2A st2B hR1A hRb hR2A hRb
+        h1Aa0 h1Aa1 h1Aa2 rfl rfl rfl h2Aa0 h2Aa1 h2Aa2 rfl rfl rfl
+      exact ⟨r1A, r2A⟩
+    have hkB : kB' = kB := by
+      apply hBuniq kB'
+      intro st1B st2B hR1B hR2B h1Ba0 h1Ba1 h1Ba2 h2Ba0 h2Ba1 h2Ba2
+      let st1A : Stage3State :=
+        { baseSt with regs := fun r =>
+            if r == 10#5 then BitVec.ofNat 64 kA'.1.val
+            else if r == 11#5 then BitVec.ofNat 64 m1.val
+            else if r == 12#5 then BitVec.ofNat 64 kA'.2.val
+            else 0#64 }
+      let st2A : Stage3State :=
+        { baseSt with regs := fun r =>
+            if r == 10#5 then BitVec.ofNat 64 kA'.1.val
+            else if r == 11#5 then BitVec.ofNat 64 m2.val
+            else if r == 12#5 then BitVec.ofNat 64 kA'.2.val
+            else 0#64 }
+      have ⟨_, r1B, _, r2B⟩ := hall st1A st1B st2A st2B hRb hR1B hRb hR2B
+        rfl rfl rfl h1Ba0 h1Ba1 h1Ba2 rfl rfl rfl h2Ba0 h2Ba1 h2Ba2
+      exact ⟨r1B, r2B⟩
+    exact Prod.ext hkA hkB
+
 end PhysProofOS.P61Rv64Mac

@@ -233,4 +233,85 @@ theorem hwMac61_universal_unique_key (m1 m2 t1 t2 : Fin P61) (hne : m1 ≠ m2) :
     rw [hwMac61_eq_wcMac61] at h1' h2'
     exact huniq k' ⟨Fin.ext h1', Fin.ext h2'⟩
 
+/-! ### Dual-Lane 244-Bit Independent Hardware MAC Tile (`< 1.881 × 10⁻³⁷`) -/
+
+/-- Dual-lane constant-time hardware Wegman–Carter MAC over $\mathbb{F}_{2^{61}-1} \times \mathbb{F}_{2^{61}-1}$:
+    evaluates two independent 61-bit Mersenne-prime datapaths in lockstep (`244`-bit key, `122`-bit tag). -/
+def hwDualMac61 (k1A k2A k1B k2B msg : BitVec 64) : BitVec 64 × BitVec 64 :=
+  (hwMac61 k1A k2A msg, hwMac61 k1B k2B msg)
+
+/-- Constant-time hardware dual-lane tag verification (`1#64` iff BOTH independent lanes match). -/
+def hwDualMac61Verify (k1A k2A k1B k2B msg tagA tagB : BitVec 64) : BitVec 64 :=
+  hwMac61Verify k1A k2A msg tagA &&& hwMac61Verify k1B k2B msg tagB
+
+/-- **Dual-Lane Hardware-to-Crypto Refinement (`hwDualMac61_eq_dualWcMac61`)**:
+    Bit-exact parity between the dual-lane silicon tile `hwDualMac61` and `dualWcMac61`. -/
+theorem hwDualMac61_eq_dualWcMac61 (k : DualMac61Key) (msg : Fin P61) :
+    let out := hwDualMac61
+      (BitVec.ofNat 64 k.1.1.val) (BitVec.ofNat 64 k.1.2.val)
+      (BitVec.ofNat 64 k.2.1.val) (BitVec.ofNat 64 k.2.2.val)
+      (BitVec.ofNat 64 msg.val)
+    out.1.toNat = (dualWcMac61 k msg).1.val ∧ out.2.toNat = (dualWcMac61 k msg).2.val :=
+  ⟨hwMac61_eq_wcMac61 k.1.1 k.1.2 msg, hwMac61_eq_wcMac61 k.2.1 k.2.2 msg⟩
+
+/-- **Dual-Lane Hardware Verification Soundness**: outputs `1#64` iff BOTH lane A and lane B match. -/
+theorem hwDualMac61Verify_eq_one_iff (k1A k2A k1B k2B msg tagA tagB : BitVec 64) :
+    hwDualMac61Verify k1A k2A k1B k2B msg tagA tagB = 1#64 ↔
+      hwMac61 k1A k2A msg = tagA ∧ hwMac61 k1B k2B msg = tagB := by
+  unfold hwDualMac61Verify hwMac61Verify
+  by_cases hA : hwMac61 k1A k2A msg = tagA <;> by_cases hB : hwMac61 k1B k2B msg = tagB <;>
+    simp [hA, hB]
+
+/-- **244-Bit Silicon Forgery Uniqueness (`hwDualMac61_universal_unique_key`)**:
+    Unique 244-bit key `k : DualMac61Key` for any two distinct messages `m1 ≠ m2` and dual tags
+    `t1, t2 : DualMac61Tag`, certifying `1 / (2^61 - 1)^2 < 1.881 × 10^-37` directly in silicon. -/
+theorem hwDualMac61_universal_unique_key (m1 m2 : Fin P61) (t1 t2 : DualMac61Tag) (hne : m1 ≠ m2) :
+    ∃ k : DualMac61Key,
+      (hwDualMac61
+        (BitVec.ofNat 64 k.1.1.val) (BitVec.ofNat 64 k.1.2.val)
+        (BitVec.ofNat 64 k.2.1.val) (BitVec.ofNat 64 k.2.2.val)
+        (BitVec.ofNat 64 m1.val)).1.toNat = t1.1.val ∧
+      (hwDualMac61
+        (BitVec.ofNat 64 k.1.1.val) (BitVec.ofNat 64 k.1.2.val)
+        (BitVec.ofNat 64 k.2.1.val) (BitVec.ofNat 64 k.2.2.val)
+        (BitVec.ofNat 64 m1.val)).2.toNat = t1.2.val ∧
+      (hwDualMac61
+        (BitVec.ofNat 64 k.1.1.val) (BitVec.ofNat 64 k.1.2.val)
+        (BitVec.ofNat 64 k.2.1.val) (BitVec.ofNat 64 k.2.2.val)
+        (BitVec.ofNat 64 m2.val)).1.toNat = t2.1.val ∧
+      (hwDualMac61
+        (BitVec.ofNat 64 k.1.1.val) (BitVec.ofNat 64 k.1.2.val)
+        (BitVec.ofNat 64 k.2.1.val) (BitVec.ofNat 64 k.2.2.val)
+        (BitVec.ofNat 64 m2.val)).2.toNat = t2.2.val ∧
+      ∀ k' : DualMac61Key,
+        (hwDualMac61
+          (BitVec.ofNat 64 k'.1.1.val) (BitVec.ofNat 64 k'.1.2.val)
+          (BitVec.ofNat 64 k'.2.1.val) (BitVec.ofNat 64 k'.2.2.val)
+          (BitVec.ofNat 64 m1.val)).1.toNat = t1.1.val →
+        (hwDualMac61
+          (BitVec.ofNat 64 k'.1.1.val) (BitVec.ofNat 64 k'.1.2.val)
+          (BitVec.ofNat 64 k'.2.1.val) (BitVec.ofNat 64 k'.2.2.val)
+          (BitVec.ofNat 64 m1.val)).2.toNat = t1.2.val →
+        (hwDualMac61
+          (BitVec.ofNat 64 k'.1.1.val) (BitVec.ofNat 64 k'.1.2.val)
+          (BitVec.ofNat 64 k'.2.1.val) (BitVec.ofNat 64 k'.2.2.val)
+          (BitVec.ofNat 64 m2.val)).1.toNat = t2.1.val →
+        (hwDualMac61
+          (BitVec.ofNat 64 k'.1.1.val) (BitVec.ofNat 64 k'.1.2.val)
+          (BitVec.ofNat 64 k'.2.1.val) (BitVec.ofNat 64 k'.2.2.val)
+          (BitVec.ofNat 64 m2.val)).2.toNat = t2.2.val →
+        k' = k := by
+  obtain ⟨k, ⟨h1, h2⟩, huniq⟩ := dualWcMac61_universal_unique_key m1 m2 t1 t2 hne
+  refine ⟨k, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [(hwDualMac61_eq_dualWcMac61 k m1).1, h1]
+  · rw [(hwDualMac61_eq_dualWcMac61 k m1).2, h1]
+  · rw [(hwDualMac61_eq_dualWcMac61 k m2).1, h2]
+  · rw [(hwDualMac61_eq_dualWcMac61 k m2).2, h2]
+  · intro k' h1a h1b h2a h2b
+    rw [(hwDualMac61_eq_dualWcMac61 k' m1).1] at h1a
+    rw [(hwDualMac61_eq_dualWcMac61 k' m1).2] at h1b
+    rw [(hwDualMac61_eq_dualWcMac61 k' m2).1] at h2a
+    rw [(hwDualMac61_eq_dualWcMac61 k' m2).2] at h2b
+    exact huniq k' ⟨Prod.ext (Fin.ext h1a) (Fin.ext h1b), Prod.ext (Fin.ext h2a) (Fin.ext h2b)⟩
+
 end PhysProofSoC.Mac61Tile
