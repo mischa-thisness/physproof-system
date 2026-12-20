@@ -10,7 +10,7 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
-if command -v bwrap >/dev/null 2>&1; then
+if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-net --ro-bind / / -- true >/dev/null 2>&1; then
   WORKDIR="$(pwd)"
   BWRAP_ARGS=(
     --unshare-net
@@ -32,6 +32,6 @@ if command -v bwrap >/dev/null 2>&1; then
   fi
   exec bwrap "${BWRAP_ARGS[@]}" --chdir "$WORKDIR" -- "$@"
 else
-  echo "WARNING: bwrap not found; executing without --unshare-net isolation" >&2
+  echo "WARNING: bwrap --unshare-net unavailable; executing without network namespace isolation" >&2
   exec "$@"
 fi

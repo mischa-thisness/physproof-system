@@ -133,6 +133,7 @@ jobs:
             curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(tr -d '\r\n' < lean-toolchain)"
           if ! command -v bwrap >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           fi
@@ -174,7 +175,7 @@ jobs:
       - name: Verify PhysProofSystem.Custom0Lowering (5 integration lowering theorems + Layer 2 epistemic gate, 0 sorryAx, 0 ofReduceBool)
         working-directory: integration
         run: |
-          ../scripts/run_bwrap_lake.sh lake build PhysProofSystem.Custom0Lowering
+          bash ../scripts/run_bwrap_lake.sh lake build PhysProofSystem.Custom0Lowering
           cat > /tmp/ci_custom0_axioms.lean <<'EOF'
           import PhysProofSystem.Custom0Lowering
           #print axioms PhysProofSystem.Custom0Lowering.custom0_mac61_compression_ratios

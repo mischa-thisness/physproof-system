@@ -105,6 +105,7 @@ jobs:
             curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(tr -d '\r\n' < lean-toolchain)"
           if ! command -v bwrap >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           fi
@@ -120,7 +121,10 @@ jobs:
           python3 scripts/test_export_proofs_gate.py
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL
-          ./scripts/run_bwrap_lake.sh python3 scripts/export_proofs.py --out-dir build/proofs
+          for pkg in isa os silicon integration; do
+            (cd "$pkg" && bash ../scripts/run_bwrap_lake.sh lake build)
+          done
+          python3 scripts/export_proofs.py --skip-build --out-dir build/proofs
           cat build/proofs/SHA256SUMS.txt
 
       - name: Upload verified lean4export 3.1.0 + nanoda_lib 0.4.33 proof closures & 3-axis Wasm gate report
