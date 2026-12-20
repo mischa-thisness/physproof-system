@@ -16,6 +16,12 @@ os-aeneas/.lake/
 scripts/nanoda-verify/target/
 scripts/nanoda-wasm/target/
 build/proofs/
+metal/target/
+metal/Cargo.lock
+metal/**/target/
+metal/**/build/
+metal/**/Cargo.lock
+metal/metal-status.json
 
 **/__pycache__/
 *.pyc

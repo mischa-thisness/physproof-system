@@ -1,0 +1,18 @@
+[package]
+name = "vm-integration"
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+description = "End-to-end Verified Metal integration: 3-ISA RV64IM + AArch64 EL2 + x86_64 VMX/EPT/VT-d binary lifting -> metal-smt QF_ABV + LRAT -> .pcbm -> stage0-lrat-check -> Trace2FSM BBC .hcd contracts."
+
+[dependencies]
+metal-smt = { path = "../../synth/metal-smt" }
+stage0-lrat-check = { path = "../../tcb/stage0-lrat-check" }
+vm-pcbm-format = { path = "../../tcb/vm-pcbm-format", features = ["std"] }
+vm-isa-rv64 = { path = "../../tcb/vm-isa-rv64" }
+vm-isa-aarch64 = { path = "../../experimental/vm-isa-aarch64" }
+vm-isa-x86_64 = { path = "../../experimental/vm-isa-x86_64" }
+vmt-format = { path = "../../synth/vmt-format" }
+
+[dev-dependencies]
+vm-trace-learn = { path = "../../synth/vm-trace-learn" }

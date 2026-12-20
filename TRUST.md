@@ -30,7 +30,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 <!-- BEGIN TRUST-PINS -->
 | Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
-| `pinned_sha` | `ec806279f22f3a1ca8af56ef614684163ac6da43` | `physproof-system` `HEAD` |
+| `pinned_sha` | `12df9c37b44bc184855619cfa6e576f1b86fc5d6` | `physproof-system` `HEAD` |
 | `toolchain` | `leanprover/lean4:v4.37.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
 | `lean_files` | `48` | `scripts/check_trust_surface.py` |
 | `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
@@ -44,7 +44,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | `cmos_mutants_killed` | `6` | `silicon/PhysProofSoC/CmosMutants0.lean` |
 | `hardware_mutants_killed` | `17` | `11` RTL + `6` CMOS (`17/17` fail-closed) |
 | `system_closures` | `39` | `scripts/export_proofs.py` (`6` `cmos0_*` + `14` `PhysProofOS` + `4` `PhysProofISA` + `14` `soc_*` + `1` `system_*`) |
-| `verified_closures` | `96` | Merged `proofs.json` (`57` `PhysProof` + `39` `system`) |
+| `verified_closures` | `102` | Merged `proofs.json` (`63` `PhysProof` + `39` `system`) |
 | `wasm_roms` | `8` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` |
 | `ledger_roms` | `10` | Boot ROM entries audited in `SiliconScopeLedger.lean` (`SOC-005`) |
 | `qemu_roms` | `11` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin`) |
@@ -81,3 +81,18 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 - **Escape-Hatch & Dual-Kernel Orthogonality (`scripts/check_trust_surface.py --self-test`):** Enforces strictly `0` `implemented_by`, `csimp`, `@[extern]`, `unsafe`, `enableInitializersExecution`, `debug.skipKernelTC`, `trustedArith`, `native_decide`, `prelude` directives (bare / `module prelude` / BOM), `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv`, direct `Lean.ofReduceBool`/`ofReduceNat`/`trustCompiler`, `addDeclCore`/`doCheck := false`/`setEnv`/`sorryAx`, and fail-closed `CNL-20261209-F1FD` supply-chain/copyleft deny-list (`0` `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, `GPL`). Lean `v4.37.0` closes `#17054` (`leanchecker --from-export` partial-declaration bypass) and `#17051` (`lake comparator --paranoid` `Expr.lit` axiom bypass), while `PRELUDE_HEADER_RE` plus orthogonal `nanoda_lib 0.4.33` replay continue to neutralize `lean4#17202` (`Bool.true` empty-env universe-level fast-path patched post-`v4.37.0` tag) alongside upstream `nanoda_lib` advisories `#94`–`#96` and `#100`–`#101`.
 - **Zero-Mathlib Core Diamond (`CNL-20261207-D1C5` Option `2A`):** `isa/`, `os/`, `silicon/`, and `integration/` remain permanently zero-Mathlib (`silicon/` never imports `os/`; `os-aeneas/` stays strictly isolated). Any real-analysis or IEEE-754 hardware bridge belongs in Layer 6 `PhysProof` (`LandauerSiliconBridge` pattern) or an isolated side package.
 - **Canonical 39-Key Export Reconciliation (`scripts/export_proofs.py`):** Excludes `cmos0_` from base PhysProof entries (preventing duplicate merges), preserves `zero_axioms: true` and `wasm_profile: "mobile_instant"` on all pure-`CIC_0` closures, pins every `target_type_sha256` and `target_type_cone_sha256` in `scripts/headline_signature_pins.json`, and orders merged `proofs.json` deterministically as `[PhysProof] + [cmos0_*] + [system]`.
+
+---
+
+## 6. Consolidated Bare-Metal Commercial Silicon Subsystem (`metal/`, `CNL-20261220-BC75`)
+
+Per unanimous Executive Council Decision [`CNL-20261220-BC75`](docs/council/CNL-20261220-BC75_verified_metal_consolidation.md) (grounded in [`DR-20261220-1C48`](docs/research/DR-20261220-1C48_verified_metal_physproof_synthesis.md)), the former standalone `verified-metal` crate stack is consolidated directly under `metal/` in a **4-way mechanical TCB topology** enforced on every push by `scripts/check_trust_surface.py` and path-filtered `.github/workflows/ci-metal.yml` (`0` external crates.io/git dependencies, `0` `metal/tcb/ -> metal/{experimental,synth,integration}/` edges, `#![no_std]` on all `metal/tcb/` crates, `#![forbid(unsafe_code)]` on all non-MMIO `metal/tcb/` library crates):
+
+| Directory | Maturity Stratum | In TCB? | Crates | Honest Scope & Isolation Contract |
+| :--- | :---: | :---: | :--- | :--- |
+| **`metal/tcb/`** | **`E1`** (QEMU Hardware PMP) | **Yes** | `stage0-lrat-check`, `vm-pcbm-format`, `vm-isa-rv64`, `vm-stage0` | Hardware-enforced locked NAPOT PMP (`L=1`, W^X) + `mret`/ECALL + 100-tick flight controller on QEMU `virt`, with `PR-0b` RV64 VCG CFG-join / signed-`Lb` / full-width monotonic `BLTU` fixes, strict `cap_flags` equality, and `UNIMP` code-tail trap fill. Imperative Rust VCG is not yet Lean-verified (Lean RV64 VCG is P1). |
+| **`metal/experimental/`** | **`E0`** (Prototype Unisolated) | **No** | `vm-isa-aarch64`, `vm-stage0-aarch64`, `vm-isa-x86_64`, `vm-stage0-x86_64` | Quarantined non-TCB prototypes: AArch64 runs an MMU-off EL2→EL0 UART stub (`0` Stage-2/DART/SMMUv3); x86-64 runs a Ring-0 Rust software interpreter over `.bss` `GUEST_RAM` (`0` VMX/EPT/VT-d). |
+| **`metal/synth/`** | **Untrusted Synth** | **No** | `metal-smt`, `vmt-format`, `vm-trace-learn` | Untrusted QF_ABV + LRAT synthesizer (`100k/100k` vs Z3 5.5.0; AIG/array lowering uncertified) and Active L* + Interleaved BBC learner over 5 QEMU qtest device models. |
+| **`metal/integration/`** | **Test Harness** | **No** | `vm-integration` | Cross-crate integration & flight harness (`cartpole4d_rv64im.pcbm`, `quadrotor6d_rv64im.pcbm`). |
+
+- **Physical Commercial Silicon Stratum-3 Contract:** Commercial off-the-shelf silicon remains explicitly subject to physical microarchitectural leakage (e.g., GhostWrite on T-Head C910, GoFetch DMP on Apple Silicon) outside formal ISA/PMP guarantees until physical board telemetry (`E2`/`E3`) is attested.

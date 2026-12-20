@@ -1,0 +1,116 @@
+name: CI — Bare-Metal Monitor, Stage-0 QEMU Boot & TCB Ratchet (metal/)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'metal/**'
+      - 'scripts/check_trust_surface.py'
+      - '.github/workflows/ci-metal.yml'
+  pull_request:
+    paths:
+      - 'metal/**'
+      - 'scripts/check_trust_surface.py'
+      - '.github/workflows/ci-metal.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-metal-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify-metal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout physproof-system
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify mechanical metal/ TCB & supply-chain ratchets
+        run: python3 scripts/check_trust_surface.py --self-test
+
+      - name: Install Rust + bare-metal Stage-0 targets
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: riscv64gc-unknown-none-elf,aarch64-unknown-none,x86_64-unknown-none
+
+      - name: Cache Rust metal/ workspace
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: metal
+
+      - name: Install LLVM objcopy & QEMU system emulators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm qemu-system-misc qemu-system-arm qemu-system-x86
+
+      - name: Run zero-dep Rust workspace tests (incl. PR-0b VCG adversarial negative controls)
+        working-directory: metal
+        run: cargo test --workspace --release
+
+      - name: Build Stage-0 bare-metal binaries (RV64GC E1 + experimental E0)
+        working-directory: metal
+        run: node scripts/build_stage0.mjs
+
+      - name: Boot RV64GC Stage-0 Monitor + 100-Step Flight Controller on QEMU virt
+        working-directory: metal
+        run: |
+          cargo build --manifest-path tcb/vm-stage0/Cargo.toml --bin vm-stage0-flight --target riscv64gc-unknown-none-elf --release
+          OUT=$(timeout 8s qemu-system-riscv64 -machine virt -bios none -nographic -serial mon:stdio -kernel tcb/vm-stage0/target/riscv64gc-unknown-none-elf/release/vm-stage0 || true)
+          echo "$OUT"
+          for tok in STAGE0_VCG_OK STAGE0_LRAT_OK STAGE0_VERIFIED_BOOT VM_PCBM_OK PCBM_HALT_OK; do
+            echo "$OUT" | grep -q "$tok" || { echo "Missing RV64 token: $tok"; exit 1; }
+          done
+          FOUT=$(timeout 10s qemu-system-riscv64 -machine virt -bios none -nographic -serial mon:stdio -kernel tcb/vm-stage0/target/riscv64gc-unknown-none-elf/release/vm-stage0-flight || true)
+          echo "$FOUT"
+          for tok in STAGE0_TAMPER_REJECT_OK STAGE0_VCG_OK STAGE0_LRAT_OK STAGE0_VERIFIED_BOOT; do
+            echo "$FOUT" | grep -q "$tok" || { echo "Missing RV64 flight token: $tok"; exit 1; }
+          done
+
+      - name: Run Python self-tests & generate metal-status.json artifact
+        working-directory: metal
+        run: |
+          python3 scripts/verify_pcbm_demo.py --self-test
+          python3 tools/vmt-qemu-capture/capture_qemu_trace.py --self-test
+          python3 scripts/build_metal_status.py --self-test
+          python3 scripts/build_metal_status.py --out metal-status.json
+
+      - name: Upload metal-status.json artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: metal-status-json
+          path: metal/metal-status.json
+          retention-days: 1
+
+  publish-metal-status:
+    needs: verify-metal
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download metal-status.json artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: metal-status-json
+          path: .
+
+      - name: Publish metal-status.json to PhysProof Live R2 (isolated zero-install step)
+        env:
+          PHYSPROOF_SYNC_TOKEN: ${{ secrets.PHYSPROOF_SYNC_TOKEN }}
+        run: |
+          if [ -z "$PHYSPROOF_SYNC_TOKEN" ]; then
+            echo "PHYSPROOF_SYNC_TOKEN not set; skipping publish"
+            exit 0
+          fi
+          curl --fail-with-body -sS -X PUT \
+            -H "Authorization: Bearer ${PHYSPROOF_SYNC_TOKEN}" \
+            -H "Content-Type: application/json; charset=utf-8" \
+            -H "X-PhysProof-File: metal-status.json" \
+            --data-binary @metal-status.json \
+            https://physproof.thisness.us/

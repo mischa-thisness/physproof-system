@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = [
+    "tcb/stage0-lrat-check",
+    "tcb/vm-pcbm-format",
+    "tcb/vm-isa-rv64",
+    "experimental/vm-isa-aarch64",
+    "experimental/vm-isa-x86_64",
+    "synth/metal-smt",
+    "synth/vmt-format",
+    "synth/vm-trace-learn",
+    "integration/vm-integration",
+]
+exclude = [
+    "tcb/vm-stage0",
+    "experimental/vm-stage0-aarch64",
+    "experimental/vm-stage0-x86_64",
+]

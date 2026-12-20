@@ -27,7 +27,7 @@ import re
 import sys
 from pathlib import Path
 
-PACKAGES = ("isa", "os", "os-aeneas", "silicon", "integration")
+PACKAGES = ("isa", "os", "os-aeneas", "silicon", "integration", "metal")
 
 AESOP_ATTR_RE = re.compile(
     r"(?:@\[|\battribute\s*\[)\s*aesop\b(?:[^\[\]\n;]|\[[^\[\]\n;]*\])*\]"
@@ -275,6 +275,65 @@ def scan_supply_chain(root: Path) -> tuple[int, list[str]]:
     return files_scanned, findings
 
 
+def scan_metal_tcb_boundary(root: Path) -> tuple[int, list[str]]:
+    """Enforce CNL-20261220-BC75 mechanical TCB isolation ratchets across `metal/`.
+
+    Guarantees:
+      1. Zero external (crates.io / git) dependencies in any `metal/**/Cargo.toml`.
+      2. Zero dependency edges from `metal/tcb/` into `metal/experimental/` or `metal/synth/`.
+      3. `#![no_std]` on every `metal/tcb/` crate root (`src/lib.rs` or `src/main.rs`).
+      4. `#![forbid(unsafe_code)]` on every non-MMIO library crate in `metal/tcb/`
+         (`stage0-lrat-check`, `vm-pcbm-format`, `vm-isa-rv64`).
+    """
+    metal_dir = root / "metal"
+    if not metal_dir.is_dir():
+        return 0, []
+
+    findings: list[str] = []
+    crates_checked = 0
+    for group in ("tcb", "experimental", "synth", "integration"):
+        grp_dir = metal_dir / group
+        if not grp_dir.is_dir():
+            continue
+        for crate_dir in sorted(grp_dir.iterdir()):
+            manifest = crate_dir / "Cargo.toml"
+            if not crate_dir.is_dir() or not manifest.is_file():
+                continue
+            crates_checked += 1
+            rel_m = manifest.relative_to(root).as_posix()
+            txt = manifest.read_text(encoding="utf-8", errors="replace")
+            in_deps = False
+            for ln, raw in enumerate(txt.splitlines(), 1):
+                line = raw.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                if line.startswith("["):
+                    sec = line.strip("[]").strip()
+                    in_deps = sec in ("dependencies", "dev-dependencies", "build-dependencies")
+                    continue
+                if in_deps and "=" in line:
+                    if "path" not in line:
+                        findings.append(f"{rel_m}:{ln}: external dependency forbidden in metal/ ({line})")
+                    if group == "tcb" and ("experimental/" in line or "synth/" in line or "integration/" in line):
+                        findings.append(f"{rel_m}:{ln}: forbidden metal/tcb/ edge outside tcb/ ({line})")
+
+            if group == "tcb":
+                entry = crate_dir / "src" / "lib.rs"
+                if not entry.is_file():
+                    entry = crate_dir / "src" / "main.rs"
+                if not entry.is_file():
+                    findings.append(f"{crate_dir.relative_to(root).as_posix()}: missing src/lib.rs or src/main.rs")
+                else:
+                    src = entry.read_text(encoding="utf-8", errors="replace")
+                    rel_e = entry.relative_to(root).as_posix()
+                    if "#![no_std]" not in src and "#![cfg_attr(not(feature = \"std\"), no_std)]" not in src:
+                        findings.append(f"{rel_e}: metal/tcb/ crate must declare #![no_std]")
+                    if crate_dir.name != "vm-stage0" and "#![forbid(unsafe_code)]" not in src:
+                        findings.append(f"{rel_e}: non-MMIO metal/tcb/ crate must enforce #![forbid(unsafe_code)]")
+
+    return crates_checked, findings
+
+
 def run_self_test() -> None:
     clean = """import Init
 -- unsafe implemented_by csimp @[extern "x"] native_decide prelude mkEmptyEnvironment Kernel.Environment toKernelEnv
@@ -369,6 +428,9 @@ def main() -> int:
     sc_count, sc_findings = scan_supply_chain(root)
     all_findings.extend(sc_findings)
 
+    metal_count, metal_findings = scan_metal_tcb_boundary(root)
+    all_findings.extend(metal_findings)
+
     if all_findings:
         print(f"Trust-surface gate FAILED: {len(all_findings)} finding(s):", file=sys.stderr)
         for f in all_findings:
@@ -377,8 +439,9 @@ def main() -> int:
 
     print(
         f"Trust-surface & supply-chain gate PASSED ({len(files)} .lean files + {sc_count} manifests/pkg sources "
-        f"across {len(PACKAGES)} packages: 0 escape hatches incl. prelude/mkEmptyEnvironment/Kernel.Environment, "
-        f"0 NoCompiler/SpecFloat.lean/rustc_private/LGPL/GPL)."
+        f"+ {metal_count} metal/ crates across {len(PACKAGES)} packages: 0 escape hatches incl. "
+        f"prelude/mkEmptyEnvironment/Kernel.Environment, 0 NoCompiler/SpecFloat.lean/rustc_private/LGPL/GPL, "
+        f"0 metal/ external deps, 0 tcb->experimental/synth edges)."
     )
     return 0
 
