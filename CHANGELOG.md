@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added & Hardened
+- **Retired Predecessor Link Cleanup (`README.md` — 2026-12-19):** Replaced links to retired/deleted predecessor repositories with clean historical lineage prose while preserving the live public link to [`PhysProof-early`](https://github.com/mischa-thisness/PhysProof-early).
 - **`CNL-20261220-BC75` `PR-0b` + `PR-1` Full Bare-Metal Silicon Consolidation (`metal/{tcb,experimental,synth,integration}/`, `scripts/check_trust_surface.py`, `.github/workflows/ci-metal.yml`, `TRUST.md`, `README.md` — 2026-12-19):**
   - Consolidated all `12` zero-external-dependency bare-metal Rust crates directly into the 4-way mechanical TCB topology `metal/{tcb,experimental,synth,integration}/` (`metal/tcb/` strictly restricted to the 4 hardware-enforcing RV64GC PMP crates; AArch64 & x86-64 `E0` stubs quarantined in `metal/experimental/`; untrusted `metal-smt` & `vm-trace-learn` isolated in `metal/synth/`).
   - Shipped `PR-0b` RV64 Stage-0 VCG & monitor soundness fixes: bounded stack forward-CFG branch-merge joins, conservative signed-`Lb` widening, full-width load/store + bound-invariance + monotonic induction-progress checks on backward `BLTU` loops, strict `cap_flags` equality rejecting `CAP_DMA_ENABLED`/unknown flags, `UNIMP` code-tail trap fill, crate-root `#![forbid(unsafe_code)]` across all non-MMIO `metal/tcb/` libraries, and `6` adversarial negative-control tests.
