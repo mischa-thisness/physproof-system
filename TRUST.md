@@ -15,7 +15,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | :--- | :---: | :---: | :--- |
 | `forbidden_escape_hatches` | `==` | `0` | `scripts/check_trust_surface.py --self-test` + `ci-os.yml` / `ci-silicon.yml` / `ci-proofs.yml` |
 | `native_decide_ceiling` | `==` | `0` | `scripts/check_trust_surface.py --self-test` |
-| `bv_decide_total` | `==` | `0` | All `8/8` legacy Stage-1 sites retired (`Rv64Isa.lean` `3` + `BootProof.lean` `5`) to pure kernel `decide`/`rw` proofs + independently co-anchored via `Ethos 0.3.0` (`8/8` strict `correct`) & `Carcara 1.2.0` (`8/8`) |
+| `bv_decide_total` | `<=` | `0` | All `8/8` legacy Stage-1 sites retired (`Rv64Isa.lean` `3` + `BootProof.lean` `5`) to pure kernel `decide`/`rw` proofs + independently co-anchored via `Ethos 0.3.0` (`8/8` strict `correct`) & `Carcara 1.2.0` (`8/8`) |
 | `silicon_scope_entries` | `>=` | `14` | `SiliconScopeLedger.ledger_count_exact` (`SOC-001..SOC-014`) |
 | `hardware_mutants_killed` | `>=` | `17` | `silicon/scripts/soc_loop.py` (`11/11` RTL) + `CmosMutants0.all_six_cmos_mutants_killed` (`6/6` CMOS) |
 | `system_closures` | `>=` | `39` | `scripts/export_proofs.py` (`6` `cmos0_*` + `33` ISA/OS/SoC/Integration) + `scripts/headline_signature_pins.json` |
