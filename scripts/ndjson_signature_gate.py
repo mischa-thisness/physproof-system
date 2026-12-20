@@ -83,12 +83,20 @@ CONJUNCTIVE_CONSTS = frozenset({"And", "Prod", "PProd"})
 EXISTENTIAL_CONSTS = frozenset({"Exists", "Sigma", "PSigma", "Subtype"})
 
 
+def _format_name_segment(seg: str) -> str:
+    """Escape a Lean `Name.str` segment containing `.`, `«`, `»`, or empty string."""
+    if not seg or "." in seg or "«" in seg or "»" in seg:
+        return f"«{seg}»"
+    return seg
+
+
 class NdjsonExport:
     """Parsed in-memory representation of a lean4export 3.1.0 NDJSON file."""
 
     def __init__(self) -> None:
         self.format_version: str = ""
         self.names: dict[int, str] = {0: ""}
+        self.name_segments: dict[int, tuple[tuple[str, Any], ...]] = {0: ()}
         self.levels: dict[int, Any] = {0: ("zero",)}
         self.exprs: dict[int, tuple[str, Any]] = {}
         self.thms: dict[str, dict[str, Any]] = {}
@@ -98,6 +106,8 @@ class NdjsonExport:
         self.opaques: dict[str, dict[str, Any]] = {}
         self.quots: dict[str, dict[str, Any]] = {}
         self.unsafe_decls: list[str] = []
+        self.unknown_expr_kinds: list[str] = []
+        self.duplicate_decls: list[str] = []
 
     @classmethod
     def load_bytes(cls, raw: bytes) -> "NdjsonExport":
@@ -109,13 +119,18 @@ class NdjsonExport:
             if "in" in obj:
                 idx = obj["in"]
                 if "str" in obj:
-                    pre = exp.names.get(obj["str"]["pre"], "")
+                    pre_id = obj["str"]["pre"]
+                    pre = exp.names.get(pre_id, "")
                     s = obj["str"]["str"]
-                    exp.names[idx] = f"{pre}.{s}" if pre else s
+                    fs = _format_name_segment(s)
+                    exp.names[idx] = f"{pre}.{fs}" if pre else fs
+                    exp.name_segments[idx] = exp.name_segments.get(pre_id, ()) + (("str", s),)
                 elif "num" in obj:
-                    pre = exp.names.get(obj["num"]["pre"], "")
+                    pre_id = obj["num"]["pre"]
+                    pre = exp.names.get(pre_id, "")
                     i = obj["num"]["i"]
                     exp.names[idx] = f"{pre}.{i}" if pre else str(i)
+                    exp.name_segments[idx] = exp.name_segments.get(pre_id, ()) + (("num", i),)
             elif "il" in obj:
                 idx = obj["il"]
                 if "succ" in obj:
@@ -128,17 +143,26 @@ class NdjsonExport:
                     exp.levels[idx] = ("param", obj["param"])
             elif "ie" in obj:
                 idx = obj["ie"]
+                matched = False
                 for kind in ("app", "lam", "forallE", "letE", "const", "bvar", "sort", "proj", "natVal", "strVal", "mdata"):
                     if kind in obj:
                         exp.exprs[idx] = (kind, obj[kind])
+                        matched = True
                         break
+                if not matched:
+                    extra_keys = sorted(k for k in obj.keys() if k != "ie")
+                    exp.unknown_expr_kinds.append(f"ie:{idx}:{extra_keys}")
             elif "thm" in obj:
                 t = obj["thm"]
                 name = exp.names[t["name"]]
+                if name in exp.thms or name in exp.defs or name in exp.axioms:
+                    exp.duplicate_decls.append(name)
                 exp.thms[name] = t
             elif "def" in obj:
                 d = obj["def"]
                 name = exp.names[d["name"]]
+                if name in exp.thms or name in exp.defs or name in exp.axioms:
+                    exp.duplicate_decls.append(name)
                 exp.defs[name] = d
                 if d.get("safety", "safe") != "safe":
                     exp.unsafe_decls.append(f"def:{name}({d.get('safety')})")
@@ -146,6 +170,8 @@ class NdjsonExport:
                 ind = obj["inductive"]
                 for ty in ind.get("types", []):
                     tname = exp.names[ty["name"]]
+                    if tname in exp.inductives:
+                        exp.duplicate_decls.append(tname)
                     exp.inductives[tname] = {
                         "type_rec": ty,
                         "ctors": ind.get("ctors", []),
@@ -157,6 +183,8 @@ class NdjsonExport:
             elif "axiom" in obj:
                 ax = obj["axiom"]
                 name = exp.names[ax["name"]]
+                if name in exp.axioms or name in exp.thms or name in exp.defs:
+                    exp.duplicate_decls.append(name)
                 exp.axioms[name] = ax
                 if ax.get("isUnsafe"):
                     exp.unsafe_decls.append(f"axiom:{name}")
@@ -561,6 +589,295 @@ class NdjsonExport:
         cone_records.sort()
         return hashlib.sha256("\n".join(cone_records).encode("utf-8")).hexdigest()
 
+    def _name_matches_path(self, nid: int, expected: tuple[str, ...]) -> bool:
+        segs = self.name_segments.get(nid)
+        if segs is None or len(segs) != len(expected):
+            return False
+        return all(k == "str" and v == e for (k, v), e in zip(segs, expected))
+
+    def _is_lvl_zero(self, lid: int) -> bool:
+        return lid == 0 or self.levels.get(lid) == ("zero",)
+
+    def _is_lvl_one(self, lid: int) -> bool:
+        node = self.levels.get(lid)
+        return isinstance(node, tuple) and node[0] == "succ" and self._is_lvl_zero(node[1])
+
+    def _is_lvl_param(self, lid: int, expected_nid: int) -> bool:
+        node = self.levels.get(lid)
+        if not (isinstance(node, tuple) and node[0] == "param"):
+            return False
+        return self.name_segments.get(node[1]) == self.name_segments.get(expected_nid)
+
+    def _is_sort_zero(self, eid: int) -> bool:
+        cur = self.unwrap_mdata(eid)
+        return cur in self.exprs and self.exprs[cur][0] == "sort" and self._is_lvl_zero(self.exprs[cur][1])
+
+    def _is_sort_param(self, eid: int, u_nid: int) -> bool:
+        cur = self.unwrap_mdata(eid)
+        return cur in self.exprs and self.exprs[cur][0] == "sort" and self._is_lvl_param(self.exprs[cur][1], u_nid)
+
+    def _is_bvar(self, eid: int, idx: int) -> bool:
+        cur = self.unwrap_mdata(eid)
+        return cur in self.exprs and self.exprs[cur][0] == "bvar" and self.exprs[cur][1] == idx
+
+    def _as_pi(self, eid: int) -> tuple[int, int] | None:
+        cur = self.unwrap_mdata(eid)
+        if cur in self.exprs and self.exprs[cur][0] == "forallE":
+            v = self.exprs[cur][1]
+            return v["type"], v["body"]
+        return None
+
+    def _as_app(self, eid: int) -> tuple[int, int] | None:
+        cur = self.unwrap_mdata(eid)
+        if cur in self.exprs and self.exprs[cur][0] == "app":
+            v = self.exprs[cur][1]
+            return v["fn"], v["arg"]
+        return None
+
+    def _as_const_apps(self, eid: int) -> tuple[int, list[int], list[int]] | None:
+        fn, args = self.get_app_fn_args(eid)
+        if fn in self.exprs and self.exprs[fn][0] == "const":
+            c = self.exprs[fn][1]
+            return c["name"], list(c.get("us") or []), args
+        return None
+
+    def _is_rel_type(self, eid: int, lv: int, rv: int) -> bool:
+        p1 = self._as_pi(eid)
+        if p1 is None:
+            return False
+        p2 = self._as_pi(p1[1])
+        return p2 is not None and self._is_bvar(p1[0], lv) and self._is_bvar(p2[0], rv) and self._is_sort_zero(p2[1])
+
+    def _is_const_eq(self, eid: int, lvl_ok: Any) -> tuple[int, int, int] | None:
+        ca = self._as_const_apps(eid)
+        if ca is None:
+            return None
+        nid, us, args = ca
+        if not self._name_matches_path(nid, ("Eq",)) or len(us) != 1 or len(args) != 3 or not lvl_ok(us[0]):
+            return None
+        return args[0], args[1], args[2]
+
+    def _is_const_iff(self, eid: int) -> tuple[int, int] | None:
+        ca = self._as_const_apps(eid)
+        if ca is None:
+            return None
+        nid, us, args = ca
+        if not self._name_matches_path(nid, ("Iff",)) or len(us) != 0 or len(args) != 2:
+            return None
+        return args[0], args[1]
+
+    def _is_const_nonempty(self, eid: int, u_nid: int) -> int | None:
+        ca = self._as_const_apps(eid)
+        if ca is None:
+            return None
+        nid, us, args = ca
+        if not self._name_matches_path(nid, ("Nonempty",)) or len(us) != 1 or len(args) != 1 or not self._is_lvl_param(us[0], u_nid):
+            return None
+        return args[0]
+
+    def _is_const_quot(self, eid: int, u_nid: int) -> tuple[int, int] | None:
+        ca = self._as_const_apps(eid)
+        if ca is None:
+            return None
+        nid, us, args = ca
+        if not self._name_matches_path(nid, ("Quot",)) or len(us) != 1 or len(args) != 2 or not self._is_lvl_param(us[0], u_nid):
+            return None
+        return args[0], args[1]
+
+    def _is_const_quot_mk(self, eid: int, u_nid: int) -> tuple[int, int, int] | None:
+        ca = self._as_const_apps(eid)
+        if ca is None:
+            return None
+        nid, us, args = ca
+        if not self._name_matches_path(nid, ("Quot", "mk")) or len(us) != 1 or len(args) != 3 or not self._is_lvl_param(us[0], u_nid):
+            return None
+        return args[0], args[1], args[2]
+
+    def _verify_canonical_eq(self) -> bool:
+        entry = self.inductives.get("Eq")
+        if entry is None or entry.get("isUnsafe"):
+            return False
+        ind = entry["type_rec"]
+        ups = ind.get("levelParams") or []
+        if not self._name_matches_path(ind["name"], ("Eq",)) or len(ups) != 1:
+            return False
+        u = ups[0]
+        p0 = self._as_pi(ind["type"])
+        if p0 is None or not self._is_sort_param(p0[0], u) or not self._is_rel_type(p0[1], 0, 1):
+            return False
+        ctors = [c for c in entry.get("ctors", []) if c.get("induct") == ind["name"]]
+        if len(ctors) != 1:
+            return False
+        c = ctors[0]
+        c_ups = c.get("levelParams") or []
+        if not self._name_matches_path(c["name"], ("Eq", "refl")) or c.get("numParams") != 2 or c.get("numFields") != 0 or len(c_ups) != 1 or c.get("isUnsafe"):
+            return False
+        cu = c_ups[0]
+        cp0 = self._as_pi(c["type"])
+        if cp0 is None:
+            return False
+        cp1 = self._as_pi(cp0[1])
+        if cp1 is None or not self._is_sort_param(cp0[0], cu) or not self._is_bvar(cp1[0], 0):
+            return False
+        eq_app = self._is_const_eq(cp1[1], lambda l: self._is_lvl_param(l, cu))
+        return eq_app is not None and self._is_bvar(eq_app[0], 1) and self._is_bvar(eq_app[1], 0) and self._is_bvar(eq_app[2], 0)
+
+    def _verify_canonical_iff(self) -> bool:
+        entry = self.inductives.get("Iff")
+        if entry is None or entry.get("isUnsafe"):
+            return False
+        ind = entry["type_rec"]
+        if not self._name_matches_path(ind["name"], ("Iff",)) or ind.get("levelParams"):
+            return False
+        p0 = self._as_pi(ind["type"])
+        if p0 is None:
+            return False
+        p1 = self._as_pi(p0[1])
+        if p1 is None or not self._is_sort_zero(p0[0]) or not self._is_sort_zero(p1[0]) or not self._is_sort_zero(p1[1]):
+            return False
+        ctors = [c for c in entry.get("ctors", []) if c.get("induct") == ind["name"]]
+        if len(ctors) != 1:
+            return False
+        c = ctors[0]
+        if not self._name_matches_path(c["name"], ("Iff", "intro")) or c.get("numParams") != 2 or c.get("numFields") != 2 or c.get("levelParams") or c.get("isUnsafe"):
+            return False
+        cp0 = self._as_pi(c["type"])
+        cp1 = self._as_pi(cp0[1]) if cp0 else None
+        cp2 = self._as_pi(cp1[1]) if cp1 else None
+        cp3 = self._as_pi(cp2[1]) if cp2 else None
+        if cp3 is None or not self._is_sort_zero(cp0[0]) or not self._is_sort_zero(cp1[0]):
+            return False
+        mp = self._as_pi(cp2[0])
+        mpr = self._as_pi(cp3[0])
+        if mp is None or mpr is None:
+            return False
+        if not (self._is_bvar(mp[0], 1) and self._is_bvar(mp[1], 1) and self._is_bvar(mpr[0], 1) and self._is_bvar(mpr[1], 3)):
+            return False
+        iff_app = self._is_const_iff(cp3[1])
+        return iff_app is not None and self._is_bvar(iff_app[0], 3) and self._is_bvar(iff_app[1], 2)
+
+    def _verify_canonical_nonempty(self) -> bool:
+        entry = self.inductives.get("Nonempty")
+        if entry is None or entry.get("isUnsafe"):
+            return False
+        ind = entry["type_rec"]
+        ups = ind.get("levelParams") or []
+        if not self._name_matches_path(ind["name"], ("Nonempty",)) or len(ups) != 1:
+            return False
+        u = ups[0]
+        p0 = self._as_pi(ind["type"])
+        if p0 is None or not self._is_sort_param(p0[0], u) or not self._is_sort_zero(p0[1]):
+            return False
+        ctors = [c for c in entry.get("ctors", []) if c.get("induct") == ind["name"]]
+        if len(ctors) != 1:
+            return False
+        c = ctors[0]
+        c_ups = c.get("levelParams") or []
+        if not self._name_matches_path(c["name"], ("Nonempty", "intro")) or c.get("numParams") != 1 or c.get("numFields") != 1 or len(c_ups) != 1 or c.get("isUnsafe"):
+            return False
+        cu = c_ups[0]
+        cp0 = self._as_pi(c["type"])
+        cp1 = self._as_pi(cp0[1]) if cp0 else None
+        if cp1 is None or not self._is_sort_param(cp0[0], cu) or not self._is_bvar(cp1[0], 0):
+            return False
+        ne_arg = self._is_const_nonempty(cp1[1], cu)
+        return ne_arg is not None and self._is_bvar(ne_arg, 1)
+
+    def _verify_canonical_quots(self) -> bool:
+        q = self.quots.get("Quot")
+        mk = self.quots.get("Quot.mk")
+        if q is None or mk is None:
+            return False
+        q_ups = q.get("levelParams") or []
+        mk_ups = mk.get("levelParams") or []
+        if not self._name_matches_path(q["name"], ("Quot",)) or len(q_ups) != 1:
+            return False
+        if not self._name_matches_path(mk["name"], ("Quot", "mk")) or len(mk_ups) != 1:
+            return False
+        qu = q_ups[0]
+        qp0 = self._as_pi(q["type"])
+        qp1 = self._as_pi(qp0[1]) if qp0 else None
+        if qp1 is None or not self._is_sort_param(qp0[0], qu) or not self._is_rel_type(qp1[0], 0, 1) or not self._is_sort_param(qp1[1], qu):
+            return False
+        mu = mk_ups[0]
+        mp0 = self._as_pi(mk["type"])
+        mp1 = self._as_pi(mp0[1]) if mp0 else None
+        mp2 = self._as_pi(mp1[1]) if mp1 else None
+        if mp2 is None or not self._is_sort_param(mp0[0], mu) or not self._is_rel_type(mp1[0], 0, 1) or not self._is_bvar(mp2[0], 1):
+            return False
+        qapp = self._is_const_quot(mp2[1], mu)
+        return qapp is not None and self._is_bvar(qapp[0], 2) and self._is_bvar(qapp[1], 1)
+
+    def is_canonical_standard_axiom(self, ax: dict[str, Any]) -> bool:
+        if ax.get("isUnsafe"):
+            return False
+        nid = ax["name"]
+        ty = ax["type"]
+        ups = ax.get("levelParams") or []
+        if self._name_matches_path(nid, ("propext",)):
+            if ups:
+                return False
+            p0 = self._as_pi(ty)
+            p1 = self._as_pi(p0[1]) if p0 else None
+            p2 = self._as_pi(p1[1]) if p1 else None
+            if p2 is None or not self._is_sort_zero(p0[0]) or not self._is_sort_zero(p1[0]):
+                return False
+            iff_app = self._is_const_iff(p2[0])
+            if iff_app is None or not self._is_bvar(iff_app[0], 1) or not self._is_bvar(iff_app[1], 0):
+                return False
+            eq_app = self._is_const_eq(p2[1], self._is_lvl_one)
+            if eq_app is None or not (self._is_sort_zero(eq_app[0]) and self._is_bvar(eq_app[1], 2) and self._is_bvar(eq_app[2], 1)):
+                return False
+            return self._verify_canonical_iff() and self._verify_canonical_eq()
+        if self._name_matches_path(nid, ("Classical", "choice")):
+            if len(ups) != 1:
+                return False
+            u = ups[0]
+            p0 = self._as_pi(ty)
+            p1 = self._as_pi(p0[1]) if p0 else None
+            if p1 is None or not self._is_sort_param(p0[0], u) or not self._is_bvar(p1[1], 1):
+                return False
+            ne_arg = self._is_const_nonempty(p1[0], u)
+            if ne_arg is None or not self._is_bvar(ne_arg, 0):
+                return False
+            return self._verify_canonical_nonempty()
+        if self._name_matches_path(nid, ("Quot", "sound")):
+            if len(ups) != 1:
+                return False
+            u = ups[0]
+            p0 = self._as_pi(ty)
+            p1 = self._as_pi(p0[1]) if p0 else None
+            p2 = self._as_pi(p1[1]) if p1 else None
+            p3 = self._as_pi(p2[1]) if p2 else None
+            p4 = self._as_pi(p3[1]) if p3 else None
+            if p4 is None or not self._is_sort_param(p0[0], u) or not self._is_rel_type(p1[0], 0, 1) or not self._is_bvar(p2[0], 1) or not self._is_bvar(p3[0], 2):
+                return False
+            rab1 = self._as_app(p4[0])
+            rab0 = self._as_app(rab1[0]) if rab1 else None
+            if rab0 is None or not (self._is_bvar(rab0[0], 2) and self._is_bvar(rab0[1], 1) and self._is_bvar(rab1[1], 0)):
+                return False
+            eq_app = self._is_const_eq(p4[1], lambda l: self._is_lvl_param(l, u))
+            if eq_app is None:
+                return False
+            qapp = self._is_const_quot(eq_app[0], u)
+            lapp = self._is_const_quot_mk(eq_app[1], u)
+            rapp = self._is_const_quot_mk(eq_app[2], u)
+            if qapp is None or lapp is None or rapp is None:
+                return False
+            if not (
+                self._is_bvar(qapp[0], 4)
+                and self._is_bvar(qapp[1], 3)
+                and self._is_bvar(lapp[0], 4)
+                and self._is_bvar(lapp[1], 3)
+                and self._is_bvar(lapp[2], 2)
+                and self._is_bvar(rapp[0], 4)
+                and self._is_bvar(rapp[1], 3)
+                and self._is_bvar(rapp[2], 1)
+            ):
+                return False
+            return self._verify_canonical_eq() and self._verify_canonical_quots()
+        return False
+
 
 def audit_ndjson_bytes(
     raw: bytes,
@@ -577,6 +894,10 @@ def audit_ndjson_bytes(
 
     if exp.format_version != "3.1.0":
         findings.append(f"unexpected lean4export format version: {exp.format_version!r} (expected '3.1.0')")
+    if exp.unknown_expr_kinds:
+        findings.append(f"unsupported expr record kinds in NDJSON export: {exp.unknown_expr_kinds[:5]}")
+    if exp.duplicate_decls:
+        findings.append(f"duplicate declaration names in NDJSON export: {exp.duplicate_decls[:5]}")
     if exp.unsafe_decls:
         findings.append(f"unsafe declarations in export closure: {exp.unsafe_decls[:5]}")
 
@@ -595,6 +916,11 @@ def audit_ndjson_bytes(
         bad_axioms = [a for a in sorted_axioms if a not in ALLOWED_AXIOMS]
         if bad_axioms:
             findings.append(f"disallowed axioms in NDJSON export: {bad_axioms}")
+        non_canon_axioms = [
+            a for a in sorted_axioms if a in ALLOWED_AXIOMS and not exp.is_canonical_standard_axiom(exp.axioms[a])
+        ]
+        if non_canon_axioms:
+            findings.append(f"non-canonical standard axioms in NDJSON export: {non_canon_axioms}")
 
     target_is_proof = decl in exp.thms
     if not target_is_proof:
@@ -828,17 +1154,106 @@ def run_self_test() -> None:
         joined = " | ".join(res["findings"])
         assert expected_substr in joined, f"Mutant `{label}` failed with wrong reason: {joined}"
 
-    # Zero-axiom (CIC_0) negative controls: propext, quot, opaque (String.Internal.append), and def target
-    propext_raw = _build_synthetic_ndjson(
+    # Zero-axiom (CIC_0) & canonical standard-axiom negative controls:
+    # 1. Canonical propext passes kernel_pure and fails zero_axiom
+    canonical_propext_records: list[dict[str, Any]] = [
+        {"in": 90, "str": {"pre": 0, "str": "propext"}},
+        {"in": 95, "str": {"pre": 6, "str": "refl"}},
+        {"in": 96, "str": {"pre": 0, "str": "Iff"}},
+        {"in": 97, "str": {"pre": 96, "str": "intro"}},
+        {"in": 98, "str": {"pre": 0, "str": "u"}},
+        {"il": 2, "param": 98},
+        {"ie": 100, "sort": 2},
+        {"ie": 101, "bvar": 0},
+        {"ie": 102, "bvar": 1},
+        {"ie": 103, "bvar": 2},
+        {"ie": 104, "bvar": 3},
+        {"ie": 105, "const": {"name": 6, "us": [2]}},
+        {"ie": 106, "const": {"name": 96, "us": []}},
+        {"ie": 107, "forallE": {"name": 11, "binderInfo": "default", "type": 102, "body": 0}},
+        {"ie": 108, "forallE": {"name": 11, "binderInfo": "default", "type": 101, "body": 107}},
+        {"ie": 109, "forallE": {"name": 11, "binderInfo": "implicit", "type": 100, "body": 108}},
+        {"ie": 110, "app": {"fn": 105, "arg": 102}},
+        {"ie": 111, "app": {"fn": 110, "arg": 101}},
+        {"ie": 112, "app": {"fn": 111, "arg": 101}},
+        {"ie": 113, "forallE": {"name": 11, "binderInfo": "default", "type": 101, "body": 112}},
+        {"ie": 114, "forallE": {"name": 11, "binderInfo": "implicit", "type": 100, "body": 113}},
+        {"ie": 115, "forallE": {"name": 11, "binderInfo": "default", "type": 0, "body": 0}},
+        {"ie": 116, "forallE": {"name": 11, "binderInfo": "default", "type": 0, "body": 115}},
+        {"ie": 117, "app": {"fn": 106, "arg": 104}},
+        {"ie": 118, "app": {"fn": 117, "arg": 103}},
+        {"ie": 119, "forallE": {"name": 11, "binderInfo": "default", "type": 102, "body": 102}},
+        {"ie": 120, "forallE": {"name": 11, "binderInfo": "default", "type": 102, "body": 104}},
+        {"ie": 121, "forallE": {"name": 11, "binderInfo": "default", "type": 120, "body": 118}},
+        {"ie": 122, "forallE": {"name": 11, "binderInfo": "default", "type": 119, "body": 121}},
+        {"ie": 123, "forallE": {"name": 11, "binderInfo": "default", "type": 0, "body": 122}},
+        {"ie": 124, "forallE": {"name": 11, "binderInfo": "default", "type": 0, "body": 123}},
+        {"ie": 125, "app": {"fn": 106, "arg": 102}},
+        {"ie": 126, "app": {"fn": 125, "arg": 101}},
+        {"ie": 127, "app": {"fn": 7, "arg": 0}},
+        {"ie": 128, "app": {"fn": 127, "arg": 103}},
+        {"ie": 129, "app": {"fn": 128, "arg": 102}},
+        {"ie": 130, "forallE": {"name": 11, "binderInfo": "default", "type": 126, "body": 129}},
+        {"ie": 131, "forallE": {"name": 11, "binderInfo": "implicit", "type": 0, "body": 130}},
+        {"ie": 132, "forallE": {"name": 11, "binderInfo": "implicit", "type": 0, "body": 131}},
+        {
+            "inductive": {
+                "types": [{"name": 6, "levelParams": [98], "type": 109, "numParams": 2, "isUnsafe": False}],
+                "ctors": [{"name": 95, "induct": 6, "cidx": 0, "numParams": 2, "numFields": 0, "levelParams": [98], "type": 114, "isUnsafe": False}],
+            }
+        },
+        {
+            "inductive": {
+                "types": [{"name": 96, "levelParams": [], "type": 116, "numParams": 2, "isUnsafe": False}],
+                "ctors": [{"name": 97, "induct": 96, "cidx": 0, "numParams": 2, "numFields": 2, "levelParams": [], "type": 124, "isUnsafe": False}],
+            }
+        },
+        {"axiom": {"name": 90, "levelParams": [], "type": 132, "isUnsafe": False}},
+    ]
+    propext_raw = _build_synthetic_ndjson(target_type_ie=22, extra_records=canonical_propext_records)
+    assert audit_ndjson_bytes(propext_raw, decl, tier="kernel_pure")["ok"], "canonical propext should pass kernel_pure"
+    res_px = audit_ndjson_bytes(propext_raw, decl, tier="zero_axiom")
+    assert not res_px["ok"] and any("forbids axioms" in f for f in res_px["findings"]), res_px
+
+    # 2. Forged `axiom propext : Prop`, forged 2-component `Quot.sound : False`, and dotted `«Quot.sound»` MUST FAIL kernel_pure!
+    forged_px_raw = _build_synthetic_ndjson(
         target_type_ie=22,
         extra_records=[
             {"in": 90, "str": {"pre": 0, "str": "propext"}},
             {"axiom": {"name": 90, "levelParams": [], "type": 0, "isUnsafe": False}},
         ],
     )
-    assert audit_ndjson_bytes(propext_raw, decl, tier="kernel_pure")["ok"], "propext should pass kernel_pure"
-    res_px = audit_ndjson_bytes(propext_raw, decl, tier="zero_axiom")
-    assert not res_px["ok"] and any("forbids axioms" in f for f in res_px["findings"]), res_px
+    res_fpx = audit_ndjson_bytes(forged_px_raw, decl, tier="kernel_pure")
+    assert not res_fpx["ok"] and any("non-canonical standard axioms" in f for f in res_fpx["findings"]), res_fpx
+
+    forged_qs_raw = _build_synthetic_ndjson(
+        target_type_ie=22,
+        extra_records=[
+            {"in": 90, "str": {"pre": 0, "str": "Quot"}},
+            {"in": 91, "str": {"pre": 90, "str": "sound"}},
+            {"axiom": {"name": 91, "levelParams": [], "type": 5, "isUnsafe": False}},
+        ],
+    )
+    res_fqs = audit_ndjson_bytes(forged_qs_raw, decl, tier="kernel_pure")
+    assert not res_fqs["ok"] and any("non-canonical standard axioms" in f for f in res_fqs["findings"]), res_fqs
+
+    dotted_qs_raw = _build_synthetic_ndjson(
+        target_type_ie=22,
+        extra_records=[
+            {"in": 90, "str": {"pre": 0, "str": "Quot.sound"}},
+            {"axiom": {"name": 90, "levelParams": [], "type": 5, "isUnsafe": False}},
+        ],
+    )
+    res_dqs = audit_ndjson_bytes(dotted_qs_raw, decl, tier="kernel_pure")
+    assert not res_dqs["ok"] and any("disallowed axioms" in f and "«Quot.sound»" in f for f in res_dqs["findings"]), res_dqs
+
+    # 3. Lean v4.38.0 `byteArrayVal` expr record fails closed
+    v320_raw = _build_synthetic_ndjson(
+        target_type_ie=22,
+        extra_records=[{"ie": 199, "byteArrayVal": [1, 2, 3]}],
+    )
+    res_v320 = audit_ndjson_bytes(v320_raw, decl, tier="kernel_pure")
+    assert not res_v320["ok"] and any("unsupported expr record kinds" in f for f in res_v320["findings"]), res_v320
 
     quot_raw = _build_synthetic_ndjson(
         target_type_ie=22,
@@ -905,7 +1320,7 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     if args.self_test:
         run_self_test()
-        print("Layer 1 NDJSON signature gate --self-test PASSED (11/11 adversarial mutants killed, 0% rename churn).")
+        print("Layer 1 NDJSON signature gate --self-test PASSED (15/15 adversarial mutants killed, 0% rename churn).")
 
     if args.audit_dir is not None:
         sys.path.insert(0, str(REPO_ROOT / "scripts"))
