@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Post-Quantum & Modern Constant-Time RV64IM Kernel Proofs (`os/PhysProofOS/SuperoptPQC.lean` — 2026-12-20):**
+  - Added standalone pure-kernel `PhysProofOS.SuperoptPQC` (`3,493` lines, `0` `sorry`, `0` `bv_decide`, `0` `native_decide`, all `9/9` `#print axioms` strictly `[propext, Classical.choice, Quot.sound]`, cold-compiled `rc=0` in `60.65 s` on stock `Lean v4.37.0` Release) universally proving locked-PMP `LeafFuncSysCtEquiv` + `SysFramePreserved` + exact modular/algebraic equivalence across `7` superoptimized RV64IM kernels (`157 -> 122`, `-22.29%`): NIST FIPS 203 `ML-KEM` Montgomery/Barrett/NTT, RFC 7748 `X25519` `cswap` & 5×51-bit $\mathbb{F}_{2^{255}-19}$ carry-fold, and FIPS 202 `Keccak-f[1600]` $\chi$/$\theta$, plus `5/5` constructive kernel-rejected PQC mutants.
+
 ### Fixed
 - **Consolidated Verified Metal Documentation & Deep Link Audit (`docs/metal/*.md`, `docs/README.md`, `docs/research/{DR-20261220-1C48_verified_metal_physproof_synthesis,DR-20261206-TACIT_tacit_research_physproof_nullg,DR-20261209-0407_alphaproof_code_physproof,DR-20261209-7728_nocompiler_physproof_integration}.md`, `docs/blueprints/2026-12-05_physproof_soc_blueprint.md`, `silicon/CHANGELOG.md` — 2026-12-20):**
   - Migrated and scrubbed all 7 Verified Metal architecture specs and campaign receipts (`BARE_METAL_FLIGHT_AND_QTEST_BBC_RECEIPT.md`, `X86_64_BBC_AND_U3_SCALE_RECEIPT.md`, `AARCH64_AND_U3_FUZZ_RECEIPT.md`, `ARCHITECTURE.md`, `HARDWARE_90PCT.md`, `SMT_SOLVER_PLAN.md`, `TRACE2FSM_PLAN.md`) into `docs/metal/` with live `physproof-system/metal/` relative links and indexed them in `docs/README.md` (resolving 404 failures in the live Docs Archive and `#journal`).
