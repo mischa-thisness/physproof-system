@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Observatory & Public Read-Only Remote API Documentation Sync (`README.md` — 2026-12-21):**
+  - Updated live observatory & agent access documentation to reflect `physproof-live v0.19.7`: `22`-tool / `19`-resource Remote MCP `2025-11-25` (including dedicated `physproof_metal_status` & `physproof_epistemic_quorum` tools) and direct zero-auth root endpoints `/metal-status.json`, `/epistemic-manifest.json`, and `/noetheron-fixtures.json`.
+
 ### Added
 - **Post-Quantum & Modern Constant-Time RV64IM Kernel Proofs (`os/PhysProofOS/SuperoptPQC.lean` — 2026-12-20):**
   - Added standalone pure-kernel `PhysProofOS.SuperoptPQC` (`3,493` lines, `0` `sorry`, `0` `bv_decide`, `0` `native_decide`, all `9/9` `#print axioms` strictly `[propext, Classical.choice, Quot.sound]`, cold-compiled `rc=0` in `60.65 s` on stock `Lean v4.37.0` Release) universally proving locked-PMP `LeafFuncSysCtEquiv` + `SysFramePreserved` + exact modular/algebraic equivalence across `7` superoptimized RV64IM kernels (`157 -> 122`, `-22.29%`): NIST FIPS 203 `ML-KEM` Montgomery/Barrett/NTT, RFC 7748 `X25519` `cswap` & 5×51-bit $\mathbb{F}_{2^{255}-19}$ carry-fold, and FIPS 202 `Keccak-f[1600]` $\chi$/$\theta$, plus `5/5` constructive kernel-rejected PQC mutants.
