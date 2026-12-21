@@ -237,12 +237,12 @@ class WasmThreeAxisGateTests(unittest.TestCase):
     def test_zero_axiom_tier_resolution_and_backward_compat(self) -> None:
         import ndjson_signature_gate as nsg  # noqa: E402
 
-        # All 39 SYSTEM_PROOFS: 6 pure-CIC_0 cmos0_* entries default to zero_axiom; 33 kernel_pure default to kernel_pure
-        self.assertEqual(len(ep.SYSTEM_PROOFS), 39)
+        # All 41 SYSTEM_PROOFS: 6 pure-CIC_0 cmos0_* entries default to zero_axiom; 35 kernel_pure default to kernel_pure
+        self.assertEqual(len(ep.SYSTEM_PROOFS), 41)
         cmos_specs = [s for s in ep.SYSTEM_PROOFS if s["key"].startswith("cmos0_")]
         non_cmos_specs = [s for s in ep.SYSTEM_PROOFS if not s["key"].startswith("cmos0_")]
         self.assertEqual(len(cmos_specs), 6)
-        self.assertEqual(len(non_cmos_specs), 33)
+        self.assertEqual(len(non_cmos_specs), 35)
         for spec in cmos_specs:
             self.assertEqual(ep.resolve_entry_tier(spec), "zero_axiom")
             self.assertEqual(nsg.resolve_entry_tier(spec), "zero_axiom")
@@ -287,9 +287,9 @@ class WasmThreeAxisGateTests(unittest.TestCase):
                 for s in ep.SYSTEM_PROOFS
             ]
             merged = ep.canonicalize_merged_proofs(loaded, exported)
-            self.assertEqual(len(merged), 85)
-            self.assertEqual(len({p["key"] for p in merged}), 85)
-            # Deterministic order: [46 PhysProof] + [6 cmos0_*] + [33 system]
+            self.assertEqual(len(merged), 87)
+            self.assertEqual(len({p["key"] for p in merged}), 87)
+            # Deterministic order: [46 PhysProof] + [6 cmos0_*] + [35 system]
             self.assertTrue(all(p["key"].startswith("pp_") for p in merged[:46]))
             self.assertTrue(all(p["key"].startswith("cmos0_") for p in merged[46:52]))
             self.assertTrue(all(p["key"].startswith(("leanos_", "soc_", "system_")) for p in merged[52:]))

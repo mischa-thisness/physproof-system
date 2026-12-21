@@ -109,6 +109,31 @@ def _parse_soc_loop_lists() -> tuple[list[tuple[str, str]], list[tuple[str, str]
 def load_package_specs() -> dict[str, tuple[pathlib.Path, list[str], list[str]]]:
     ci_os_txt = CI_OS_YML.read_text(encoding="utf-8")
     os_imports, os_thms = _parse_imports_and_axioms(_extract_heredoc_block(ci_os_txt, "/tmp/ci_axioms.lean"))
+    if (REPO_ROOT / "os" / "PhysProofOS" / "SuperoptChaChaPoly.lean").is_file():
+        if "PhysProofOS.SuperoptChaChaPoly" not in os_imports:
+            os_imports.append("PhysProofOS.SuperoptChaChaPoly")
+        for _thm in (
+            "PhysProofOS.SuperoptChaChaPoly.opt_chacha20_qr_valid_frame",
+            "PhysProofOS.SuperoptChaChaPoly.ref_chacha20_qr_valid_frame",
+            "PhysProofOS.SuperoptChaChaPoly.opt_chacha20_qr_rfc8439_test_vector",
+            "PhysProofOS.SuperoptChaChaPoly.opt_chacha20_qr_ct_ok",
+            "PhysProofOS.SuperoptChaChaPoly.opt_chacha20_qr_ct_trace_pmp",
+            "PhysProofOS.SuperoptChaChaPoly.opt_chacha20_qr_sys_ct_equiv",
+            "PhysProofOS.SuperoptChaChaPoly.poly1305_two_pass_and_step3_exact",
+            "PhysProofOS.SuperoptChaChaPoly.opt_poly1305_reduce_valid_frame",
+            "PhysProofOS.SuperoptChaChaPoly.ref_poly1305_reduce_valid_frame",
+            "PhysProofOS.SuperoptChaChaPoly.opt_poly1305_reduce_boundary_zero",
+            "PhysProofOS.SuperoptChaChaPoly.opt_poly1305_reduce_ct_ok",
+            "PhysProofOS.SuperoptChaChaPoly.opt_poly1305_reduce_ct_trace_pmp",
+            "PhysProofOS.SuperoptChaChaPoly.opt_poly1305_reduce_sys_ct_equiv",
+            "PhysProofOS.SuperoptChaChaPoly.mutant_chacha20_rot15_rejected",
+            "PhysProofOS.SuperoptChaChaPoly.mutant_chacha20_secret_branch_rejected",
+            "PhysProofOS.SuperoptChaChaPoly.mutant_poly1305_mod_minus4_rejected",
+            "PhysProofOS.SuperoptChaChaPoly.mutant_poly1305_secret_load_rejected",
+            "PhysProofOS.SuperoptChaChaPoly.superopt_chacha_poly_headline_bundle",
+        ):
+            if _thm not in os_thms:
+                os_thms.append(_thm)
     aeneas_imports, aeneas_thms = _parse_imports_and_axioms(
         _extract_heredoc_block(ci_os_txt, "/tmp/ci_aeneas_axioms.lean")
     )

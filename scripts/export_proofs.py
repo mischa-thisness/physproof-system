@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reproducible lean4export 3.1.0 + nanoda_lib 0.4.33 proof closure exporter & R2 publisher.
 
-Exports all 39 PhysProof System (isa/ + os/ + silicon/ incl. 6 pure-CIC_0 cmos0_* + integration/) headline theorem proof closures via
+Exports all 41 PhysProof System (isa/ + os/ + silicon/ incl. 6 pure-CIC_0 cmos0_* + integration/) headline theorem proof closures via
 Lean v4.37.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
 typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify` + 1T `kernel.wasm`),
 compresses deterministically (`mtime=0`, gzip level 9), writes `system-proofs.json` and
@@ -119,8 +119,8 @@ LEGACY_WASM_CEILINGS: dict[str, dict[str, Any]] = {}
 
 WASM_ISA_FEATURES = "+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext"
 
-# Canonical 39 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json
-# in deterministic canonical order: [6 pure-CIC_0 cmos0_*] + [33 kernel_pure ISA/OS/SoC/Integration].
+# Canonical 41 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json
+# in deterministic canonical order: [6 pure-CIC_0 cmos0_*] + [35 kernel_pure ISA/OS/SoC/Integration].
 SYSTEM_PROOFS: list[dict[str, Any]] = [
     # --- Layers 1-2: Tier-0 Pure CIC_0 CMOS Silicon Spine (6 proofs, 0 axioms / 0 Quot / 0 opaque) ---
     {
@@ -189,7 +189,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "decl": "PhysProofSoC.Cmos0.cmos0_landauer_slice_sky130_300k",
         "summary": "Tier-0 Pure CIC_0 (0/0/0) thermodynamic switching-floor coupling of SOC-004 LandauerTile to SKY130 1.8 V 1 fF CMOS toggles: every erased bit dissipates > 500,000 x k_B T ln 2 at 300 K (174 decls, 44.2 KiB gz, 43.2 ms Wasm).",
     },
-    # --- Layer 4: PhysProofOS (14 proofs) + Layer 3: PhysProofISA (4 proofs) ---
+    # --- Layer 4: PhysProofOS (16 proofs) + Layer 3: PhysProofISA (4 proofs) ---
     {
         "key": "leanos_stage3_sv39_opt",
         "pkg": "os",
@@ -269,6 +269,22 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "module": "PhysProofOS.SuperoptCryptoCerts",
         "decl": "PhysProofOS.SuperoptCryptoCerts.superopt_crypto_certs_headline_bundle",
         "summary": "Offline CEGIS RV64IM crypto/field/CT superoptimizer pure-Lean 4 certificates: 7 branchless CT kernels (wc_mac_block_p61 48->18 -62.5%, p61_mul 17->13, p61_mod_reduce 10->9, p61_add_mod 8->7, ct_select64 7->6, ct_eq64 5->3, ct_is_zero64 5->2; 100->58 total, -42.0%, zero solver trust) + 4 kernel-killed mutants.",
+    },
+    {
+        "key": "leanos_superopt_chacha20",
+        "pkg": "os",
+        "tier": "PhysProof OS · Superopt & CT",
+        "module": "PhysProofOS.SuperoptChaChaPoly",
+        "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_chacha20_headline_bundle",
+        "summary": "RFC 8439 ChaCha20 ARX quarter-round constant-time RV64IM superopt certificate: 25->21 insns (-16.0%), official RFC 8439 §2.1.1 test vector, locked-PMP LeafFuncSysCtEquiv across all 4 words + 2 kernel-rejected mutants (rotl 15, secret beq branch).",
+    },
+    {
+        "key": "leanos_superopt_poly1305",
+        "pkg": "os",
+        "tier": "PhysProof OS · Superopt & CT",
+        "module": "PhysProofOS.SuperoptChaChaPoly",
+        "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_poly1305_headline_bundle",
+        "summary": "RFC 8439 Poly1305 F_{2^130-5} 5x26-bit carry propagation & branchless conditional subtraction RV64IM superopt certificate: 67->55 insns (-17.9%), exact boundary c=2^130-5->0 witness, locked-PMP LeafFuncSysCtEquiv across all 5 limbs + 2 kernel-rejected mutants (2^130-4 modulus, secret ld).",
     },
     {
         "key": "leanos_microkernel_opt",
