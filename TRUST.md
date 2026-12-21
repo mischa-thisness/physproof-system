@@ -30,9 +30,9 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 <!-- BEGIN TRUST-PINS -->
 | Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
-| `pinned_sha` | `45b540e10c599dc019a07b386407012aa96ae1be` | `physproof-system` `HEAD` |
+| `pinned_sha` | `bb0bbf47b504f2b8defd928b2c7ac508d7c89d10` | `physproof-system` `HEAD` |
 | `toolchain` | `leanprover/lean4:v4.37.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
-| `lean_files` | `50` | `scripts/check_trust_surface.py` |
+| `lean_files` | `52` | `scripts/check_trust_surface.py` |
 | `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `native_decide_hits` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `bv_decide_hits` | `0` | All `8/8` legacy sites in `Rv64Isa.lean` + `BootProof.lean` permanently retired (`0` `Lean.ofReduceBool` / `0` `Lean.trustCompiler`) |
@@ -43,8 +43,8 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | `rtl_mutants_killed` | `11` | `silicon/PhysProofSoC/Mutants/Mutant01..Mutant11` |
 | `cmos_mutants_killed` | `6` | `silicon/PhysProofSoC/CmosMutants0.lean` |
 | `hardware_mutants_killed` | `17` | `11` RTL + `6` CMOS (`17/17` fail-closed) |
-| `system_closures` | `41` | `scripts/export_proofs.py` (`6` `cmos0_*` + `14` `PhysProofOS` + `4` `PhysProofISA` + `14` `soc_*` + `1` `system_*`) |
-| `verified_closures` | `116` | Merged `proofs.json` (`75` `PhysProof` + `41` `system`) |
+| `system_closures` | `43` | `scripts/export_proofs.py` (`6` `cmos0_*` + `14` `PhysProofOS` + `4` `PhysProofISA` + `14` `soc_*` + `1` `system_*`) |
+| `verified_closures` | `121` | Merged `proofs.json` (`78` `PhysProof` + `43` `system`) |
 | `wasm_roms` | `8` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` |
 | `ledger_roms` | `10` | Boot ROM entries audited in `SiliconScopeLedger.lean` (`SOC-005`) |
 | `qemu_roms` | `11` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin`) |
