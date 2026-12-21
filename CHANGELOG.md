@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added & Hardened
+- **`SystemSIM` (`physproof-system-sim/v1`), RV64 CEGIS `--sim-ledger` Seed Hook & Constitutional `Neon` Model-Floor Charter (`scripts/system_sim_ledger.py`, `os/scripts/rv64_cegis_superopt.py`, `os/scripts/test_system_sim_ledger.py`, `AGENTS.md` — 2026-12-21):**
+  - Added pure-stdlib `scripts/system_sim_ledger.py` (`kernel_authority == 0`, zero external dependencies, zero PII) enforcing the PhysProof Constitutional `Neon` Model Floor (`0` `Argon`/`Flash`/`Carbon`/`Hydrogen`/`7B`), TCB self-modification firewall (`metal/tcb/*`, `TRUST.md`, `scripts/check_trust_surface.py`, hardware mutant files), canonical Layer 1–4 & `metal/` root causes (`SYS-P1`..`SYS-P6`), and `evaluate_repair_churn_gate()` (`<= 40%` Gen 2–3 repair churn + `100%` retention across `11` RTL + `6` `CIC_0` CMOS + `6` forged-LRAT/VCG negative controls).
+  - Added optional `--sim-ledger` / `--policy-model` hook (`emit_cegis_system_sim_ledger`) in `os/scripts/rv64_cegis_superopt.py` emitting deterministic zero-PII seed `SystemSIM` records from the `7` verified crypto/CT RV64IM CEGIS targets without modifying any `.lean` file or `.bin` ROM (`+0 B` Wasm delta; `27/27` `os/scripts/test_*.py` tests PASS; `scripts/check_trust_surface.py` PASS).
+
 ### Changed
 - **Observatory & Public Read-Only Remote API Documentation Sync (`README.md` — 2026-12-21):**
   - Updated live observatory & agent access documentation to reflect `physproof-live v0.19.7`: `22`-tool / `19`-resource Remote MCP `2025-11-25` (including dedicated `physproof_metal_status` & `physproof_epistemic_quorum` tools) and direct zero-auth root endpoints `/metal-status.json`, `/epistemic-manifest.json`, and `/noetheron-fixtures.json`.

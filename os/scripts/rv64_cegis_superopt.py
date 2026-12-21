@@ -4266,6 +4266,29 @@ def verify_lean_crypto_certs() -> None:
     )
 
 
+def emit_cegis_system_sim_ledger(
+    results: Dict[str, Any],
+    out_path: pathlib.Path,
+    *,
+    policy_model: str = "Gemini Neon (High)",
+) -> Dict[str, Any]:
+    """Emit a deterministic zero-PII `physproof-system-sim/v1` ledger from CEGIS results (+0 B ROM/Wasm)."""
+    scripts_root = REPO_ROOT / "scripts"
+    if str(scripts_root) not in sys.path:
+        sys.path.insert(0, str(scripts_root))
+    import system_sim_ledger as sim_mod  # type: ignore[import-not-found]
+
+    ledger = sim_mod.seed_ledger_from_cegis_results(results, policy_model=policy_model)
+    sha = ledger.save(out_path)
+    return {
+        "schema": sim_mod.SCHEMA_SYSTEM_SIM,
+        "policy_model": ledger.policy_model,
+        "sim_ledger_sha256": sha,
+        "problem_count": len(ledger.problems),
+        "repair_churn_gate": ledger.repair_churn_gate,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Offline CEGIS / Z3-assisted RV64IM superoptimizer & pure-Lean 4 crypto certificate loop"
@@ -4283,6 +4306,17 @@ def main() -> int:
     ap.add_argument("--emit-qemu-bin", type=pathlib.Path, default=None, help="Write raw bare-metal RV64IM ROM binary (.bin)")
     ap.add_argument("--emit-qemu-elf", type=pathlib.Path, default=None, help="Write static ELF64 QEMU virt regression image (.elf + .bin)")
     ap.add_argument("--json-out", type=pathlib.Path, default=None, help="Write CEGIS synthesis telemetry JSON")
+    ap.add_argument(
+        "--sim-ledger",
+        type=pathlib.Path,
+        default=None,
+        help="Optional output path for deterministic zero-PII SystemSIM ledger (physproof-system-sim/v1)",
+    )
+    ap.add_argument(
+        "--policy-model",
+        default="Gemini Neon (High)",
+        help="Validated >= Neon policy model for SystemSIM provenance",
+    )
     args = ap.parse_args()
 
     eff_backend = resolve_backend(args.backend)
@@ -4383,6 +4417,18 @@ def main() -> int:
             },
         }
         args.json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    if args.sim_ledger:
+        sim_info = emit_cegis_system_sim_ledger(
+            results,
+            args.sim_ledger,
+            policy_model=args.policy_model,
+        )
+        print(
+            f"[sim-ledger] Wrote {args.sim_ledger} "
+            f"(sha256={sim_info['sim_ledger_sha256'][:16]}..., "
+            f"model={sim_info['policy_model']}, problems={sim_info['problem_count']})"
+        )
 
     return 0
 
