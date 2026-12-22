@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -114,6 +115,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertRegex(out, r"a .*about a  \[missing: absent\]")
         self.assertFalse((self.dir / "ran").exists())
+
+
+@unittest.skipIf(os.name == "nt", "the fake rustc is a shell script")
+class RustTargetTests(unittest.TestCase):
+    def test_looking_for_a_toolchain_does_not_install_it(self) -> None:
+        # rustup downloads a missing toolchain when a program of it is started, unless RUSTUP_AUTO_INSTALL is 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            rustc = Path(tmp) / "rustc"
+            rustc.write_text(f'#!/bin/sh\n[ "$RUSTUP_AUTO_INSTALL" = 0 ] || touch "{tmp}/installed"\necho "{tmp}"\n', encoding="utf-8")
+            rustc.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
+                self.assertTrue(check.has_rust_target("some-target", "1.2.3"))
+            self.assertFalse((Path(tmp) / "installed").exists())
 
 
 class TableTests(unittest.TestCase):

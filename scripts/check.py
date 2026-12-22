@@ -41,7 +41,8 @@ RUSTC_PINNED = "1.100.0"
 
 
 def has_rust_target(target: str, toolchain: str | None = None) -> bool:
-    env = {**os.environ, **({"RUSTUP_TOOLCHAIN": toolchain} if toolchain else {})}
+    # Without RUSTUP_AUTO_INSTALL=0, rustup would download a toolchain that is only looked for here.
+    env = {**os.environ, "RUSTUP_AUTO_INSTALL": "0", **({"RUSTUP_TOOLCHAIN": toolchain} if toolchain else {})}
     try:
         res = subprocess.run(["rustc", "--print", "target-libdir", "--target", target], env=env, capture_output=True, text=True)
     except OSError:
