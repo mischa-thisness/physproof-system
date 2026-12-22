@@ -13,7 +13,11 @@ The exit code is 0 only if nothing failed; with --require-all a skipped check al
 To add a check, add an entry to CHECKS below the checks it depends on. A `test_*.py` file next to the
 scripts needs no entry: `unit-tests` runs all that no other check names.
 
-Not covered: the SKY130 layout run (LibreLane), which exists only in ci-silicon.yml.
+Not covered, only in the workflows:
+- the SKY130 layout run (LibreLane) in ci-silicon.yml
+- the axioms of the theorems listed in ci-os.yml and of PhysProofSystem.Custom0Lowering in
+  ci-silicon.yml. Here `soc` and `proof-export` check the axioms of their own theorems only, and
+  `epistemic` finds `sorry` but no custom axiom and no `native_decide`.
 """
 from __future__ import annotations
 
@@ -159,7 +163,7 @@ CHECKS: list[Check] = [
         needs=("lake", "Mathlib for os-aeneas"),
         after=("lean-isa",),
     ),
-    Check("epistemic", "headline theorems: axioms, vacuity, statement shape", (py("scripts/run_epistemic_sweep.py", "--self-test"),), needs=("lake",), after=("lean-integration",)),
+    Check("epistemic", "headline theorems: no `sorry`, vacuity, statement shape", (py("scripts/run_epistemic_sweep.py", "--self-test"),), needs=("lake",), after=("lean-integration",)),
     Check(
         "superopt",
         "the kernel accepts the optimized ROMs and rejects the wrong ones",
