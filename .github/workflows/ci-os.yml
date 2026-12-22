@@ -484,7 +484,7 @@ jobs:
         run: |
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL
-          FLAGS="--out build/lean-os.json"
+          FLAGS="--out build/lean-os.json --require-qemu"
           if [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             if [ -n "$PHYSPROOF_LIVE_TOKEN" ]; then
               FLAGS="$FLAGS --stream"
