@@ -1,7 +1,7 @@
 use noetheron_core_bdag::blake3_mini;
 use noetheron_core_bdag::conv_cert::{
-    CONV_FLAG_STRUCT_ETA, EXPR_APP, EXPR_BVAR, EXPR_CONST, EXPR_LAM, EXPR_PROJ, EXPR_SORT,
-    OP_BETA, OP_CONGR_APP, OP_ETA, OP_KLR_IOTA, OP_PI, OP_REFL, OP_SYM, OP_TRANS,
+    CONV_FLAG_STRUCT_ETA, EXPR_APP, EXPR_BVAR, EXPR_CONST, EXPR_FORALL, EXPR_LAM, EXPR_NAT_LIT,
+    EXPR_PROJ, EXPR_SORT, OP_BETA, OP_CONGR_APP, OP_ETA, OP_KLR_IOTA, OP_PI, OP_REFL, OP_SYM, OP_TRANS,
 };
 use noetheron_core_bdag::regvm::{
     P61_MODULUS, RV_ADD, RV_ASSERT_EQ, RV_HALT, RV_LOAD_IMM, RV_MUL_MOD_P61,
@@ -108,6 +108,20 @@ impl BdagBuilder {
         b.extend_from_slice(&ty.to_le_bytes());
         b.extend_from_slice(&body.to_le_bytes());
         b.push(0);
+        self.exprs.push(b);
+        id
+    }
+
+    fn add_expr_forall(&mut self, bname: u32, ty: u32, body: u32) -> u32 {
+        let id = self.add_expr_lam(bname, ty, body);
+        self.exprs[id as usize][0] = EXPR_FORALL;
+        id
+    }
+
+    fn add_expr_nat(&mut self, val: u64) -> u32 {
+        let id = self.exprs.len() as u32;
+        let mut b = vec![EXPR_NAT_LIT];
+        b.extend_from_slice(&val.to_le_bytes());
         self.exprs.push(b);
         id
     }
@@ -479,4 +493,21 @@ fn propagates_lean_compat_transitively_across_plane2_opaque_boundary() {
     tampered[idx] ^= 0x01;
     let rec2 = verify_bdag_small_nostd(&tampered, VerifyPolicy::default()).unwrap();
     assert_ne!(rec.h_sig, rec2.h_sig);
+}
+
+/// Pins the limit stated in the crate documentation, not a feature.
+#[test]
+fn accepts_an_ill_typed_proof_because_it_does_not_type_check() {
+    // theorem falso : ∀ p : Prop, p := 42
+    let mut b = BdagBuilder::new();
+    let anon = b.add_name_anon();
+    let falso = b.add_name_str(anon, "falso");
+    let l0 = b.add_level_zero();
+    let prop = b.add_expr_sort(l0);
+    let p = b.add_expr_bvar(0);
+    let stmt = b.add_expr_forall(anon, prop, p);
+    let val = b.add_expr_nat(42);
+    b.root_decl_idx = b.add_decl_thm(falso, stmt, val, 0, 0);
+    let rec = verify_bdag_small_nostd(&b.finish(), VerifyPolicy::default()).unwrap();
+    assert!(rec.is_pure_cic0());
 }

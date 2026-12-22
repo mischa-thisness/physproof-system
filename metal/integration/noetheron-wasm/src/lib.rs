@@ -1,7 +1,8 @@
 #![no_std]
 
 //! Lazy-loaded `#![no_std]` WebAssembly32 wrapper exporting the 3-function
-//! Noetheron C ABI over `noetheron-core-bdag` (`1,724` LOC) + `noetheron-ext-edag` (`328` LOC).
+//! Noetheron C ABI over `noetheron-core-bdag` and `noetheron-ext-edag`.
+//! `.bdag` files are checked for structure and hashes, not type-checked.
 //! All scratch arrays reside in `.bss` (`0` bytes in the compiled `.wasm` binary).
 
 use core::arch::wasm32::unreachable;
@@ -57,8 +58,8 @@ pub extern "C" fn noetheron_last_flags() -> u32 {
     unsafe { core::ptr::read_volatile(core::ptr::addr_of!(LAST_FLAGS)) }
 }
 
-/// Verify a `.bdag` v0.1 payload of length `len` written at `noetheron_input_ptr()`.
-/// Returns `0` on verified accept, non-zero error code on fail-closed reject.
+/// Validate structure and hashes (no type check) of a `.bdag` v0.1 payload of length `len` written at `noetheron_input_ptr()`.
+/// Returns `0` on accept, non-zero error code on reject.
 #[unsafe(no_mangle)]
 pub extern "C" fn noetheron_verify_bdag(len: u32, permit_custom_axioms: u32) -> u32 {
     let n = len as usize;

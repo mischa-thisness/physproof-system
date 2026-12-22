@@ -4,9 +4,10 @@
 //! `noetheron-rv64-self-verify` — Bare-metal RV64GC (`riscv64gc-unknown-none-elf`)
 //! M-mode self-verification firmware booting directly on QEMU `virt` (`-bios none`).
 //!
-//! Runs zero-heap `#![no_std]` `#![forbid(unsafe_code)]` `noetheron-core-bdag` (`1,724` LOC)
-//! and `noetheron-ext-edag` (`328` LOC) directly on RV64GC silicon:
-//! 1. Verifies canonical pure-`CIC_0` `.bdag` v0.1 (`Dual-P61` RegVM + `stage0-lrat-check` LRAT).
+//! Runs zero-heap `#![no_std]` `#![forbid(unsafe_code)]` `noetheron-core-bdag` and
+//! `noetheron-ext-edag` on RV64GC. `.bdag` files are checked for structure and hashes, not
+//! type-checked:
+//! 1. Accepts the canonical `.bdag` v0.1 (`Dual-P61` RegVM + `stage0-lrat-check` LRAT).
 //! 2. Rejects `#94` single-component `«Quot.sound»` spoof `.bdag` mutant fail-closed.
 //! 3. Verifies canonical `CLASS A (0x0007)` `ProspectivePreCommitted` Rb-Cs `.edag` v0.1 witness.
 //! 4. Rejects `CalAncestorOverlap` `.edag` mutant fail-closed.

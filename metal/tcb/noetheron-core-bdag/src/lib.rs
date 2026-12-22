@@ -1,19 +1,27 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! `noetheron-core-bdag` — Minimal `#![no_std]` `#![forbid(unsafe_code)]` Core-BDAG
-//! proof-certificate verifier (`CNL-20261220-3702` Wave 1B-α / 1B-β).
+//! `noetheron-core-bdag` — structural and hash validator for `.bdag` v0.1 files
+//! (`CNL-20261220-3702`).
 //!
-//! Architecture invariants:
-//! - Zero external crates.io dependencies (reuses `stage0-lrat-check` + `vm-pcbm-format`).
-//! - Zero floating-point types or operations (`0` `f32`/`f64`).
-//! - Zero dead physics/2LTT kernel opcodes (`Dim` HNF / `R_thermo` / 2LTT stripped).
-//! - Content-addressed BLAKE3-256 `(H_sig, H_cert)` with monotonic transitive
-//!   `FLAG_LEAN_COMPAT` taint propagation across `(H_sig, H_cert)` Plane-2 cuts.
-//! - Immune by wire/checker construction to `nanoda_lib #94, #95, #96, #100, #101, #102`
-//!   and `lean4#17202`.
-//! - Compiles cleanly on native hosts, `wasm32-unknown-unknown`, and
-//!   `riscv64gc-unknown-none-elf`.
+//! **It does not type-check.** An accepted file is well formed, but its proof terms may be
+//! wrong: a file that states `theorem falso : ∀ p : Prop, p := 42` is accepted. Acceptance
+//! is no evidence that a theorem holds, and this crate is not an independent check of
+//! anything a Lean kernel has checked.
+//!
+//! Checked:
+//! - header CRC, limits, section framing, and that table indices only point backwards;
+//! - axioms other than `propext`, `Classical.choice` and `Quot.sound` are refused unless
+//!   the policy permits them, and a one-component name such as `«Quot.sound»` does not
+//!   count as one of them;
+//! - projections of structures declared in the file stay within their field count;
+//! - the shape of each `ConvCert` step, see [`conv_cert`] for what that leaves open;
+//! - the RegVM program runs to its end, and an embedded LRAT refutation refutes the CNF
+//!   stored next to it. Neither is tied to the statement of the root declaration;
+//! - `H_sig` and `H_cert` match the values declared in the header, if there are any.
+//!
+//! The crate has no external dependencies and uses no floating point. It builds for hosts,
+//! `wasm32-unknown-unknown` and `riscv64gc-unknown-none-elf`.
 
 #[cfg(any(feature = "std", test))]
 extern crate std;
@@ -70,7 +78,8 @@ impl Default for VerifyPolicy {
     }
 }
 
-/// Verified cryptographic & epistemic receipt returned by `verify_bdag`.
+/// Digests and flags of an accepted file. It says nothing about the truth of the root
+/// declaration, see the crate documentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifyReceipt {
     pub h_sig: [u8; 32],
@@ -84,6 +93,8 @@ pub struct VerifyReceipt {
 }
 
 impl VerifyReceipt {
+    /// No declaration in the file is an axiom, `Quot` primitive, opaque constant or
+    /// boundary. The declarations themselves have not been type-checked.
     pub const fn is_pure_cic0(&self) -> bool {
         (self.computed_flags
             & (FLAG_CLASSICAL | FLAG_QUOT | FLAG_OPAQUE | FLAG_CUSTOM_AXIOM | FLAG_PRUNED_BOUNDARY))
@@ -139,8 +150,8 @@ fn classify_standard_axiom(
     Ok(FLAG_CUSTOM_AXIOM)
 }
 
-/// Verify a `.bdag` v0.1 binary certificate strictly from a `PROT_READ` byte slice
-/// using caller-provided zero-heap scratch buffers.
+/// Validate the structure and hashes of a `.bdag` v0.1 file using caller-provided scratch
+/// buffers. Does not type-check, see the crate documentation.
 pub fn verify_bdag_with_scratch(
     bytes: &[u8],
     policy: VerifyPolicy,
@@ -703,7 +714,7 @@ fn verify_embedded_lrat_section(
         .map_err(|_| BdagError::LratFailed)
 }
 
-/// Convenience stack-backed verifier for small Plane-1 / bare-metal RV64GC payloads
+/// Convenience stack-backed validator for small Plane-1 / bare-metal RV64GC payloads
 /// (`<= 2048` exprs, `<= 1024` names, `<= 128` structs).
 pub fn verify_bdag_small_nostd(
     bytes: &[u8],
@@ -730,7 +741,7 @@ pub fn verify_bdag_small_nostd(
     verify_bdag_with_scratch(bytes, policy, &mut scratch)
 }
 
-/// Heap-backed verifier for large Plane-2 Mathlib4 closures (available when `std` or `test`).
+/// Heap-backed validator for large files (available when `std` or `test`).
 #[cfg(any(feature = "std", test))]
 pub fn verify_bdag_alloc(
     bytes: &[u8],
