@@ -187,6 +187,12 @@ class EdaTests(unittest.TestCase):
             self.assertEqual(stop.exception.code, 2)
             self.assertIn("--no-eda cannot be combined", err.getvalue())
 
+    def test_mutants_alone_cannot_require_eda(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+            sl.main(["--only", "mutants", "--require-eda"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("runs no EDA", err.getvalue())
+
     def test_require_eda_fails_on_a_skip(self) -> None:
         rc, out = self.run_eda("--require-eda")
         self.assertEqual(rc, 1)

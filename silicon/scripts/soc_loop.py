@@ -737,6 +737,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.no_eda and (args.publish or args.require_eda or args.only == "eda"):
         ap.error("--no-eda cannot be combined with --publish, --require-eda or --only eda")
+    if args.only == "mutants" and args.require_eda:
+        ap.error("--require-eda cannot be combined with --only mutants, which runs no EDA stage")
     if args.only and (args.publish or args.stream):
         ap.error("--only cannot be combined with --publish or --stream")
     require_eda = args.require_eda or args.publish
