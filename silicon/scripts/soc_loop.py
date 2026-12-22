@@ -732,8 +732,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_ENDPOINT", DEFAULT_ENDPOINT))
     ap.add_argument("--room", default="soc")
     ap.add_argument("--require-eda", action="store_true", help="Fail if an EDA stage was skipped (implied by --publish)")
+    ap.add_argument("--no-eda", action="store_true", help="Leave the EDA stages out; run them with --only eda")
     ap.add_argument("--only", choices=("mutants", "eda"), help="Run a single stage and write no manifest")
     args = ap.parse_args(argv)
+    if args.no_eda and (args.publish or args.require_eda or args.only == "eda"):
+        ap.error("--no-eda cannot be combined with --publish, --require-eda or --only eda")
     if args.only and (args.publish or args.stream):
         ap.error("--only cannot be combined with --publish or --stream")
     require_eda = args.require_eda or args.publish
@@ -814,7 +817,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if do_stream:
         stream_event(args.endpoint, args.room, live_token, kind="tool", module="rtl/physproof_soc.v", text="[5/5 EDA] Running Verilator / Icarus TB / Yosys ECP5 + equiv...")
-    eda_res = stage_linux_eda()
+    eda_res = {} if args.no_eda else stage_linux_eda()
     eda_failed, eda_skipped = report_eda(eda_res, require_eda)
     if eda_failed:
         return 1
@@ -885,7 +888,7 @@ def main(argv: list[str] | None = None) -> int:
     out_path = pathlib.Path(args.out)
     out_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     out_path.write_bytes(out_bytes)
-    skip_note = f"; EDA skipped: {'; '.join(eda_skipped)}" if eda_skipped else ""
+    skip_note = f"; EDA skipped: {'; '.join(eda_skipped)}" if eda_skipped else "; EDA left out (--no-eda)" if args.no_eda else ""
     print(f"[DONE] Wrote {out_path} ({len(out_bytes)} B){skip_note}")
 
     if args.publish:

@@ -900,6 +900,7 @@ def main() -> int:
     ap.add_argument("--wasm-max-ms", type=float, default=WASM_TIME_MAX_MS, help="Override 1T Wasm verify ceiling in ms (default: 5000)")
     ap.add_argument("--summary-md", type=pathlib.Path, default=None, help="Optional Markdown file to append 3-axis telemetry table (also auto-appends to $GITHUB_STEP_SUMMARY)")
     ap.add_argument("--merge-manifest", type=pathlib.Path, default=None, help="Existing proofs.json to merge with (writes merged proofs.json to --out-dir and updates --write-manifest if set)")
+    ap.add_argument("--no-merge", action="store_true", help="Do not write the merged proofs.json, which reads the list of PhysProof closures from --endpoint")
     ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
     ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2 (blocked if 3-axis Wasm gate fails)")
     ap.add_argument("--publish-only", action="store_true", help="Verify SHA256SUMS.txt & wasm-gate-report.json in --out-dir and publish to R2 with zero Lean/Lake execution (isolated CI job)")
@@ -928,6 +929,8 @@ def main() -> int:
     if args.publish and args.skip_wasm_gate:
         raise SystemExit("ERROR: --publish cannot be combined with --skip-wasm-gate (3-axis Wasm gate is mandatory for R2 publish)")
 
+    if args.publish and args.no_merge:
+        raise SystemExit("ERROR: --publish needs the merged proofs.json; leave out --no-merge")
     if args.publish and args.no_pin_check:
         raise SystemExit("ERROR: --publish cannot be combined with --no-pin-check")
 
@@ -1151,7 +1154,7 @@ def main() -> int:
 
     # Build merged manifest when all system closures were exported.
     merged_manifest: dict[str, Any] | None = None
-    if len(exported_entries) == len(SYSTEM_PROOFS):
+    if len(exported_entries) == len(SYSTEM_PROOFS) and not args.no_merge:
         base_entries = load_base_physproof_entries(args.merge_manifest, args.endpoint)
         merged_manifest = {
             "schema": "ppl-proofs-v1",

@@ -180,6 +180,13 @@ class EdaTests(unittest.TestCase):
         self.assertIn("SKIPPED: verilator (not found in PATH: verilator)", out)
         self.assertNotIn("pass", out.lower())
 
+    def test_no_eda_cannot_be_published(self) -> None:
+        for flags in (["--publish"], ["--require-eda"], ["--only", "eda"]):
+            with self.subTest(flags), contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+                sl.main(["--no-eda", *flags])
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn("--no-eda cannot be combined", err.getvalue())
+
     def test_require_eda_fails_on_a_skip(self) -> None:
         rc, out = self.run_eda("--require-eda")
         self.assertEqual(rc, 1)
