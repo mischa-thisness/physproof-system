@@ -7,6 +7,7 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'os-aeneas/**'
+      - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
@@ -17,6 +18,7 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'os-aeneas/**'
+      - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
@@ -47,25 +49,7 @@ jobs:
       - name: Verify lean-toolchain parity across root and all 5 packages & hoisted PhysProofISA.ConstTime hygiene
         working-directory: .
         run: |
-          for pkg in isa os os-aeneas silicon integration; do
-            diff -u lean-toolchain "${pkg}/lean-toolchain"
-          done
-          python3 - <<'PY'
-          import pathlib, re
-          isa_ct = pathlib.Path("isa/PhysProofISA/ConstTime.lean").read_text(encoding="utf-8")
-          isa_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", isa_ct, re.M)
-          assert isa_imports, "isa/PhysProofISA/ConstTime.lean must declare explicit PhysProofISA imports"
-          bad_isa = [m for m in isa_imports if not m.startswith("PhysProofISA.")]
-          assert not bad_isa, f"isa/PhysProofISA/ConstTime.lean must import strictly PhysProofISA.*, found: {bad_isa}"
-          os_ct = pathlib.Path("os/PhysProofOS/ConstTime.lean").read_text(encoding="utf-8")
-          os_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", os_ct, re.M)
-          assert os_imports == ["PhysProofISA.ConstTime"], f"os/PhysProofOS/ConstTime.lean shim must import only PhysProofISA.ConstTime, found: {os_imports}"
-          for pkg in ("isa", "os", "silicon", "integration"):
-              lm = pathlib.Path(pkg) / "lake-manifest.json"
-              if lm.is_file():
-                  assert "mathlib" not in lm.read_text(encoding="utf-8").lower(), f"Zero-Mathlib core violated in {lm}"
-          print(f"Hoisted ConstTime hygiene + zero-Mathlib manifest gate PASSED: isa={isa_imports}, os_shim={os_imports}")
-          PY
+          python3 scripts/check_layout.py
           python3 scripts/check_trust_surface.py --self-test
 
       - name: Cache Lean 4 toolchain & isa/os .lake build artifacts

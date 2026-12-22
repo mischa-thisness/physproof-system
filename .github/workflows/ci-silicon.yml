@@ -8,6 +8,7 @@ on:
       - 'os/**'
       - 'silicon/**'
       - 'integration/**'
+      - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
@@ -19,6 +20,7 @@ on:
       - 'os/**'
       - 'silicon/**'
       - 'integration/**'
+      - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
@@ -52,35 +54,7 @@ jobs:
       - name: Verify lean-toolchain parity & strict silicon/ diamond isolation (zero os/ dep)
         working-directory: .
         run: |
-          for pkg in isa os os-aeneas silicon integration; do
-            diff -u lean-toolchain "${pkg}/lean-toolchain"
-          done
-          python3 - <<'PY'
-          from pathlib import Path
-          lf = Path("silicon/lakefile.toml").read_text(encoding="utf-8")
-          for forbidden in ("../os", "PhysProofOS", "LeanOS"):
-              assert forbidden not in lf, f"silicon/lakefile.toml must not depend on OS ({forbidden})"
-          for lean_file in Path("silicon/PhysProofSoC").rglob("*.lean"):
-              txt = lean_file.read_text(encoding="utf-8")
-              assert "import PhysProofOS" not in txt and "import LeanOS" not in txt, f"OS import leaked into {lean_file}"
-          isa_ct = Path("isa/PhysProofISA/ConstTime.lean")
-          assert isa_ct.is_file(), "Missing isa/PhysProofISA/ConstTime.lean"
-          isa_imports = [ln.strip() for ln in isa_ct.read_text(encoding="utf-8").splitlines() if ln.strip().startswith("import ")]
-          assert isa_imports, "isa/PhysProofISA/ConstTime.lean must declare explicit PhysProofISA imports"
-          for s in isa_imports:
-              assert s.startswith("import PhysProofISA."), f"isa/PhysProofISA/ConstTime.lean must import only PhysProofISA.*, got: {s}"
-          os_ct = Path("os/PhysProofOS/ConstTime.lean")
-          assert os_ct.is_file(), "Missing os/PhysProofOS/ConstTime.lean shim"
-          for line in os_ct.read_text(encoding="utf-8").splitlines():
-              s = line.strip()
-              if s.startswith("import "):
-                  assert s == "import PhysProofISA.ConstTime", f"os/PhysProofOS/ConstTime.lean shim must import only PhysProofISA.ConstTime, got: {s}"
-          for pkg in ("isa", "os", "silicon", "integration"):
-              lm = Path(pkg) / "lake-manifest.json"
-              if lm.is_file():
-                  assert "mathlib" not in lm.read_text(encoding="utf-8").lower(), f"Zero-Mathlib core violated in {lm}"
-          print("Diamond isolation + zero-Mathlib manifest + hoisted PhysProofISA.ConstTime gates PASSED")
-          PY
+          python3 scripts/check_layout.py
           python3 scripts/check_trust_surface.py --self-test
           python3 silicon/scripts/test_soc_loop.py
 
