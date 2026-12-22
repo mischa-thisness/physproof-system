@@ -129,12 +129,14 @@ def built_modules(root: Path, pkg: str) -> list[str]:
     lake = load_lakefile(root, pkg)
     roots_of = {lib["name"]: lib.get("roots", [lib["name"]]) for lib in lake.get("lean_lib", [])}
     roots_of |= {exe["name"]: [exe.get("root", exe["name"])] for exe in lake.get("lean_exe", [])}
+    # Lake builds an imported module only if a root is a prefix of its name.
+    prefixes = tuple(f"{root_module}." for roots in roots_of.values() for root_module in roots)
     todo = [m for target in lake.get("defaultTargets", []) for m in roots_of.get(target, [target])]
     found: set[str] = set()
     while todo:
         module = todo.pop()
         path = root / _module_path(pkg, module)
-        if module in found or not path.is_file():
+        if module in found or not f"{module}.".startswith(prefixes) or not path.is_file():
             continue
         found.add(module)
         todo += header_imports(path.read_text(encoding="utf-8"))
@@ -260,6 +262,11 @@ open Lean import I"""
         for args in (["init", "-q"], ["add", "-f", rel]):
             subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
+    def narrow_roots(root: Path, rel: str, text: str) -> None:
+        append(root, "os/lakefile.toml", 'roots = ["PhysProofOS.Basic"]\n')
+        write(root, "os/PhysProofOS/Basic.lean", "import PhysProofOS.New\n")
+        write(root, rel, text)
+
     def findings_after(rel: str | None = None, text: str = "", edit=write) -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -300,6 +307,7 @@ open Lean import I"""
         ("dependency `PhysProofISA`", ("os/lake-manifest.json", manifest)),
         ("dependency `PhysProofISA`", ("os/lake-manifest.json", other_lakefile)),
         ("dependency `Other`", ("os/lake-manifest.json", '{"packages": [{"name": "Other", "type": "path", "dir": ""}]}')),
+        ("os/PhysProofOS/New.lean: no default target", ("os/PhysProofOS/New.lean", "", narrow_roots)),
         ("build output", ("isa/.lake/build/lib/lean/PhysProofISA/Basic.olean", "", commit)),
     ]:
         hits = findings_after(*args)
