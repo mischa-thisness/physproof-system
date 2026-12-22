@@ -54,7 +54,7 @@ automation:
       tool_setup: "Zero-Mathlib Lean 4 (v4.37.0), Verilator, Icarus Verilog, Yosys ECP5 + yosys equiv (9/9), LibreLane 3.0.17 SKY130A PnR, and #![no_std] Rust soc.wasm"
     - method: manual
       prompting_notes: "Mischa directs non-speculative 4-phase RTL architecture, Stage-3 Sv39 + 8-PMP defense-in-depth, verified custom-0 ISA extensions, SiliconScopeLedger honesty tiers, and adversarial hardware mutant gates."
-  notes: Deterministic gatekeeper (scripts/soc_loop.py) checks Lean build, 48 headline #print axioms gates (+5 Custom0Lowering in CI) + 150 SOC-014 Cmos0/CmosMutants0/CmosBridge theorems, 17/17 killed HW mutants (11/11 RTL + 6/6 pure-CIC_0 CMOS), lake exe emit_soc, soc.wasm, and Linux EDA (9/9 yosys equiv).
+  notes: Deterministic gatekeeper (scripts/soc_loop.py) checks Lean build, 50 headline #print axioms gates (+5 Custom0Lowering in CI) + 150 SOC-014 Cmos0/CmosMutants0/CmosBridge theorems, 17/17 killed HW mutants (11/11 RTL + 6/6 pure-CIC_0 CMOS), lake exe emit_soc, soc.wasm, and Linux EDA (9/9 yosys equiv).
 status:
   scope: 10 standalone silicon Lean modules (Cmos0, CmosMutants0, CmosBridge, RtlIr, Mac61Tile, LandauerTile, SocCore, RefinementProof, RtlConstTime, SiliconScopeLedger — zero OS dep) plus 3 integration modules (PhysProofSystem.BootVerification, Custom0Lowering, EmitMain), 17/17 killed HW mutants (11/11 mandatory failing RTL mutants + 6/6 pure-CIC_0 CMOS mutants), 10 ledger / RTL-verified ROMs (8 interactive Wasm / 11 QEMU virt), 14-entry SiliconScopeLedger (SOC-001..SOC-014), and unified 18-edge Theory<->ISA/OS<->Silicon chain.
   sorry_count: 0
