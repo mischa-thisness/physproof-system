@@ -29,6 +29,9 @@ def check_assets(assets: pathlib.Path) -> dict[str, Any]:
     """Return the manifest of the closures in `assets`; raise unless all of them are verified."""
     keys = [spec["key"] for spec in ep.SYSTEM_PROOFS]
     ep.verify_export_dir(assets, keys)
+    checked = {f"{key}.ndjson.gz" for key in keys} | {"SHA256SUMS.txt", "wasm-gate-report.json", "proofs.json", "system-proofs.json"}
+    if other := sorted(path.name for path in assets.iterdir() if path.name not in checked):
+        raise RuntimeError(f"{assets} has files that the export of this version does not make: {other}")
     manifest = json.loads((assets / "system-proofs.json").read_text(encoding="utf-8"))
     exported = [entry["key"] for entry in manifest["proofs"]]
     if exported != keys or manifest["proof_count"] != len(keys):

@@ -119,6 +119,10 @@ class PublishReleaseTests(unittest.TestCase):
         (self.assets / "k2.ndjson.gz").write_bytes(b"other")
         self.refused("SHA-256 mismatch")
 
+    def test_file_that_no_gate_has_checked_is_refused(self) -> None:
+        (self.assets / "k3.ndjson.gz").write_bytes(b"from an earlier export")
+        self.refused("k3.ndjson.gz")
+
     def test_workflow_uses_this_script_and_has_no_default_tag(self) -> None:
         text = (SCRIPTS_DIR.parent / ".github" / "workflows" / "ci-proofs.yml").read_text(encoding="utf-8")
         self.assertIn("python3 scripts/publish_release.py", text)
