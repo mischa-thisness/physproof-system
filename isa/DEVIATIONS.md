@@ -11,6 +11,8 @@ most SoC proofs. A row says so when it is about another model:
 - `PhysProofISA.Rv64.step`: the first boot model.
 - `PhysProofISA.Rv64.stepSecure`: the model of the Stage-1 and Stage-2 kernels, with traps and 4 PMP
   entries.
+- `PhysProofISA.Sv39Mmu.translateSv39`: address translation on the state of `stepSecure`, used by the
+  Stage-2B theorems. `stepSecure` itself does not call it.
 - `PhysProofSoC.SocCore`: the model of the SoC core.
 - `silicon/crates/soc-wasm`: the Rust version of the SoC core. No proof connects it to the Lean
   model; its tests compare single behaviours.
@@ -50,6 +52,8 @@ new difference gets the next free number; numbers are not reused.
 | DEV-ISA-019 | The TLB may hold old translations until `sfence.vma`. Other harts, caches and memory ordering have their own rules. | One hart with sequential memory and no TLB. A change to a page table has effect at once; `fence` and `sfence.vma` only advance `pc` (`sfence.vma` traps in U-mode). | scope | This is one allowed behaviour. A missing `sfence.vma` in the firmware would not be noticed. |
 | DEV-ISA-020 | (`stepSecure`) As above. | `stepSecure` ignores `satp`, has 4 PMP entries and has no `FENCE`, no RV64M and none of the `*w` instructions of RV64I. | scope | Stage-1 and Stage-2 theorems hold for `satp` in bare mode. `rtl_inst_refines_stepSecure` has this as a premise. |
 | DEV-ISA-021 | (`step`) As above. | `step` covers the few instructions of the first boot ROM. It stores PMP registers but does not check accesses or lock bits, and any trap ends the run. | scope | Theorems about `step` say that the boot sequence runs. They say nothing about protection. |
+| DEV-ISA-022 | (`SocCore`) Devices and extra checks on memory are up to the platform. | `SocCore` and the Rust version return 0 when a load outside M-mode reads the vault, even if PMP allows the load. In M-mode, 8-byte loads and stores from `0x10001000` to `0x10001047` reach the MAC unit and the vault zeroizer. `Stage3Isa` has neither: the load returns the memory contents, and the device addresses raise an access fault. | scope | Allowed by the specification, but `SocCore` and `Stage3Isa` differ. `isStandardStage3Step` excludes both cases by a premise. |
+| DEV-ISA-023 | (`translateSv39`) If `A` is clear, or `D` is clear on a store, the access ends in a page fault or hardware sets the bit. | `translateSv39` does not look at `A` and `D`. It also ignores the bits named in DEV-ISA-003 and DEV-ISA-004. It has no access width, so its result is about one address. | open | The model translates addresses that hardware refuses. The Stage-2B theorems that start from a successful translation therefore cover more than hardware allows. |
 
 ## Choices that the specification leaves open
 
