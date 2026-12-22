@@ -793,14 +793,14 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
       · simp only [↓reduceIte]
         have hpmp := (Bool.and_eq_true _ _).mp hok |>.1
         simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_write _ _ hPmp1 hU1] at hpmp
-        have hne0 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.1.1] at hNotUData; cases hNotUData
-        have hne1 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.1.2] at hNotUData; cases hNotUData
-        have hne2 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.2] at hNotUData; cases hNotUData
-        have hne3 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.2] at hNotUData; cases hNotUData
-        have hne4 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.2] at hNotUData; cases hNotUData
-        have hne5 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.2] at hNotUData; cases hNotUData
-        have hne6 : a ≠ _ := fun heq => by rw [heq, hpmp.1.2] at hNotUData; cases hNotUData
-        have hne7 : a ≠ _ := fun heq => by rw [heq, hpmp.2] at hNotUData; cases hNotUData
+        have hne0 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.1.1.1] at hNotUData; cases hNotUData
+        have hne1 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.1.1.2] at hNotUData; cases hNotUData
+        have hne2 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.1.2] at hNotUData; cases hNotUData
+        have hne3 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.1.2] at hNotUData; cases hNotUData
+        have hne4 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.1.2] at hNotUData; cases hNotUData
+        have hne5 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.1.2] at hNotUData; cases hNotUData
+        have hne6 : a ≠ _ := fun heq => by rw [heq, hpmp.1.1.2] at hNotUData; cases hNotUData
+        have hne7 : a ≠ _ := fun heq => by rw [heq, hpmp.1.2] at hNotUData; cases hNotUData
         exact ⟨writeU64_preserves_outside st.mem _ a _ hne0 hne1 hne2 hne3 hne4 hne5 hne6 hne7, trivial⟩
     | csrrw _ _ _ | csrrwi _ _ _ =>
       dsimp only
@@ -1063,6 +1063,11 @@ private theorem LowEquiv.pmpAllow_eq {a b : SecureState} (h : LowEquiv a b)
   unfold pmpAllow
   rw [h.privMode, h.pmpcfg0, h.pmpaddr0, h.pmpaddr1, h.pmpaddr2, h.pmpaddr3]
 
+private theorem LowEquiv.pmpSplitsDword_eq {a b : SecureState} (h : LowEquiv a b)
+    (addr : BitVec 64) : pmpSplitsDword a addr = pmpSplitsDword b addr := by
+  unfold pmpSplitsDword
+  rw [h.pmpcfg0, h.pmpaddr0, h.pmpaddr1, h.pmpaddr2, h.pmpaddr3]
+
 private theorem LowEquiv.pmpAllowRange_eq {a b : SecureState} (h : LowEquiv a b)
     (addr : BitVec 64) (w : Nat) (mask : BitVec 8) :
     pmpAllowRange a addr w mask = pmpAllowRange b addr w mask := by
@@ -1081,7 +1086,7 @@ private theorem LowEquiv.pmpAllowRange_eq {a b : SecureState} (h : LowEquiv a b)
     rw [h.pmpAllow_eq addr mask, h.pmpAllow_eq (addr + 1#64) mask,
         h.pmpAllow_eq (addr + 2#64) mask, h.pmpAllow_eq (addr + 3#64) mask,
         h.pmpAllow_eq (addr + 4#64) mask, h.pmpAllow_eq (addr + 5#64) mask,
-        h.pmpAllow_eq (addr + 6#64) mask, h.pmpAllow_eq (addr + 7#64) mask]
+        h.pmpAllow_eq (addr + 6#64) mask, h.pmpAllow_eq (addr + 7#64) mask, h.pmpSplitsDword_eq addr]
   | _ + 9 | 3 | 5 | 6 | 7 => rfl
 
 private theorem loadByteSecure_eq_of_lowEquiv {a b : SecureState}
@@ -1224,14 +1229,14 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
             simp only [pmpAllowRange, Bool.and_eq_true, pmpAllow_stage1_umode_read st1 _ hPmp1 hU1] at hpmp
             have hval : readU64 st1.mem addr = readU64 st2.mem addr := by
               unfold readU64
-              rw [hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.1.1),
+              rw [hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.1.1.1),
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.1.1.2),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.1.2),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.1.2),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.1.2),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.1.2),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.2),
-                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.2),
-                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.2)]
+                  hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.2)]
             exact (h1.writeReg rd hval).withPc rfl
           · exact h1.trap rfl rfl
         | sb rs1 rs2 imm12 =>

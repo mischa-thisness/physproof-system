@@ -1692,7 +1692,9 @@ private theorem stepStage3_ld_a2_exact (st : Stage3State)
     have hpmpA : ∀ a, pmpAllow8 st1 PRIV_M a PMP_R = true := fun a => by
       unfold pmpAllow8 pmpAllow8Raw; simp [st1, pmpEntryMatch, PRIV_M]
     have hpmp8 : pmpAllow8Range st1 PRIV_M va 8 PMP_R = true := by
-      unfold pmpAllow8Range; simp [hpmpA]
+      have hSplit := pmpSplitsDword8_of_napotOnly st1
+        (show PmpNapotOnly 0#64 by unfold PmpNapotOnly; decide) va
+      unfold pmpAllow8Range; simp [hpmpA, hSplit]
     change (match (if pmpAllow8Range st1 PRIV_M va 8 PMP_R then TransResult.ok va else TransResult.accessFault) with
             | .pageFault => _ | .accessFault => _ | .misaligned => _
             | .ok pa => if inDramRange pa 8 then { writeReg3 st1 12#5 (readU64 st1.mem pa) with pc := pc + 4#64 } else _) = _

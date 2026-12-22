@@ -549,7 +549,7 @@ private theorem hwVaultGate_noop_of_ok (st : Stage3State) (pa : BitVec 64) (widt
       · exact hAllow
       · exact (Bool.and_eq_true _ _ |>.mp hAllow).1
       · simp only [pmpAllow8Range, Bool.and_eq_true] at hAllow; exact hAllow.1.1.1
-      · simp only [pmpAllow8Range, Bool.and_eq_true] at hAllow; exact hAllow.1.1.1.1.1.1.1
+      · simp only [pmpAllow8Range, Bool.and_eq_true] at hAllow; exact hAllow.1.1.1.1.1.1.1.1
     cases hV : inVault pa
     · rfl
     · exfalso; have hF := hDeny pa hV; rw [hF] at hP0; cases hP0
@@ -914,6 +914,15 @@ private theorem pmpAllow8_eq_pmpAllow_compat (st : Stage3State) (p : BitVec 64) 
     st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3
     st.pmpaddr4 st.pmpaddr5 st.pmpaddr6 st.pmpaddr7 p m h4 h5 h6 h7
 
+private theorem pmpSplitsDword8_eq_compat (st : Stage3State) (p : BitVec 64)
+    (h4 : st.pmpcfg0.extractLsb' 32 8 = 0#8) (h5 : st.pmpcfg0.extractLsb' 40 8 = 0#8)
+    (h6 : st.pmpcfg0.extractLsb' 48 8 = 0#8) (h7 : st.pmpcfg0.extractLsb' 56 8 = 0#8) :
+    pmpSplitsDword8 st p = pmpSplitsDword (toSecureState st) p := by
+  have hOff : ∀ a b c : BitVec 64, pmpEntryMatch 0#8 a b c = false := fun _ _ _ => rfl
+  unfold pmpSplitsDword8 pmpSplitsDword pmpFirstMatch8 pmpFirstMatch
+  simp only [h4, h5, h6, h7, hOff, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
 private theorem pmpAllow8Range_eq_compat (st : Stage3State) (p : BitVec 64) (w : Nat) (m : BitVec 8)
     (h4 : st.pmpcfg0.extractLsb' 32 8 = 0#8) (h5 : st.pmpcfg0.extractLsb' 40 8 = 0#8)
     (h6 : st.pmpcfg0.extractLsb' 48 8 = 0#8) (h7 : st.pmpcfg0.extractLsb' 56 8 = 0#8) :
@@ -943,7 +952,8 @@ private theorem pmpAllow8Range_eq_compat (st : Stage3State) (p : BitVec 64) (w :
                 | zero => rfl
                 | succ w8 =>
                   cases w8 with
-                  | zero => simp [pmpAllow8Range, pmpAllowRange, pmpAllow8_eq_pmpAllow_compat st _ m h4 h5 h6 h7]
+                  | zero => simp [pmpAllow8Range, pmpAllowRange, pmpAllow8_eq_pmpAllow_compat st _ m h4 h5 h6 h7,
+                      pmpSplitsDword8_eq_compat st p h4 h5 h6 h7]
                   | succ _ => rfl
 
 private theorem translateStage3_bare_eq (st : Stage3State) (va : BitVec 64) (w : Nat) (acc : MemAccess)
@@ -1466,8 +1476,9 @@ private theorem pt_page_slot_ptw_ok (st : Stage3State) (hPmp : stage3PmpActive s
     exact ⟨⟨⟨⟨⟨⟨⟨hDram0, hDramByte 1 (by omega)⟩, hDramByte 2 (by omega)⟩, hDramByte 3 (by omega)⟩,
              hDramByte 4 (by omega)⟩, hDramByte 5 (by omega)⟩, hDramByte 6 (by omega)⟩, hDramByte 7 (by omega)⟩
   simp only [pmpAllow8Range, Bool.and_eq_true, hDram, and_true]
-  exact ⟨⟨⟨⟨⟨⟨⟨hPmp0, hPmpByte 1 (by omega)⟩, hPmpByte 2 (by omega)⟩, hPmpByte 3 (by omega)⟩,
-           hPmpByte 4 (by omega)⟩, hPmpByte 5 (by omega)⟩, hPmpByte 6 (by omega)⟩, hPmpByte 7 (by omega)⟩
+  exact ⟨⟨⟨⟨⟨⟨⟨⟨hPmp0, hPmpByte 1 (by omega)⟩, hPmpByte 2 (by omega)⟩, hPmpByte 3 (by omega)⟩,
+           hPmpByte 4 (by omega)⟩, hPmpByte 5 (by omega)⟩, hPmpByte 6 (by omega)⟩, hPmpByte 7 (by omega)⟩,
+    by rw [pmpSplitsDword8_of_napotOnly st (stage3Pmp_napotOnly st hPmp)]; rfl⟩
 
 private theorem nonleaf_pte_props (ppn : BitVec 44) :
     pteValid (mkSv39Pte ppn PTE_V) = true ∧
@@ -2741,14 +2752,14 @@ private theorem lowEquiv3_readU64_of_pmp8 {a b : Stage3State} (h : LowEquiv3 a b
     readU64 a.mem p = readU64 b.mem p := by
   simp only [pmpAllow8Range, Bool.and_eq_true] at hAllow
   exact lowEquiv3_readU64 h p
-    (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.1.1.1.1.1)
+    (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.1.1.1.1.1.1)
+    (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.1.1.1.1.1.2)
     (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.1.1.1.1.2)
     (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.1.1.1.2)
     (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.1.1.2)
     (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.1.2)
     (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.1.2)
     (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.1.2)
-    (stage3_pmp_allow_implies_not_inVault a priv hPmp hNotM _ PMP_R (Or.inl rfl) hAllow.2)
 
 /-- Live 3-level Sv39 translation (`translateStage3`) is completely noninterferent with the 4 KB
     Secret Vault under `stage3PmpActive` because every implicit L2/L1/L0 PTW read is checked
@@ -4158,9 +4169,9 @@ private theorem stage3StoreSpec_mem_frame (st : Stage3State) (nextPc va val : Bi
     · simp only [pmpAllow8Range, accessToPmpMask, Bool.and_eq_true] at hAllow
       split
       · simp only [bumpWalk_mem, writeU64, writeByte,
-                   hne _ hAllow.1.1.1.1.1.1.1, hne _ hAllow.1.1.1.1.1.1.2, hne _ hAllow.1.1.1.1.1.2,
-                   hne _ hAllow.1.1.1.1.2, hne _ hAllow.1.1.1.2, hne _ hAllow.1.1.2,
-                   hne _ hAllow.1.2, hne _ hAllow.2, Bool.false_eq_true, ↓reduceIte]
+                   hne _ hAllow.1.1.1.1.1.1.1.1, hne _ hAllow.1.1.1.1.1.1.1.2, hne _ hAllow.1.1.1.1.1.1.2,
+                   hne _ hAllow.1.1.1.1.1.2, hne _ hAllow.1.1.1.1.2, hne _ hAllow.1.1.1.2,
+                   hne _ hAllow.1.1.2, hne _ hAllow.1.2, Bool.false_eq_true, ↓reduceIte]
       · rw [trap3_mem, bumpWalk_mem]
     · rw [trap3_mem, bumpWalk_mem]
 

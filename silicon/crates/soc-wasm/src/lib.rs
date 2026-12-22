@@ -458,7 +458,22 @@ impl ArchState {
             }
             i += 1;
         }
-        true
+        !(width == 8 && self.pmp_splits_dword(base))
+    }
+
+    /// Index of the lowest-numbered PMP entry that matches `paddr`.
+    fn pmp_first_match(&self, paddr: u64) -> Option<usize> {
+        (0..8).find(|&i| {
+            let cfg = ((self.pmpcfg0 >> (i * 8)) & 0xFF) as u8;
+            let prev_addr = if i == 0 { 0 } else { self.pmpaddr[i - 1] };
+            pmp_entry_match(cfg, prev_addr, self.pmpaddr[i], paddr)
+        })
+    }
+
+    /// The two halves of the aligned doubleword at `base` are decided by different PMP entries.
+    /// Matches `PhysProofISA.Stage3Isa.pmpSplitsDword8`.
+    fn pmp_splits_dword(&self, base: u64) -> bool {
+        base & 7 == 0 && self.pmp_first_match(base) != self.pmp_first_match(base.wrapping_add(4))
     }
 
     fn trap(&mut self, cause: u64, tval: u64) {
@@ -1872,6 +1887,21 @@ mod tests {
             soc.step_cycle();
         }
         assert_eq!((soc.mcause(), soc.mtval()), (CAUSE_FETCH_MISALIGNED, 0x2FFE));
+    }
+
+    /// Matches `pmp_split_dword_access_fault`: an aligned doubleword whose halves are decided by
+    /// different PMP entries is refused although every byte of it is readable.
+    #[test]
+    fn pmp_split_doubleword_is_refused() {
+        let mut arch = ArchState::new();
+        arch.pmpcfg0 = 0x9991; // entry 0: locked NA4, R; entry 1: locked NAPOT, R
+        arch.pmpaddr[0] = 0x2000_0C00;
+        arch.pmpaddr[1] = 0x2000_0DFF;
+        let read = |priv_mode, base, width| arch.pmp_allow_range_priv(priv_mode, base, width, PMP_R);
+        assert!((0..8).all(|i| read(PRIV_U, 0x8000_3000 + i, 1)));
+        assert!(read(PRIV_U, 0x8000_3000, 4) && read(PRIV_U, 0x8000_3004, 4));
+        assert!(!read(PRIV_U, 0x8000_3000, 8) && !read(PRIV_M, 0x8000_3000, 8));
+        assert!(read(PRIV_U, 0x8000_3008, 8));
     }
 
     /// Matches `writeCsr3_pmpaddr_locked`: a locked TOR entry also locks the `pmpaddr` below it.

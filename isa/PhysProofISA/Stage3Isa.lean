@@ -312,6 +312,56 @@ def pmpAllow8 (st : Stage3State) (priv : BitVec 2) (paddr : BitVec 64) (accessMa
     st.pmpaddr4 st.pmpaddr5 st.pmpaddr6 st.pmpaddr7
     paddr accessMask
 
+/-- Index of the lowest-numbered of the 8 entries that matches `paddr`, `none` if no entry does. -/
+def pmpFirstMatch8 (pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 paddr : BitVec 64) : Option Nat :=
+  if pmpEntryMatch (pmpcfg0.extractLsb' 0 8) 0#64 a0 paddr then some 0
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 8 8) a0 a1 paddr then some 1
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 16 8) a1 a2 paddr then some 2
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 24 8) a2 a3 paddr then some 3
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 32 8) a3 a4 paddr then some 4
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 40 8) a4 a5 paddr then some 5
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 48 8) a5 a6 paddr then some 6
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 56 8) a6 a7 paddr then some 7
+  else none
+
+/-- `base` is 8-byte aligned and the two halves of the doubleword there are decided by different
+    entries, so the access has to fail whatever the permissions are (Privileged Spec §3.7.1). See
+    `PhysProofISA.Rv64.pmpSplitsDword` for why only this case needs a check. -/
+def pmpSplitsDword8 (st : Stage3State) (base : BitVec 64) : Bool :=
+  let first := pmpFirstMatch8 st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3
+    st.pmpaddr4 st.pmpaddr5 st.pmpaddr6 st.pmpaddr7
+  (base &&& 7#64) == 0#64 && first base != first (base + 4#64)
+
+/-- Every entry is off or NAPOT. This holds for all PMP configurations in this repository. -/
+def PmpNapotOnly (pmpcfg0 : BitVec 64) : Prop :=
+  ∀ i : Fin 8, (pmpcfg0.extractLsb' (8 * i.val) 8 >>> 3) &&& 3#8 = 0#8 ∨
+    (pmpcfg0.extractLsb' (8 * i.val) 8 >>> 3) &&& 3#8 = 3#8
+
+/-- With only NAPOT entries no aligned doubleword is split. -/
+theorem pmpSplitsDword8_of_napotOnly (st : Stage3State) (h : PmpNapotOnly st.pmpcfg0)
+    (base : BitVec 64) : pmpSplitsDword8 st base = false := by
+  unfold pmpSplitsDword8
+  dsimp only
+  cases hAl : (base &&& 7#64) == 0#64
+  · rfl
+  · have hAl' : base &&& 7#64 = 0#64 := beq_iff_eq.mp hAl
+    have hE : ∀ (cfg : BitVec 8) (p c : BitVec 64),
+        ((cfg >>> 3) &&& 3#8 = 0#8 ∨ (cfg >>> 3) &&& 3#8 = 3#8) →
+        pmpEntryMatch cfg p c (base + 4#64) = pmpEntryMatch cfg p c base :=
+      fun cfg p c hc => pmpEntryMatch_dword cfg p c base hc hAl'
+    unfold pmpFirstMatch8
+    rw [hE (st.pmpcfg0.extractLsb' 0 8) _ _ (h ⟨0, by decide⟩),
+        hE (st.pmpcfg0.extractLsb' 8 8) _ _ (h ⟨1, by decide⟩),
+        hE (st.pmpcfg0.extractLsb' 16 8) _ _ (h ⟨2, by decide⟩),
+        hE (st.pmpcfg0.extractLsb' 24 8) _ _ (h ⟨3, by decide⟩),
+        hE (st.pmpcfg0.extractLsb' 32 8) _ _ (h ⟨4, by decide⟩),
+        hE (st.pmpcfg0.extractLsb' 40 8) _ _ (h ⟨5, by decide⟩),
+        hE (st.pmpcfg0.extractLsb' 48 8) _ _ (h ⟨6, by decide⟩),
+        hE (st.pmpcfg0.extractLsb' 56 8) _ _ (h ⟨7, by decide⟩),
+        bne_self_eq_false, Bool.and_false]
+
+/-- Multi-byte PMP check: every byte of a `1/2/4/8`-byte access must satisfy PMP, and an aligned
+    8-byte access must not be split between entries. -/
 def pmpAllow8Range (st : Stage3State) (priv : BitVec 2) (base : BitVec 64) (width : Nat)
     (accessMask : BitVec 8) : Bool :=
   match width with
@@ -323,7 +373,8 @@ def pmpAllow8Range (st : Stage3State) (priv : BitVec 2) (base : BitVec 64) (widt
   | 8 => pmpAllow8 st priv base accessMask && pmpAllow8 st priv (base + 1#64) accessMask &&
          pmpAllow8 st priv (base + 2#64) accessMask && pmpAllow8 st priv (base + 3#64) accessMask &&
          pmpAllow8 st priv (base + 4#64) accessMask && pmpAllow8 st priv (base + 5#64) accessMask &&
-         pmpAllow8 st priv (base + 6#64) accessMask && pmpAllow8 st priv (base + 7#64) accessMask
+         pmpAllow8 st priv (base + 6#64) accessMask && pmpAllow8 st priv (base + 7#64) accessMask &&
+         !pmpSplitsDword8 st base
   | _ => false
 
 /-! ### Live 3-Level Sv39 Translation with Distinct Page vs Access Faults -/
@@ -960,6 +1011,31 @@ theorem stage3_pt_arena_locked_read_only (st : Stage3State) (priv : BitVec 2)
   rw [hLock, Bool.and_false]
   rcases hAcc with rfl | rfl <;> decide
 
+/-- The locked Stage-3 PMP uses NAPOT entries only. -/
+theorem stage3Pmp_napotOnly (st : Stage3State) (hPmp : stage3PmpActive st) :
+    PmpNapotOnly st.pmpcfg0 := by
+  rw [hPmp.1]; unfold PmpNapotOnly; decide
+
+/-- An aligned 8-byte access whose halves are decided by different PMP entries is refused in every
+    privilege mode, whatever the entries allow. -/
+theorem pmpAllow8Range_split_dword (st : Stage3State) (priv : BitVec 2) (base : BitVec 64)
+    (mask : BitVec 8) (h : pmpSplitsDword8 st base = true) :
+    pmpAllow8Range st priv base 8 mask = false := by
+  simp only [pmpAllow8Range, h, Bool.not_true, Bool.and_false]
+
+/-- Concrete case: entry 0 is a 4-byte region at the start of the 4 KiB region of entry 1, both
+    readable. Every byte is readable on its own, and so are the 4-byte halves, but the aligned
+    8-byte load is refused. -/
+theorem pmp_split_dword_access_fault :
+    let st : Stage3State :=
+      { mem := fun _ => 0#8, privMode := PRIV_U, pmpcfg0 := 0x9991#64,
+        pmpaddr0 := 0x20000C00#64, pmpaddr1 := 0x20000DFF#64 }
+    translateStage3 st 0x80003000#64 8 .read = .accessFault ∧
+    translateStage3 st 0x80003000#64 4 .read = .ok 0x80003000#64 ∧
+    translateStage3 st 0x80003004#64 4 .read = .ok 0x80003004#64 ∧
+    translateStage3 st 0x80003008#64 8 .read = .ok 0x80003008#64 := by
+  decide
+
 /-- Every successful `translateStage3` result satisfies `pmpAllow8Range` for the resulting `pa`. -/
 theorem translateStage3_ok_implies_pmp (st : Stage3State) (va pa : BitVec 64) (width : Nat)
     (acc : MemAccess) (hOk : translateStage3 st va width acc = .ok pa) :
@@ -1182,14 +1258,14 @@ theorem translateStage3_ok_bytewise (st : Stage3State) (va pa : BitVec 64) (widt
       | 2, _ => exact hPmp.1.2
       | 3, _ => exact hPmp.2
     · match k, hk with
-      | 0, _ => rw [h0]; exact hPmp.1.1.1.1.1.1.1
-      | 1, _ => exact hPmp.1.1.1.1.1.1.2
-      | 2, _ => exact hPmp.1.1.1.1.1.2
-      | 3, _ => exact hPmp.1.1.1.1.2
-      | 4, _ => exact hPmp.1.1.1.2
-      | 5, _ => exact hPmp.1.1.2
-      | 6, _ => exact hPmp.1.2
-      | 7, _ => exact hPmp.2
+      | 0, _ => rw [h0]; exact hPmp.1.1.1.1.1.1.1.1
+      | 1, _ => exact hPmp.1.1.1.1.1.1.1.2
+      | 2, _ => exact hPmp.1.1.1.1.1.1.2
+      | 3, _ => exact hPmp.1.1.1.1.1.2
+      | 4, _ => exact hPmp.1.1.1.1.2
+      | 5, _ => exact hPmp.1.1.1.2
+      | 6, _ => exact hPmp.1.1.2
+      | 7, _ => exact hPmp.1.2
   have hIn : st.privMode ≠ PRIV_M → satpMode st.satp = SATP_MODE_SV39 → va.toNat % 4096 + k < 4096 := by
     intro h1 h2
     have := translateStage3_ok_no_page_cross st va pa width acc h1 h2 hOk

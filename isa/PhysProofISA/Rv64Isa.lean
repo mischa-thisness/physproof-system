@@ -675,7 +675,60 @@ def pmpAllowRaw (priv : BitVec 2) (pmpcfg0 pmpaddr0 pmpaddr1 pmpaddr2 pmpaddr3 p
 def pmpAllow (st : SecureState) (paddr : BitVec 64) (accessMask : BitVec 8) : Bool :=
   pmpAllowRaw st.privMode st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3 paddr accessMask
 
-/-- Multi-byte PMP check: EVERY byte of a `1/2/4/8`-byte access must satisfy PMP. -/
+/-- Index of the lowest-numbered entry that matches `paddr`, `none` if no entry does. -/
+def pmpFirstMatch (pmpcfg0 a0 a1 a2 a3 paddr : BitVec 64) : Option Nat :=
+  if pmpEntryMatch (pmpcfg0.extractLsb' 0 8) 0#64 a0 paddr then some 0
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 8 8) a0 a1 paddr then some 1
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 16 8) a1 a2 paddr then some 2
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 24 8) a2 a3 paddr then some 3
+  else none
+
+/-- `base` is 8-byte aligned and the two halves of the doubleword there are decided by different
+    entries. Then the lowest-numbered entry that matches any byte does not match all of them, and
+    the access has to fail whatever the permissions are (Privileged Spec §3.7.1, "Priority and
+    Matching Logic"). Entries match whole 4-byte units, so an aligned access of 1, 2 or 4 bytes
+    cannot be split. A misaligned access is checked byte by byte, as if it was carried out as
+    several smaller accesses, which the specification permits. -/
+def pmpSplitsDword (st : SecureState) (base : BitVec 64) : Bool :=
+  (base &&& 7#64) == 0#64 &&
+  pmpFirstMatch st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3 base !=
+    pmpFirstMatch st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3 (base + 4#64)
+
+/-- A NAPOT entry covers at least 8 aligned bytes, so it never splits an aligned doubleword; an
+    entry that is off matches nothing. -/
+theorem pmpEntryMatch_dword (cfg : BitVec 8) (prev cur pa : BitVec 64)
+    (hA : (cfg >>> 3) &&& 3#8 = 0#8 ∨ (cfg >>> 3) &&& 3#8 = 3#8) (hAl : pa &&& 7#64 = 0#64) :
+    pmpEntryMatch cfg prev cur (pa + 4#64) = pmpEntryMatch cfg prev cur pa := by
+  rcases hA with h | h
+  · simp [pmpEntryMatch, h]
+  · have hAnd : pa &&& 4#64 = 0#64 := by
+      rw [show 4#64 = 7#64 &&& 4#64 from by decide, ← BitVec.and_assoc, hAl, BitVec.zero_and]
+    have hBit0 : (cur + 1#64)[0] = !cur[0] := by
+      simp only [← BitVec.getLsbD_eq_getElem, BitVec.getLsbD, Nat.testBit_zero, BitVec.toNat_add,
+        BitVec.toNat_ofNat]
+      by_cases hc : cur.toNat % 2 = 1
+      · rw [decide_eq_true hc, Bool.not_true, decide_eq_false (by omega)]
+      · rw [decide_eq_false hc, Bool.not_false, decide_eq_true (by omega)]
+    have h4 : ∀ i, i < 64 → i ≠ 2 → (4#64).getLsbD i = false := by decide
+    have hNapot : napotMatch cur (pa + 4#64) = napotMatch cur pa := by
+      unfold napotMatch
+      split
+      · rfl
+      · dsimp only
+        congr 1
+        rw [BitVec.add_eq_or_of_and_eq_zero _ _ hAnd]
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_or, BitVec.getLsbD_not,
+          BitVec.getLsbD_shiftLeft, hi, decide_true, Bool.true_and]
+        by_cases h2 : i = 2
+        · subst h2
+          simp [hBit0]
+        · rw [h4 i hi h2, Bool.or_false]
+    simp [pmpEntryMatch, h, hNapot]
+
+/-- Multi-byte PMP check: every byte of a `1/2/4/8`-byte access must satisfy PMP, and an aligned
+    8-byte access must not be split between entries. -/
 def pmpAllowRange (st : SecureState) (base : BitVec 64) (width : Nat) (accessMask : BitVec 8) : Bool :=
   match width with
   | 0 => true
@@ -686,7 +739,8 @@ def pmpAllowRange (st : SecureState) (base : BitVec 64) (width : Nat) (accessMas
   | 8 => pmpAllow st base accessMask && pmpAllow st (base + 1#64) accessMask &&
          pmpAllow st (base + 2#64) accessMask && pmpAllow st (base + 3#64) accessMask &&
          pmpAllow st (base + 4#64) accessMask && pmpAllow st (base + 5#64) accessMask &&
-         pmpAllow st (base + 6#64) accessMask && pmpAllow st (base + 7#64) accessMask
+         pmpAllow st (base + 6#64) accessMask && pmpAllow st (base + 7#64) accessMask &&
+         !pmpSplitsDword st base
   | _ => false
 
 /-- Multi-byte DRAM bounds check: EVERY byte of a `1/2/4/8`-byte access lies in 64 KB DRAM. -/

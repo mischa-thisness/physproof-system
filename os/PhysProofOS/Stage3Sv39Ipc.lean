@@ -339,11 +339,11 @@ theorem stage3_sv39_cross_domain_page_fault (st : Stage3State) (va : BitVec 64)
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
   rcases hPt with ⟨hl2, hl1, _, hl0⟩
   have hptw2 : (pmpAllow8Range st PRIV_S 0x8000B000#64 8 PMP_R && inDramRange 0x8000B000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw1 : (pmpAllow8Range st PRIV_S 0x8000C000#64 8 PMP_R && inDramRange 0x8000C000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw0 : (pmpAllow8Range st PRIV_S 0x8000D018#64 8 PMP_R && inDramRange 0x8000D018#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hstep :
     (match
       (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
@@ -473,11 +473,11 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
   rcases hPt with ⟨hl2, hl1, hl0, _⟩
   have hptw2 : (pmpAllow8Range st PRIV_S 0x8000B000#64 8 PMP_R && inDramRange 0x8000B000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw1 : (pmpAllow8Range st PRIV_S 0x8000C000#64 8 PMP_R && inDramRange 0x8000C000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw0 : (pmpAllow8Range st PRIV_S 0x8000D008#64 8 PMP_R && inDramRange 0x8000D008#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   let pa : BitVec 64 := (((ptePpn PTE_DOMB_ADV_VAULT).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)
   have hpaInVault : inVault pa = true := by
     have hbase : (((ptePpn PTE_DOMB_ADV_VAULT).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) = 0x80001000#64 := by decide
@@ -3267,11 +3267,15 @@ private theorem pmpAllow8Range8_mmode_of_ok (st : Stage3State) (hOk : S3FastPmpO
         (inVault_of_bounds _
           (hAdd ▸ Nat.le_trans hLo (Nat.le_add_right _ k))
           (hAdd ▸ Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk pa.toNat) hHi)) acc
+  have hNapot : PmpNapotOnly st.pmpcfg0 := by
+    rcases hOk with h | h
+    · rw [h]; unfold PmpNapotOnly; decide
+    · exact stage3Pmp_napotOnly st h
   unfold pmpAllow8Range
   have h0 := hByte 0 (by decide); simp only [BitVec.add_zero] at h0
   simp only [h0, hByte 1 (by decide), hByte 2 (by decide), hByte 3 (by decide),
              hByte 4 (by decide), hByte 5 (by decide), hByte 6 (by decide), hByte 7 (by decide),
-             Bool.and_true]
+             pmpSplitsDword8_of_napotOnly st hNapot, Bool.not_false, Bool.and_true]
 
 private theorem inDramRange8_of_bounds (pa : BitVec 64)
     (hLo : 0x80000000 ≤ pa.toNat) (hHi : pa.toNat + 8 ≤ 0x80010000) :
@@ -4009,7 +4013,7 @@ private theorem pmpAllow8Range_of_stage3PmpActive (st : Stage3State) (hPmp : sta
                           pmpaddr5 := STAGE3_PMPADDR5, pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7 } priv pa w acc = true) :
     pmpAllow8Range st priv pa w acc = true := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
-  unfold pmpAllow8Range pmpAllow8 at h ⊢
+  unfold pmpAllow8Range pmpAllow8 pmpSplitsDword8 at h ⊢
   rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; exact h
 
 private theorem pmpAllow8Range_false_of_stage3PmpActive (st : Stage3State) (hPmp : stage3PmpActive st)
@@ -4019,7 +4023,7 @@ private theorem pmpAllow8Range_false_of_stage3PmpActive (st : Stage3State) (hPmp
                           pmpaddr5 := STAGE3_PMPADDR5, pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7 } priv pa w acc = false) :
     pmpAllow8Range st priv pa w acc = false := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
-  unfold pmpAllow8Range pmpAllow8 at h ⊢
+  unfold pmpAllow8Range pmpAllow8 pmpSplitsDword8 at h ⊢
   rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; exact h
 
 private theorem s3u_readU64_p8 (ps : Stage3Pages) (h : ps.p8 = s3Pages1.p8) :
