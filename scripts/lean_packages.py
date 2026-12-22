@@ -3,6 +3,7 @@
 
 `check_trust_surface.py` uses this to reject files that no build reaches, imports that a proof
 package does not need, and lakefile settings that could switch off proof checking.
+`proof_gate.py` uses it to know which modules it must audit and replay.
 """
 from __future__ import annotations
 
@@ -55,6 +56,7 @@ UNBUILT_LEAN_FILES: list[tuple[str, str]] = [
         "RTL mutants: they must not compile, and silicon/scripts/soc_loop.py checks that",
     ),
     (r"scripts/epistemic_gate_core\.lean", "elaborated by scripts/run_epistemic_sweep.py"),
+    (r"scripts/audit_env\.lean", "run by scripts/proof_gate.py"),
 ]
 
 _TRIVIA_RE = re.compile(r"\s+|--[^\n]*")
@@ -247,7 +249,8 @@ open Lean import I"""
                 write(root, f"{pkg}/{lib}.lean", f"import {lib}.Basic\n")
                 write(root, f"{pkg}/{lib}/Basic.lean", "import Init\n")
             write(root, "silicon/PhysProofSoC/Mutants/Mutant01_X.lean", "import PhysProofSoC.Basic\n")
-            write(root, "scripts/epistemic_gate_core.lean", "import Lean\n")
+            for script in ("epistemic_gate_core", "audit_env"):
+                write(root, f"scripts/{script}.lean", "import Lean\n")
             write(root, ".lake/packages/x/lakefile.lean", "")
             if rel is not None:
                 edit(root, rel, text)

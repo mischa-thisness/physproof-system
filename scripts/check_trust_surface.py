@@ -23,6 +23,9 @@ Also checks the packages themselves (`scripts/lean_packages.py`): lakefile setti
 outside an allow-list, imports such as `import Lean` in a proof package, and `.lean` files that no
 build target reaches.
 
+These are text checks. They give an early, readable error, but a determined author can get around
+them. `scripts/proof_gate.py` checks the compiled proofs.
+
 Uses a nesting-aware Lean 4 lexer that strips `/- ... -/` (incl. nested),
 `--` line comments, `"..."` / `r#"..."#` string bodies, Char literals, and
 backtick `Name` literals before scanning code. Option names are also searched for in `Name` literals,
