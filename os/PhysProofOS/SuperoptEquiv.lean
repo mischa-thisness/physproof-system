@@ -1694,7 +1694,7 @@ private theorem stepStage3_ld_a2_exact (st : Stage3State)
     have hpmp8 : pmpAllow8Range st1 PRIV_M va 8 PMP_R = true := by
       unfold pmpAllow8Range; simp [hpmpA]
     change (match (if pmpAllow8Range st1 PRIV_M va 8 PMP_R then TransResult.ok va else TransResult.accessFault) with
-            | .pageFault => _ | .accessFault => _
+            | .pageFault => _ | .accessFault => _ | .misaligned => _
             | .ok pa => if inDramRange pa 8 then { writeReg3 st1 12#5 (readU64 st1.mem pa) with pc := pc + 4#64 } else _) = _
     rw [hpmp8]; simp only [↓reduceIte]
     have hd' : inDramRange va 8 = true := by rw [hva]; exact hDram

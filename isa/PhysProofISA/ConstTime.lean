@@ -991,6 +991,7 @@ theorem checkInstrCt_step_load_sound_pmp (m m' : TaintMask) (w : BitVec 32)
       change (match translateStage3 (bumpWalk st1') (readReg3 st1' rs1 + imm12.signExtend 64) 8 .read with
               | .pageFault => _
               | .accessFault => _
+              | .misaligned => _
               | .ok pa => if inDramRange pa 8 then { writeReg3 (bumpWalk st1') rd (readU64 (bumpWalk st1').mem pa) with pc := st.pc + 4#64 } else _) = _
       rw [hBump1, hRegEq, hTrRead]
       simp only [hd, ↓reduceIte]; rfl

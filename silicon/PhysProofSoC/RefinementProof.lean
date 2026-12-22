@@ -110,6 +110,7 @@ private theorem hwDoLoad_non_mmode_vault (s : SocState) (stf : Stage3State) (nex
   cases translateStage3 (bumpWalk stf) va width .read with
   | pageFault => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
   | accessFault => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
+  | misaligned => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
   | ok pa =>
     cases width with
     | zero => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
@@ -178,6 +179,7 @@ private theorem hwDoStore_non_mmode_vault (s : SocState) (stf : Stage3State) (ne
   cases translateStage3 (bumpWalk stf) va width .write with
   | pageFault => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
   | accessFault => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
+  | misaligned => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
   | ok pa =>
     cases width with
     | zero => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
@@ -268,6 +270,7 @@ theorem execDatapath_non_mmode_vault (s : SocState) (hNonM : s.arch.privMode ≠
   cases s.fetchStatus with
   | pageFault => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
   | accessFault => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
+  | misaligned => exact mkOutcome_vaultQuiet rfl rfl rfl rfl
   | ok =>
     cases s.decOp with
     | stage3 i3 => exact execStage3Insn_non_mmode_vault s _ _ _ i3 hNonMF
@@ -296,6 +299,7 @@ theorem rtl_vault_ce_low_in_non_mmode (s : SocState) (hNonM : s.arch.privMode �
       cases translateStage3 s.arch s.arch.pc 4 .exec with
       | pageFault => exact ⟨rfl, rfl, rfl, rfl⟩
       | accessFault => exact ⟨rfl, rfl, rfl, rfl⟩
+      | misaligned => exact ⟨rfl, rfl, rfl, rfl⟩
       | ok pcPa =>
         by_cases hD : (!inDramRange pcPa 4) = true
         · simp [hD]
@@ -368,6 +372,7 @@ private theorem rtlRun_4_fetch (s : SocState) (hPhase : s.phase = .fetch)
       match translateStage3 s.arch s.arch.pc 4 .exec with
       | .pageFault   => (FetchStatus.pageFault, 0#32)
       | .accessFault => (FetchStatus.accessFault, 0#32)
+      | .misaligned  => (FetchStatus.misaligned, 0#32)
       | .ok pcPa     => if !inDramRange pcPa 4 then (FetchStatus.accessFault, 0#32)
                         else (FetchStatus.ok, readU32 s.arch.mem pcPa)
     let sExec : SocState :=
@@ -471,6 +476,18 @@ private theorem rtlRun_4_fetch (s : SocState) (hPhase : s.phase = .fetch)
       unfold rtlStep; simp only [hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
     show (rtlStep (rtlStep (rtlStep (rtlStep s)))).arch = _ ∧ (rtlStep (rtlStep (rtlStep (rtlStep s)))).phase = .fetch
     rw [hf]; exact h2 _ hH rfl
+  | misaligned =>
+    have hf : rtlStep s =
+        { s with
+            phase := .decode, clkCount := s.clkCount + 1
+            ir := 0#32, fetchStatus := .misaligned
+            lastSignals :=
+              { phase := .fetch, pc := s.arch.pc, privMode := s.arch.privMode
+              , pmpLockBits := pmpLockWireVec s.arch.pmpcfg0
+              , sv39Active := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39 } } := by
+      unfold rtlStep; simp only [hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
+    show (rtlStep (rtlStep (rtlStep (rtlStep s)))).arch = _ ∧ (rtlStep (rtlStep (rtlStep (rtlStep s)))).phase = .fetch
+    rw [hf]; exact h2 _ hH rfl
   | ok pcPa =>
     by_cases hD : inDramRange pcPa 4 = true
     · have hf : rtlStep s =
@@ -549,6 +566,7 @@ private def stage3LoadSpec (st1 : Stage3State) (nextPc : BitVec 64) (rd : BitVec
   match translateStage3 stw va width .read with
   | .pageFault   => trap3 stw CAUSE_LOAD_PAGE_FAULT va
   | .accessFault => trap3 stw CAUSE_LOAD_FAULT va
+  | .misaligned  => trap3 stw CAUSE_LOAD_MISALIGNED va
   | .ok pa =>
     match width with
     | 1 =>
@@ -584,6 +602,7 @@ private def stage3StoreSpec (st1 : Stage3State) (nextPc : BitVec 64)
   match translateStage3 stw va width .write with
   | .pageFault   => trap3 stw CAUSE_STORE_PAGE_FAULT va
   | .accessFault => trap3 stw CAUSE_STORE_FAULT va
+  | .misaligned  => trap3 stw CAUSE_STORE_MISALIGNED va
   | .ok pa =>
     match width with
     | 1 =>
@@ -615,10 +634,13 @@ private theorem translateStage3_mmode_eq (st : Stage3State) (va : BitVec 64) (w 
   change (match (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE
           then TransResult.ok va else _) with
           | TransResult.ok p =>
-            if pmpAllow8Range st st.privMode p w (accessToPmpMask acc) then TransResult.ok p else TransResult.accessFault
+              if crossesPageSv39 st va w then
+                if pmpAllow8 st st.privMode p (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+              else if pmpAllow8Range st st.privMode p w (accessToPmpMask acc) then TransResult.ok p else TransResult.accessFault
           | TransResult.pageFault => TransResult.pageFault
-          | TransResult.accessFault => TransResult.accessFault) = _
-  simp [hM]
+          | TransResult.accessFault => TransResult.accessFault
+          | TransResult.misaligned => TransResult.misaligned) = _
+  simp [hM, crossesPageSv39]
 
 private theorem hwDoLoad_nextArch_eq_spec (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
     (rd : BitVec 5) (va : BitVec 64) (width : Nat) (signed : Bool)
@@ -632,6 +654,7 @@ private theorem hwDoLoad_nextArch_eq_spec (s : SocState) (stf : Stage3State) (ne
   cases hT : translateStage3 (bumpWalk stf) va width .read with
   | pageFault => rfl
   | accessFault => rfl
+  | misaligned => rfl
   | ok pa =>
     have hAllow := translateStage3_ok_implies_pmp _ _ _ _ _ hT
     have hNoV := hwVaultGate_noop_of_ok (bumpWalk stf) pa width hW hVG hAllow
@@ -678,6 +701,7 @@ private theorem hwDoStore_nextArch_eq_spec (s : SocState) (stf : Stage3State) (n
   cases hT : translateStage3 (bumpWalk stf) va width .write with
   | pageFault => rfl
   | accessFault => rfl
+  | misaligned => rfl
   | ok pa =>
     rcases hW with rfl | rfl | rfl | rfl
     · dsimp only
@@ -738,6 +762,9 @@ theorem rtl_inst_refines_stepStage3 (s : SocState)
       unfold stepStage3 execDatapath
       simp [hHf, hTrEq, hTr, mkOutcome]
     | accessFault =>
+      unfold stepStage3 execDatapath
+      simp [hHf, hTrEq, hTr, mkOutcome]
+    | misaligned =>
       unfold stepStage3 execDatapath
       simp [hHf, hTrEq, hTr, mkOutcome]
     | ok pcPa =>
@@ -927,10 +954,14 @@ private theorem translateStage3_bare_eq (st : Stage3State) (va : BitVec 64) (w :
   change (match (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE
           then TransResult.ok va else _) with
           | TransResult.ok p =>
-            if pmpAllow8Range st st.privMode p w (accessToPmpMask acc) then TransResult.ok p else TransResult.accessFault
+              if crossesPageSv39 st va w then
+                if pmpAllow8 st st.privMode p (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+              else if pmpAllow8Range st st.privMode p w (accessToPmpMask acc) then TransResult.ok p else TransResult.accessFault
           | TransResult.pageFault => TransResult.pageFault
-          | TransResult.accessFault => TransResult.accessFault) = _
-  simp [hBare]
+          | TransResult.accessFault => TransResult.accessFault
+          | TransResult.misaligned => TransResult.misaligned) = _
+  have hNotSv39 : (SATP_MODE_BARE == SATP_MODE_SV39) = false := by decide
+  simp [hBare, crossesPageSv39, hNotSv39]
 
 private theorem bumpWalk_bare (st : Stage3State) (hBare : satpMode st.satp = SATP_MODE_BARE) :
     bumpWalk st = st := by
@@ -1302,6 +1333,7 @@ private theorem rtlStep_non_wb_arch (st : SocState) (h : st.phase ≠ .wb) :
     · cases translateStage3 st.arch st.arch.pc 4 .exec with
       | pageFault => rfl
       | accessFault => rfl
+      | misaligned => rfl
       | ok pcPa => by_cases hD : (!inDramRange pcPa 4) = true <;> simp [hD]
     · rfl
     · rfl
@@ -1313,6 +1345,7 @@ private theorem rtlStep_phase_fetch (st : SocState) (hH : (st.arch.halted || st.
   cases translateStage3 st.arch st.arch.pc 4 .exec with
   | pageFault => rfl
   | accessFault => rfl
+  | misaligned => rfl
   | ok pcPa => by_cases hD : (!inDramRange pcPa 4) = true <;> simp [hD]
 
 private theorem rtlStep_phase_decode (st : SocState) (hH : (st.arch.halted || st.arch.trapped) = false)
@@ -1601,9 +1634,13 @@ private theorem hwSv39_unmapped_page_fault (st : Stage3State) (l2Ppn l1Ppn l0Ppn
                   let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
                   TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
     with
-    | TransResult.ok pa       => if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
+    | TransResult.ok pa =>
+        if crossesPageSv39 st va width then
+          if pmpAllow8 st st.privMode pa (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+        else if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
     | TransResult.pageFault   => TransResult.pageFault
-    | TransResult.accessFault => TransResult.accessFault) = TransResult.pageFault
+    | TransResult.accessFault => TransResult.accessFault
+    | TransResult.misaligned => TransResult.misaligned) = TransResult.pageFault
   have hz0 : ((0#9).zeroExtend 64 <<< 3) = 0#64 := by decide
   have hz3 : ((3#9).zeroExtend 64 <<< 3) = 24#64 := by decide
   simp only [hU, hMode, hRoot, hCan, hvpn2, hvpn1, hvpn0, hz0, hz3,
@@ -1728,9 +1765,13 @@ private theorem hwSv39_adversarial_vault_pte_pmp_fault (st : Stage3State) (l2Ppn
                   let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
                   TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
     with
-    | TransResult.ok pa       => if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
+    | TransResult.ok pa =>
+        if crossesPageSv39 st va width then
+          if pmpAllow8 st st.privMode pa (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+        else if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
     | TransResult.pageFault   => TransResult.pageFault
-    | TransResult.accessFault => TransResult.accessFault) = _
+    | TransResult.accessFault => TransResult.accessFault
+    | TransResult.misaligned => TransResult.misaligned) = _
   simp only [hU, hMode, hRoot, hCan, hvpn2, hvpn1, hvpn0, hz0, hz1,
              hsatp_m, hsatp_sv, hptw2, hptw1, hptw0,
              BitVec.add_zero, hL2Read, hL1Read, hL0Vault,
@@ -2051,6 +2092,7 @@ private theorem hwDoLoad_preserves_pmp8 (s : SocState) (stf : Stage3State) (next
   cases translateStage3 (bumpWalk stf) va width .read with
   | pageFault => exact trap3_preserves_pmp8 _ _ _ idx
   | accessFault => exact trap3_preserves_pmp8 _ _ _ idx
+  | misaligned => exact trap3_preserves_pmp8 _ _ _ idx
   | ok pa =>
     cases width with
     | zero => exact trap3_preserves_pmp8 _ _ _ idx
@@ -2114,6 +2156,7 @@ private theorem hwDoStore_preserves_pmp8 (s : SocState) (stf : Stage3State) (nex
   cases translateStage3 (bumpWalk stf) va width .write with
   | pageFault => exact trap3_preserves_pmp8 _ _ _ idx
   | accessFault => exact trap3_preserves_pmp8 _ _ _ idx
+  | misaligned => exact trap3_preserves_pmp8 _ _ _ idx
   | ok pa =>
     cases width with
     | zero => exact trap3_preserves_pmp8 _ _ _ idx
@@ -2238,6 +2281,7 @@ private theorem execDatapath_preserves_locked8 (s : SocState) (idx : Fin 8)
   cases s.fetchStatus with
   | pageFault => exact trap3_preserves_pmp8 _ _ _ idx
   | accessFault => exact trap3_preserves_pmp8 _ _ _ idx
+  | misaligned => exact trap3_preserves_pmp8 _ _ _ idx
   | ok =>
     cases s.decOp with
     | stage3 i3 =>
@@ -2273,6 +2317,7 @@ private theorem rtlStep_preserves_pmpLockInv8 (idx : Fin 8) (cfg : BitVec 8) (ad
     · cases translateStage3 s.arch s.arch.pc 4 .exec with
       | pageFault => refine ⟨hL, hCfg, hAddr, ?_⟩; intro hC; cases hC
       | accessFault => refine ⟨hL, hCfg, hAddr, ?_⟩; intro hC; cases hC
+      | misaligned => refine ⟨hL, hCfg, hAddr, ?_⟩; intro hC; cases hC
       | ok pcPa =>
         by_cases hD : (!inDramRange pcPa 4) = true
         · simp only [hD, ↓reduceIte]; refine ⟨hL, hCfg, hAddr, ?_⟩; intro hC; cases hC
@@ -2835,13 +2880,21 @@ theorem lowEquiv3_translateStage3 {a b : Stage3State} (h : LowEquiv3 a b)
     · simp [hG2]
   have hGate : ∀ x y : TransResult, x = y →
       (match x with
-       | TransResult.ok pa => if pmpAllow8Range a a.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
+       | TransResult.ok pa =>
+           if crossesPageSv39 a va width then
+             if pmpAllow8 a a.privMode pa (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+           else if pmpAllow8Range a a.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
        | TransResult.pageFault => TransResult.pageFault
-       | TransResult.accessFault => TransResult.accessFault) =
+       | TransResult.accessFault => TransResult.accessFault
+       | TransResult.misaligned => TransResult.misaligned) =
       (match y with
-       | TransResult.ok pa => if pmpAllow8Range a a.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
+       | TransResult.ok pa =>
+           if crossesPageSv39 a va width then
+             if pmpAllow8 a a.privMode pa (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+           else if pmpAllow8Range a a.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
        | TransResult.pageFault => TransResult.pageFault
-       | TransResult.accessFault => TransResult.accessFault) := fun _ _ hxy => by rw [hxy]
+       | TransResult.accessFault => TransResult.accessFault
+       | TransResult.misaligned => TransResult.misaligned) := fun _ _ hxy => by rw [hxy]
   exact hGate rawA rawB hRaw
 
 private theorem lowEquiv3_writeByte {a b : Stage3State} (h : LowEquiv3 a b) (p : BitVec 64) (v : BitVec 8) :
@@ -3079,6 +3132,7 @@ private theorem hwDoLoad_lowEquiv3 (s1 s2 : SocState) (stf1 stf2 : Stage3State)
   cases hT : translateStage3 (bumpWalk stf1) va width .read with
   | pageFault => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
   | accessFault => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
+  | misaligned => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
   | ok pa =>
     have hAllow := translateStage3_ok_implies_pmp _ _ _ _ _ hT
     by_cases hw1 : width = 1
@@ -3172,6 +3226,7 @@ private theorem hwDoStore_lowEquiv3 (s1 s2 : SocState) (stf1 stf2 : Stage3State)
   cases translateStage3 (bumpWalk stf1) va width .write with
   | pageFault => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
   | accessFault => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
+  | misaligned => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
   | ok pa =>
     by_cases hw1 : width = 1
     · subst hw1
@@ -3268,6 +3323,7 @@ private theorem hwDoLoad_preserves_stage3Pmp (s : SocState) (stf : Stage3State)
   cases translateStage3 (bumpWalk stf) va w .read with
   | pageFault => exact trap3_preserves_stage3Pmp _ _ _ hPmpW
   | accessFault => exact trap3_preserves_stage3Pmp _ _ _ hPmpW
+  | misaligned => exact trap3_preserves_stage3Pmp _ _ _ hPmpW
   | ok pa =>
     dsimp only
     by_cases hw1 : w = 1
@@ -3294,6 +3350,7 @@ private theorem hwDoStore_preserves_stage3Pmp (s : SocState) (stf : Stage3State)
   cases translateStage3 (bumpWalk stf) va w .write with
   | pageFault => exact trap3_preserves_stage3Pmp _ _ _ hPmpW
   | accessFault => exact trap3_preserves_stage3Pmp _ _ _ hPmpW
+  | misaligned => exact trap3_preserves_stage3Pmp _ _ _ hPmpW
   | ok pa =>
     dsimp only
     by_cases hw1 : w = 1
@@ -3396,6 +3453,7 @@ private theorem execDatapath_umode_preserves_stage3Pmp (s : SocState)
   cases s.fetchStatus with
   | pageFault => exact trap3_preserves_stage3Pmp _ _ _ hPmpF
   | accessFault => exact trap3_preserves_stage3Pmp _ _ _ hPmpF
+  | misaligned => exact trap3_preserves_stage3Pmp _ _ _ hPmpF
   | ok =>
     cases s.decOp with
     | stage3 i3 => exact execStage3Insn_umode_preserves_stage3Pmp s stf _ _ i3 hPmpF hUF
@@ -3596,6 +3654,7 @@ private theorem execDatapath_preserves_lowEquiv3_umode (s1 s2 : SocState)
   cases s1.fetchStatus with
   | pageFault => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStf' _ _)
   | accessFault => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStf' _ _)
+  | misaligned => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStf' _ _)
   | ok =>
     cases s1.decOp with
     | stage3 i3 => exact execStage3Insn_lowEquiv3 s1 s2 stf1 stf2.mem _ _ i3 hEq hm hPmpF hUF1
@@ -3666,6 +3725,8 @@ private theorem rtlStepWhileUmode_preserves_inv (s1 s2 : SocState)
         | pageFault =>
           exact ⟨socLowEquiv_with_latches hEq rfl rfl rfl hEq.decOp (rtlSignals_basic_eq hEq.arch), ⟨hPmp, fun hC => by cases hC⟩⟩
         | accessFault =>
+          exact ⟨socLowEquiv_with_latches hEq rfl rfl rfl hEq.decOp (rtlSignals_basic_eq hEq.arch), ⟨hPmp, fun hC => by cases hC⟩⟩
+        | misaligned =>
           exact ⟨socLowEquiv_with_latches hEq rfl rfl rfl hEq.decOp (rtlSignals_basic_eq hEq.arch), ⟨hPmp, fun hC => by cases hC⟩⟩
         | ok pcPa =>
           by_cases hDr : (!inDramRange pcPa 4) = true
@@ -3777,6 +3838,7 @@ theorem rtl_umode_inst_refines_stepStage3 (s : SocState)
     cases hTr : translateStage3 s.arch s.arch.pc 4 .exec with
     | pageFault => unfold stepStage3 execDatapath; simp [hHf, hTrEq, hTr, mkOutcome]
     | accessFault => unfold stepStage3 execDatapath; simp [hHf, hTrEq, hTr, mkOutcome]
+    | misaligned => unfold stepStage3 execDatapath; simp [hHf, hTrEq, hTr, mkOutcome]
     | ok pcPa =>
       by_cases hDram : inDramRange pcPa 4 = true
       · simp only [hDram, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -4066,6 +4128,7 @@ private theorem stage3StoreSpec_mem_frame (st : Stage3State) (nextPc va val : Bi
   cases hT : translateStage3 (bumpWalk st) va w .write with
   | pageFault => dsimp only; rw [trap3_mem, bumpWalk_mem]
   | accessFault => dsimp only; rw [trap3_mem, bumpWalk_mem]
+  | misaligned => dsimp only; rw [trap3_mem, bumpWalk_mem]
   | ok pa =>
     have hAllow := translateStage3_ok_implies_pmp _ _ _ _ _ hT
     dsimp only
@@ -4118,6 +4181,7 @@ theorem stepStage3_mem_frame (st : Stage3State) (a : BitVec 64)
     have hLoad : ∀ nextPc rd va w sgn, (stage3LoadSpec stf nextPc rd va w sgn).mem a = st.mem a := by
       intro nextPc rd va w sgn; rw [stage3LoadSpec_mem, hMem]
     split
+    · rw [trap3_mem, hMem]
     · rw [trap3_mem, hMem]
     · rw [trap3_mem, hMem]
     · split

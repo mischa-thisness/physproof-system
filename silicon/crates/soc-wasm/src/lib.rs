@@ -45,9 +45,12 @@ pub const PRIV_U: u8 = 0;
 pub const PRIV_S: u8 = 1;
 pub const PRIV_M: u8 = 3;
 
+pub const CAUSE_FETCH_MISALIGNED: u64 = 0;
 pub const CAUSE_FETCH_FAULT: u64 = 1;
 pub const CAUSE_ILLEGAL_INSN: u64 = 2;
+pub const CAUSE_LOAD_MISALIGNED: u64 = 4;
 pub const CAUSE_LOAD_FAULT: u64 = 5;
+pub const CAUSE_STORE_MISALIGNED: u64 = 6;
 pub const CAUSE_STORE_FAULT: u64 = 7;
 pub const CAUSE_ECALL_U: u64 = 8;
 pub const CAUSE_ECALL_S: u64 = 9;
@@ -103,6 +106,7 @@ pub const PHASE_WB: u8 = 3;
 const FETCH_OK: u8 = 0;
 const FETCH_PAGE_FAULT: u8 = 1;
 const FETCH_ACCESS_FAULT: u8 = 2;
+const FETCH_MISALIGNED: u8 = 3;
 
 pub const WIRE_RING_CAP: usize = 1024;
 pub const UART_BUF_CAP: usize = 256;
@@ -130,6 +134,7 @@ enum TransResult {
     Ok(u64),
     PageFault,
     AccessFault,
+    Misaligned,
 }
 
 /// Constant-time hardware Mersenne-61 reduction matching `PhysProofSoC.Mac61Tile.hwMersenne61Fold`.
@@ -390,6 +395,13 @@ impl ArchState {
     #[inline]
     fn sv39_active(&self) -> bool {
         self.priv_mode != PRIV_M && ((self.satp >> 60) & 0xF) == SATP_MODE_SV39
+    }
+
+    /// Whether an access crosses a 4 KiB page while Sv39 is active, matching
+    /// `PhysProofISA.Stage3Isa.crossesPageSv39`.
+    #[inline]
+    fn crosses_page_sv39(&self, va: u64, width: u64) -> bool {
+        self.sv39_active() && (va & 0xFFF) + width > 4096
     }
 
     #[inline]
@@ -681,7 +693,7 @@ impl SocMachine {
         }
     }
 
-    /// Live 3-level Sv39 walk + 8-entry PMP defense-in-depth matching `LeanOS.Stage3Isa.translateStage3`.
+    /// Live 3-level Sv39 walk + 8-entry PMP defense-in-depth matching `PhysProofISA.Stage3Isa.translateStage3`.
     fn translate_stage3(&self, arch: &ArchState, va: u64, width: u64, acc: MemAccess) -> TransResult {
         let mode = (arch.satp >> 60) & 0xF;
         let raw = if arch.priv_mode == PRIV_M || mode == SATP_MODE_BARE {
@@ -752,7 +764,13 @@ impl SocMachine {
         };
         match raw {
             TransResult::Ok(pa) => {
-                if arch.pmp_allow_range_priv(arch.priv_mode, pa, width, acc.pmp_mask()) {
+                if arch.crosses_page_sv39(va, width) {
+                    if arch.pmp_allow_priv(arch.priv_mode, pa, acc.pmp_mask()) {
+                        TransResult::Misaligned
+                    } else {
+                        TransResult::AccessFault
+                    }
+                } else if arch.pmp_allow_range_priv(arch.priv_mode, pa, width, acc.pmp_mask()) {
                     TransResult::Ok(pa)
                 } else {
                     TransResult::AccessFault
@@ -802,6 +820,7 @@ impl SocMachine {
                 let (word, fstat, vce) = match self.translate_stage3(&self.arch, self.arch.pc, 4, MemAccess::Exec) {
                     TransResult::PageFault => (0u32, FETCH_PAGE_FAULT, false),
                     TransResult::AccessFault => (0u32, FETCH_ACCESS_FAULT, false),
+                    TransResult::Misaligned => (0u32, FETCH_MISALIGNED, false),
                     TransResult::Ok(pc_pa) => {
                         if !in_dram_range(pc_pa, 4) {
                             (0u32, FETCH_ACCESS_FAULT, false)
@@ -876,6 +895,8 @@ impl SocMachine {
                     next.trap(CAUSE_FETCH_PAGE_FAULT, self.arch.pc);
                 } else if self.fetch_status == FETCH_ACCESS_FAULT {
                     next.trap(CAUSE_FETCH_FAULT, self.arch.pc);
+                } else if self.fetch_status == FETCH_MISALIGNED {
+                    next.trap(CAUSE_FETCH_MISALIGNED, self.arch.pc);
                 } else {
                     let next_pc = self.arch.pc.wrapping_add(4);
                     let w = self.ir;
@@ -997,6 +1018,7 @@ impl SocMachine {
                                     match self.translate_stage3(&next, va, width, MemAccess::Read) {
                                         TransResult::PageFault => next.trap(CAUSE_LOAD_PAGE_FAULT, va),
                                         TransResult::AccessFault => next.trap(CAUSE_LOAD_FAULT, va),
+                                        TransResult::Misaligned => next.trap(CAUSE_LOAD_MISALIGNED, va),
                                         TransResult::Ok(pa) => match width {
                                             1 => {
                                                 if pa >= UART0_BASE && pa < UART0_BASE + 8 {
@@ -1097,6 +1119,7 @@ impl SocMachine {
                                     match self.translate_stage3(&next, va, width, MemAccess::Write) {
                                         TransResult::PageFault => next.trap(CAUSE_STORE_PAGE_FAULT, va),
                                         TransResult::AccessFault => next.trap(CAUSE_STORE_FAULT, va),
+                                        TransResult::Misaligned => next.trap(CAUSE_STORE_MISALIGNED, va),
                                         TransResult::Ok(pa) => match width {
                                             1 => {
                                                 if pa == UART0_BASE {
@@ -1709,9 +1732,9 @@ mod tests {
         assert!(soc.merasure() > 0 && soc.merasure() <= soc.mtoggle());
     }
 
-    #[test]
-    fn boot_stage3_sv39_8pmp_superopt_rom_zero_vault_ce_in_umode() {
-        // Exact verified `bootStage3SuperoptRom` + `domACode` + `domBCode` from `LeanOS.Stage3Sv39Ipc`
+    /// Reset machine loaded with the exact `bootStage3SuperoptRom` + `domACode` + `domBCode` from
+    /// `PhysProofOS.Stage3Sv39Ipc`.
+    fn stage3_machine() -> SocMachine {
         let m_rom: [u32; 193] = [
             0x00008297, 0x000013b7, 0x00139313, 0x34131073, 0x20002337, 0x40130313, 0x0062b023, 0x007282b3,
             0x40030313, 0x0062b023, 0x007282b3, 0x20001e37, 0x8dbe0e13, 0x01c2b823, 0x3fce0e13, 0x01c2bc23,
@@ -1752,6 +1775,12 @@ mod tests {
         soc.load_words(RESET_PC, &m_rom);
         soc.load_words(DOMA_CODE_BASE, &dom_a);
         soc.load_words(DOMB_CODE_BASE, &dom_b);
+        soc
+    }
+
+    #[test]
+    fn boot_stage3_sv39_8pmp_superopt_rom_zero_vault_ce_in_umode() {
+        let mut soc = stage3_machine();
         let mut saw_sv39_umode = false;
         let mut max_lock_bits = 0u8;
         for _ in 0..1220 {
@@ -1776,6 +1805,61 @@ mod tests {
         assert_eq!(soc.mmu_walks(), 23);
         assert_eq!(soc.mem_u8(VAULT_BASE), 0xA5);
         assert_eq!(soc.read_mem_u64(0x8000_1048), 0x0341_E218_0D3B_28B5);
+    }
+
+    /// Booted Stage-3 machine with Domain A resumed in U-mode at `pc`, `a1 = addr`, all other
+    /// registers zero: `bootedDomA` in `PhysProofOS.Stage3Sv39Ipc`.
+    fn booted_dom_a(pc: u64, addr: u64) -> SocMachine {
+        let mut soc = stage3_machine();
+        while !soc.halted() {
+            soc.step_cycle();
+        }
+        soc.phase = PHASE_FETCH;
+        soc.arch.halted = false;
+        soc.arch.priv_mode = PRIV_U;
+        soc.arch.satp = 0x8000_1000_0008_0008; // SATP_DOMA
+        soc.arch.pc = pc;
+        for i in 1..32 {
+            soc.arch.w(i, 0);
+        }
+        soc.arch.w(11, addr);
+        soc
+    }
+
+    /// Matches `stage3_booted_page_straddle_traps`: Domain A's page ends at 0x3FFF and Domain B's
+    /// code page follows it in physical memory.
+    #[test]
+    fn stage3_page_straddling_access_traps() {
+        let dom_b_first_word = 0x0040_0893u64;
+        // ld a0, 0(a1) at 0x2010
+        let mut soc = booted_dom_a(0x2010, 0x3FFC);
+        assert_eq!(soc.mem_u32(0x8000_4000) as u64, dom_b_first_word);
+        for _ in 0..4 {
+            soc.step_cycle();
+        }
+        assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_LOAD_MISALIGNED, 0x3FFC, 0x2010));
+        assert_eq!(soc.arch.priv_mode, PRIV_M);
+        assert_eq!(soc.reg(10), 0);
+        // sd a0, 0(a1) at 0x200C
+        let mut soc = booted_dom_a(0x200C, 0x3FFC);
+        let before = soc.mem_u64(0x8000_3FFC);
+        for _ in 0..4 {
+            soc.step_cycle();
+        }
+        assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_STORE_MISALIGNED, 0x3FFC, 0x200C));
+        assert_eq!(soc.mem_u64(0x8000_3FFC), before);
+        // the last aligned doubleword of the page is still accessible
+        let mut soc = booted_dom_a(0x2010, 0x3FF8);
+        for _ in 0..4 {
+            soc.step_cycle();
+        }
+        assert_eq!((soc.arch.pc, soc.arch.priv_mode), (0x2014, PRIV_U));
+        // a fetch that crosses from Domain A's code page into its data page
+        let mut soc = booted_dom_a(0x2FFE, 0);
+        for _ in 0..4 {
+            soc.step_cycle();
+        }
+        assert_eq!((soc.mcause(), soc.mtval()), (CAUSE_FETCH_MISALIGNED, 0x2FFE));
     }
 
     #[test]

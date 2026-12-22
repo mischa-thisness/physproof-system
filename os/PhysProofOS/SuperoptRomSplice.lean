@@ -1956,6 +1956,7 @@ private theorem stepStage3_mmode_sb_uart_dec (st : Stage3State) (w : BitVec 32) 
   change (match translateStage3 (bumpWalk st1) (readReg3 st1 rA0 + (0#12).signExtend 64) 1 .write with
           | .pageFault => trap3 (bumpWalk st1) CAUSE_STORE_PAGE_FAULT (readReg3 st1 rA0 + (0#12).signExtend 64)
           | .accessFault => trap3 (bumpWalk st1) CAUSE_STORE_FAULT (readReg3 st1 rA0 + (0#12).signExtend 64)
+          | .misaligned => trap3 (bumpWalk st1) CAUSE_STORE_MISALIGNED (readReg3 st1 rA0 + (0#12).signExtend 64)
           | .ok pa =>
             match (if pa == UART0_BASE then
                      some { bumpWalk st1 with uartTx := (bumpWalk st1).uartTx ++ [(readReg3 st1 rA1).extractLsb' 0 8] }
