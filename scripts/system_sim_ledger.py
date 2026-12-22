@@ -395,6 +395,38 @@ class SystemSimLedger:
         prob["attempts"].append(rec)
         return rec
 
+    def carry_forward_cross_isa(
+        self,
+        *,
+        source_isa: str,
+        target_isas: Sequence[str],
+        next_policy_model: str | None = None,
+        session_tag: str = "",
+    ) -> dict[str, Any]:
+        """Record a cross-ISA continual carry-forward provenance block (`RV64IM -> AArch64/x86_64`)."""
+        canon_next = assert_system_model_allowed(
+            next_policy_model or self.policy_model,
+            run_scope="standard",
+            target_module_count=1,
+        )
+        clean_targets = [str(x).strip() for x in target_isas if str(x).strip()]
+        if not str(source_isa).strip() or not clean_targets:
+            raise SystemSimFirewallError("source_isa and target_isas must be non-empty for cross-ISA carry-forward.")
+        carried = {
+            "prior_ledger_sha256": self.ledger_sha256(),
+            "prior_policy_model": self.policy_model,
+            "next_policy_model": canon_next,
+            "source_isa": str(source_isa).strip(),
+            "target_isas": clean_targets,
+            "prior_problem_count": len(self.problems),
+            "prior_attempt_count": sum(len(p.get("attempts", [])) for p in self.problems),
+            "session_tag": str(session_tag).strip(),
+        }
+        assert_system_zero_pii(json.dumps(carried, sort_keys=True), context="system_sim_carry_forward")
+        self.policy_model = canon_next
+        self.carried_from = carried
+        return carried
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema": SCHEMA_SYSTEM_SIM,
