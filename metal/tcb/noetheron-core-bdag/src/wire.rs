@@ -47,6 +47,7 @@ pub enum BdagError {
     NonTopologicalIndex { section: u8, index: u32, target: u32 },
     InvalidUtf8 { name_index: u32 },
     SpoofedSingleComponentAxiom { name_index: u32 },
+    DuplicateName { name_index: u32 },
     DuplicateDeclaration { name_index: u32 },
     UnknownDeclarationRef { expr_index: u32, name_index: u32 },
     InvalidRootDecl { root: u32, count: u32 },

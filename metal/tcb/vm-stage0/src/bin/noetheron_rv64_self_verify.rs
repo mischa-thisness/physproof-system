@@ -36,9 +36,7 @@ static mut EXPR_HASH: [[u8; 32]; TABLE] = [[0u8; 32]; TABLE];
 static mut EXPR_META: [ExprMeta; TABLE] = [ExprMeta { tag: 0, a: 0, b: 0 }; TABLE];
 static mut NAME_PARENT: [u32; TABLE] = [0u32; TABLE];
 static mut NAME_KIND: [u8; TABLE] = [0u8; TABLE];
-static mut NAME_DOTTED: [u8; TABLE] = [0u8; TABLE];
-static mut STRUCT_FIELDS: [u16; TABLE] = [0u16; TABLE];
-static mut STRUCT_NAMES: [u32; TABLE] = [0u32; TABLE];
+static mut NAME_AUX: [u32; TABLE] = [0u32; TABLE];
 static mut LRAT_MARKS: [u16; 64] = [0u16; 64];
 static mut LRAT_DIR: [u32; 64] = [0u32; 64];
 
@@ -141,9 +139,7 @@ pub extern "C" fn noetheron_rv64_main() -> ! {
             expr_meta: &mut *core::ptr::addr_of_mut!(EXPR_META),
             name_parent: &mut *core::ptr::addr_of_mut!(NAME_PARENT),
             name_kind: &mut *core::ptr::addr_of_mut!(NAME_KIND),
-            name_is_dotted_root: &mut *core::ptr::addr_of_mut!(NAME_DOTTED),
-            struct_ctor0_fields: &mut *core::ptr::addr_of_mut!(STRUCT_FIELDS),
-            struct_name_idx: &mut *core::ptr::addr_of_mut!(STRUCT_NAMES),
+            name_aux: &mut *core::ptr::addr_of_mut!(NAME_AUX),
             lrat_marks: &mut *core::ptr::addr_of_mut!(LRAT_MARKS),
             lrat_dir: &mut *core::ptr::addr_of_mut!(LRAT_DIR),
         }

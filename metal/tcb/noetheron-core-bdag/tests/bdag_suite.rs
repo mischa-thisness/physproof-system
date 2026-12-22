@@ -13,7 +13,7 @@ use noetheron_core_bdag::wire::{
 };
 use noetheron_core_bdag::{
     BdagScratch, DECL_AXIOM, DECL_INDUCTIVE, DECL_OPAQUE_BOUNDARY, DECL_THM, LEVEL_IMAX, LEVEL_ZERO, NAME_ANON,
-    NAME_STR, VerifyPolicy, verify_bdag_small_nostd, verify_bdag_with_scratch,
+    NAME_STR, VerifyPolicy, VerifyReceipt, verify_bdag_small_nostd, verify_bdag_with_scratch,
 };
 use stage0_lrat_check::{StepKind, encode_lrat_step};
 use vm_pcbm_format::crc32_ieee;
@@ -577,17 +577,6 @@ fn rejects_tables_that_do_not_fit_the_scratch_buffers() {
     let small = |blob: &[u8]| verify_bdag_small_nostd(blob, VerifyPolicy::default()).unwrap_err();
     assert!(matches!(small(&bad_proj(0)), BdagError::InvalidProjection { .. }));
     assert_eq!(small(&bad_proj(2048)), BdagError::LimitExceeded);
-
-    // One structure more than the 128 that `verify_bdag_small_nostd` tracks.
-    let mut b = BdagBuilder::new();
-    let anon = b.add_name_anon();
-    let l0 = b.add_level_zero();
-    let prop = b.add_expr_sort(l0);
-    for i in 0..129 {
-        let name = b.add_name_str(anon, &format!("S{i}"));
-        b.add_decl_inductive(name, prop, 0, 1, 1);
-    }
-    assert_eq!(small(&b.finish()), BdagError::LimitExceeded);
 }
 
 /// The fixtures of `vm-stage0/src/bin/noetheron_rv64_self_verify.rs`, with its buffer sizes.
@@ -602,9 +591,7 @@ fn shipped_fixtures_give_the_same_verdicts_with_the_rv64_buffer_sizes() {
             expr_meta: &mut [ExprMeta::default(); TABLE],
             name_parent: &mut [0; TABLE],
             name_kind: &mut [0; TABLE],
-            name_is_dotted_root: &mut [0; TABLE],
-            struct_ctor0_fields: &mut [0; TABLE],
-            struct_name_idx: &mut [0; TABLE],
+            name_aux: &mut [0; TABLE],
             lrat_marks: &mut [0; 64],
             lrat_dir: &mut [0; 64],
         };
@@ -616,4 +603,84 @@ fn shipped_fixtures_give_the_same_verdicts_with_the_rv64_buffer_sizes() {
     assert_eq!(rec.h_sig[..8], [0x06, 0xda, 0x6b, 0x77, 0x39, 0xd9, 0xcb, 0x7f]);
     let spoof = include_bytes!("../../vm-stage0/fixtures/spoof94_mutant.bdag");
     assert!(matches!(verify(spoof), Err(BdagError::SpoofedSingleComponentAxiom { .. })));
+}
+
+fn small(b: BdagBuilder) -> Result<VerifyReceipt, BdagError> {
+    verify_bdag_small_nostd(&b.finish(), VerifyPolicy::default())
+}
+
+#[test]
+fn rejects_two_declarations_with_one_name() {
+    let mut b = BdagBuilder::new();
+    let anon = b.add_name_anon();
+    let name = b.add_name_str(anon, "dup");
+    let l0 = b.add_level_zero();
+    let prop = b.add_expr_sort(l0);
+    b.add_decl_thm(name, prop, prop, 0, 0);
+    b.add_decl_thm(name, prop, prop, 0, 0);
+    assert_eq!(small(b), Err(BdagError::DuplicateDeclaration { name_index: name }));
+
+    // The same name entered twice in the name table.
+    let mut b = BdagBuilder::new();
+    let anon = b.add_name_anon();
+    let first = b.add_name_str(anon, "dup");
+    let second = b.add_name_str(anon, "dup");
+    let l0 = b.add_level_zero();
+    let prop = b.add_expr_sort(l0);
+    b.add_decl_thm(first, prop, prop, 0, 0);
+    b.add_decl_thm(second, prop, prop, 0, 0);
+    assert_eq!(small(b), Err(BdagError::DuplicateName { name_index: second }));
+}
+
+#[test]
+fn rejects_constant_that_is_not_declared() {
+    let mut b = BdagBuilder::new();
+    let anon = b.add_name_anon();
+    let thm = b.add_name_str(anon, "thm");
+    let missing = b.add_name_str(anon, "neverDeclared");
+    let l0 = b.add_level_zero();
+    let prop = b.add_expr_sort(l0);
+    let val = b.add_expr_const(missing);
+    b.root_decl_idx = b.add_decl_thm(thm, prop, val, 0, 0);
+    assert_eq!(small(b), Err(BdagError::UnknownDeclarationRef { expr_index: val, name_index: missing }));
+}
+
+#[test]
+fn resolves_as_many_constructors_as_the_inductive_declares() {
+    // `T` has two constructors. The format does not list their names.
+    let refer_to = |children: &[&str]| {
+        let mut b = BdagBuilder::new();
+        let anon = b.add_name_anon();
+        let (t, thm) = (b.add_name_str(anon, "T"), b.add_name_str(anon, "thm"));
+        let l0 = b.add_level_zero();
+        let prop = b.add_expr_sort(l0);
+        for child in children {
+            let name = b.add_name_str(t, child);
+            b.add_expr_const(name);
+            b.add_expr_const(name);
+        }
+        b.add_decl_inductive(t, prop, 0, 2, 0);
+        b.root_decl_idx = b.add_decl_thm(thm, prop, prop, 0, 0);
+        small(b)
+    };
+    assert!(refer_to(&["a", "b", "rec", "rec_1"]).is_ok());
+    assert!(matches!(refer_to(&["a", "b", "c"]), Err(BdagError::UnknownDeclarationRef { .. })));
+}
+
+#[test]
+fn rejects_projection_of_unknown_structure_next_to_an_unrelated_boundary() {
+    let project = |boundary: bool| {
+        let mut b = BdagBuilder::new();
+        let anon = b.add_name_anon();
+        let (dep, thm) = (b.add_name_str(anon, "dep"), b.add_name_str(anon, "thm"));
+        let l0 = b.add_level_zero();
+        let prop = b.add_expr_sort(l0);
+        let proj = b.add_expr_proj(if boundary { dep } else { thm }, 9999, prop);
+        b.add_decl_boundary(dep, prop, [0xA5; 32], 0);
+        b.root_decl_idx = b.add_decl_thm(thm, prop, proj, 0, 0);
+        small(b)
+    };
+    assert!(matches!(project(false), Err(BdagError::InvalidProjection { .. })));
+    // The field count of a structure behind a boundary is not known here.
+    assert!(project(true).is_ok());
 }

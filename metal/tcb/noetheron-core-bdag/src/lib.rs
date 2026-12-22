@@ -11,10 +11,13 @@
 //!
 //! Checked:
 //! - header CRC, limits, section framing, and that table indices only point backwards;
+//! - names are unique, no name is declared twice, and constants refer to declared names.
+//!   The order of declarations is not checked, so circular references are accepted;
 //! - axioms other than `propext`, `Classical.choice` and `Quot.sound` are refused unless
 //!   the policy permits them, and a one-component name such as `«Quot.sound»` does not
 //!   count as one of them;
-//! - projections of structures declared in the file stay within their field count;
+//! - projections of structures declared in the file stay within their field count. Other
+//!   projections must name a boundary, whose field count is not known;
 //! - the shape of each `ConvCert` step, see [`conv_cert`] for what that leaves open;
 //! - the RegVM program runs to its end, and an embedded LRAT refutation refutes the CNF
 //!   stored next to it. Neither is tied to the statement of the root declaration;
@@ -61,6 +64,22 @@ pub const DECL_OPAQUE_BOUNDARY: u8 = 6;
 pub const NAME_ANON: u8 = 0;
 pub const NAME_STR: u8 = 1;
 pub const NAME_NUM: u8 = 2;
+
+/// Low bits of `BdagScratch::name_kind`: one of the `NAME_*` tags or a more specific kind.
+const KIND_MASK: u8 = 0x0F;
+const KIND_PROPEXT: u8 = 3;
+const KIND_CHOICE: u8 = 4;
+const KIND_QUOT_SOUND: u8 = 5;
+/// `rec` or `rec_<n>`.
+const KIND_RECURSOR: u8 = 6;
+/// Single component with a dot in it, such as `«Quot.sound»`.
+const KIND_DOTTED: u8 = 7;
+/// High bits of `BdagScratch::name_kind`, set while the declarations are read.
+const DECLARED: u8 = 0x80;
+const INDUCTIVE: u8 = 0x40;
+const BOUNDARY: u8 = 0x20;
+/// Inductive without indices and with one constructor.
+const STRUCTURE: u8 = 0x10;
 
 pub const LEVEL_ZERO: u8 = 0;
 pub const LEVEL_SUCC: u8 = 1;
@@ -114,9 +133,8 @@ impl VerifyReceipt {
 
 /// Caller-supplied zero-heap scratch buffers for `#![no_std]` / RV64GC execution.
 ///
-/// The `name_*`, `level_hash` and `expr_*` buffers need one element per table entry and
-/// the `struct_*` buffers one per structure. A file that does not fit is refused with
-/// [`BdagError::LimitExceeded`].
+/// The `name_*`, `level_*` and `expr_*` buffers need one element per table entry. A file
+/// that does not fit is refused with [`BdagError::LimitExceeded`].
 pub struct BdagScratch<'a> {
     pub name_hash: &'a mut [[u8; 32]],
     pub level_hash: &'a mut [[u8; 32]],
@@ -124,28 +142,63 @@ pub struct BdagScratch<'a> {
     pub expr_meta: &'a mut [ExprMeta],
     pub name_parent: &'a mut [u32],
     pub name_kind: &'a mut [u8],
-    pub name_is_dotted_root: &'a mut [u8],
-    pub struct_ctor0_fields: &'a mut [u16],
-    pub struct_name_idx: &'a mut [u32],
+    /// Hash table of names while the names are read. Afterwards, for an inductive type:
+    /// constructors not yet seen (high half) and fields of the first one (low half).
+    pub name_aux: &'a mut [u32],
     pub lrat_marks: &'a mut [u16],
     pub lrat_dir: &'a mut [u32],
 }
 
 /// Flag for an axiom called `propext`, `Classical.choice` or `Quot.sound`, else
 /// `FLAG_CUSTOM_AXIOM`. Names are matched component by component (`nanoda_lib #94`).
-fn classify_standard_axiom(name_idx: u32, scratch: &BdagScratch<'_>) -> Result<u32, BdagError> {
-    if scratch.name_is_dotted_root[name_idx as usize] != 0 {
-        return Err(BdagError::SpoofedSingleComponentAxiom {
+fn classify_standard_axiom(name_idx: u32, name_kind: &[u8]) -> Result<u32, BdagError> {
+    match name_kind[name_idx as usize] & KIND_MASK {
+        KIND_PROPEXT | KIND_CHOICE => Ok(FLAG_CLASSICAL),
+        KIND_QUOT_SOUND => Ok(FLAG_QUOT),
+        KIND_DOTTED => Err(BdagError::SpoofedSingleComponentAxiom {
             name_index: name_idx,
-        });
+        }),
+        _ => Ok(FLAG_CUSTOM_AXIOM),
     }
-    // Marker set during the name-table scan:
-    // 0x10 = propext, 0x11 = Classical.choice, 0x12 = Quot.sound
-    Ok(match scratch.name_kind[name_idx as usize] {
-        0x10 | 0x11 => FLAG_CLASSICAL,
-        0x12 => FLAG_QUOT,
-        _ => FLAG_CUSTOM_AXIOM,
-    })
+}
+
+/// Enters name `idx` into the open-addressing table `slots` (`u32::MAX` = free). Returns
+/// false if an equal name is there already. Needs a free slot.
+fn insert_unique(slots: &mut [u32], hashes: &[[u8; 32]], idx: u32) -> bool {
+    let hash = &hashes[idx as usize];
+    let mut at = wire::read_u32_le(hash, 0) as usize % slots.len();
+    while slots[at] != u32::MAX {
+        if hashes[slots[at] as usize] == *hash {
+            return false;
+        }
+        at = (at + 1) % slots.len();
+    }
+    slots[at] = idx;
+    true
+}
+
+/// Does the constant `name` refer to something the file declares?
+///
+/// The format does not list constructors and recursors. A child `T.rec` or `T.rec_<n>` of a
+/// declared inductive `T` counts as its recursor. Any other undeclared child counts as a
+/// constructor, for as many different names as `T` has constructors.
+fn resolve_const(name: u32, scratch: &mut BdagScratch<'_>) -> bool {
+    let kind = scratch.name_kind[name as usize];
+    if kind & DECLARED != 0 {
+        return true;
+    }
+    let parent = scratch.name_parent[name as usize] as usize;
+    if parent >= scratch.name_kind.len() || scratch.name_kind[parent] & INDUCTIVE == 0 {
+        return false;
+    }
+    if kind != KIND_RECURSOR {
+        let Some(rest) = scratch.name_aux[parent].checked_sub(1 << 16) else {
+            return false;
+        };
+        scratch.name_aux[parent] = rest;
+    }
+    scratch.name_kind[name as usize] |= DECLARED;
+    true
 }
 
 /// Starts the digest of one table entry. References to other entries go in as their
@@ -171,12 +224,12 @@ pub fn verify_bdag_with_scratch(
     scratch: &mut BdagScratch<'_>,
 ) -> Result<VerifyReceipt, BdagError> {
     let hdr = BdagHeader::parse(bytes)?;
-    let num_exprs = hdr.num_exprs as usize;
+    let (num_names, num_exprs) = (hdr.num_names as usize, hdr.num_exprs as usize);
     let max_names = (scratch.name_hash.len())
         .min(scratch.name_parent.len())
         .min(scratch.name_kind.len())
-        .min(scratch.name_is_dotted_root.len());
-    if hdr.num_names as usize > max_names
+        .min(scratch.name_aux.len());
+    if num_names > max_names
         || hdr.num_levels as usize > scratch.level_hash.len()
         || num_exprs > scratch.expr_hash.len().min(scratch.expr_meta.len())
     {
@@ -200,6 +253,7 @@ pub fn verify_bdag_with_scratch(
     let mut idx_anon: Option<u32> = None;
     let mut idx_classical: Option<u32> = None;
     let mut idx_quot: Option<u32> = None;
+    scratch.name_aux[..num_names].fill(u32::MAX);
 
     let mut ni: u32 = 0;
     while ni < hdr.num_names {
@@ -212,7 +266,6 @@ pub fn verify_bdag_with_scratch(
                 }
                 scratch.name_parent[ni as usize] = u32::MAX;
                 scratch.name_kind[ni as usize] = NAME_ANON;
-                scratch.name_is_dotted_root[ni as usize] = 0;
             }
             NAME_STR => {
                 let parent = cur.read_u32_le()?;
@@ -229,24 +282,24 @@ pub fn verify_bdag_with_scratch(
                     return Err(BdagError::InvalidUtf8 { name_index: ni });
                 }
                 let parent_is_anon = Some(parent) == idx_anon;
-                // #94 guard: a single-component root name containing '.' (e.g. `«Quot.sound»`)
-                // MUST NEVER spoof a hierarchical standard axiom!
-                let is_dotted_spoof = parent_is_anon && sbytes.contains(&b'.');
                 let mut kind = NAME_STR;
                 if parent_is_anon && sbytes == b"Classical" {
                     idx_classical = Some(ni);
                 } else if parent_is_anon && sbytes == b"Quot" {
                     idx_quot = Some(ni);
                 } else if parent_is_anon && sbytes == b"propext" {
-                    kind = 0x10;
+                    kind = KIND_PROPEXT;
                 } else if Some(parent) == idx_classical && sbytes == b"choice" {
-                    kind = 0x11;
+                    kind = KIND_CHOICE;
                 } else if Some(parent) == idx_quot && sbytes == b"sound" {
-                    kind = 0x12;
+                    kind = KIND_QUOT_SOUND;
+                } else if parent_is_anon && sbytes.contains(&b'.') {
+                    kind = KIND_DOTTED;
+                } else if sbytes == b"rec" || sbytes.starts_with(b"rec_") {
+                    kind = KIND_RECURSOR;
                 }
                 scratch.name_parent[ni as usize] = parent;
                 scratch.name_kind[ni as usize] = kind;
-                scratch.name_is_dotted_root[ni as usize] = u8::from(is_dotted_spoof);
                 absorb(&mut h, scratch.name_hash, parent);
                 h.update_u32_le(slen as u32);
                 h.update(sbytes);
@@ -264,7 +317,6 @@ pub fn verify_bdag_with_scratch(
                 h.update_u64_le(cur.read_u64_le()?);
                 scratch.name_parent[ni as usize] = parent;
                 scratch.name_kind[ni as usize] = NAME_NUM;
-                scratch.name_is_dotted_root[ni as usize] = 0;
             }
             _ => {
                 return Err(BdagError::InvalidTag {
@@ -275,6 +327,9 @@ pub fn verify_bdag_with_scratch(
             }
         }
         scratch.name_hash[ni as usize] = h.finalize();
+        if !insert_unique(&mut scratch.name_aux[..num_names], scratch.name_hash, ni) {
+            return Err(BdagError::DuplicateName { name_index: ni });
+        }
         ni += 1;
     }
     cert_hasher.update(&bytes[names_start..cur.pos()]);
@@ -494,8 +549,6 @@ pub fn verify_bdag_with_scratch(
     // -------------------------------------------------------------------------
     let decls_start = cur.pos();
     let mut num_pruned_boundaries: u32 = 0;
-    let mut num_structs_recorded: usize = 0;
-    let max_structs = scratch.struct_name_idx.len().min(scratch.struct_ctor0_fields.len());
 
     let mut root = (0u8, 0u32, 0u16, 0u32);
 
@@ -515,10 +568,16 @@ pub fn verify_bdag_with_scratch(
         if di == hdr.root_decl_idx {
             root = (kind, name_idx, n_lparams, type_expr);
         }
+        if scratch.name_kind[name_idx as usize] & DECLARED != 0 {
+            return Err(BdagError::DuplicateDeclaration {
+                name_index: name_idx,
+            });
+        }
+        let mut marks = DECLARED;
 
         match kind {
             DECL_AXIOM => {
-                let ax_flag = classify_standard_axiom(name_idx, scratch)?;
+                let ax_flag = classify_standard_axiom(name_idx, scratch.name_kind)?;
                 computed_flags |= ax_flag;
                 if ax_flag == FLAG_CUSTOM_AXIOM && !policy.permit_custom_axioms {
                     return Err(BdagError::CustomAxiomRejected { decl_index: di });
@@ -558,14 +617,12 @@ pub fn verify_bdag_with_scratch(
                 if is_nested == 1 || is_mutual == 1 {
                     computed_flags |= FLAG_LEAN_COMPAT;
                 }
+                marks |= INDUCTIVE;
                 if num_ctors == 1 && num_indices == 0 {
-                    if num_structs_recorded >= max_structs {
-                        return Err(BdagError::LimitExceeded);
-                    }
-                    scratch.struct_name_idx[num_structs_recorded] = name_idx;
-                    scratch.struct_ctor0_fields[num_structs_recorded] = num_fields_ctor0;
-                    num_structs_recorded += 1;
+                    marks |= STRUCTURE;
                 }
+                scratch.name_aux[name_idx as usize] =
+                    (num_ctors as u32) << 16 | num_fields_ctor0 as u32;
             }
             DECL_OPAQUE_BOUNDARY => {
                 let upstream_sig = cur.read_bytes(32)?;
@@ -576,6 +633,7 @@ pub fn verify_bdag_with_scratch(
                 // Transitive taint propagation across Plane-2 signature-cut boundaries
                 computed_flags |= upstream_flags | FLAG_PRUNED_BOUNDARY;
                 num_pruned_boundaries += 1;
+                marks |= BOUNDARY;
                 sig_hasher.update(b"BOUNDARY:");
                 absorb(&mut sig_hasher, scratch.name_hash, name_idx);
                 sig_hasher.update_u32_le(n_lparams as u32);
@@ -591,36 +649,28 @@ pub fn verify_bdag_with_scratch(
                 });
             }
         }
+        scratch.name_kind[name_idx as usize] |= marks;
         di += 1;
     }
     cert_hasher.update(&bytes[decls_start..cur.pos()]);
 
-    // #102 total fail-closed `Expr::Proj` validation against recorded 1-ctor structure arities
+    // Constants must be declared, projections must fit the structure (`nanoda_lib #102`).
     let mut pi = 0;
     while pi < num_exprs {
         let m = scratch.expr_meta[pi];
+        if m.tag == EXPR_CONST && !resolve_const(m.a, scratch) {
+            return Err(BdagError::UnknownDeclarationRef {
+                expr_index: pi as u32,
+                name_index: m.a,
+            });
+        }
         if m.tag == EXPR_PROJ {
-            let sname = m.a;
-            let field_idx = m.b as u16;
-            let mut found = false;
-            let mut si = 0;
-            while si < num_structs_recorded {
-                if scratch.struct_name_idx[si] == sname {
-                    if field_idx >= scratch.struct_ctor0_fields[si] {
-                        return Err(BdagError::InvalidProjection {
-                            expr_index: pi as u32,
-                            field_idx,
-                        });
-                    }
-                    found = true;
-                    break;
-                }
-                si += 1;
-            }
-            if !found && num_pruned_boundaries == 0 {
+            let kind = scratch.name_kind[m.a as usize];
+            let num_fields = scratch.name_aux[m.a as usize] & 0xFFFF;
+            if kind & BOUNDARY == 0 && (kind & STRUCTURE == 0 || m.b >= num_fields) {
                 return Err(BdagError::InvalidProjection {
                     expr_index: pi as u32,
-                    field_idx,
+                    field_idx: m.b as u16,
                 });
             }
         }
@@ -750,7 +800,7 @@ fn verify_embedded_lrat_section(
 }
 
 /// Convenience stack-backed validator for small Plane-1 / bare-metal RV64GC payloads
-/// (`<= 2048` exprs, `<= 1024` names, `<= 256` levels, `<= 128` structs). Uses about 140 KiB
+/// (`<= 2048` exprs, `<= 1024` names, `<= 256` levels). Uses about 140 KiB
 /// of stack. Callers with less must pass their own buffers to [`verify_bdag_with_scratch`].
 pub fn verify_bdag_small_nostd(
     bytes: &[u8],
@@ -762,9 +812,7 @@ pub fn verify_bdag_small_nostd(
     let mut expr_meta = [ExprMeta::default(); 2048];
     let mut name_parent = [0u32; 1024];
     let mut name_kind = [0u8; 1024];
-    let mut name_is_dotted_root = [0u8; 1024];
-    let mut struct_ctor0_fields = [0u16; 128];
-    let mut struct_name_idx = [0u32; 128];
+    let mut name_aux = [0u32; 1024];
     let mut lrat_marks = [0u16; 256];
     let mut lrat_dir = [0u32; 256];
     let mut scratch = BdagScratch {
@@ -774,9 +822,7 @@ pub fn verify_bdag_small_nostd(
         expr_meta: &mut expr_meta,
         name_parent: &mut name_parent,
         name_kind: &mut name_kind,
-        name_is_dotted_root: &mut name_is_dotted_root,
-        struct_ctor0_fields: &mut struct_ctor0_fields,
-        struct_name_idx: &mut struct_name_idx,
+        name_aux: &mut name_aux,
         lrat_marks: &mut lrat_marks,
         lrat_dir: &mut lrat_dir,
     };
@@ -790,17 +836,14 @@ pub fn verify_bdag_alloc(
     policy: VerifyPolicy,
 ) -> Result<VerifyReceipt, BdagError> {
     let hdr = BdagHeader::parse(bytes)?;
-    let (names, levels) = (hdr.num_names as usize, hdr.num_levels as usize);
-    let (exprs, decls) = (hdr.num_exprs as usize, hdr.num_decls as usize);
+    let (names, exprs) = (hdr.num_names as usize, hdr.num_exprs as usize);
     let mut name_hash = std::vec![[0u8; 32]; names];
-    let mut level_hash = std::vec![[0u8; 32]; levels];
+    let mut level_hash = std::vec![[0u8; 32]; hdr.num_levels as usize];
     let mut expr_hash = std::vec![[0u8; 32]; exprs];
     let mut expr_meta = std::vec![ExprMeta::default(); exprs];
     let mut name_parent = std::vec![0u32; names];
     let mut name_kind = std::vec![0u8; names];
-    let mut name_is_dotted_root = std::vec![0u8; names];
-    let mut struct_ctor0_fields = std::vec![0u16; decls];
-    let mut struct_name_idx = std::vec![0u32; decls];
+    let mut name_aux = std::vec![0u32; names];
     let mut lrat_marks = std::vec![0u16; 4096];
     let mut lrat_dir = std::vec![0u32; 4096];
     let mut scratch = BdagScratch {
@@ -810,9 +853,7 @@ pub fn verify_bdag_alloc(
         expr_meta: &mut expr_meta,
         name_parent: &mut name_parent,
         name_kind: &mut name_kind,
-        name_is_dotted_root: &mut name_is_dotted_root,
-        struct_ctor0_fields: &mut struct_ctor0_fields,
-        struct_name_idx: &mut struct_name_idx,
+        name_aux: &mut name_aux,
         lrat_marks: &mut lrat_marks,
         lrat_dir: &mut lrat_dir,
     };
