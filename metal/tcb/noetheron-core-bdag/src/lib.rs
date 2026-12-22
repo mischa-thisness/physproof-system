@@ -13,9 +13,11 @@
 //! - header CRC, limits, section framing, and that table indices only point backwards;
 //! - names are unique, no name is declared twice, and constants refer to declared names.
 //!   The order of declarations is not checked, so circular references are accepted;
-//! - axioms other than `propext`, `Classical.choice` and `Quot.sound` are refused unless
-//!   the policy permits them, and a one-component name such as `«Quot.sound»` does not
-//!   count as one of them;
+//! - axioms other than `propext`, `Classical.choice` and `Quot.sound` and `quot`
+//!   declarations other than the four `Quot` constants are refused unless the policy
+//!   permits them. These seven must have the type they have in Lean core. The constants
+//!   that occur in those types, such as `Eq`, are only compared by name. An `opaque`
+//!   constant or a boundary is not refused but sets a flag;
 //! - projections of structures declared in the file stay within their field count. Other
 //!   projections must name a boundary, whose field count is not known;
 //! - the shape of each `ConvCert` step, see [`conv_cert`] for what that leaves open;
@@ -65,21 +67,44 @@ pub const NAME_ANON: u8 = 0;
 pub const NAME_STR: u8 = 1;
 pub const NAME_NUM: u8 = 2;
 
-/// Low bits of `BdagScratch::name_kind`: one of the `NAME_*` tags or a more specific kind.
-const KIND_MASK: u8 = 0x0F;
+/// Low half of `BdagScratch::name_kind`: one of the `NAME_*` tags or a more specific kind.
 const KIND_PROPEXT: u8 = 3;
 const KIND_CHOICE: u8 = 4;
 const KIND_QUOT_SOUND: u8 = 5;
+const KIND_QUOT: u8 = 6;
+const KIND_QUOT_MK: u8 = 7;
+const KIND_QUOT_LIFT: u8 = 8;
+const KIND_QUOT_IND: u8 = 9;
 /// `rec` or `rec_<n>`.
-const KIND_RECURSOR: u8 = 6;
+const KIND_RECURSOR: u8 = 10;
 /// Single component with a dot in it, such as `«Quot.sound»`.
-const KIND_DOTTED: u8 = 7;
-/// High bits of `BdagScratch::name_kind`, set while the declarations are read.
+const KIND_DOTTED: u8 = 11;
+/// High half of `BdagScratch::name_kind`, set while the declarations are read.
 const DECLARED: u8 = 0x80;
 const INDUCTIVE: u8 = 0x40;
 const BOUNDARY: u8 = 0x20;
 /// Inductive without indices and with one constructor.
 const STRUCTURE: u8 = 0x10;
+
+/// The constants of Lean core that have no definition, from `KIND_PROPEXT` on: declaration
+/// kind, number of universe parameters, flag, and digest of the type (two big-endian
+/// halves). `tests/bdag_suite.rs` spells the types out.
+const PRIMITIVES: [(u8, u16, u32, u128, u128); 7] = [
+    // propext
+    (DECL_AXIOM, 0, FLAG_CLASSICAL, 0x76135e265abd9a599a62158fcff2c89b, 0x02878a0c403d1d6e9ef46ec16f6d7682),
+    // Classical.choice
+    (DECL_AXIOM, 1, FLAG_CLASSICAL, 0xae5bd2076b53a8439a69253c50eae26a, 0xedc3ce3835d7d1f5626abc674b866732),
+    // Quot.sound
+    (DECL_AXIOM, 1, FLAG_QUOT, 0x3985bad2f68fe031ebc147c1224981e4, 0xe483ff7fbeea891cc84e977a97623baa),
+    // Quot
+    (DECL_QUOT, 1, FLAG_QUOT, 0x280a0caba77214824308a83321ad7f70, 0xaf5d03e6fd9bb4febc943e1ce1f5c138),
+    // Quot.mk
+    (DECL_QUOT, 1, FLAG_QUOT, 0x8920ddbf187e13a612e965fb3982a6ee, 0xb1df966a23435cdaea6ae308448f568f),
+    // Quot.lift
+    (DECL_QUOT, 2, FLAG_QUOT, 0x4ed602c58cc98e09f72c26d56f407177, 0x3b79d29d9c1108a0583958f70105fb2b),
+    // Quot.ind
+    (DECL_QUOT, 1, FLAG_QUOT, 0xaf3a44a68e8cd59802e1a7663a0ed6fe, 0x6c4bbdbf14a8a5e3e9040763ee613394),
+];
 
 pub const LEVEL_ZERO: u8 = 0;
 pub const LEVEL_SUCC: u8 = 1;
@@ -149,15 +174,26 @@ pub struct BdagScratch<'a> {
     pub lrat_dir: &'a mut [u32],
 }
 
-/// Flag for an axiom called `propext`, `Classical.choice` or `Quot.sound`, else
+/// Flag for an `axiom` or `quot` declaration: that of the primitive with this name, or
 /// `FLAG_CUSTOM_AXIOM`. Names are matched component by component (`nanoda_lib #94`).
-fn classify_standard_axiom(name_idx: u32, name_kind: &[u8]) -> Result<u32, BdagError> {
-    match name_kind[name_idx as usize] & KIND_MASK {
-        KIND_PROPEXT | KIND_CHOICE => Ok(FLAG_CLASSICAL),
-        KIND_QUOT_SOUND => Ok(FLAG_QUOT),
-        KIND_DOTTED => Err(BdagError::SpoofedSingleComponentAxiom {
-            name_index: name_idx,
-        }),
+fn classify_axiom(
+    name_index: u32,
+    name_kind: u8,
+    (decl_index, decl_kind, lparams): (u32, u8, u16),
+    type_hash: &[u8; 32],
+) -> Result<u32, BdagError> {
+    if name_kind == KIND_DOTTED {
+        return Err(BdagError::SpoofedSingleComponentAxiom { name_index });
+    }
+    let index = name_kind.wrapping_sub(KIND_PROPEXT) as usize;
+    match PRIMITIVES.get(index) {
+        Some(&(kind, n, flag, hi, lo)) if kind == decl_kind => {
+            let (h, l) = type_hash.split_at(16);
+            if n != lparams || h != hi.to_be_bytes() || l != lo.to_be_bytes() {
+                return Err(BdagError::PrimitiveTypeMismatch { decl_index });
+            }
+            Ok(flag)
+        }
         _ => Ok(FLAG_CUSTOM_AXIOM),
     }
 }
@@ -282,22 +318,35 @@ pub fn verify_bdag_with_scratch(
                     return Err(BdagError::InvalidUtf8 { name_index: ni });
                 }
                 let parent_is_anon = Some(parent) == idx_anon;
-                let mut kind = NAME_STR;
-                if parent_is_anon && sbytes == b"Classical" {
-                    idx_classical = Some(ni);
-                } else if parent_is_anon && sbytes == b"Quot" {
-                    idx_quot = Some(ni);
-                } else if parent_is_anon && sbytes == b"propext" {
-                    kind = KIND_PROPEXT;
+                let kind = if parent_is_anon {
+                    match sbytes {
+                        b"propext" => KIND_PROPEXT,
+                        b"Quot" => {
+                            idx_quot = Some(ni);
+                            KIND_QUOT
+                        }
+                        b"Classical" => {
+                            idx_classical = Some(ni);
+                            NAME_STR
+                        }
+                        _ if sbytes.contains(&b'.') => KIND_DOTTED,
+                        _ => NAME_STR,
+                    }
+                } else if Some(parent) == idx_quot {
+                    match sbytes {
+                        b"sound" => KIND_QUOT_SOUND,
+                        b"mk" => KIND_QUOT_MK,
+                        b"lift" => KIND_QUOT_LIFT,
+                        b"ind" => KIND_QUOT_IND,
+                        _ => NAME_STR,
+                    }
                 } else if Some(parent) == idx_classical && sbytes == b"choice" {
-                    kind = KIND_CHOICE;
-                } else if Some(parent) == idx_quot && sbytes == b"sound" {
-                    kind = KIND_QUOT_SOUND;
-                } else if parent_is_anon && sbytes.contains(&b'.') {
-                    kind = KIND_DOTTED;
+                    KIND_CHOICE
                 } else if sbytes == b"rec" || sbytes.starts_with(b"rec_") {
-                    kind = KIND_RECURSOR;
-                }
+                    KIND_RECURSOR
+                } else {
+                    NAME_STR
+                };
                 scratch.name_parent[ni as usize] = parent;
                 scratch.name_kind[ni as usize] = kind;
                 absorb(&mut h, scratch.name_hash, parent);
@@ -335,7 +384,7 @@ pub fn verify_bdag_with_scratch(
     cert_hasher.update(&bytes[names_start..cur.pos()]);
 
     // -------------------------------------------------------------------------
-    // Section 2: Universe Levels (topological DAG, #95 imax-0 guard)
+    // Section 2: Universe Levels (topological DAG)
     // -------------------------------------------------------------------------
     let levels_start = cur.pos();
     let mut li: u32 = 0;
@@ -370,10 +419,6 @@ pub fn verify_bdag_with_scratch(
                 if tag == LEVEL_IMAX {
                     // `imax` is Lean-specific non-cumulative universe algebra
                     computed_flags |= FLAG_LEAN_COMPAT;
-                    // Reject degenerate self-referential / out-of-range imax encodings
-                    if u == v && u == u32::MAX {
-                        return Err(BdagError::InvalidImaxLevel { level_index: li });
-                    }
                 }
             }
             LEVEL_PARAM => {
@@ -576,8 +621,13 @@ pub fn verify_bdag_with_scratch(
         let mut marks = DECLARED;
 
         match kind {
-            DECL_AXIOM => {
-                let ax_flag = classify_standard_axiom(name_idx, scratch.name_kind)?;
+            DECL_AXIOM | DECL_QUOT => {
+                let ax_flag = classify_axiom(
+                    name_idx,
+                    scratch.name_kind[name_idx as usize],
+                    (di, kind, n_lparams),
+                    &scratch.expr_hash[type_expr as usize],
+                )?;
                 computed_flags |= ax_flag;
                 if ax_flag == FLAG_CUSTOM_AXIOM && !policy.permit_custom_axioms {
                     return Err(BdagError::CustomAxiomRejected { decl_index: di });
@@ -599,9 +649,6 @@ pub fn verify_bdag_with_scratch(
             }
             DECL_OPAQUE => {
                 computed_flags |= FLAG_OPAQUE;
-            }
-            DECL_QUOT => {
-                computed_flags |= FLAG_QUOT;
             }
             DECL_INDUCTIVE => {
                 let _num_params = cur.read_u16_le()?;

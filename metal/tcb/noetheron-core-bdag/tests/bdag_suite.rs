@@ -8,11 +8,12 @@ use noetheron_core_bdag::regvm::{
 };
 use noetheron_core_bdag::wire::{
     BDAG_HEADER_CRC_OFFSET, BDAG_MAGIC, BDAG_VERSION_1, BdagError, FLAG_CLASSICAL,
-    FLAG_CUSTOM_AXIOM, FLAG_LEAN_COMPAT, FLAG_LRAT_VERIFIED, FLAG_PRUNED_BOUNDARY, FLAG_QUOT,
+    FLAG_LEAN_COMPAT, FLAG_LRAT_VERIFIED, FLAG_PRUNED_BOUNDARY, FLAG_QUOT,
     FLAG_REGVM_VERIFIED,
 };
 use noetheron_core_bdag::{
-    BdagScratch, DECL_AXIOM, DECL_INDUCTIVE, DECL_OPAQUE_BOUNDARY, DECL_THM, LEVEL_IMAX, LEVEL_ZERO, NAME_ANON,
+    BdagScratch, DECL_AXIOM, DECL_INDUCTIVE, DECL_OPAQUE_BOUNDARY, DECL_QUOT, DECL_THM, LEVEL_IMAX, LEVEL_PARAM,
+    LEVEL_SUCC, LEVEL_ZERO, NAME_ANON,
     NAME_STR, VerifyPolicy, VerifyReceipt, verify_bdag_small_nostd, verify_bdag_with_scratch,
 };
 use stage0_lrat_check::{StepKind, encode_lrat_step};
@@ -409,27 +410,172 @@ fn rejects_nanoda_94_single_component_dotted_axiom_spoof() {
     assert_eq!(err, BdagError::SpoofedSingleComponentAxiom { name_index: n_spoof });
 }
 
-#[test]
-fn accepts_hierarchical_standard_axioms_and_rejects_custom_axiom() {
-    let mut b = BdagBuilder::new();
-    let n0 = b.add_name_anon();
-    let n_quot = b.add_name_str(n0, "Quot");
-    let n_qsound = b.add_name_str(n_quot, "sound");
-    let n_cls = b.add_name_str(n0, "Classical");
-    let n_choice = b.add_name_str(n_cls, "choice");
-    let n_thm = b.add_name_str(n0, "MyThm");
-    let l0 = b.add_level_zero();
-    let e_prop = b.add_expr_sort(l0);
-    let _ = b.add_decl_axiom(n_qsound, e_prop);
-    let _ = b.add_decl_axiom(n_choice, e_prop);
-    b.root_decl_idx = b.add_decl_thm(n_thm, e_prop, e_prop, 0, 0);
-    let blob = b.finish();
-    let rec = verify_bdag_small_nostd(&blob, VerifyPolicy::default()).unwrap();
-    assert_ne!(rec.computed_flags & FLAG_QUOT, 0);
-    assert_ne!(rec.computed_flags & FLAG_CLASSICAL, 0);
-    assert_eq!(rec.computed_flags & FLAG_CUSTOM_AXIOM, 0);
+/// Terms used to write down the types of the Lean primitives.
+impl BdagBuilder {
+    /// Name with components separated by dots, `""` for the anonymous one. Reuses entries.
+    fn name(&mut self, dotted: &str) -> u32 {
+        if self.names.is_empty() {
+            self.add_name_anon();
+        }
+        if dotted.is_empty() {
+            return 0;
+        }
+        dotted.split('.').fold(0, |parent, part| {
+            let new = self.add_name_str(parent, part);
+            let first = self.names.iter().position(|n| *n == self.names[new as usize]).unwrap();
+            self.names.truncate(new.max(first as u32 + 1) as usize);
+            first as u32
+        })
+    }
 
-    // Custom axiom MUST fail closed under default policy
+    fn param(&mut self, name: &str) -> u32 {
+        let name = self.name(name);
+        self.levels.push([&[LEVEL_PARAM][..], &name.to_le_bytes()].concat());
+        self.levels.len() as u32 - 1
+    }
+
+    fn constant(&mut self, name: &str, levels: &[u32], args: &[u32]) -> u32 {
+        let name = self.name(name);
+        let head = self.add_expr_const(name);
+        let e = &mut self.exprs[head as usize];
+        e[5..7].copy_from_slice(&(levels.len() as u16).to_le_bytes());
+        e.extend(levels.iter().flat_map(|l| l.to_le_bytes()));
+        args.iter().fold(head, |f, &a| self.add_expr_app(f, a))
+    }
+
+    /// `∀ _ : doms[0], ∀ _ : doms[1], …, body`
+    fn pis(&mut self, doms: &[u32], body: u32) -> u32 {
+        doms.iter().rev().fold(body, |b, &d| self.add_expr_forall(0, d, b))
+    }
+
+    fn declare(&mut self, kind: u8, name: &str, lparams: u16, ty: u32) -> u32 {
+        let name = self.name(name);
+        let id = self.add_decl_axiom(name, ty);
+        self.decls[id as usize][0] = kind;
+        self.decls[id as usize][5..7].copy_from_slice(&lparams.to_le_bytes());
+        id
+    }
+}
+
+const PRIMITIVES: [(u8, &str, u16); 7] = [
+    (DECL_AXIOM, "propext", 0),
+    (DECL_AXIOM, "Classical.choice", 1),
+    (DECL_AXIOM, "Quot.sound", 1),
+    (DECL_QUOT, "Quot", 1),
+    (DECL_QUOT, "Quot.mk", 1),
+    (DECL_QUOT, "Quot.lift", 2),
+    (DECL_QUOT, "Quot.ind", 1),
+];
+
+/// The type a primitive has in Lean core, written with de Bruijn indices.
+fn primitive_type(b: &mut BdagBuilder, name: &str) -> u32 {
+    b.name("");
+    let (u, v, zero) = (b.param("u"), b.param("v"), b.add_level_zero());
+    b.levels.push([&[LEVEL_SUCC][..], &zero.to_le_bytes()].concat());
+    let one = zero + 1;
+    let (sort_u, sort_v) = (b.add_expr_sort(u), b.add_expr_sort(v));
+    let prop = b.add_expr_sort(zero);
+    let x: Vec<u32> = (0..6).map(|i| b.add_expr_bvar(i)).collect();
+    let rel = b.pis(&[x[0], x[1]], prop); // α → α → Prop, right behind α
+    match name {
+        "propext" => {
+            // ∀ {a b : Prop}, (a ↔ b) → a = b
+            let iff = b.constant("Iff", &[], &[x[1], x[0]]);
+            let eq = b.constant("Eq", &[one], &[prop, x[2], x[1]]);
+            b.pis(&[prop, prop, iff], eq)
+        }
+        "Classical.choice" => {
+            // {α : Sort u} → Nonempty α → α
+            let nonempty = b.constant("Nonempty", &[u], &[x[0]]);
+            b.pis(&[sort_u, nonempty], x[1])
+        }
+        "Quot.sound" => {
+            // ∀ {α} {r : α → α → Prop} {a b : α}, r a b → Quot.mk r a = Quot.mk r b
+            let r_a = b.add_expr_app(x[2], x[1]);
+            let r_a_b = b.add_expr_app(r_a, x[0]);
+            let quot = b.constant("Quot", &[u], &[x[4], x[3]]);
+            let mk_a = b.constant("Quot.mk", &[u], &[x[4], x[3], x[2]]);
+            let mk_b = b.constant("Quot.mk", &[u], &[x[4], x[3], x[1]]);
+            let eq = b.constant("Eq", &[u], &[quot, mk_a, mk_b]);
+            b.pis(&[sort_u, rel, x[1], x[2], r_a_b], eq)
+        }
+        "Quot" => b.pis(&[sort_u, rel], sort_u),
+        "Quot.mk" => {
+            let quot = b.constant("Quot", &[u], &[x[2], x[1]]);
+            b.pis(&[sort_u, rel, x[1]], quot)
+        }
+        "Quot.lift" => {
+            // {α} → {r} → {β : Sort v} → (f : α → β) → (∀ a b, r a b → f a = f b) → Quot r → β
+            let f = b.pis(&[x[2]], x[1]);
+            let r_a = b.add_expr_app(x[4], x[1]);
+            let r_a_b = b.add_expr_app(r_a, x[0]);
+            let (f_a, f_b) = (b.add_expr_app(x[3], x[2]), b.add_expr_app(x[3], x[1]));
+            let eq = b.constant("Eq", &[v], &[x[4], f_a, f_b]);
+            let h = b.pis(&[x[3], x[4], r_a_b], eq);
+            let quot = b.constant("Quot", &[u], &[x[4], x[3]]);
+            b.pis(&[sort_u, rel, sort_v, f, h, quot], x[3])
+        }
+        "Quot.ind" => {
+            // ∀ {α} {r} {β : Quot r → Prop}, (∀ a, β (Quot.mk r a)) → ∀ q, β q
+            let quot = b.constant("Quot", &[u], &[x[1], x[0]]);
+            let motive = b.pis(&[quot], prop);
+            let mk = b.constant("Quot.mk", &[u], &[x[3], x[2], x[0]]);
+            let motive_mk = b.add_expr_app(x[1], mk);
+            let step = b.pis(&[x[2]], motive_mk);
+            let quot = b.constant("Quot", &[u], &[x[3], x[2]]);
+            let motive_q = b.add_expr_app(x[2], x[0]);
+            b.pis(&[sort_u, rel, motive, step, quot], motive_q)
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// A file that declares `name` with kind `kind` and the type of the primitive `ty`.
+fn primitive(kind: u8, name: &str, lparams: u16, ty: &str) -> Result<VerifyReceipt, BdagError> {
+    let mut b = BdagBuilder::new();
+    let ty = primitive_type(&mut b, ty);
+    let prop = b.exprs.iter().position(|e| e[0] == EXPR_SORT).unwrap() as u32;
+    for dep in ["Iff", "Eq", "Nonempty", "Quot", "Quot.mk"] {
+        if dep != name {
+            let dep = b.name(dep);
+            b.add_decl_boundary(dep, prop, [0; 32], 0);
+        }
+    }
+    b.root_decl_idx = b.declare(kind, name, lparams, ty);
+    small(b)
+}
+
+#[test]
+fn accepts_primitives_only_with_the_types_they_have_in_lean() {
+    for (kind, name, lparams) in PRIMITIVES {
+        let rec = primitive(kind, name, lparams, name).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let flag = if name.starts_with("Quot") { FLAG_QUOT } else { FLAG_CLASSICAL };
+        assert_eq!(rec.computed_flags & !FLAG_LEAN_COMPAT, flag | FLAG_PRUNED_BOUNDARY, "{name}");
+
+        let mismatch = |r| matches!(r, Err(BdagError::PrimitiveTypeMismatch { .. }));
+        assert!(mismatch(primitive(kind, name, lparams + 1, name)), "{name}: universe parameters");
+        let other = if name == "propext" { "Quot" } else { "propext" };
+        assert!(mismatch(primitive(kind, name, lparams, other)), "{name}: type of {other}");
+    }
+}
+
+#[test]
+fn rejects_custom_axiom_and_propext_that_states_false() {
+    // axiom propext : ∀ p : Prop, p
+    let mut b = BdagBuilder::new();
+    let (anon, l0) = (b.name(""), b.add_level_zero());
+    let (prop, p) = (b.add_expr_sort(l0), b.add_expr_bvar(0));
+    let falso = b.add_expr_forall(anon, prop, p);
+    b.root_decl_idx = b.declare(DECL_AXIOM, "propext", 0, falso);
+    assert_eq!(small(b), Err(BdagError::PrimitiveTypeMismatch { decl_index: 0 }));
+
+    // Only the four `Quot` constants may be declared as `quot`.
+    let mut b = BdagBuilder::new();
+    let l0 = b.add_level_zero();
+    let prop = b.add_expr_sort(l0);
+    b.root_decl_idx = b.declare(DECL_QUOT, "falso", 0, prop);
+    assert_eq!(small(b), Err(BdagError::CustomAxiomRejected { decl_index: 0 }));
+
     let mut b2 = BdagBuilder::new();
     let m0 = b2.add_name_anon();
     let m_bad = b2.add_name_str(m0, "UnsoundPhysicsAxiom");

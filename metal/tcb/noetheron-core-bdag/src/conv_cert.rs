@@ -108,16 +108,8 @@ pub fn verify_conv_cert_stream(
                 op: cop.op,
             });
         }
-        let m_lhs = if (cop.lhs as usize) < expr_meta.len() {
-            Some(expr_meta[cop.lhs as usize])
-        } else {
-            None
-        };
-        let m_rhs = if (cop.rhs as usize) < expr_meta.len() {
-            Some(expr_meta[cop.rhs as usize])
-        } else {
-            None
-        };
+        let m_lhs = expr_meta.get(cop.lhs as usize);
+        let m_rhs = expr_meta.get(cop.rhs as usize);
 
         match cop.op {
             OP_REFL => {

@@ -53,13 +53,13 @@ pub enum BdagError {
     InvalidRootDecl { root: u32, count: u32 },
     InvalidProjection { expr_index: u32, field_idx: u16 },
     UnsupportedNestedOrMutualInductive { decl_index: u32 },
-    InvalidImaxLevel { level_index: u32 },
     ConvCertFailed { op_index: u32, op: u8 },
     RegVmFailed { pc: u32, code: u8 },
     LratFailed,
     SigDigestMismatch,
     CertDigestMismatch,
     CustomAxiomRejected { decl_index: u32 },
+    PrimitiveTypeMismatch { decl_index: u32 },
     HeaderFlagsMismatch { declared: u32, computed: u32 },
 }
 
