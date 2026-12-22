@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -900,6 +901,7 @@ def main() -> int:
     ap.add_argument("--wasm-max-ms", type=float, default=WASM_TIME_MAX_MS, help="Override 1T Wasm verify ceiling in ms (default: 5000)")
     ap.add_argument("--summary-md", type=pathlib.Path, default=None, help="Optional Markdown file to append 3-axis telemetry table (also auto-appends to $GITHUB_STEP_SUMMARY)")
     ap.add_argument("--merge-manifest", type=pathlib.Path, default=None, help="Existing proofs.json to merge with (writes merged proofs.json to --out-dir and updates --write-manifest if set)")
+    ap.add_argument("--jobs", type=int, default=4, help="Closures to export and natively verify at a time (default: 4)")
     ap.add_argument("--no-merge", action="store_true", help="Do not write the merged proofs.json, which reads the list of PhysProof closures from --endpoint")
     ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
     ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2 (blocked if 3-axis Wasm gate fails)")
@@ -988,7 +990,8 @@ def main() -> int:
     checksums: list[str] = []
     t_all = time.monotonic()
 
-    for idx, spec in enumerate(selected, start=1):
+    def export_and_check(spec: dict[str, Any]) -> tuple[int, bytes, dict[str, Any], dict[str, Any], float]:
+        """Export, audit, compress and natively verify one closure: raw size, archive, audit, report, seconds."""
         pkg_dir = REPO_ROOT / spec["pkg"]
         key = spec["key"]
         mod = spec["module"]
@@ -1042,7 +1045,20 @@ def main() -> int:
         )
         if v_errs:
             raise RuntimeError(f"nanoda_lib 0.4.33 audit failed for {key} (tier={entry_tier}): {v_errs}")
+        return len(raw), gz, sig_res, vrep, time.monotonic() - t0
 
+    exported: list[tuple[int, bytes, dict[str, Any], dict[str, Any], float]] = []
+    with ThreadPoolExecutor(args.jobs) as pool:
+        for spec, result in zip(selected, pool.map(export_and_check, selected)):
+            exported.append(result)
+            print(f"  [{len(exported):02d}/{len(selected):02d}] exported and natively verified {spec['key']} ({result[-1]:.1f}s)", flush=True)
+
+    # Serially, because work on other cores would distort the Wasm latencies
+    for idx, (spec, (raw_bytes, gz, sig_res, vrep, seconds)) in enumerate(zip(selected, exported), start=1):
+        key, decl = spec["key"], spec["decl"]
+        entry_tier = resolve_entry_tier(spec, args.tier)
+        out_gz = args.out_dir / f"{key}.ndjson.gz"
+        t0 = time.monotonic()
         wasm_note = ""
         if node_bin and wasm_bin:
             samples_ms: list[float] = []
@@ -1065,7 +1081,7 @@ def main() -> int:
                 samples_ms.append(float(wrep["verify_ms"]))
             eval_row = evaluate_wasm_gate(
                 key,
-                len(raw),
+                raw_bytes,
                 int(wrep["peak_wasm_ram_bytes"]),
                 min(samples_ms),
                 max_verify_ms=args.wasm_max_ms,
@@ -1085,16 +1101,16 @@ def main() -> int:
 
         sha = hashlib.sha256(gz).hexdigest()
         checksums.append(f"{sha}  {key}.ndjson.gz")
-        dt = round(time.monotonic() - t0, 2)
+        dt = round(seconds + time.monotonic() - t0, 2)
         print(
             f"  [{idx:02d}/{len(selected):02d}] VERIFIED {key} ({decl}): "
             f"{vrep['decls_checked']} decls, axioms={vrep['axioms']}, "
-            f"{len(gz):,} B gz / {len(raw):,} B raw ({dt}s){wasm_note}",
+            f"{len(gz):,} B gz / {raw_bytes:,} B raw ({dt}s){wasm_note}",
             flush=True,
         )
-        exported_entries.append(build_exported_entry(spec, len(gz), len(raw), entry_tier))
+        exported_entries.append(build_exported_entry(spec, len(gz), raw_bytes, entry_tier))
 
-    # After the loop, because work on other cores would distort the Wasm latencies measured there
+    # After the loop for the same reason
     print(f"[arithmetic] Checking that {len(selected)} closures do not redefine native arithmetic...", flush=True)
     t0 = time.monotonic()
     arithmetic = ag.check_closures(
