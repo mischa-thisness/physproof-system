@@ -102,6 +102,18 @@ class SignoffStatusTests(unittest.TestCase):
                 rc, metrics, _, published = self.extract(raw, "--publish", token="t")
                 self.assertEqual((rc, metrics["status"], published), (3, "incomplete", []))
 
+    def test_slack_that_is_not_a_finite_number_is_incomplete(self) -> None:
+        # OpenSTA reports an infinite slack when no path is constrained, which says nothing about the timing.
+        for value in (float("inf"), float("nan")):
+            for key in ("timing__setup__ws", "timing__hold__ws"):
+                with self.subTest(metric=key, value=value):
+                    rc, metrics, _, published = self.extract({**CLEAN, key: value}, "--publish", token="t")
+                    self.assertEqual((rc, metrics["status"], published), (3, "incomplete", []))
+                    json.dumps(metrics, allow_nan=False)
+
+    def test_small_negative_slack_is_not_rounded_to_a_pass(self) -> None:
+        self.assertEqual(self.extract({**CLEAN, "timing__setup__ws": -0.00004})[1]["status"], "timing_missed")
+
     def test_publish_without_token_is_an_error(self) -> None:
         self.assertEqual(self.extract(CLEAN, "--publish")[0], 2)
 

@@ -20,6 +20,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -378,6 +379,11 @@ def pick_metric(m: dict[str, Any], *keys: str, default: Any = None) -> Any:
     return default
 
 
+def finite(value: Any) -> float | None:
+    """`value` as a number, or None: an infinite slack means that no path was timed."""
+    return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
 SIGNOFF_ERROR_COUNTS = ("magic_drc_errors", "netgen_lvs_errors", "antenna_violations")
 SIGNOFF_SLACKS = ("setup_wns_ns", "hold_wns_ns")
 
@@ -421,25 +427,18 @@ def extract_signoff_metrics(
             resolved = {}
 
     clk_ns = float(resolved.get("CLOCK_PERIOD", 20.0))
-    wns = pick_metric(
-        raw_m,
-        "timing__setup__ws",  # worst over all corners
-        "timing__setup__ws__corner:*",
-    )
+    # "ws" is the worst slack over all corners
+    wns = finite(pick_metric(raw_m, "timing__setup__ws", "timing__setup__ws__corner:*"))
     tns = pick_metric(
         raw_m,
         "timing__setup__tns",
         "timing__setup__tns__corner:nom_tt_025C_1v80",
         "timing__setup__tns__corner:*",
     )
-    hold_wns = pick_metric(
-        raw_m,
-        "timing__hold__ws",  # worst over all corners
-        "timing__hold__ws__corner:*",
-    )
+    hold_wns = finite(pick_metric(raw_m, "timing__hold__ws", "timing__hold__ws__corner:*"))
     fmax_mhz: float | None = None
-    if isinstance(wns, (int, float)):
-        eff_period = clk_ns - float(wns)
+    if wns is not None:
+        eff_period = clk_ns - wns
         if eff_period > 0.01:
             fmax_mhz = round(1000.0 / eff_period, 2)
 
@@ -492,9 +491,9 @@ def extract_signoff_metrics(
         "combinational_count": def_info["combinational_count"],
         "routed_nets": def_info["routed_nets"],
         "wirelength_um": round(float(wirelen), 1) if isinstance(wirelen, (int, float)) else None,
-        "setup_wns_ns": round(float(wns), 4) if isinstance(wns, (int, float)) else None,
+        "setup_wns_ns": round(wns, 4) if wns is not None else None,
         "setup_tns_ns": round(float(tns), 4) if isinstance(tns, (int, float)) else None,
-        "hold_wns_ns": round(float(hold_wns), 4) if isinstance(hold_wns, (int, float)) else None,
+        "hold_wns_ns": round(hold_wns, 4) if hold_wns is not None else None,
         "fmax_mhz": fmax_mhz,
         "total_power_mw": power_mw,
         "magic_drc_errors": int(drc_err) if isinstance(drc_err, (int, float)) else None,
@@ -508,7 +507,8 @@ def extract_signoff_metrics(
         "ppls_size_bytes": len(ppls_bytes),
         "ppls_sha256": sha256_file(ppls_path),
     }
-    status, reasons = signoff_status(metrics)
+    # The unrounded slacks decide: -0.00004 is a miss.
+    status, reasons = signoff_status({**metrics, "setup_wns_ns": wns, "hold_wns_ns": hold_wns})
     return {"status": status, "status_reasons": reasons, **metrics}
 
 
