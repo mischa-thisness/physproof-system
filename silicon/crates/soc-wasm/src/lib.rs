@@ -48,6 +48,7 @@ pub const PRIV_M: u8 = 3;
 pub const CAUSE_FETCH_MISALIGNED: u64 = 0;
 pub const CAUSE_FETCH_FAULT: u64 = 1;
 pub const CAUSE_ILLEGAL_INSN: u64 = 2;
+pub const CAUSE_BREAKPOINT: u64 = 3;
 pub const CAUSE_LOAD_MISALIGNED: u64 = 4;
 pub const CAUSE_LOAD_FAULT: u64 = 5;
 pub const CAUSE_STORE_MISALIGNED: u64 = 6;
@@ -1326,6 +1327,8 @@ impl SocMachine {
                                     _ => CAUSE_ECALL_M,
                                 };
                                 next.trap(cause, 0);
+                            } else if w == 0x0010_0073 { // ebreak
+                                next.trap(CAUSE_BREAKPOINT, 0);
                             } else if w == 0x1050_0073 { // wfi
                                 if next.priv_mode == PRIV_U {
                                     next.trap(CAUSE_ILLEGAL_INSN, w as u64);
@@ -1860,6 +1863,18 @@ mod tests {
             soc.step_cycle();
         }
         assert_eq!((soc.mcause(), soc.mtval()), (CAUSE_FETCH_MISALIGNED, 0x2FFE));
+    }
+
+    /// Matches `stepStage3_ebreak`: cause 3 and `mtval = 0`.
+    #[test]
+    fn ebreak_raises_breakpoint() {
+        let mut soc = booted_dom_a(0x2000, 0);
+        soc.load_words(DOMA_CODE_BASE, &[0x0010_0073]);
+        for _ in 0..4 {
+            soc.step_cycle();
+        }
+        assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_BREAKPOINT, 0, 0x2000));
+        assert_eq!(soc.arch.priv_mode, PRIV_M);
     }
 
     #[test]

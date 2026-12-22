@@ -748,6 +748,8 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               else if stf.privMode == PRIV_S then CAUSE_ECALL_S
               else CAUSE_ECALL_M
             trap3 stf cause 0#64
+          | .ebreak =>
+            trap3 stf CAUSE_BREAKPOINT 0#64
           | .wfi =>
             if stf.privMode == PRIV_U then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
@@ -959,6 +961,18 @@ theorem translateStage3_ok_implies_pmp (st : Stage3State) (va pa : BitVec 64) (w
     rcases pmpGate_eq_ok_implies _ _ _ _ _ _ hOk with ⟨rfl, hp, _⟩
     exact hp
   all_goals rw [hw] at hOk; cases hOk
+
+/-- `ebreak` raises a breakpoint exception (cause 3) in every privilege mode. -/
+theorem stepStage3_ebreak (st : Stage3State) (pcPa : BitVec 64)
+    (hRun : (st.halted || st.trapped) = false)
+    (hTr : translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa)
+    (hDram : inDramRange pcPa 4 = true)
+    (hWord : readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa = encEbreak) :
+    stepStage3 st =
+      trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_BREAKPOINT 0#64 := by
+  have hDec : decodeStage3 encEbreak = .base .ebreak := by decide
+  unfold stepStage3
+  simp only [hRun, Bool.false_eq_true, ↓reduceIte, hTr, hDram, Bool.not_true, hWord, hDec]
 
 /-- A successful access under active Sv39 translation stays inside one 4 KiB page. -/
 theorem translateStage3_ok_no_page_cross (st : Stage3State) (va pa : BitVec 64) (width : Nat)

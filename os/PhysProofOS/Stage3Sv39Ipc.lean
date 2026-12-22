@@ -3169,6 +3169,8 @@ private def s3ExecBody (st stf : Stage3State) (word : BitVec 32) (ins : Stage3In
         else if stf.privMode == PRIV_S then CAUSE_ECALL_S
         else CAUSE_ECALL_M
       trap3 stf cause 0#64
+    | .ebreak =>
+      trap3 stf CAUSE_BREAKPOINT 0#64
     | .wfi =>
       if stf.privMode == PRIV_U then
         trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)

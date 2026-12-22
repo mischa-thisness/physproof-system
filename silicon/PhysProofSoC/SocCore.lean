@@ -697,6 +697,8 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       else if stf.privMode == PRIV_S then CAUSE_ECALL_S
       else CAUSE_ECALL_M
     mkOutcome s (trap3 stf cause 0#64)
+  | .ebreak =>
+    mkOutcome s (trap3 stf CAUSE_BREAKPOINT 0#64)
   | .wfi =>
     if stf.privMode == PRIV_U then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))

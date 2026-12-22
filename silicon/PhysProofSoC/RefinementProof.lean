@@ -1307,6 +1307,7 @@ theorem rtl_inst_refines_stepSecure (s : SocState)
         · simp only [hZ, Bool.false_eq_true, ↓reduceIte]
           exact toSecureState_writeReg3_pc st1 rd _ _
     | ecall => exact toSecureState_trap3 st1 _ _
+    | ebreak => exact toSecureState_trap3 st1 _ _
     | wfi =>
       dsimp only
       have hSecP : (toSecureState s.arch).privMode = s.arch.privMode := rfl
@@ -2255,7 +2256,7 @@ private theorem execBaseInsn_preserves_locked8 (s : SocState) (stf : Stage3State
     · split
       · exact writeSocCsrAfterReg_preserves_locked8 s stf _ _ _ _ idx hL
       · exact writeReg3_preserves_pmp8 _ _ _ idx
-  | ecall | illegal _ => exact trap3_preserves_pmp8 _ _ _ idx
+  | ecall | ebreak | illegal _ => exact trap3_preserves_pmp8 _ _ _ idx
   | wfi =>
     dsimp only; split
     · exact trap3_preserves_pmp8 _ _ _ idx
@@ -3428,7 +3429,7 @@ private theorem execBaseInsn_umode_preserves_stage3Pmp (s : SocState) (stf : Sta
   | csrrc rd rs1 csr => exact csrMod_umode_preserves_stage3Pmp s stf nextPc word rd rs1 csr (· &&& ~~~readReg3 stf rs1) hPmpF hUF
   | csrrsi rd zimm csr => exact csrMod_umode_preserves_stage3Pmp s stf nextPc word rd zimm csr (· ||| zimm.zeroExtend 64) hPmpF hUF
   | csrrci rd zimm csr => exact csrMod_umode_preserves_stage3Pmp s stf nextPc word rd zimm csr (· &&& ~~~(zimm.zeroExtend 64)) hPmpF hUF
-  | ecall | illegal _ => exact trap3_preserves_stage3Pmp _ _ _ hPmpF
+  | ecall | ebreak | illegal _ => exact trap3_preserves_stage3Pmp _ _ _ hPmpF
   | wfi | mret => dsimp only; split; exact trap3_preserves_stage3Pmp _ _ _ hPmpF; exact hPmpF
   | _ => exact writeReg3_preserves_stage3Pmp _ _ _ hPmpF
 
@@ -3604,7 +3605,7 @@ private theorem execBaseInsn_lowEquiv3 (s1 s2 : SocState) (stf1 : Stage3State) (
   | csrrc rd rs1 csr => exact csrMod_lowEquiv3 hEq hm nextPc word rd rs1 csr (· &&& ~~~readReg3 stf1 rs1)
   | csrrsi rd zimm csr => exact csrMod_lowEquiv3 hEq hm nextPc word rd zimm csr (· ||| zimm.zeroExtend 64)
   | csrrci rd zimm csr => exact csrMod_lowEquiv3 hEq hm nextPc word rd zimm csr (· &&& ~~~(zimm.zeroExtend 64))
-  | ecall | illegal _ => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStf _ _)
+  | ecall | ebreak | illegal _ => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStf _ _)
   | wfi =>
     have hUeq : (stf1.privMode == PRIV_U) = true := beq_iff_eq.mpr hU
     dsimp only; simp only [hUeq, ↓reduceIte]

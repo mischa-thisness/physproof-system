@@ -350,7 +350,7 @@ theorem checkInstrCt_event_sound (m m' : TaintMask) (w : BitVec 32)
       dsimp only; rw [hPc]
     | csrrw _ _ _ | csrrs _ _ _ | csrrc _ _ _
     | csrrwi _ _ _ | csrrsi _ _ _ | csrrci _ _ _
-    | ecall | wfi | mret | illegal _ =>
+    | ecall | ebreak | wfi | mret | illegal _ =>
       dsimp only at h; cases h
 
 private theorem readReg3_writeReg3 (st : Stage3State) (rd r : BitVec 5) (v : BitVec 64) :

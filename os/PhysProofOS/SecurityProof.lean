@@ -400,7 +400,7 @@ theorem stepSecure_preserves_locked (st : SecureState) (idx : Fin 4)
       · split
         · exact (locked_after_writeReg_writeCsr_bump hL).2
         · exact pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)
-  | ecall | illegal _ =>
+  | ecall | ebreak | illegal _ =>
     exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
   | wfi | mret =>
     apply ite_locked
@@ -583,7 +583,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
                    Or.inl (by simp [hU])⟩
           · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                    Or.inl (by simp [hU])⟩
-      | ecall | illegal _ =>
+      | ecall | ebreak | illegal _ =>
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
       | wfi =>
@@ -811,7 +811,7 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
       · simp
       · dsimp only
         exact ⟨by simp [ite_mem], by simp [ite_uartTx]⟩
-    | ecall | illegal _ => simp
+    | ecall | ebreak | illegal _ => simp
     | wfi => simp [hU]
     | mret => simp [hU, PRIV_U, PRIV_M]
 
@@ -1302,7 +1302,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
           · split
             · exact ((h1.writeReg rd rfl).writeCsr csr rfl).withPc rfl
             · exact (h1.writeReg rd rfl).withPc rfl
-        | ecall | illegal _ =>
+        | ecall | ebreak | illegal _ =>
           exact h1.trap rfl rfl
         | wfi =>
           dsimp only

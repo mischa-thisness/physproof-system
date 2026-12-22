@@ -54,6 +54,7 @@ def PRIV_M : BitVec 2 := 3#2
 /-- RISC-V Synchronous Exception Cause Codes (`mcause`). -/
 def CAUSE_FETCH_FAULT  : BitVec 64 := 1#64
 def CAUSE_ILLEGAL_INSN : BitVec 64 := 2#64
+def CAUSE_BREAKPOINT   : BitVec 64 := 3#64
 def CAUSE_LOAD_FAULT   : BitVec 64 := 5#64
 def CAUSE_STORE_FAULT  : BitVec 64 := 7#64
 def CAUSE_ECALL_U      : BitVec 64 := 8#64
@@ -215,6 +216,9 @@ def encCsrrci (rd : BitVec 5) (zimm : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
 /-- `ECALL` (Environment Call, RISC-V System Instruction). -/
 def encEcall : BitVec 32 := 0x00000073#32
 
+/-- `ebreak` -/
+def encEbreak : BitVec 32 := 0x00100073#32
+
 /-- `WFI` (Wait For Interrupt, RISC-V Privileged System Instruction). -/
 def encWfi : BitVec 32 := 0x10500073#32
 
@@ -271,6 +275,7 @@ inductive Instr where
   | csrrsi (rd zimm : BitVec 5) (csr : BitVec 12)
   | csrrci (rd zimm : BitVec 5) (csr : BitVec 12)
   | ecall
+  | ebreak
   | wfi
   | mret
   | illegal (word : BitVec 32)
@@ -371,6 +376,7 @@ def decode (w : BitVec 32) : Instr :=
     else if funct3 == 0b101#3 then .csrrwi rd rs1 csr
     else if funct3 == 0b110#3 then .csrrsi rd rs1 csr
     else if funct3 == 0b111#3 then .csrrci rd rs1 csr
+    else if w == encEbreak then .ebreak
     else .illegal w
   else
     .illegal w
@@ -991,6 +997,8 @@ def stepSecure (st : SecureState) : SecureState :=
         else if st1.privMode == PRIV_S then CAUSE_ECALL_S
         else CAUSE_ECALL_M
       trapSecure st1 cause 0#64
+    | .ebreak =>
+      trapSecure st1 CAUSE_BREAKPOINT 0#64
     | .wfi =>
       if st1.privMode == PRIV_U then
         trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
