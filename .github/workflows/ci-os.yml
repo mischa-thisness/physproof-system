@@ -429,36 +429,8 @@ jobs:
           python3 scripts/rv64_superopt_search.py --check-lean PhysProofOS/SuperoptCerts.lean --emit-qemu-elf build/boot_superopt_certs.elf
           python3 scripts/test_rv64_cegis_superopt.py
           python3 scripts/rv64_cegis_superopt.py --check-lean PhysProofOS/SuperoptCryptoCerts.lean --emit-qemu-elf build/boot_superopt_crypto_certs.elf
-          python3 -c 'import pathlib, sys; sys.path.insert(0, "scripts"); import emit_roms; pathlib.Path("build/boot_superopt_rom_splice.elf").write_bytes(emit_roms.wrap_elf64_riscv(pathlib.Path("build/boot_superopt_rom_splice.bin").read_bytes(), flags=7, memsz=0x4000))'
-          for rom in boot_baseline boot_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "OK"
-          done
-          for rom in boot_isolation boot_isolation_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "PMP_OK"
-          done
-          for rom in boot_microkernel boot_microkernel_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "SYS_OK"
-          done
-          for rom in boot_stage3 boot_stage3_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "IPC_MAC_REJ_MMU_OK"
-          done
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_certs.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_certs: [${OUT}]"
-          test "$OUT" = "SOPT_OK"
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_rom_splice.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_rom_splice: [${OUT}]"
-          test "$OUT" = "SPLICE_OK"
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_crypto_certs.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_crypto_certs: [${OUT}]"
-          test "$OUT" = "CEGIS_OK"
+          python3 scripts/test_boot_roms.py
+          python3 scripts/boot_roms.py
 
       - name: Run autonomous verification & superopt loop & sync live to physproof.thisness.us
         env:
