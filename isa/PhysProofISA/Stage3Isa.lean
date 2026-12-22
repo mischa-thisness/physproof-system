@@ -228,7 +228,7 @@ def pmpEntryLocked8 (pmpcfg0 : BitVec 64) (idx : Fin 8) : Bool :=
 
 def readCsr3 (st : Stage3State) (csr : BitVec 12) : BitVec 64 :=
   if csr == CSR_MSTATUS then st.mstatus
-  else if csr == CSR_MISA then 0x800000000014112D#64
+  else if csr == CSR_MISA then MISA_VALUE
   else if csr == CSR_MTVEC then st.mtvec
   else if csr == CSR_MEPC then st.mepc
   else if csr == CSR_MCAUSE then st.mcause
@@ -961,6 +961,12 @@ theorem translateStage3_ok_implies_pmp (st : Stage3State) (va pa : BitVec 64) (w
     rcases pmpGate_eq_ok_implies _ _ _ _ _ _ hOk with ⟨rfl, hp, _⟩
     exact hp
   all_goals rw [hw] at hOk; cases hOk
+
+/-- `misa` reports RV64 (`MXL = 2`) with exactly the letters I, S and U. -/
+theorem readCsr3_misa (st : Stage3State) :
+    readCsr3 st CSR_MISA = 2#2 ++ 0#36 ++ (1#26 <<< 8 ||| 1#26 <<< 18 ||| 1#26 <<< 20) := by
+  change MISA_VALUE = _
+  decide
 
 /-- `ebreak` raises a breakpoint exception (cause 3) in every privilege mode. -/
 theorem stepStage3_ebreak (st : Stage3State) (pcPa : BitVec 64)

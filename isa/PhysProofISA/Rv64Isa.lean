@@ -46,6 +46,11 @@ def CSR_PMPADDR3 : BitVec 12 := 0x3B3#12
 def CSR_MCYCLE   : BitVec 12 := 0xB00#12
 def CSR_MINSTRET : BitVec 12 := 0xB02#12
 
+/-- `misa`, read-only here: `MXL = 2` (RV64) and the letters I (bit 8), S (18) and U (20). A, C, D and
+    F are absent. M (12) is not reported because the models decode only `mul`, `mulhu`, `divu` and
+    `remu`. -/
+def MISA_VALUE : BitVec 64 := 0x8000000000140100#64
+
 /-- RISC-V Privilege Modes (`mstatus.MPP` encoding). -/
 def PRIV_U : BitVec 2 := 0#2
 def PRIV_S : BitVec 2 := 1#2
@@ -567,7 +572,7 @@ def csrReadOnly (csr : BitVec 12) : Bool :=
 
 def readCsrSecure (st : SecureState) (csr : BitVec 12) : BitVec 64 :=
   if csr == CSR_MSTATUS then st.mstatus
-  else if csr == CSR_MISA then 0x800000000014112D#64
+  else if csr == CSR_MISA then MISA_VALUE
   else if csr == CSR_MTVEC then st.mtvec
   else if csr == CSR_MEPC then st.mepc
   else if csr == CSR_MCAUSE then st.mcause

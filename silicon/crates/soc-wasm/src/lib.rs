@@ -85,6 +85,8 @@ pub const CSR_STVAL: u16 = 0x143;
 pub const CSR_SATP: u16 = 0x180;
 pub const CSR_MSTATUS: u16 = 0x300;
 pub const CSR_MISA: u16 = 0x301;
+/// `misa`: RV64 with I, S and U, matching `PhysProofISA.Rv64.MISA_VALUE`.
+pub const MISA_VALUE: u64 = 0x8000_0000_0014_0100;
 pub const CSR_MTVEC: u16 = 0x305;
 pub const CSR_MEPC: u16 = 0x341;
 pub const CSR_MCAUSE: u16 = 0x342;
@@ -476,7 +478,7 @@ impl ArchState {
             CSR_STVAL => self.stval,
             CSR_SATP => self.satp,
             CSR_MSTATUS => self.mstatus,
-            CSR_MISA => 0x8000_0000_0014_112D,
+            CSR_MISA => MISA_VALUE,
             CSR_MTVEC => self.mtvec,
             CSR_MEPC => self.mepc,
             CSR_MCAUSE => self.mcause,
@@ -1863,6 +1865,15 @@ mod tests {
             soc.step_cycle();
         }
         assert_eq!((soc.mcause(), soc.mtval()), (CAUSE_FETCH_MISALIGNED, 0x2FFE));
+    }
+
+    /// Matches `readCsr3_misa`: bit 63 (MXL = 2) and the letters I, S and U only.
+    #[test]
+    fn misa_advertises_only_what_is_implemented() {
+        let soc = SocMachine::new();
+        let misa = soc.arch.read_csr(CSR_MISA, 0, 0);
+        let letter = |c: u8| 1u64 << (c - b'A');
+        assert_eq!(misa, (2 << 62) | letter(b'I') | letter(b'S') | letter(b'U'));
     }
 
     /// Matches `stepStage3_ebreak`: cause 3 and `mtval = 0`.
