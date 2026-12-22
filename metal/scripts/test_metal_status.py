@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -88,6 +89,30 @@ class RecordTests(EvidenceDirCase):
         self.run_quietly(sys.executable, "-c", "pass")
         self.assertEqual(self.run_quietly("no-such-program-here")[0], 127)
         self.assertFalse((self.dir / "sample.json").exists())
+
+
+class SourceStateTests(unittest.TestCase):
+    def test_every_kind_of_local_change_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            env = {f"GIT_{who}_{what}": "t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+            git = lambda *args: subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True, env={**os.environ, **env})  # noqa: E731
+            git("init", "-q")
+            (repo / ".gitignore").write_text("target/\n", encoding="utf-8")
+            (repo / "lib.rs").write_text("1", encoding="utf-8")
+            git("add", ".")
+            git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "x")
+            with mock.patch.object(rec, "METAL_ROOT", repo):
+                (repo / "target").mkdir()
+                (repo / "target" / "out").write_text("ignored", encoding="utf-8")
+                clean = rec.source_state()
+                self.assertRegex(clean["commit"], r"^[0-9a-f]{40}$")
+                self.assertIsNone(clean["local_changes_sha256"])
+                states = [clean]
+                for name, text in (("new_test.rs", "1"), ("new_test.rs", "2"), ("lib.rs", "2")):
+                    (repo / name).write_text(text, encoding="utf-8")
+                    states.append(rec.source_state())
+        self.assertEqual(len({s["local_changes_sha256"] for s in states}), 4, states)
 
 
 class StatusTests(EvidenceDirCase):

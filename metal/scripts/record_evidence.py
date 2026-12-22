@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -40,9 +41,16 @@ def _git(*args: str) -> bytes | None:
 
 
 def source_state() -> dict[str, str | None]:
-    """The commit, and a hash of the uncommitted changes to tracked files here (None if there are none)."""
+    """The commit, and a hash of the uncommitted changes and new files here (None if there are none).
+
+    Files that Git ignores do not count, such as build results.
+    """
     commit = _git("rev-parse", "HEAD")
-    changes = _git("diff", "HEAD", "--binary", "--", ".")
+    changes = _git("diff", "HEAD", "--binary", "--", ".") or b""
+    for name in (_git("ls-files", "--others", "--exclude-standard", "-z", "--", ".") or b"").split(b"\0"):
+        path = METAL_ROOT / os.fsdecode(name)
+        if name:
+            changes += name + b"\0" + (path.read_bytes() if path.is_file() else b"")
     return {
         "commit": commit.decode().strip() if commit else None,
         "local_changes_sha256": hashlib.sha256(changes).hexdigest() if changes else None,
