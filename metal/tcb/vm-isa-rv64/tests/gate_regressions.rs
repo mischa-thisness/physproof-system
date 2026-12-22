@@ -11,6 +11,7 @@ use vm_isa_rv64::kernel::*;
 use vm_isa_rv64::stage0_vcg::{
     STAGE0_VCG_PACKED_CNF_LEN, Stage0VcgError, emit_rv64_stage0_vcg_packed_cnf,
 };
+use vm_isa_rv64::verify::{VerificationReport, VerifyConfig, VerifyError, verify_bundle};
 use vm_pcbm_format::{PcbmBundle, PcbmSpec, encode_pcbm};
 
 fn text(program: &[I]) -> Vec<u8> {
@@ -34,6 +35,11 @@ fn stage0(program: &[I], spec: PcbmSpec) -> Result<(), Stage0VcgError> {
         &mut cnf,
     )
     .map(|_| ())
+}
+
+fn host(program: &[I], spec: PcbmSpec) -> Result<VerificationReport, VerifyError> {
+    let blob = encode_pcbm(&spec, &text(program), &[]).unwrap();
+    verify_bundle(&PcbmBundle::parse(&blob).unwrap(), &VerifyConfig::default())
 }
 
 fn run(program: &[I], entry: u32, max_cycles: u64) -> (HaltReason, u64) {
@@ -383,4 +389,173 @@ fn stage0_admits_entry_behind_other_code() {
     let p = program!(EXIT, ARENA, [sb(S0)], EXIT);
     assert_exits(&p, 8);
     assert_eq!(stage0(&p, PcbmSpec { entry_offset: 8, ..spec(64) }), Ok(()));
+}
+
+// ----------------------------------------------------------------------------
+// Host verifier (`verify`)
+// ----------------------------------------------------------------------------
+
+#[test]
+fn host_rejects_return_from_an_internal_call() {
+    // The code behind the call is reached only through `ret`, which has no CFG edge.
+    let p = program!(
+        [I::Jal { rd: RA, imm: 24 }],
+        MONITOR,
+        [sb(S1)],
+        EXIT,
+        [I::Jalr { rd: ZERO, rs1: RA, imm: 0 }],
+    );
+    assert_bad_store(&p, 0, STAGE0_MONITOR_BASE);
+    assert!(matches!(host(&p, spec(256)), Err(VerifyError::UnprovedIndirectJump { .. })));
+}
+
+#[test]
+fn host_rejects_counter_that_wraps_on_the_first_step() {
+    let p = program!(
+        [li(T0, -1), I::Lui { rd: T1, imm: 0x10_0000 }, addi(T0, T0, 1), I::Bltu { rs1: T0, rs2: T1, imm: -4 }],
+        EXIT,
+    );
+    assert!(assert_exits(&p, 0) > 2_000_000);
+    assert!(matches!(host(&p, spec(256)), Err(VerifyError::UnboundedLoop { .. })));
+}
+
+#[test]
+fn host_rejects_bne_loop_that_starts_at_its_bound() {
+    let p = program!(
+        [li(T0, 5), li(T1, 5), addi(T0, T0, 1), I::Bne { rs1: T0, rs2: T1, imm: -4 }],
+        EXIT,
+    );
+    assert_never_ends(&p);
+    assert!(matches!(host(&p, spec(256)), Err(VerifyError::UnboundedLoop { .. })));
+}
+
+#[test]
+fn host_rejects_countdown_that_steps_over_zero() {
+    let countdown = |start| {
+        program!([li(T0, start), addi(T0, T0, -3), I::Bltu { rs1: ZERO, rs2: T0, imm: -4 }], EXIT)
+    };
+    assert_never_ends(&countdown(5));
+    assert!(matches!(host(&countdown(5), spec(256)), Err(VerifyError::UnboundedLoop { .. })));
+    let cycles = assert_exits(&countdown(6), 0);
+    assert_eq!(host(&countdown(6), spec(256)).unwrap().proved_wcet_cycles, cycles);
+}
+
+#[test]
+fn host_checks_inner_loops_against_every_outer_iteration() {
+    let nested = |inner_start: I, after_inner: I| {
+        program!(
+            [
+                li(S0, 0),
+                li(S1, 2),
+                li(T0, 0),
+                li(T1, 4),
+                inner_start,
+                addi(T0, T0, 1),
+                I::Bltu { rs1: T0, rs2: T1, imm: -4 },
+                after_inner,
+                addi(S0, S0, 1),
+                I::Bltu { rs1: S0, rs2: S1, imm: -20 },
+            ],
+            EXIT,
+        )
+    };
+    let nop = addi(ZERO, ZERO, 0);
+    // The outer body raises the inner bound after the first inner run.
+    let p = nested(nop, I::Lui { rd: T1, imm: 0x4000_0000 });
+    assert_never_ends(&p);
+    assert!(host(&p, spec(256)).is_err());
+    // An inner loop that is reset in each outer iteration is fine, and its bound is exact.
+    let p = nested(li(T0, 0), nop);
+    let cycles = assert_exits(&p, 0);
+    assert_eq!(host(&p, spec(256)).unwrap().proved_wcet_cycles, cycles);
+}
+
+#[test]
+fn host_rejects_outer_counter_advanced_in_the_inner_loop() {
+    // s0 advances by 4 per outer iteration and never equals 5.
+    let p = program!(
+        [
+            li(S0, 0),
+            li(S1, 5),
+            li(T0, 0),
+            li(T1, 4),
+            addi(S0, S0, 1),
+            addi(T0, T0, 1),
+            I::Bltu { rs1: T0, rs2: T1, imm: -8 },
+            I::Bne { rs1: S0, rs2: S1, imm: -20 },
+        ],
+        EXIT,
+    );
+    assert_never_ends(&p);
+    assert!(matches!(host(&p, spec(256)), Err(VerifyError::UnboundedLoop { .. })));
+}
+
+#[test]
+fn host_enters_the_second_loop_with_the_registers_of_the_first() {
+    let two_loops = |reset: I| {
+        program!(
+            [
+                li(T0, 0),
+                I::Andi { rd: T1, rs1: A0, imm: 15 },
+                addi(T0, T0, 1),
+                I::Bltu { rs1: T0, rs2: T1, imm: -4 },
+                reset,
+                li(T1, 4),
+                addi(T0, T0, 1),
+                I::Bne { rs1: T0, rs2: T1, imm: -4 },
+            ],
+            EXIT,
+        )
+    };
+    // a0 = 42 leaves t0 = 10, so the second loop counts 11, 12, ... and never meets 4.
+    let p = two_loops(addi(ZERO, ZERO, 0));
+    assert_never_ends(&p);
+    assert!(matches!(host(&p, spec(256)), Err(VerifyError::UnboundedLoop { .. })));
+    let p = two_loops(li(T0, 0));
+    let cycles = assert_exits(&p, 0);
+    assert!(host(&p, spec(256)).unwrap().proved_wcet_cycles >= cycles);
+}
+
+#[test]
+fn host_wcet_covers_a_late_break_into_a_long_tail() {
+    // Seven full iterations, then `beq` leaves at the head of the eighth and runs a tail
+    // that the normal exit does not have. No single pass over the code shows both costs.
+    const BODY: usize = 20;
+    const TAIL: usize = 60;
+    let to_tail = 4 * (BODY as i32 + 5);
+    let mut p = vec![li(T0, 0), li(T1, 8), li(T2, 7), I::Beq { rs1: T0, rs2: T2, imm: to_tail }];
+    p.extend([addi(T3, T3, 1); BODY]);
+    p.extend([addi(T0, T0, 1), I::Bltu { rs1: T0, rs2: T1, imm: -4 * (BODY as i32 + 2) }]);
+    p.extend(EXIT);
+    p.extend([addi(T3, T3, 1); TAIL]);
+    p.extend(EXIT);
+    let cycles = assert_exits(&p, 0);
+    assert!(host(&p, spec(4096)).unwrap().proved_wcet_cycles >= cycles);
+}
+
+#[test]
+fn host_rejects_mmio_window_over_monitor_ram_and_mmio_without_capability() {
+    let mut s = spec(256);
+    s.mmio_base = STAGE0_MONITOR_BASE - 0x1_0000;
+    s.mmio_size = 0x3_0000;
+    let p = program!(MONITOR, [sb(S1)], EXIT);
+    assert_bad_store(&p, 0, STAGE0_MONITOR_BASE);
+    assert!(matches!(host(&p, s), Err(VerifyError::CodeRegionOverlap)));
+
+    let p = program!([I::Lui { rd: S1, imm: UART0_MMIO_BASE as i32 }, sb(S1)], EXIT);
+    assert!(host(&p, spec(256)).is_ok());
+    assert!(matches!(
+        host(&p, PcbmSpec { cap_flags: 0, ..spec(256) }),
+        Err(VerifyError::UnauthorizedMmio { .. })
+    ));
+}
+
+#[test]
+fn host_verifies_the_largest_text_without_recursion() {
+    let n = vm_pcbm_format::MAX_TEXT_SIZE as usize / 4;
+    let mut p = vec![addi(ZERO, ZERO, 0); n - 2];
+    p.extend(EXIT);
+    let mut s = spec(1_000_000);
+    s.arena_base = 0x9000_0000;
+    assert_eq!(host(&p, s).unwrap().proved_wcet_cycles, n as u64);
 }

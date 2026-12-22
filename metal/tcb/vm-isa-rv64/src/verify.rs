@@ -3,8 +3,9 @@
 //! Directly inspects raw 32-bit RV64IM instruction words inside a `.pcbm` bundle's
 //! `.text` section without trusting any source code or compiler:
 //! 1. Instruction whitelist & W^X Control-Flow Integrity (CFI).
-//! 2. Total bounded execution (exact CFG cycle detection, induction-variable ranking
-//!    witnesses, and static WCET cycle proof).
+//! 2. Total bounded execution: every CFG edge that does not go forward closes a loop
+//!    with a single entry and an induction-variable ranking witness. Backward jumps that
+//!    are not such a loop, and returns from calls inside the payload, are rejected.
 //! 3. Path-sensitive 64-bit unsigned interval + known-bits + pointer-provenance
 //!    abstract interpretation proving every Load/Store lands strictly inside
 //!    authorized Arena / MMIO windows and never touches Stage-0 Monitor RAM.
@@ -19,6 +20,8 @@ use std::collections::VecDeque;
 #[cfg(any(feature = "std", test))]
 use std::vec::Vec;
 
+#[cfg(any(feature = "std", test))]
+use vm_pcbm_format::{CAP_FB_MMIO, CAP_UART_MMIO};
 use vm_pcbm_format::{ISA_RV64GC, PcbmBundle};
 
 #[cfg(any(feature = "std", test))]
@@ -298,7 +301,7 @@ impl fmt::Display for VerifyError {
                 write!(f, "64-bit effective address overflow at PC 0x{pc:08x}")
             }
             Self::CodeRegionOverlap => {
-                write!(f, "code window overlaps Monitor, Arena, or MMIO window")
+                write!(f, "code, Arena, MMIO and Monitor windows overlap")
             }
             Self::IllegalInstruction { pc, word } => {
                 write!(f, "illegal RV64IM word 0x{word:08x} at PC 0x{pc:08x}")
@@ -621,9 +624,14 @@ fn verify_bundle_internal(
     let arena_end = hdr.arena_end().ok_or(VerifyError::AddressOverflow {
         pc: config.code_base,
     })?;
-    let mmio_end = hdr.mmio_end().ok_or(VerifyError::AddressOverflow {
-        pc: config.code_base,
-    })?;
+    // Without an MMIO capability bit the header's window authorises nothing.
+    let mmio_end = if (hdr.cap_flags & (CAP_UART_MMIO | CAP_FB_MMIO)) == 0 {
+        hdr.mmio_base
+    } else {
+        hdr.mmio_end().ok_or(VerifyError::AddressOverflow {
+            pc: config.code_base,
+        })?
+    };
     let monitor_end = config
         .monitor_base
         .checked_add(config.monitor_size)
@@ -642,6 +650,12 @@ fn verify_bundle_internal(
         || RegionLayout::overlaps(
             hdr.arena_base,
             arena_end,
+            config.monitor_base,
+            monitor_end,
+        )
+        || RegionLayout::overlaps(
+            hdr.mmio_base,
+            mmio_end,
             config.monitor_base,
             monitor_end,
         )
@@ -712,7 +726,7 @@ fn verify_bundle_internal(
 
     let entry_idx = (hdr.entry_offset / 4) as usize;
 
-    // Pass 2: Build exact CFG, find reachable nodes and ALL DFS back-edges.
+    // Pass 2: Build the CFG, its reachable nodes and its back edges.
     let mut succs: Vec<[Option<usize>; 2]> = std::vec![[None, None]; n];
     for i in 0..n {
         let pc = config.code_base + (i as u64) * 4;
@@ -742,14 +756,25 @@ fn verify_bundle_internal(
         }
     }
 
-    // 0 = unvisited, 1 = on DFS stack, 2 = done
-    let mut color = std::vec![0u8; n];
+    let mut reachable = std::vec![false; n];
+    let mut stack = std::vec![entry_idx];
+    while let Some(u) = stack.pop() {
+        if !std::mem::replace(&mut reachable[u], true) {
+            stack.extend(succs[u].into_iter().flatten().filter(|&v| !reachable[v]));
+        }
+    }
+
+    // Every edge that does not go forward must close a loop `header..=tail`. All other
+    // edges then form a DAG in address order, and because a loop is entered only at its
+    // header (checked below), two loops are either disjoint or nested.
     let mut back_edges: Vec<(usize, usize)> = Vec::new();
-    dfs_cfg(entry_idx, &succs, &mut color, &mut back_edges);
+    for tail in (0..n).filter(|&u| reachable[u]) {
+        back_edges.extend(succs[tail].into_iter().flatten().filter(|&v| v <= tail).map(|v| (tail, v)));
+    }
 
     // Check reachable fallthrough past end of `.text`.
     for i in 0..n {
-        if color[i] == 0 {
+        if !reachable[i] {
             continue;
         }
         let needs_fallthrough = !matches!(
@@ -768,7 +793,7 @@ fn verify_bundle_internal(
     for &(tail, header) in &back_edges {
         let tail_pc = config.code_base + (tail as u64) * 4;
         let hdr_pc = config.code_base + (header as u64) * 4;
-        if header > tail {
+        if entry_idx > header && entry_idx <= tail {
             return Err(VerifyError::UnboundedLoop {
                 back_edge_pc: tail_pc,
                 target_pc: hdr_pc,
@@ -795,7 +820,7 @@ fn verify_bundle_internal(
         }
         // Reject jumps from outside [header..=tail] into the interior (header+1..=tail).
         for src in 0..n {
-            if color[src] == 0 || (src >= header && src <= tail) {
+            if !reachable[src] || (src >= header && src <= tail) {
                 continue;
             }
             for dst in succs[src].into_iter().flatten() {
@@ -809,44 +834,38 @@ fn verify_bundle_internal(
         }
     }
 
-    // Pass 3A: Pre-loop abstract propagation along the forward DAG (ignoring back-edges)
-    // to obtain exact sound preheader entry states for every loop header.
-    let mut dag_states: Vec<Option<AbsState>> = std::vec![None; n];
-    run_abstract_fixpoint(
-        &insns,
-        &succs,
-        &back_edges,
-        entry_idx,
-        config,
-        &layout,
-        false,
-        &mut dag_states,
-    )?;
+    // Pass 3A: Path-sensitive abstract interpretation over the COMPLETE CFG with
+    // widening and branch narrowing. `states[i]` holds before every execution of `i`.
+    let mut states: Vec<Option<AbsState>> = std::vec![None; n];
+    run_abstract_fixpoint(&insns, &succs, entry_idx, config, &layout, &mut states)?;
 
     // Pass 3B: Prove a strictly monotone ranking witness and finite max_iters for EVERY back-edge.
     let mut proved_loops = Vec::with_capacity(back_edges.len());
     for &(tail, header) in &back_edges {
-        let preheader = dag_states[header].ok_or(VerifyError::UnboundedLoop {
+        // State in which the loop is entered: join over every edge into the header from
+        // outside the loop. Taken from the full fixpoint, it covers entries after an
+        // earlier loop has run and entries on later iterations of an enclosing loop.
+        let mut entry = (header == entry_idx).then(|| AbsState::entry(config.allow_entry_return));
+        for src in (0..header).chain(tail + 1..n) {
+            if !succs[src].contains(&Some(header)) {
+                continue;
+            }
+            let Some(st) = states[src] else { continue };
+            let pc = config.code_base + (src as u64) * 4;
+            for (dst, out) in flow(&st, pc, insns[src], succs[src], &layout).into_iter().flatten() {
+                if dst == header {
+                    entry = Some(entry.map_or(out, |e| e.join(&out)));
+                }
+            }
+        }
+        let entry = entry.ok_or(VerifyError::UnboundedLoop {
             back_edge_pc: config.code_base + (tail as u64) * 4,
             target_pc: config.code_base + (header as u64) * 4,
         })?;
-        let lp = prove_bounded_loop(&insns, &succs, header, tail, &preheader, config.code_base)?;
-        proved_loops.push(lp);
+        proved_loops.push(prove_bounded_loop(
+            &insns, &succs, &back_edges, header, tail, &entry, config.code_base,
+        )?);
     }
-
-    // Pass 3C: Full path-sensitive abstract interpretation over the COMPLETE CFG
-    // (including all proved back-edges) with widening-and-branch-narrowing.
-    let mut states: Vec<Option<AbsState>> = std::vec![None; n];
-    run_abstract_fixpoint(
-        &insns,
-        &succs,
-        &back_edges,
-        entry_idx,
-        config,
-        &layout,
-        true,
-        &mut states,
-    )?;
 
     // Pass 4: Verify EVERY reachable Load/Store, ECALL, and JALR against converged invariants.
     let mut mem_obligations = Vec::new();
@@ -901,8 +920,8 @@ fn verify_bundle_internal(
         }
     }
 
-    // Exact static WCET calculation over the forward DAG weighted by proved loop counts.
-    let proved_wcet = compute_wcet(&succs, &back_edges, &proved_loops, entry_idx, &states);
+    // Static WCET bound over the forward DAG and the proved loop counts.
+    let proved_wcet = compute_wcet(&succs, &proved_loops, entry_idx, &states);
     let budget = hdr.wcet_cycles as u64;
     if proved_wcet > budget {
         return Err(VerifyError::WcetExceeded {
@@ -936,24 +955,6 @@ fn verify_bundle_internal(
         loop_obligations,
         oracle_proof_id,
     })
-}
-
-#[cfg(any(feature = "std", test))]
-fn dfs_cfg(
-    u: usize,
-    succs: &[[Option<usize>; 2]],
-    color: &mut [u8],
-    back_edges: &mut Vec<(usize, usize)>,
-) {
-    color[u] = 1;
-    for v in succs[u].into_iter().flatten() {
-        if color[v] == 1 {
-            back_edges.push((u, v));
-        } else if color[v] == 0 {
-            dfs_cfg(v, succs, color, back_edges);
-        }
-    }
-    color[u] = 2;
 }
 
 #[cfg(any(feature = "std", test))]
@@ -1008,14 +1009,16 @@ fn inst_dest_reg(inst: Instruction) -> Option<u8> {
 }
 
 /// Prove that the loop body `[header..=tail]` terminates via a strictly monotone
-/// induction variable with no 64-bit wraparound.
+/// induction variable with no 64-bit wraparound, and bound the iterations per entry.
+/// `entry` describes the registers whenever the loop is entered from outside.
 #[cfg(any(feature = "std", test))]
 fn prove_bounded_loop(
     insns: &[Instruction],
     succs: &[[Option<usize>; 2]],
+    back_edges: &[(usize, usize)],
     header: usize,
     tail: usize,
-    preheader: &AbsState,
+    entry: &AbsState,
     code_base: u64,
 ) -> Result<ProvedLoop, VerifyError> {
     let err = VerifyError::UnboundedLoop {
@@ -1074,6 +1077,14 @@ fn prove_bounded_loop(
 
     let (upd_pos, step) = update_idx.ok_or(err)?;
 
+    // The update must run at most once per iteration, so it may not sit in an inner loop.
+    let in_inner_loop = back_edges.iter().any(|&(t, h)| {
+        (t, h) != (tail, header) && h >= header && t <= tail && h <= upd_pos && upd_pos <= t
+    });
+    if in_inner_loop {
+        return Err(err);
+    }
+
     // Prove upd_pos is executed unconditionally on EVERY path from header to tail inside [header..=tail]:
     // perform DFS from header skipping upd_pos; if tail is reachable without visiting upd_pos, reject!
     let mut vis = std::vec![false; tail - header + 1];
@@ -1097,45 +1108,38 @@ fn prove_bounded_loop(
         }
     }
 
-    let init = preheader.reg(idx_reg);
+    // The update runs exactly once per iteration, before the test at `tail`.
+    let init = entry.reg(idx_reg);
     let max_iters = match pattern {
         Pattern::IncLt { bound, .. } => {
+            // do { idx += step } while (idx < bound): neither the first update nor one
+            // that starts below `bound` may wrap.
+            let bnd = entry.reg(bound);
             if step <= 0 {
                 return Err(err);
             }
             let step_u = step as u64;
-            let bnd = preheader.reg(bound);
-            if bnd.max.checked_add(step_u).is_none() {
+            if bnd.max.checked_add(step_u).is_none() || init.max.checked_add(step_u).is_none() {
                 return Err(err);
             }
-            let span = bnd.max.saturating_sub(init.min);
-            span.div_ceil(step_u).max(1)
+            bnd.max.saturating_sub(init.min).div_ceil(step_u).max(1)
         }
         Pattern::IncNe { bound, .. } => {
-            if step != 1 {
+            // do { idx += 1 } while (idx != bound): `idx` must start strictly below.
+            let bnd = entry.reg(bound);
+            if step != 1 || init.max >= bnd.min {
                 return Err(err);
             }
-            let bnd = preheader.reg(bound);
-            if bnd.max == u64::MAX || init.max > bnd.min {
-                return Err(err);
-            }
-            bnd.max.saturating_sub(init.min).max(1)
+            bnd.max - init.min
         }
-        Pattern::DecNeZero { .. } => {
-            if step != -1 || init.min == 0 || init.max == u64::MAX {
+        Pattern::DecNeZero { .. } | Pattern::DecGtZero { .. } => {
+            // do { idx -= dec } while (idx != 0): `idx` must hit zero, not step over it.
+            let dec = step.unsigned_abs() as u64;
+            let hits_zero = dec == 1 || init.is_const().is_some_and(|c| c % dec == 0);
+            if step >= 0 || init.min == 0 || init.max == u64::MAX || !hits_zero {
                 return Err(err);
             }
-            init.max
-        }
-        Pattern::DecGtZero { .. } => {
-            if step >= 0 || init.max == u64::MAX {
-                return Err(err);
-            }
-            let dec = (-step) as u64;
-            if init.min < dec {
-                return Err(err);
-            }
-            init.max.div_ceil(dec).max(1)
+            init.max / dec
         }
     };
 
@@ -1148,15 +1152,37 @@ fn prove_bounded_loop(
     })
 }
 
+/// Successors of one instruction with the state that flows along each edge.
+#[cfg(any(feature = "std", test))]
+fn flow(
+    st: &AbsState,
+    pc: u64,
+    inst: Instruction,
+    succs: [Option<usize>; 2],
+    layout: &RegionLayout,
+) -> [Option<(usize, AbsState)>; 2] {
+    match inst {
+        Instruction::Beq { rs1, rs2, .. }
+        | Instruction::Bne { rs1, rs2, .. }
+        | Instruction::Blt { rs1, rs2, .. }
+        | Instruction::Bge { rs1, rs2, .. }
+        | Instruction::Bltu { rs1, rs2, .. }
+        | Instruction::Bgeu { rs1, rs2, .. } => {
+            let (taken, fall) = refine_branch(st, inst, rs1, rs2);
+            [succs[0].zip(taken), succs[1].zip(fall)]
+        }
+        // `succs` is empty for JALR and ECALL: both leave the payload.
+        _ => [succs[0].map(|dst| (dst, step_abstract(st, pc, inst, layout))), None],
+    }
+}
+
 #[cfg(any(feature = "std", test))]
 fn run_abstract_fixpoint(
     insns: &[Instruction],
     succs: &[[Option<usize>; 2]],
-    back_edges: &[(usize, usize)],
     entry_idx: usize,
     config: &VerifyConfig,
     layout: &RegionLayout,
-    follow_back_edges: bool,
     states: &mut [Option<AbsState>],
 ) -> Result<(), VerifyError> {
     let n = insns.len();
@@ -1184,39 +1210,8 @@ fn run_abstract_fixpoint(
             None => continue,
         };
         let pc = config.code_base + (u as u64) * 4;
-        let inst = insns[u];
 
-        // Evaluate transfer function -> up to 2 outgoing (target_idx, refined_state) pairs.
-        let mut outs: [Option<(usize, AbsState)>; 2] = [None, None];
-        match inst {
-            Instruction::Beq { rs1, rs2, .. }
-            | Instruction::Bne { rs1, rs2, .. }
-            | Instruction::Blt { rs1, rs2, .. }
-            | Instruction::Bge { rs1, rs2, .. }
-            | Instruction::Bltu { rs1, rs2, .. }
-            | Instruction::Bgeu { rs1, rs2, .. } => {
-                let (taken_st, fall_st) = refine_branch(&st, inst, rs1, rs2);
-                if let (Some(tgt), Some(ts)) = (succs[u][0], taken_st) {
-                    outs[0] = Some((tgt, ts));
-                }
-                if let (Some(fall), Some(fs)) = (succs[u][1], fall_st) {
-                    outs[1] = Some((fall, fs));
-                }
-            }
-            Instruction::Jalr { .. } | Instruction::Ecall => {}
-            _ => {
-                let next_st = step_abstract(&st, pc, inst, layout);
-                if let Some(dst) = succs[u][0] {
-                    outs[0] = Some((dst, next_st));
-                }
-            }
-        }
-
-        for (dst, next_st) in outs.into_iter().flatten() {
-            let is_back = back_edges.contains(&(u, dst));
-            if is_back && !follow_back_edges {
-                continue;
-            }
+        for (dst, next_st) in flow(&st, pc, insns[u], succs[u], layout).into_iter().flatten() {
             let changed = match states[dst] {
                 None => {
                     states[dst] = Some(next_st);
@@ -1286,10 +1281,9 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
         }
         Instruction::Jal { rd, .. } => {
             let ret_pc = pc.wrapping_add(4);
+            // This clears `ra_valid`: only the caller's `ra` may be returned to. A return to
+            // `ret_pc` would run code that has no CFG edge and was never checked.
             next.set_reg(rd, AbsVal::const_u64(ret_pc, Provenance::Code));
-            if rd == reg::RA {
-                next.ra_valid = true;
-            }
         }
         Instruction::Addi { rd, rs1, imm } => {
             let res = add_const_abs(st.reg(rs1), imm, layout);
@@ -1801,50 +1795,41 @@ fn verify_mem_op(
     })
 }
 
-/// Compute exact worst-case execution cycles over the forward DAG weighted by proved loop counts.
+/// Upper bound on the number of executed instructions.
+///
+/// The repeated iterations of a loop are charged to its header, inner loops first. The
+/// last iteration is the one on the forward path, so a run that leaves a loop early and
+/// takes an expensive path afterwards is covered as well.
 #[cfg(any(feature = "std", test))]
 fn compute_wcet(
     succs: &[[Option<usize>; 2]],
-    back_edges: &[(usize, usize)],
     proved_loops: &[ProvedLoop],
     entry_idx: usize,
     states: &[Option<AbsState>],
 ) -> u64 {
     let n = succs.len();
-    let mut node_cost = std::vec![1u64; n];
-    for i in 0..n {
-        let mut mult = 1u64;
-        for lp in proved_loops {
-            if i >= lp.header && i <= lp.tail {
-                mult = mult.saturating_mul(lp.max_iters);
-            }
+    let mut cost = std::vec![1u64; n];
+    let mut best = std::vec![0u64; n];
+    // Most expensive forward path from `first` that stays within `first..=last`.
+    let mut longest = |cost: &[u64], first: usize, last: usize| {
+        for u in (first..=last).rev() {
+            let next = succs[u]
+                .into_iter()
+                .flatten()
+                .filter(|&v| v > u && v <= last && states[v].is_some())
+                .map(|v| best[v])
+                .max()
+                .unwrap_or(0);
+            best[u] = cost[u].saturating_add(next);
         }
-        node_cost[i] = mult;
-    }
+        best[first]
+    };
 
-    let mut memo: Vec<Option<u64>> = std::vec![None; n];
-    fn longest(
-        u: usize,
-        succs: &[[Option<usize>; 2]],
-        back_edges: &[(usize, usize)],
-        states: &[Option<AbsState>],
-        node_cost: &[u64],
-        memo: &mut [Option<u64>],
-    ) -> u64 {
-        if let Some(v) = memo[u] {
-            return v;
-        }
-        let mut best_child = 0u64;
-        for dst in succs[u].into_iter().flatten() {
-            if back_edges.contains(&(u, dst)) || states[dst].is_none() {
-                continue;
-            }
-            best_child = best_child.max(longest(dst, succs, back_edges, states, node_cost, memo));
-        }
-        let total = node_cost[u].saturating_add(best_child);
-        memo[u] = Some(total);
-        total
+    let mut loops: Vec<&ProvedLoop> = proved_loops.iter().collect();
+    loops.sort_by_key(|lp| lp.tail - lp.header);
+    for lp in loops {
+        let repeats = (lp.max_iters - 1).saturating_mul(longest(&cost, lp.header, lp.tail));
+        cost[lp.header] = cost[lp.header].saturating_add(repeats);
     }
-
-    longest(entry_idx, succs, back_edges, states, &node_cost, &mut memo)
+    longest(&cost, entry_idx, n - 1)
 }
