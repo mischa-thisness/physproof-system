@@ -5,11 +5,15 @@ on:
     branches: [main]
     paths:
       - 'metal/**'
+      - 'scripts/check_metal_crates.py'
+      - 'scripts/test_check_metal_crates.py'
       - 'scripts/check_trust_surface.py'
       - '.github/workflows/ci-metal.yml'
   pull_request:
     paths:
       - 'metal/**'
+      - 'scripts/check_metal_crates.py'
+      - 'scripts/test_check_metal_crates.py'
       - 'scripts/check_trust_surface.py'
       - '.github/workflows/ci-metal.yml'
   workflow_dispatch:
@@ -43,6 +47,11 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: metal
+
+      - name: Verify the crate boundary with Cargo and rustc
+        run: |
+          python3 scripts/test_check_metal_crates.py
+          python3 scripts/check_metal_crates.py
 
       - name: Install LLVM objcopy & QEMU system emulators
         run: |
