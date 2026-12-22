@@ -48,7 +48,7 @@ jobs:
       - name: Checkout physproof-system
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0 # the SKY130 filter compares with the commit before the push
           persist-credentials: false
 
       - name: Verify lean-toolchain parity & strict silicon/ diamond isolation (zero os/ dep)
@@ -57,19 +57,28 @@ jobs:
           python3 scripts/check_layout.py
           python3 scripts/check_trust_surface.py --self-test
           python3 silicon/scripts/test_soc_loop.py
+          python3 silicon/scripts/test_extract_sky130_ppls.py
 
       - name: Detect RTL/EDA changes for SKY130A GDSII gating
         id: rtl-filter
         working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "run_sky130=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git rev-parse --verify HEAD~1 >/dev/null 2>&1 && git diff --name-only HEAD~1 HEAD -- silicon/rtl/ silicon/eda/ silicon/PhysProofSoC/RtlIr.lean integration/PhysProofSystem/EmitMain.lean silicon/scripts/extract_sky130_ppls.py 2>/dev/null | grep -q .; then
+          # Compare with the state before the whole push, or with the target branch of a pull request.
+          # Harden the design if that commit is unknown (new branch, forced push).
+          if [ "$EVENT_NAME" = "pull_request" ]; then BASE="HEAD^1"; else BASE="$PUSH_BEFORE"; fi
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
             echo "run_sky130=true" >> "$GITHUB_OUTPUT"
-          else
+          elif git diff --quiet "$BASE" HEAD -- silicon/rtl/ silicon/eda/ silicon/PhysProofSoC/RtlIr.lean integration/PhysProofSystem/EmitMain.lean silicon/scripts/extract_sky130_ppls.py; then
             echo "run_sky130=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_sky130=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install Open-Source Linux EDA (Verilator, Icarus Verilog, Yosys, Binaryen)
@@ -121,7 +130,7 @@ jobs:
         run: |
           PHYSPROOF_ENDPOINT="${PHYSPROOF_ENDPOINT%/}"
           export PHYSPROOF_ENDPOINT
-          FLAGS="--out build/soc.json"
+          FLAGS="--out build/soc.json --require-eda"
           if [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             if [ -n "$PHYSPROOF_LIVE_TOKEN" ]; then
               FLAGS="$FLAGS --stream"
@@ -131,6 +140,7 @@ jobs:
             fi
           fi
           python3 scripts/soc_loop.py $FLAGS
+          git diff --exit-code -- rtl # the committed Verilog must be the emitted Verilog
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -139,7 +149,7 @@ jobs:
           ax = doc["axiom_audit"]
           eq = (doc.get("eda") or {}).get("yosys_equiv") or {}
           eq_mods = eq.get("modules") or {}
-          assert mut["passed"] and mut["killed_count"] >= 11 and mut["killed_count"] == mut["total_count"], f"Expected >=11/11 killed HW mutants, got {mut}"
+          assert mut["passed"] and mut["killed_count"] >= 11 and mut["killed_count"] == mut["total_count"] == mut["controls_passed"] == mut["counterexamples_proved"], f"Expected >=11/11 killed HW mutants, each with a control and a counterexample, got {mut}"
           assert ax["passed"] and ax["theorem_count"] == 48, f"Expected 48 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
           assert eq.get("status") == "pass" and len(eq_mods) == 9 and all(v.get("status") == "proved_equiv" for v in eq_mods.values()), f"Expected 9/9 yosys equiv proved_equiv, got {eq}"
           print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/48 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/9 yosys equiv proved_equiv")
@@ -273,6 +283,7 @@ jobs:
           cat build/sky130_metrics.json
 
       - name: Upload SKY130A GDSII, DEF, Signoff Metrics & PPLS Binary
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: physproof-soc-sky130-gdsii

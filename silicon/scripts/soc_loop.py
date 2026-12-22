@@ -801,6 +801,9 @@ def main(argv: list[str] | None = None) -> int:
     rtl_committed = matches_commit(rtl_path)
     committed_note = {True: "equal to", False: "DIFFERS from", None: "not compared with"}[rtl_committed]
     print(f"[3/5 EMIT RTL] PASS ({dt_emit}s, {rtl_path.stat().st_size} B, {committed_note} the committed file)")
+    if args.publish and not rtl_committed:
+        print("ERROR: refusing to publish: the emitted Verilog is not the committed file", file=sys.stderr)
+        return 1
 
     if do_stream:
         stream_event(args.endpoint, args.room, live_token, kind="tool", module="crates/soc-wasm", text="[4/5 WASM] Testing & compiling cycle-accurate #![no_std] soc.wasm...")

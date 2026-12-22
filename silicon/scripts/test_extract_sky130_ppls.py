@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Unit tests for the signoff status computed by silicon/scripts/extract_sky130_ppls.py."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import extract_sky130_ppls as sky  # noqa: E402
+
+DEF = """VERSION 5.8 ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 185515 196235 ) ;
+COMPONENTS 2 ;
+    - u_mac61._1_ sky130_fd_sc_hd__and2_1 + PLACED ( 10000 10000 ) N ;
+    - u_lock._2_ sky130_fd_sc_hd__dfxtp_1 + PLACED ( 20000 10000 ) N ;
+END COMPONENTS
+NETS 2 ;
+END DESIGN
+"""
+CLEAN = {
+    "magic__drc_error__count": 0,
+    "design__lvs_error__count": 0,
+    "antenna__violating__nets": 0,
+    "timing__setup__ws": 0.25,
+    "timing__hold__ws": 0.1111,
+}
+
+
+class SignoffStatusTests(unittest.TestCase):
+    def extract(self, raw: dict, *flags: str, token: str = "") -> tuple[int, dict, str, list[str]]:
+        """Run the script on a small run directory; returns exit code, metrics, output, published files."""
+        published: list[str] = []
+
+        def fake_publish(endpoint: str, tok: str, target: str, data: bytes, content_type: str) -> bool:
+            published.append(target)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = pathlib.Path(tmp) / "run"
+            (run / "final" / "def").mkdir(parents=True)
+            (run / "final" / "def" / "tt_um_physproof_guard.def").write_text(DEF, encoding="utf-8")
+            (run / "final" / "metrics.json").write_text(json.dumps(raw), encoding="utf-8")
+            manifest = pathlib.Path(tmp) / "soc.json"
+            manifest.write_text("{}", encoding="utf-8")
+            out = io.StringIO()
+            env = {"PHYSPROOF_SYNC_TOKEN": token, "PHYSPROOF_LIVE_TOKEN": "", "PDK_ROOT": "", "HOME": tmp}
+            with (
+                mock.patch.object(sky, "publish_r2_file", fake_publish),
+                mock.patch.dict(os.environ, env),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(out),
+            ):
+                rc = sky.main([
+                    "--run-dir", str(run), "--out-ppls", f"{tmp}/die.bin", "--out-metrics", f"{tmp}/m.json",
+                    "--merge-manifest", str(manifest), *flags,
+                ])
+            merged = json.loads(manifest.read_text(encoding="utf-8"))["eda"]["sky130_librelane"]
+            self.assertEqual(merged, json.loads(pathlib.Path(f"{tmp}/m.json").read_text(encoding="utf-8")))
+        return rc, merged, out.getvalue(), published
+
+    def test_clean_layout_with_nonnegative_slack_passes(self) -> None:
+        rc, metrics, out, published = self.extract(CLEAN, "--publish", token="t")
+        self.assertEqual((rc, metrics["status"], metrics["status_reasons"]), (0, "pass", []))
+        self.assertIn("signoff PASS", out)
+        self.assertEqual(published, ["soc/soc-die.bin", "soc/manifest.json"])
+
+    def test_negative_slack_is_not_a_pass(self) -> None:
+        # Slacks of the hardened tt_um_physproof_guard at a 20 ns clock.
+        rc, metrics, out, published = self.extract({**CLEAN, "timing__setup__ws": -14.5528}, "--publish", token="t")
+        self.assertEqual((rc, metrics["status"]), (0, "timing_missed"))
+        self.assertEqual(metrics["status_reasons"], ["setup_wns_ns=-14.5528"])
+        self.assertIn("TIMING MISSED", out)
+        self.assertNotIn("PASS", out)
+        self.assertEqual(len(published), 2)
+
+    def test_worst_corner_counts_when_there_is_no_summary_value(self) -> None:
+        raw = {k: v for k, v in CLEAN.items() if k != "timing__setup__ws"}
+        raw["timing__setup__ws__corner:nom_tt_025C_1v80"] = 1.0
+        raw["timing__setup__ws__corner:nom_ss_100C_1v60"] = -2.0
+        self.assertEqual(self.extract(raw)[1]["status"], "timing_missed")
+
+    def test_layout_errors_fail_and_publish_nothing(self) -> None:
+        for key in ("magic__drc_error__count", "design__lvs_error__count", "antenna__violating__nets"):
+            with self.subTest(metric=key):
+                rc, metrics, _, published = self.extract({**CLEAN, key: 3, "timing__setup__ws": -1.0}, "--publish", token="t")
+                self.assertEqual((rc, metrics["status"], published), (3, "fail", []))
+
+    def test_missing_metric_is_incomplete(self) -> None:
+        for key in CLEAN:
+            with self.subTest(metric=key):
+                raw = {k: v for k, v in CLEAN.items() if k != key}
+                rc, metrics, _, published = self.extract(raw, "--publish", token="t")
+                self.assertEqual((rc, metrics["status"], published), (3, "incomplete", []))
+
+    def test_publish_without_token_is_an_error(self) -> None:
+        self.assertEqual(self.extract(CLEAN, "--publish")[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
