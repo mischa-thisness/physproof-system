@@ -20,15 +20,28 @@ def pmpLockByteMutant : RtlModule :=
         ]
   }
 
+/-- A locked byte (`L = 1`) keeps its old value for every attempted write. -/
+abbrev Spec (m : RtlModule) : Prop :=
+  ∀ env : String → BitVec 128,
+    env "old_cfg" &&& 0xFF#128 = env "old_cfg" →
+    (env "old_cfg" &&& 0x80#128) ≠ 0#128 →
+    let out := evalWires env m.wires
+    out "locked" = 1#128 ∧ out "next_cfg" = env "old_cfg"
+
+-- CONTROL: pmpLockByteMutant => pmpLockByteModule
 /-- MUST FAIL: cannot prove locked PMP byte stays immutable when lock mux is dropped. -/
-theorem mutant01_pmp_lock_immutable (env : String → BitVec 128)
-    (hWidth : env "old_cfg" &&& 0xFF#128 = env "old_cfg")
-    (hL : (env "old_cfg" &&& 0x80#128) ≠ 0#128) :
-    let out := evalWires env pmpLockByteMutant.wires
-    out "locked" = 1#128 ∧ out "next_cfg" = env "old_cfg" := by
+theorem mutant01_pmp_lock_immutable : Spec pmpLockByteMutant := by
+  intro env hWidth hL
   have hBne : (env "old_cfg" &&& 0x80#128 != 0#128) = true := bne_iff_ne.mpr hL
   have hMask8 : widthMask 8 = 0xFF#128 := by decide
   have hMask1 : widthMask 1 = 1#128 := by decide
   simp [pmpLockByteMutant, evalWires, evalExpr, hMask8, hMask1, hBne, hWidth]
+
+/-- Counterexample: `old_cfg = 0x80` (locked), `new_cfg = 0`. -/
+theorem mutant01_counterexample : ¬ Spec pmpLockByteMutant := by
+  intro h
+  have h1 := h (fun k => if k = "old_cfg" then 0x80#128 else 0#128) (by decide) (by decide)
+  revert h1
+  decide
 
 end PhysProofSoC.Mutants.Mutant01
