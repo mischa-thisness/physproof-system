@@ -226,6 +226,15 @@ def pmpCfgByte8 (pmpcfg0 : BitVec 64) (idx : Fin 8) : BitVec 8 :=
 def pmpEntryLocked8 (pmpcfg0 : BitVec 64) (idx : Fin 8) : Bool :=
   (pmpCfgByte8 pmpcfg0 idx &&& PMP_L) != 0#8
 
+/-- Writes to `pmpaddr_idx` are ignored: entry `idx` is locked, or entry `idx + 1` is a locked TOR
+    entry, which uses `pmpaddr_idx` as its lower bound. For `idx = 7` the second part is false. -/
+def pmpAddrLocked8 (pmpcfg0 : BitVec 64) (idx : Fin 8) : Bool :=
+  pmpEntryLocked8 pmpcfg0 idx || pmpTorLocked (pmpcfg0.extractLsb' (8 * (idx.val + 1)) 8)
+
+theorem pmpAddrLocked8_of_locked {pmpcfg0 : BitVec 64} {idx : Fin 8}
+    (h : pmpEntryLocked8 pmpcfg0 idx = true) : pmpAddrLocked8 pmpcfg0 idx = true := by
+  rw [pmpAddrLocked8, h, Bool.true_or]
+
 def readCsr3 (st : Stage3State) (csr : BitVec 12) : BitVec 64 :=
   if csr == CSR_MSTATUS then st.mstatus
   else if csr == CSR_MISA then MISA_VALUE
@@ -257,21 +266,21 @@ def writeCsr3 (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) : Stage3State
   else if csr == CSR_PMPCFG0 then
     { st with pmpcfg0 := writePmpCfg0Locked st.pmpcfg0 v }
   else if csr == CSR_PMPADDR0 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨0, by decide⟩ then st else { st with pmpaddr0 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨0, by decide⟩ then st else { st with pmpaddr0 := v &&& mask54 }
   else if csr == CSR_PMPADDR1 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨1, by decide⟩ then st else { st with pmpaddr1 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨1, by decide⟩ then st else { st with pmpaddr1 := v &&& mask54 }
   else if csr == CSR_PMPADDR2 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨2, by decide⟩ then st else { st with pmpaddr2 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨2, by decide⟩ then st else { st with pmpaddr2 := v &&& mask54 }
   else if csr == CSR_PMPADDR3 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨3, by decide⟩ then st else { st with pmpaddr3 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨3, by decide⟩ then st else { st with pmpaddr3 := v &&& mask54 }
   else if csr == CSR_PMPADDR4 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨4, by decide⟩ then st else { st with pmpaddr4 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨4, by decide⟩ then st else { st with pmpaddr4 := v &&& mask54 }
   else if csr == CSR_PMPADDR5 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨5, by decide⟩ then st else { st with pmpaddr5 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨5, by decide⟩ then st else { st with pmpaddr5 := v &&& mask54 }
   else if csr == CSR_PMPADDR6 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨6, by decide⟩ then st else { st with pmpaddr6 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨6, by decide⟩ then st else { st with pmpaddr6 := v &&& mask54 }
   else if csr == CSR_PMPADDR7 then
-    if pmpEntryLocked8 st.pmpcfg0 ⟨7, by decide⟩ then st else { st with pmpaddr7 := v &&& mask54 }
+    if pmpAddrLocked8 st.pmpcfg0 ⟨7, by decide⟩ then st else { st with pmpaddr7 := v &&& mask54 }
   else if csr == CSR_SATP then { st with satp := v }
   else st
 
@@ -961,6 +970,74 @@ theorem translateStage3_ok_implies_pmp (st : Stage3State) (va pa : BitVec 64) (w
     rcases pmpGate_eq_ok_implies _ _ _ _ _ _ hOk with ⟨rfl, hp, _⟩
     exact hp
   all_goals rw [hw] at hOk; cases hOk
+
+private theorem ite_proj {α : Type} (f : Stage3State → α) {c : Prop} [Decidable c]
+    {a b : Stage3State} {x : α} (ha : c → f a = x) (hb : ¬c → f b = x) :
+    f (if c then a else b) = x := by
+  split
+  · exact ha ‹_›
+  · exact hb ‹_›
+
+/-- No CSR write changes `pmpaddr_i` while entry `i` is locked or entry `i + 1` is a locked TOR entry.
+    So both bounds of a locked TOR region stay fixed. -/
+theorem writeCsr3_pmpaddr_locked (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) :
+    (pmpAddrLocked8 st.pmpcfg0 ⟨0, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr0 = st.pmpaddr0) ∧
+    (pmpAddrLocked8 st.pmpcfg0 ⟨1, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr1 = st.pmpaddr1) ∧
+    (pmpAddrLocked8 st.pmpcfg0 ⟨2, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr2 = st.pmpaddr2) ∧
+    (pmpAddrLocked8 st.pmpcfg0 ⟨3, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr3 = st.pmpaddr3) ∧
+    (pmpAddrLocked8 st.pmpcfg0 ⟨4, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr4 = st.pmpaddr4) ∧
+    (pmpAddrLocked8 st.pmpcfg0 ⟨5, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr5 = st.pmpaddr5) ∧
+    (pmpAddrLocked8 st.pmpcfg0 ⟨6, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr6 = st.pmpaddr6) ∧
+    (pmpAddrLocked8 st.pmpcfg0 ⟨7, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr7 = st.pmpaddr7) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro h <;> unfold writeCsr3 <;> dsimp only
+  · refine ite_proj (·.pmpaddr0) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr0) ?_ ?_)
+      | exact fun _ => rfl
+  · refine ite_proj (·.pmpaddr1) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr1) ?_ ?_)
+      | exact fun _ => rfl
+  · refine ite_proj (·.pmpaddr2) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr2) ?_ ?_)
+      | exact fun _ => rfl
+  · refine ite_proj (·.pmpaddr3) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr3) ?_ ?_)
+      | exact fun _ => rfl
+  · refine ite_proj (·.pmpaddr4) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr4) ?_ ?_)
+      | exact fun _ => rfl
+  · refine ite_proj (·.pmpaddr5) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr5) ?_ ?_)
+      | exact fun _ => rfl
+  · refine ite_proj (·.pmpaddr6) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr6) ?_ ?_)
+      | exact fun _ => rfl
+  · refine ite_proj (·.pmpaddr7) ?_ ?_
+    repeat' first
+      | exact fun hn => absurd h hn
+      | (intro _; refine ite_proj (·.pmpaddr7) ?_ ?_)
+      | exact fun _ => rfl
+
+/-- A locked TOR entry `i + 1` locks `pmpaddr_i`. Shown for entry 1: `pmpaddr0` is its lower bound. -/
+example (st : Stage3State) (csr : BitVec 12) (v : BitVec 64)
+    (h : st.pmpcfg0.extractLsb' 8 8 = 0x8F#8) : (writeCsr3 st csr v).pmpaddr0 = st.pmpaddr0 := by
+  refine (writeCsr3_pmpaddr_locked st csr v).1 ?_
+  unfold pmpAddrLocked8
+  rw [show 8 * ((⟨0, by decide⟩ : Fin 8).val + 1) = 8 from rfl, h, Bool.or_eq_true]
+  exact Or.inr (by decide)
 
 /-- `misa` reports RV64 (`MXL = 2`) with exactly the letters I, S and U. -/
 theorem readCsr3_misa (st : Stage3State) :

@@ -1015,27 +1015,27 @@ private theorem writeCsr3_eq_compat (st : Stage3State) (csr : BitVec 12) (v : Bi
   simp only [c5, Bool.false_eq_true, ↓reduceIte]
   by_cases c6 : csr == CSR_PMPADDR0
   · simp only [c6, ↓reduceIte]
-    change toSecureState (if pmpEntryLocked st.pmpcfg0 0 = true then st else _) =
-           (if pmpEntryLocked st.pmpcfg0 0 = true then toSecureState st else _)
-    by_cases hL : pmpEntryLocked st.pmpcfg0 0 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
+    change toSecureState (if pmpAddrLocked st.pmpcfg0 0 = true then st else _) =
+           (if pmpAddrLocked st.pmpcfg0 0 = true then toSecureState st else _)
+    by_cases hL : pmpAddrLocked st.pmpcfg0 0 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
   simp only [c6, Bool.false_eq_true, ↓reduceIte]
   by_cases c7 : csr == CSR_PMPADDR1
   · simp only [c7, ↓reduceIte]
-    change toSecureState (if pmpEntryLocked st.pmpcfg0 1 = true then st else _) =
-           (if pmpEntryLocked st.pmpcfg0 1 = true then toSecureState st else _)
-    by_cases hL : pmpEntryLocked st.pmpcfg0 1 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
+    change toSecureState (if pmpAddrLocked st.pmpcfg0 1 = true then st else _) =
+           (if pmpAddrLocked st.pmpcfg0 1 = true then toSecureState st else _)
+    by_cases hL : pmpAddrLocked st.pmpcfg0 1 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
   simp only [c7, Bool.false_eq_true, ↓reduceIte]
   by_cases c8 : csr == CSR_PMPADDR2
   · simp only [c8, ↓reduceIte]
-    change toSecureState (if pmpEntryLocked st.pmpcfg0 2 = true then st else _) =
-           (if pmpEntryLocked st.pmpcfg0 2 = true then toSecureState st else _)
-    by_cases hL : pmpEntryLocked st.pmpcfg0 2 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
+    change toSecureState (if pmpAddrLocked st.pmpcfg0 2 = true then st else _) =
+           (if pmpAddrLocked st.pmpcfg0 2 = true then toSecureState st else _)
+    by_cases hL : pmpAddrLocked st.pmpcfg0 2 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
   simp only [c8, Bool.false_eq_true, ↓reduceIte]
   by_cases c9 : csr == CSR_PMPADDR3
   · simp only [c9, ↓reduceIte]
-    change toSecureState (if pmpEntryLocked st.pmpcfg0 3 = true then st else _) =
-           (if pmpEntryLocked st.pmpcfg0 3 = true then toSecureState st else _)
-    by_cases hL : pmpEntryLocked st.pmpcfg0 3 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
+    change toSecureState (if pmpAddrLocked st.pmpcfg0 3 = true then st else _) =
+           (if pmpAddrLocked st.pmpcfg0 3 = true then toSecureState st else _)
+    by_cases hL : pmpAddrLocked st.pmpcfg0 3 = true <;> simp only [hL, Bool.false_eq_true, ↓reduceIte, toSecureState]
   simp only [c9, Bool.false_eq_true, ↓reduceIte]
   by_cases c10 : csr == CSR_SATP <;> simp [c10, toSecureState]
 
@@ -1987,42 +1987,42 @@ theorem writeCsr3_preserves_locked8 (st : Stage3State) (csr : BitVec 12) (v : Bi
   rw [ite_eq_right_of_eq_false _ _ (eq_false c5)]
   by_cases c6 : csr == CSR_PMPADDR0
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c6)]; match idx with
-    | ⟨0, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨0, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨0, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨0, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨1,_⟩ | ⟨2,_⟩ | ⟨3,_⟩ | ⟨4,_⟩ | ⟨5,_⟩ | ⟨6,_⟩ | ⟨7,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c6)]
   by_cases c7 : csr == CSR_PMPADDR1
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c7)]; match idx with
-    | ⟨1, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨1, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨1, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨1, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨0,_⟩ | ⟨2,_⟩ | ⟨3,_⟩ | ⟨4,_⟩ | ⟨5,_⟩ | ⟨6,_⟩ | ⟨7,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c7)]
   by_cases c8 : csr == CSR_PMPADDR2
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c8)]; match idx with
-    | ⟨2, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨2, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨2, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨2, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨0,_⟩ | ⟨1,_⟩ | ⟨3,_⟩ | ⟨4,_⟩ | ⟨5,_⟩ | ⟨6,_⟩ | ⟨7,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c8)]
   by_cases c9 : csr == CSR_PMPADDR3
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c9)]; match idx with
-    | ⟨3, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨3, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨3, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨3, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ | ⟨4,_⟩ | ⟨5,_⟩ | ⟨6,_⟩ | ⟨7,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c9)]
   by_cases c10 : csr == CSR_PMPADDR4
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c10)]; match idx with
-    | ⟨4, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨4, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨4, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨4, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ | ⟨3,_⟩ | ⟨5,_⟩ | ⟨6,_⟩ | ⟨7,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c10)]
   by_cases c11 : csr == CSR_PMPADDR5
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c11)]; match idx with
-    | ⟨5, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨5, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨5, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨5, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ | ⟨3,_⟩ | ⟨4,_⟩ | ⟨6,_⟩ | ⟨7,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c11)]
   by_cases c12 : csr == CSR_PMPADDR6
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c12)]; match idx with
-    | ⟨6, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨6, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨6, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨6, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ | ⟨3,_⟩ | ⟨4,_⟩ | ⟨5,_⟩ | ⟨7,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c12)]
   by_cases c13 : csr == CSR_PMPADDR7
   · rw [ite_eq_left_of_eq_true _ _ (eq_true c13)]; match idx with
-    | ⟨7, _⟩ => simp only [show pmpEntryLocked8 st.pmpcfg0 ⟨7, by decide⟩ = true from hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
+    | ⟨7, _⟩ => simp only [show pmpAddrLocked8 st.pmpcfg0 ⟨7, by decide⟩ = true from pmpAddrLocked8_of_locked hL, ↓reduceIte]; exact ⟨trivial, trivial⟩
     | ⟨0,_⟩ | ⟨1,_⟩ | ⟨2,_⟩ | ⟨3,_⟩ | ⟨4,_⟩ | ⟨5,_⟩ | ⟨6,_⟩ => split <;> exact ⟨rfl, rfl⟩
   rw [ite_eq_right_of_eq_false _ _ (eq_false c13)]
   by_cases c14 : csr == CSR_SATP
@@ -2959,14 +2959,14 @@ private theorem writeCsr3_withMem (a : Stage3State) (m : BitVec 64 → BitVec 8)
   cases (csr == CSR_MCAUSE); rotate_left; rfl
   cases (csr == CSR_MTVAL); rotate_left; rfl
   cases (csr == CSR_PMPCFG0); rotate_left; rfl
-  cases (csr == CSR_PMPADDR0); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨0, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR1); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨1, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR2); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨2, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR3); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨3, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR4); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨4, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR5); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨5, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR6); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨6, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR7); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨7, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR0); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨0, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR1); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨1, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR2); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨2, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR3); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨3, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR4); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨4, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR5); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨5, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR6); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨6, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR7); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨7, by decide⟩ <;> rfl)
   cases (csr == CSR_SATP) <;> rfl
 
 private theorem writeCsr3_mem (a : Stage3State) (csr : BitVec 12) (v : BitVec 64) :
@@ -2978,14 +2978,14 @@ private theorem writeCsr3_mem (a : Stage3State) (csr : BitVec 12) (v : BitVec 64
   cases (csr == CSR_MCAUSE); rotate_left; rfl
   cases (csr == CSR_MTVAL); rotate_left; rfl
   cases (csr == CSR_PMPCFG0); rotate_left; rfl
-  cases (csr == CSR_PMPADDR0); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨0, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR1); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨1, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR2); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨2, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR3); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨3, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR4); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨4, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR5); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨5, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR6); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨6, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR7); rotate_left; (cases pmpEntryLocked8 a.pmpcfg0 ⟨7, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR0); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨0, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR1); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨1, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR2); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨2, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR3); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨3, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR4); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨4, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR5); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨5, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR6); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨6, by decide⟩ <;> rfl)
+  cases (csr == CSR_PMPADDR7); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨7, by decide⟩ <;> rfl)
   cases (csr == CSR_SATP) <;> rfl
 
 private theorem lowEquiv3_writeCsr3 {a b : Stage3State} (h : LowEquiv3 a b) (csr : BitVec 12) (v : BitVec 64) :

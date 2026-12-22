@@ -97,7 +97,7 @@ jobs:
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 265-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
+      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 266-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
           (cd ../isa && bash ../scripts/run_bwrap_lake.sh lake build)
           bash ../scripts/run_bwrap_lake.sh lake build
@@ -228,7 +228,7 @@ jobs:
           #print axioms PhysProofOS.Microkernel.microkernel_superopt_strictly_faster
           #print axioms PhysProofOS.Microkernel.nonvacuous_roundtrip_ecall_witness
 
-          -- PhysProofISA.Stage3Isa (11: 8-entry locked PMP + live Sv39 defense-in-depth)
+          -- PhysProofISA.Stage3Isa (12: 8-entry locked PMP + live Sv39 defense-in-depth)
           #print axioms PhysProofISA.Stage3Isa.pmpAllow8_eq_pmpAllowRaw_when_hi_off
           #print axioms PhysProofISA.Stage3Isa.stage3_napot4_iff
           #print axioms PhysProofISA.Stage3Isa.stage3_napot5_iff
@@ -240,6 +240,7 @@ jobs:
           #print axioms PhysProofISA.Stage3Isa.translateStage3_ok_bytewise
           #print axioms PhysProofISA.Stage3Isa.stepStage3_ebreak
           #print axioms PhysProofISA.Stage3Isa.readCsr3_misa
+          #print axioms PhysProofISA.Stage3Isa.writeCsr3_pmpaddr_locked
 
           -- PhysProofOS.P61Rv64Mac (10 headline constant-time bare-metal F_{2^61-1} RV64M MAC theorems)
           #print axioms PhysProofOS.P61Rv64Mac.p61Mul_math_exact
@@ -424,13 +425,13 @@ jobs:
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           text = os.environ["CI_AXIOMS_OUT"]
           blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-          assert len(blocks) == 265, f"Expected 265 axiom blocks, got {len(blocks)}"
+          assert len(blocks) == 266, f"Expected 266 axiom blocks, got {len(blocks)}"
           for name, raw in blocks:
               axs = [a.strip() for a in raw.split(",") if a.strip()]
               bad = [a for a in axs if a not in allowed]
               if bad:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
-          print(f"Axiom gate PASSED: {len(blocks)}/265 theorems strictly within {sorted(allowed)}")
+          print(f"Axiom gate PASSED: {len(blocks)}/266 theorems strictly within {sorted(allowed)}")
           PY
           python3 ../scripts/run_epistemic_sweep.py --pkg os --self-test
 

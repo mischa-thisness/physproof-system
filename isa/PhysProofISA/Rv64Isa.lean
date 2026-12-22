@@ -537,6 +537,19 @@ def pmpCfgByte (pmpcfg0 : BitVec 64) (idx : Fin 4) : BitVec 8 :=
 def pmpEntryLocked (pmpcfg0 : BitVec 64) (idx : Fin 4) : Bool :=
   (pmpCfgByte pmpcfg0 idx &&& PMP_L) != 0#8
 
+/-- The configuration byte is a locked top-of-range entry (`L = 1`, `A = TOR`). -/
+def pmpTorLocked (cfg : BitVec 8) : Bool :=
+  (cfg &&& 0x98#8) == 0x88#8
+
+/-- Writes to `pmpaddr_idx` are ignored: entry `idx` is locked, or entry `idx + 1` is a locked TOR
+    entry, which uses `pmpaddr_idx` as its lower bound (Privileged Spec §3.7.1). -/
+def pmpAddrLocked (pmpcfg0 : BitVec 64) (idx : Fin 4) : Bool :=
+  pmpEntryLocked pmpcfg0 idx || pmpTorLocked (pmpcfg0.extractLsb' (8 * (idx.val + 1)) 8)
+
+theorem pmpAddrLocked_of_locked {pmpcfg0 : BitVec 64} {idx : Fin 4}
+    (h : pmpEntryLocked pmpcfg0 idx = true) : pmpAddrLocked pmpcfg0 idx = true := by
+  rw [pmpAddrLocked, h, Bool.true_or]
+
 /-- Read `pmpaddr_idx` (`idx ∈ 0..3`) from `SecureState`. -/
 def pmpAddrAt (st : SecureState) (idx : Fin 4) : BitVec 64 :=
   match idx with
@@ -599,16 +612,16 @@ def writeCsrSecure (st : SecureState) (csr : BitVec 12) (v : BitVec 64) : Secure
   else if csr == CSR_PMPCFG0 then
     { st with pmpcfg0 := writePmpCfg0Locked st.pmpcfg0 v }
   else if csr == CSR_PMPADDR0 then
-    if pmpEntryLocked st.pmpcfg0 ⟨0, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨0, by decide⟩ then st
     else { st with pmpaddr0 := v &&& mask54 }
   else if csr == CSR_PMPADDR1 then
-    if pmpEntryLocked st.pmpcfg0 ⟨1, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨1, by decide⟩ then st
     else { st with pmpaddr1 := v &&& mask54 }
   else if csr == CSR_PMPADDR2 then
-    if pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨2, by decide⟩ then st
     else { st with pmpaddr2 := v &&& mask54 }
   else if csr == CSR_PMPADDR3 then
-    if pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨3, by decide⟩ then st
     else { st with pmpaddr3 := v &&& mask54 }
   else if csr == CSR_SATP then { st with satp := v }
   else st

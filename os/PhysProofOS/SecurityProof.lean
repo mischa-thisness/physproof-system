@@ -296,33 +296,33 @@ theorem writeCsrSecure_preserves_locked (st : SecureState) (csr : BitVec 12) (v 
   apply ite_locked
   · exact ⟨writePmpCfg0Locked_preserves_locked st.pmpcfg0 v idx hL, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
   apply ite_locked
-  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨0, by decide⟩ = true
+  · by_cases hl : pmpAddrLocked st.pmpcfg0 ⟨0, by decide⟩ = true
     · simp only [hl, ↓reduceIte, and_self]
-    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨0, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+    · have hlf : pmpAddrLocked st.pmpcfg0 ⟨0, by decide⟩ = false := Bool.eq_false_iff.mpr hl
       simp only [hlf, Bool.false_eq_true, ↓reduceIte]
       refine ⟨trivial, ?_⟩
-      match idx with | ⟨0, _⟩ => exact absurd hL hl | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
+      match idx with | ⟨0, _⟩ => exact absurd (pmpAddrLocked_of_locked hL) hl | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
   apply ite_locked
-  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨1, by decide⟩ = true
+  · by_cases hl : pmpAddrLocked st.pmpcfg0 ⟨1, by decide⟩ = true
     · simp only [hl, ↓reduceIte, and_self]
-    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨1, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+    · have hlf : pmpAddrLocked st.pmpcfg0 ⟨1, by decide⟩ = false := Bool.eq_false_iff.mpr hl
       simp only [hlf, Bool.false_eq_true, ↓reduceIte]
       refine ⟨trivial, ?_⟩
-      match idx with | ⟨1, _⟩ => exact absurd hL hl | ⟨0, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
+      match idx with | ⟨1, _⟩ => exact absurd (pmpAddrLocked_of_locked hL) hl | ⟨0, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl
   apply ite_locked
-  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ = true
+  · by_cases hl : pmpAddrLocked st.pmpcfg0 ⟨2, by decide⟩ = true
     · simp only [hl, ↓reduceIte, and_self]
-    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+    · have hlf : pmpAddrLocked st.pmpcfg0 ⟨2, by decide⟩ = false := Bool.eq_false_iff.mpr hl
       simp only [hlf, Bool.false_eq_true, ↓reduceIte]
       refine ⟨trivial, ?_⟩
-      match idx with | ⟨2, _⟩ => exact absurd hL hl | ⟨0, _⟩ | ⟨1, _⟩ | ⟨3, _⟩ => rfl
+      match idx with | ⟨2, _⟩ => exact absurd (pmpAddrLocked_of_locked hL) hl | ⟨0, _⟩ | ⟨1, _⟩ | ⟨3, _⟩ => rfl
   apply ite_locked
-  · by_cases hl : pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ = true
+  · by_cases hl : pmpAddrLocked st.pmpcfg0 ⟨3, by decide⟩ = true
     · simp only [hl, ↓reduceIte, and_self]
-    · have hlf : pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ = false := Bool.eq_false_iff.mpr hl
+    · have hlf : pmpAddrLocked st.pmpcfg0 ⟨3, by decide⟩ = false := Bool.eq_false_iff.mpr hl
       simp only [hlf, Bool.false_eq_true, ↓reduceIte]
       refine ⟨trivial, ?_⟩
-      match idx with | ⟨3, _⟩ => exact absurd hL hl | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => rfl
+      match idx with | ⟨3, _⟩ => exact absurd (pmpAddrLocked_of_locked hL) hl | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => rfl
   apply ite_locked
   · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
   exact ⟨rfl, rfl⟩
@@ -992,25 +992,25 @@ private theorem LowEquiv.writeCsr {s1 s2 : SecureState} (h : LowEquiv s1 s2)
             · simp only [h6]
               by_cases h7 : (csr == CSR_PMPADDR0) = true
               · simp only [h7, ↓reduceIte]
-                by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨0, by decide⟩ = true
+                by_cases hl : pmpAddrLocked s1.pmpcfg0 ⟨0, by decide⟩ = true
                 · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
                 · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
               · simp only [h7]
                 by_cases h8 : (csr == CSR_PMPADDR1) = true
                 · simp only [h8, ↓reduceIte]
-                  by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨1, by decide⟩ = true
+                  by_cases hl : pmpAddrLocked s1.pmpcfg0 ⟨1, by decide⟩ = true
                   · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
                   · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
                 · simp only [h8]
                   by_cases h9 : (csr == CSR_PMPADDR2) = true
                   · simp only [h9, ↓reduceIte]
-                    by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨2, by decide⟩ = true
+                    by_cases hl : pmpAddrLocked s1.pmpcfg0 ⟨2, by decide⟩ = true
                     · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
                     · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
                   · simp only [h9]
                     by_cases h10 : (csr == CSR_PMPADDR3) = true
                     · simp only [h10, ↓reduceIte]
-                      by_cases hl : pmpEntryLocked s1.pmpcfg0 ⟨3, by decide⟩ = true
+                      by_cases hl : pmpAddrLocked s1.pmpcfg0 ⟨3, by decide⟩ = true
                       · simp only [hl, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
                       · simp only [hl]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
                     · simp only [h10]

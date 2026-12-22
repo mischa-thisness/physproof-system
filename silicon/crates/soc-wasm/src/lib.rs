@@ -427,6 +427,14 @@ impl ArchState {
         out
     }
 
+    /// Writes to `pmpaddr[idx]` are ignored: entry `idx` is locked, or entry `idx + 1` is a locked
+    /// TOR entry, which uses `pmpaddr[idx]` as its lower bound. Matches
+    /// `PhysProofISA.Stage3Isa.pmpAddrLocked8`.
+    fn pmp_addr_locked(&self, idx: usize) -> bool {
+        let cfg = |i: usize| if i < 8 { ((self.pmpcfg0 >> (i * 8)) & 0xFF) as u8 } else { 0 };
+        (cfg(idx) & PMP_L) != 0 || (cfg(idx + 1) & 0x98) == 0x88
+    }
+
     fn pmp_allow_priv(&self, priv_mode: u8, paddr: u64, access_mask: u8) -> bool {
         let mut i = 0usize;
         let mut prev_addr = 0u64;
@@ -521,8 +529,7 @@ impl ArchState {
             }
             CSR_PMPADDR0..=CSR_PMPADDR7 => {
                 let idx = (csr - CSR_PMPADDR0) as usize;
-                let cfg_b = ((self.pmpcfg0 >> (idx * 8)) & 0xFF) as u8;
-                if (cfg_b & PMP_L) == 0 {
+                if !self.pmp_addr_locked(idx) {
                     self.pmpaddr[idx] = v & MASK54;
                 }
             }
@@ -1865,6 +1872,27 @@ mod tests {
             soc.step_cycle();
         }
         assert_eq!((soc.mcause(), soc.mtval()), (CAUSE_FETCH_MISALIGNED, 0x2FFE));
+    }
+
+    /// Matches `writeCsr3_pmpaddr_locked`: a locked TOR entry also locks the `pmpaddr` below it.
+    #[test]
+    fn locked_tor_entry_locks_its_lower_bound() {
+        let mut arch = ArchState::new();
+        arch.write_csr(CSR_PMPADDR0, 0x2000_0000);
+        arch.write_csr(CSR_PMPADDR0 + 1, 0x2000_0400);
+        arch.write_csr(CSR_PMPCFG0, 0x8F00); // entry 0 off, entry 1 locked TOR R|W|X
+        arch.write_csr(CSR_PMPADDR0, 0);
+        assert_eq!(arch.pmpaddr[0], 0x2000_0000);
+        arch.write_csr(CSR_PMPADDR0 + 1, 0);
+        assert_eq!(arch.pmpaddr[1], 0x2000_0400);
+        // entry 2 is not locked and has no locked TOR entry above it
+        arch.write_csr(CSR_PMPADDR0 + 2, 0x1234);
+        assert_eq!(arch.pmpaddr[2], 0x1234);
+        // a locked NAPOT entry does not lock the pmpaddr below it
+        let mut arch = ArchState::new();
+        arch.write_csr(CSR_PMPCFG0, 0x9F00);
+        arch.write_csr(CSR_PMPADDR0, 0x2000_01FF);
+        assert_eq!(arch.pmpaddr[0], 0x2000_01FF);
     }
 
     /// Matches `readCsr3_misa`: bit 63 (MXL = 2) and the letters I, S and U only.

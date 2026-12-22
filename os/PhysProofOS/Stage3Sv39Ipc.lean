@@ -2863,31 +2863,31 @@ private theorem readCsr3_mstatus (st : Stage3State) : readCsr3 st CSR_MSTATUS = 
 
 private theorem writeCsr3_pmp0 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR0 v = { st with pmpaddr0 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨0, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨0, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp1 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR1 v = { st with pmpaddr1 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨1, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨1, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp2 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR2 v = { st with pmpaddr2 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨2, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨2, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp3 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR3 v = { st with pmpaddr3 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨3, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨3, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp4 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR4 v = { st with pmpaddr4 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨4, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨4, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp5 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR5 v = { st with pmpaddr5 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨5, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨5, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp6 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR6 v = { st with pmpaddr6 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨6, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨6, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmpcfg0_lock (st : Stage3State) (h : st.pmpcfg0 = 0#64) :
     writeCsr3 st CSR_PMPCFG0 STAGE3_PMPCFG0 = { st with pmpcfg0 := STAGE3_PMPCFG0 } := by
