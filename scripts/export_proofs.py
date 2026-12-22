@@ -4,8 +4,9 @@
 Exports all 41 PhysProof System (isa/ + os/ + silicon/ incl. 6 pure-CIC_0 cmos0_* + integration/) headline theorem proof closures via
 Lean v4.37.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), independently
 typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify` + 1T `kernel.wasm`),
-compresses deterministically (`mtime=0`, gzip level 9), writes `system-proofs.json` and
-`SHA256SUMS.txt`, and optionally publishes verified closures + merged `proofs/manifest.json`
+compresses deterministically (`mtime=0`, gzip level 9), checks that no closure redefines the arithmetic which
+the kernel computes natively (`arithmetic_gate.py`), writes `system-proofs.json` and `SHA256SUMS.txt`, and
+optionally publishes verified closures + merged `proofs/manifest.json`
 directly to `physproof.thisness.us` R2.
 """
 from __future__ import annotations
@@ -813,7 +814,8 @@ def publish_verified_dir(
       1. `SHA256SUMS.txt` exists, covers every expected system proof key, and matches
          every `.ndjson.gz` byte-for-byte.
       2. `wasm-gate-report.json` exists, has `passed == True`, `failures == []`, and
-         covers every expected proof key with status in `{"PASS", "WARN"}`.
+         covers every expected proof key with status in `{"PASS", "WARN"}`. Its arithmetic
+         gate result must name the same SHA-256, so it was reached for these very bytes.
       3. `proofs.json` exists and parses cleanly as a `ppl-proofs-v1` manifest.
     """
     token = token.strip()
@@ -856,6 +858,8 @@ def publish_verified_dir(
         row = gate_by_key.get(key)
         if not row or row.get("status") not in ("PASS", "WARN"):
             raise RuntimeError(f"Refusing to publish: missing/failed Wasm gate entry for {key}")
+        if (row.get("arithmetic") or {}).get("gz_sha256") != recorded_sums[f"{key}.ndjson.gz"]:
+            raise RuntimeError(f"Refusing to publish: {key} has not passed the arithmetic gate in this version")
 
     manifest_path = out_dir / "proofs.json"
     if not manifest_path.is_file():
@@ -950,6 +954,7 @@ def main() -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import arithmetic_gate as ag  # noqa: E402
     import ndjson_signature_gate as nsg  # noqa: E402
 
     nsg.run_self_test()
@@ -1063,6 +1068,20 @@ def main() -> int:
             flush=True,
         )
         exported_entries.append(build_exported_entry(spec, len(gz), len(raw), entry_tier))
+
+    # After the loop, because work on other cores would distort the Wasm latencies measured there
+    print(f"[arithmetic] Checking that {len(selected)} closures do not redefine native arithmetic...", flush=True)
+    t0 = time.monotonic()
+    arithmetic = ag.check_closures(
+        [
+            (spec["key"], args.out_dir / f"{spec['key']}.ndjson.gz", spec["decl"], resolve_entry_tier(spec, args.tier))
+            for spec in selected
+        ],
+        nanoda_bin,
+    )
+    print(f"[arithmetic] {len(arithmetic)}/{len(selected)} closures passed ({time.monotonic() - t0:.0f}s)", flush=True)
+    for row in wasm_rows:
+        row["arithmetic"] = arithmetic[row["key"]]
 
     toolchain = (REPO_ROOT / "lean-toolchain").read_text(encoding="utf-8").strip().replace("leanprover/lean4:", "")
     sys_manifest = {

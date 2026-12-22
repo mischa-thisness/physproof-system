@@ -2,13 +2,23 @@
 """Unit tests for the CI 3-axis browser Wasm proof-size gate in scripts/export_proofs.py."""
 from __future__ import annotations
 
+import contextlib
+import gzip
+import hashlib
+import io
+import json
+import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import arithmetic_gate as ag  # noqa: E402
 import export_proofs as ep  # noqa: E402
 
 
@@ -198,7 +208,10 @@ class WasmThreeAxisGateTests(unittest.TestCase):
                         "schema": "ppl-wasm-gate-v1",
                         "passed": True,
                         "failures": [],
-                        "proofs": [{"key": k, "status": "PASS"} for k in keys],
+                        "proofs": [
+                            {"key": k, "status": "PASS", "arithmetic": {"gz_sha256": s.split()[0]}}
+                            for k, s in zip(keys, sums)
+                        ],
                     }
                 ),
                 encoding="utf-8",
@@ -329,6 +342,189 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         # target_is_proof=False rejected in zero_axiom
         errs_np = ep.validate_verify_report_for_tier({**clean_rep, "target_is_proof": False}, "k", "zero_axiom", sig_res=clean_sig)
         self.assertTrue(any("target_is_proof=False" in e for e in errs_np), errs_np)
+
+
+class ArithmeticGateTests(unittest.TestCase):
+    """The gate without a kernel. With the real one it tests itself in every export (`run_self_test`)."""
+
+    VERIFIER = pathlib.Path("nanoda-verify")
+    PROVED = {"ok": True, "target_found": True, "target_is_proof": True, "axioms": [], "error": None}
+    # `Nat` without `Nat.succ`: refused before any kernel is asked
+    NAT_WITHOUT_SUCC = "\n".join(
+        json.dumps(record)
+        for record in (
+            {"meta": {"format": {"version": "3.1.0"}}},
+            {"in": 1, "str": {"pre": 0, "str": "Nat"}},
+            {"in": 2, "str": {"pre": 1, "str": "zero"}},
+            {"il": 1, "succ": 0},
+            {"ie": 0, "sort": 1},
+            {"ie": 1, "const": {"name": 1, "us": []}},
+            {"inductive": {"types": [{"name": 1, "type": 0}], "ctors": [{"name": 2, "type": 1}], "recs": []}},
+        )
+    )
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = pathlib.Path(tmp.name)
+        self.audit = ag.kp.PrimitiveAudit(
+            law_checked=["Nat.add"],
+            deaccelerated=["Nat.gcd"],
+            audit_text="equations",
+            audit_targets=["law0", "law1"],
+            string_text="strings",
+            string_targets=["string0", "string1"],
+            kernel_text="proof",
+        )
+
+    def _gz(self, name: str, text: str) -> pathlib.Path:
+        path = self.dir / name
+        path.write_bytes(gzip.compress(text.encode("utf-8")))
+        return path
+
+    def test_kernel_judges_every_part(self) -> None:
+        with mock.patch.object(ag.kp, "prepare_primitive_audit", return_value=self.audit):
+            with mock.patch.object(ag, "_judge") as judge:
+                ag.check_text("closure", "headline", "kernel_pure", self.VERIFIER)
+            self.assertEqual(
+                [call.args for call in judge.call_args_list],
+                [
+                    ("equations", "law1", "zero_axiom", self.VERIFIER),
+                    ("strings", "string1", "kernel_pure", self.VERIFIER),
+                    ("proof", "headline", "kernel_pure", self.VERIFIER),
+                ],
+            )
+            for part, reason in (
+                ("equations", "the equations of Nat.add"),
+                ("strings", "the string functions"),
+                ("proof", "the proof without native Nat.gcd"),
+            ):
+
+                def refuse(text: str, *_: object, part: str = part) -> None:
+                    if text == part:
+                        raise ag.ArithmeticGateError("refused")
+
+                with mock.patch.object(ag, "_judge", side_effect=refuse):
+                    with self.assertRaisesRegex(ag.ArithmeticGateError, f"does not confirm {reason}: refused"):
+                        ag.check_text("closure", "headline", "kernel_pure", self.VERIFIER)
+
+    def test_only_a_complete_proof_counts(self) -> None:
+        def judge(tier: str = "kernel_pure", code: int = 0, **report: object) -> None:
+            answer = subprocess.CompletedProcess([], code, json.dumps({**self.PROVED, **report}), "")
+            with mock.patch.object(ag.subprocess, "run", return_value=answer):
+                ag._judge("closure", "headline", tier, self.VERIFIER)
+
+        judge()
+        judge(axioms=["propext"])
+        judge(tier="zero_axiom")
+        for bad in (
+            {"code": 101},
+            {"ok": False},
+            {"target_found": False},
+            {"target_is_proof": False},
+            {"tier": "zero_axiom", "axioms": ["propext"]},
+        ):
+            with self.subTest(bad), self.assertRaises(ag.ArithmeticGateError):
+                judge(**bad)
+        with mock.patch.object(ag.subprocess, "run", side_effect=subprocess.TimeoutExpired("nanoda-verify", 1)):
+            with self.assertRaisesRegex(ag.ArithmeticGateError, "no answer"):
+                ag._judge("closure", "headline", "kernel_pure", self.VERIFIER)
+
+    def test_every_refused_closure_is_named(self) -> None:
+        tasks = [(key, self._gz(key, self.NAT_WITHOUT_SUCC), "headline", "kernel_pure") for key in ("k1", "k2")]
+        with mock.patch.object(ag, "run_self_test") as self_test:
+            with self.assertRaisesRegex(ag.ArithmeticGateError, r"(?s)k1: Nat has the constructors.*k2: Nat has"):
+                ag.check_closures(tasks, self.VERIFIER)
+        self_test.assert_called_once()
+
+    def test_result_names_the_judged_bytes(self) -> None:
+        path = self._gz("k1", "closure")
+        with mock.patch.object(ag, "check_text", return_value=self.audit) as check:
+            result = ag.check_closure(path, "headline", "zero_axiom", self.VERIFIER)
+        check.assert_called_once_with("closure", "headline", "zero_axiom", self.VERIFIER)
+        self.assertEqual(result["gz_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual((result["law_checked"], result["deaccelerated"]), (["Nat.add"], ["Nat.gcd"]))
+
+    def test_self_test_raises_the_alarm(self) -> None:
+        real = self._gz("real", self.NAT_WITHOUT_SUCC)
+        accept, refuse = {}, {"side_effect": ag.ArithmeticGateError("refused")}
+        for judge, check, alarm in (
+            (refuse, accept, "the kernel alone refuses a fake Nat.add, so it tests nothing"),
+            (accept, accept, "a fake Nat.add was accepted"),
+            (accept, refuse, "a fake Nat.add was refused for another reason"),
+        ):
+            with mock.patch.object(ag, "_judge", **judge), mock.patch.object(ag, "check_text", **check):
+                with self.assertRaisesRegex(ag.ArithmeticGateError, f"self-test: {alarm}"):
+                    ag.run_self_test(real, self.VERIFIER)
+
+    def test_export_writes_nothing_after_a_refusal(self) -> None:
+        import ndjson_signature_gate as nsg  # noqa: E402
+
+        kernel = {"standard_axioms_only": True, "decls_checked": 1, "peak_wasm_ram_bytes": 1, "verify_ms": 1}
+
+        def run(command: list[str], **_: object) -> subprocess.CompletedProcess:
+            closure = b'{"meta":{"format":{"version":"3.1.0"}}}\n'
+            answer = closure if "leanexport" in command else json.dumps({**self.PROVED, **kernel})
+            return subprocess.CompletedProcess(command, 0, answer, b"")
+
+        keys = ["cmos0_vault_gate", "soc_pmp_lock"]
+        out, wasm = self.dir / "out", self._gz("kernel.wasm", "")
+        argv = ["export_proofs.py", "--skip-build", "--keys", ",".join(keys), "--out-dir", str(out), "--wasm-path", str(wasm)]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}),
+            mock.patch.object(ep, "find_bin", side_effect=lambda name, *_: name),
+            mock.patch.object(ep, "ensure_nanoda_verify", return_value=self.VERIFIER),
+            mock.patch.object(ep, "resolve_leanexport", return_value="leanexport"),
+            mock.patch.object(ep.subprocess, "run", side_effect=run),
+            mock.patch.object(nsg, "run_self_test"),
+            mock.patch.object(nsg, "audit_ndjson_bytes", return_value={"ok": True, "target_is_proof": True}),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with mock.patch.object(ag, "check_closures", side_effect=ag.ArithmeticGateError("refused")):
+                with self.assertRaisesRegex(ag.ArithmeticGateError, "refused"):
+                    ep.main()
+            self.assertEqual(sorted(path.name for path in out.iterdir()), [f"{key}.ndjson.gz" for key in keys])
+            results = {key: {"gz_sha256": f"digest of {key}"} for key in keys}
+            with mock.patch.object(ag, "check_closures", return_value=results) as check:
+                self.assertEqual(ep.main(), 0)
+        tasks, verifier = check.call_args.args
+        self.assertEqual(verifier, self.VERIFIER)
+        self.assertEqual([task[:2] for task in tasks], [(key, out / f"{key}.ndjson.gz") for key in keys])
+        self.assertEqual([task[3] for task in tasks], ["zero_axiom", "kernel_pure"])
+        report = json.loads((out / "wasm-gate-report.json").read_text(encoding="utf-8"))
+        self.assertEqual({row["key"]: row["arithmetic"] for row in report["proofs"]}, results)
+
+    def test_publish_needs_a_result_for_the_same_bytes(self) -> None:
+        digest = hashlib.sha256(self._gz("k1.ndjson.gz", "closure").read_bytes()).hexdigest()
+        (self.dir / "SHA256SUMS.txt").write_text(f"{digest}  k1.ndjson.gz\n", encoding="utf-8")
+        (self.dir / "proofs.json").write_text('{"schema": "ppl-proofs-v1", "proofs": []}', encoding="utf-8")
+        put = mock.Mock()
+
+        def publish(**arithmetic: object) -> int:
+            report = {"passed": True, "failures": [], "proofs": [{"key": "k1", "status": "PASS", **arithmetic}]}
+            (self.dir / "wasm-gate-report.json").write_text(json.dumps(report), encoding="utf-8")
+            return ep.publish_verified_dir(self.dir, "https://example.invalid", "tok", put_fn=put, expected_keys=["k1"])
+
+        for missing in ({}, {"arithmetic": None}, {"arithmetic": {"gz_sha256": "0" * 64}}):
+            with self.subTest(missing), self.assertRaisesRegex(RuntimeError, "k1 has not passed the arithmetic gate"):
+                publish(**missing)
+        put.assert_not_called()
+        self.assertEqual(publish(arithmetic={"gz_sha256": digest}), 0)
+        self.assertEqual(put.call_count, 2)
+
+    def test_guard_is_the_copy_that_the_forge_tests(self) -> None:
+        text = (SCRIPTS_DIR / "kernel_primitives.py").read_text(encoding="utf-8")
+        self.assertEqual(
+            hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "87ba7e017f4f302ec39704bd2c4177b91940b42e3015552283c1d70ce1b09ed1",
+            "Change guards/kernel_primitives.py in physproof-forge, run its mutants there, then copy it here",
+        )
+
+    def test_ci_runs_when_the_gate_changes(self) -> None:
+        workflow = (SCRIPTS_DIR.parent / ".github" / "workflows" / "ci-proofs.yml").read_text(encoding="utf-8")
+        for script in ("arithmetic_gate.py", "kernel_primitives.py", "export_proofs.py"):
+            self.assertEqual(workflow.count(f"- 'scripts/{script}'"), 2, f"{script}: push and pull_request")
 
 
 if __name__ == "__main__":
