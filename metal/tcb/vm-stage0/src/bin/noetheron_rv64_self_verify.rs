@@ -27,12 +27,18 @@ static SPOOF94_BDAG: &[u8] = include_bytes!("../../fixtures/spoof94_mutant.bdag"
 static VALID_EDAG: &[u8] = include_bytes!("../../fixtures/rb_cs_class_a.edag");
 static OVERLAP_EDAG: &[u8] = include_bytes!("../../fixtures/cal_overlap_mutant.edag");
 
-static mut EXPR_META: [ExprMeta; 64] = [ExprMeta { tag: 0, a: 0, b: 0 }; 64];
-static mut NAME_PARENT: [u32; 64] = [0u32; 64];
-static mut NAME_KIND: [u8; 64] = [0u8; 64];
-static mut NAME_DOTTED: [u8; 64] = [0u8; 64];
-static mut STRUCT_FIELDS: [u16; 16] = [0u16; 16];
-static mut STRUCT_NAMES: [u32; 16] = [0u32; 16];
+/// Table entries per section. The fixtures have at most two, and `.bss` shares 64 KiB of
+/// RAM with the image and the stack.
+const TABLE: usize = 8;
+static mut NAME_HASH: [[u8; 32]; TABLE] = [[0u8; 32]; TABLE];
+static mut LEVEL_HASH: [[u8; 32]; TABLE] = [[0u8; 32]; TABLE];
+static mut EXPR_HASH: [[u8; 32]; TABLE] = [[0u8; 32]; TABLE];
+static mut EXPR_META: [ExprMeta; TABLE] = [ExprMeta { tag: 0, a: 0, b: 0 }; TABLE];
+static mut NAME_PARENT: [u32; TABLE] = [0u32; TABLE];
+static mut NAME_KIND: [u8; TABLE] = [0u8; TABLE];
+static mut NAME_DOTTED: [u8; TABLE] = [0u8; TABLE];
+static mut STRUCT_FIELDS: [u16; TABLE] = [0u16; TABLE];
+static mut STRUCT_NAMES: [u32; TABLE] = [0u32; TABLE];
 static mut LRAT_MARKS: [u16; 64] = [0u16; 64];
 static mut LRAT_DIR: [u32; 64] = [0u32; 64];
 
@@ -129,6 +135,9 @@ pub extern "C" fn noetheron_rv64_main() -> ! {
 
     let mut scratch = unsafe {
         BdagScratch {
+            name_hash: &mut *core::ptr::addr_of_mut!(NAME_HASH),
+            level_hash: &mut *core::ptr::addr_of_mut!(LEVEL_HASH),
+            expr_hash: &mut *core::ptr::addr_of_mut!(EXPR_HASH),
             expr_meta: &mut *core::ptr::addr_of_mut!(EXPR_META),
             name_parent: &mut *core::ptr::addr_of_mut!(NAME_PARENT),
             name_kind: &mut *core::ptr::addr_of_mut!(NAME_KIND),

@@ -20,6 +20,12 @@
 //!   stored next to it. Neither is tied to the statement of the root declaration;
 //! - `H_sig` and `H_cert` match the values declared in the header, if there are any.
 //!
+//! `H_cert` covers the bytes of the whole file. `H_sig` covers the kind, name, number of
+//! universe parameters and type of the root declaration, the same for every boundary, and
+//! the flags. Names of bound variables and their binder annotations are left out. Constants
+//! enter `H_sig` by name, so two files can agree on `H_sig` and still define a constant
+//! used in the root type differently.
+//!
 //! The crate has no external dependencies and uses no floating point. It builds for hosts,
 //! `wasm32-unknown-unknown` and `riscv64gc-unknown-none-elf`.
 
@@ -107,7 +113,14 @@ impl VerifyReceipt {
 }
 
 /// Caller-supplied zero-heap scratch buffers for `#![no_std]` / RV64GC execution.
+///
+/// The `name_*`, `level_hash` and `expr_*` buffers need one element per table entry and
+/// the `struct_*` buffers one per structure. A file that does not fit is refused with
+/// [`BdagError::LimitExceeded`].
 pub struct BdagScratch<'a> {
+    pub name_hash: &'a mut [[u8; 32]],
+    pub level_hash: &'a mut [[u8; 32]],
+    pub expr_hash: &'a mut [[u8; 32]],
     pub expr_meta: &'a mut [ExprMeta],
     pub name_parent: &'a mut [u32],
     pub name_kind: &'a mut [u8],
@@ -118,36 +131,36 @@ pub struct BdagScratch<'a> {
     pub lrat_dir: &'a mut [u32],
 }
 
-/// Check whether a canonical hierarchical name equals `propext`, `Classical.choice`, or `Quot.sound`.
-/// Immune to `nanoda_lib #94` because every component is verified via its parent link.
-fn classify_standard_axiom(
-    name_idx: u32,
-    names_section: &[u8],
-    name_offsets: Option<&[usize]>,
-    name_parent: &[u32],
-    name_kind: &[u8],
-    name_is_dotted_root: &[u8],
-) -> Result<u32, BdagError> {
-    let _ = (names_section, name_offsets);
-    if (name_idx as usize) < name_is_dotted_root.len() && name_is_dotted_root[name_idx as usize] != 0
-    {
+/// Flag for an axiom called `propext`, `Classical.choice` or `Quot.sound`, else
+/// `FLAG_CUSTOM_AXIOM`. Names are matched component by component (`nanoda_lib #94`).
+fn classify_standard_axiom(name_idx: u32, scratch: &BdagScratch<'_>) -> Result<u32, BdagError> {
+    if scratch.name_is_dotted_root[name_idx as usize] != 0 {
         return Err(BdagError::SpoofedSingleComponentAxiom {
             name_index: name_idx,
         });
     }
-    if (name_idx as usize) < name_kind.len() {
-        let k = name_kind[name_idx as usize];
-        // Compact marker encoded during name-table scan:
-        // 0x10 = propext, 0x11 = Classical.choice, 0x12 = Quot.sound
-        match k {
-            0x10 | 0x11 => return Ok(FLAG_CLASSICAL),
-            0x12 => return Ok(FLAG_QUOT),
-            _ => {
-                let _ = name_parent;
-            }
-        }
-    }
-    Ok(FLAG_CUSTOM_AXIOM)
+    // Marker set during the name-table scan:
+    // 0x10 = propext, 0x11 = Classical.choice, 0x12 = Quot.sound
+    Ok(match scratch.name_kind[name_idx as usize] {
+        0x10 | 0x11 => FLAG_CLASSICAL,
+        0x12 => FLAG_QUOT,
+        _ => FLAG_CUSTOM_AXIOM,
+    })
+}
+
+/// Starts the digest of one table entry. References to other entries go in as their
+/// digests, so equal digests mean equal content, wherever the entries sit in their tables.
+#[inline(never)]
+fn entry_hasher(section: u8, tag: u8) -> Blake3Hasher {
+    let mut h = Blake3Hasher::new();
+    h.update(&[section, tag]);
+    h
+}
+
+/// Feeds the digest of entry `idx` of `table` into `h`.
+#[inline(never)]
+fn absorb(h: &mut Blake3Hasher, table: &[[u8; 32]], idx: u32) {
+    h.update(&table[idx as usize]);
 }
 
 /// Validate the structure and hashes of a `.bdag` v0.1 file using caller-provided scratch
@@ -158,14 +171,24 @@ pub fn verify_bdag_with_scratch(
     scratch: &mut BdagScratch<'_>,
 ) -> Result<VerifyReceipt, BdagError> {
     let hdr = BdagHeader::parse(bytes)?;
+    let num_exprs = hdr.num_exprs as usize;
+    let max_names = (scratch.name_hash.len())
+        .min(scratch.name_parent.len())
+        .min(scratch.name_kind.len())
+        .min(scratch.name_is_dotted_root.len());
+    if hdr.num_names as usize > max_names
+        || hdr.num_levels as usize > scratch.level_hash.len()
+        || num_exprs > scratch.expr_hash.len().min(scratch.expr_meta.len())
+    {
+        return Err(BdagError::LimitExceeded);
+    }
     let mut cur = Cursor::new(bytes, BDAG_HEADER_SIZE);
 
     let mut cert_hasher = Blake3Hasher::new();
     cert_hasher.update(&bytes[0..BDAG_HEADER_CRC_OFFSET]);
 
     let mut sig_hasher = Blake3Hasher::new();
-    sig_hasher.update(b"NOETHERON_BDAG_SIG_V1");
-    sig_hasher.update_u32_le(hdr.root_decl_idx);
+    sig_hasher.update(b"NOETHERON_BDAG_SIG_V2");
 
     let mut computed_flags: u32 = 0;
 
@@ -173,8 +196,6 @@ pub fn verify_bdag_with_scratch(
     // Section 1: Interned hierarchical Names (topological DAG, #94 immune)
     // -------------------------------------------------------------------------
     let names_start = cur.pos();
-    let max_tracked_names = scratch.name_parent.len().min(scratch.name_kind.len()).min(scratch.name_is_dotted_root.len());
-
     // Track known namespace indices for exact hierarchical standard-axiom recognition
     let mut idx_anon: Option<u32> = None;
     let mut idx_classical: Option<u32> = None;
@@ -183,16 +204,15 @@ pub fn verify_bdag_with_scratch(
     let mut ni: u32 = 0;
     while ni < hdr.num_names {
         let tag = cur.read_u8()?;
+        let mut h = entry_hasher(1, tag);
         match tag {
             NAME_ANON => {
                 if idx_anon.is_none() {
                     idx_anon = Some(ni);
                 }
-                if (ni as usize) < max_tracked_names {
-                    scratch.name_parent[ni as usize] = u32::MAX;
-                    scratch.name_kind[ni as usize] = NAME_ANON;
-                    scratch.name_is_dotted_root[ni as usize] = 0;
-                }
+                scratch.name_parent[ni as usize] = u32::MAX;
+                scratch.name_kind[ni as usize] = NAME_ANON;
+                scratch.name_is_dotted_root[ni as usize] = 0;
             }
             NAME_STR => {
                 let parent = cur.read_u32_le()?;
@@ -224,11 +244,12 @@ pub fn verify_bdag_with_scratch(
                 } else if Some(parent) == idx_quot && sbytes == b"sound" {
                     kind = 0x12;
                 }
-                if (ni as usize) < max_tracked_names {
-                    scratch.name_parent[ni as usize] = parent;
-                    scratch.name_kind[ni as usize] = kind;
-                    scratch.name_is_dotted_root[ni as usize] = u8::from(is_dotted_spoof);
-                }
+                scratch.name_parent[ni as usize] = parent;
+                scratch.name_kind[ni as usize] = kind;
+                scratch.name_is_dotted_root[ni as usize] = u8::from(is_dotted_spoof);
+                absorb(&mut h, scratch.name_hash, parent);
+                h.update_u32_le(slen as u32);
+                h.update(sbytes);
             }
             NAME_NUM => {
                 let parent = cur.read_u32_le()?;
@@ -239,12 +260,11 @@ pub fn verify_bdag_with_scratch(
                         target: parent,
                     });
                 }
-                let _val = cur.read_u64_le()?;
-                if (ni as usize) < max_tracked_names {
-                    scratch.name_parent[ni as usize] = parent;
-                    scratch.name_kind[ni as usize] = NAME_NUM;
-                    scratch.name_is_dotted_root[ni as usize] = 0;
-                }
+                absorb(&mut h, scratch.name_hash, parent);
+                h.update_u64_le(cur.read_u64_le()?);
+                scratch.name_parent[ni as usize] = parent;
+                scratch.name_kind[ni as usize] = NAME_NUM;
+                scratch.name_is_dotted_root[ni as usize] = 0;
             }
             _ => {
                 return Err(BdagError::InvalidTag {
@@ -254,11 +274,10 @@ pub fn verify_bdag_with_scratch(
                 });
             }
         }
+        scratch.name_hash[ni as usize] = h.finalize();
         ni += 1;
     }
-    let names_end = cur.pos();
-    let names_section = &bytes[names_start..names_end];
-    cert_hasher.update(names_section);
+    cert_hasher.update(&bytes[names_start..cur.pos()]);
 
     // -------------------------------------------------------------------------
     // Section 2: Universe Levels (topological DAG, #95 imax-0 guard)
@@ -267,6 +286,7 @@ pub fn verify_bdag_with_scratch(
     let mut li: u32 = 0;
     while li < hdr.num_levels {
         let tag = cur.read_u8()?;
+        let mut h = entry_hasher(2, tag);
         match tag {
             LEVEL_ZERO => {}
             LEVEL_SUCC => {
@@ -278,6 +298,7 @@ pub fn verify_bdag_with_scratch(
                         target: u,
                     });
                 }
+                absorb(&mut h, scratch.level_hash, u);
             }
             LEVEL_MAX | LEVEL_IMAX => {
                 let u = cur.read_u32_le()?;
@@ -289,6 +310,8 @@ pub fn verify_bdag_with_scratch(
                         target: u.max(v),
                     });
                 }
+                absorb(&mut h, scratch.level_hash, u);
+                absorb(&mut h, scratch.level_hash, v);
                 if tag == LEVEL_IMAX {
                     // `imax` is Lean-specific non-cumulative universe algebra
                     computed_flags |= FLAG_LEAN_COMPAT;
@@ -307,6 +330,7 @@ pub fn verify_bdag_with_scratch(
                         target: pname,
                     });
                 }
+                absorb(&mut h, scratch.name_hash, pname);
             }
             _ => {
                 return Err(BdagError::InvalidTag {
@@ -316,6 +340,7 @@ pub fn verify_bdag_with_scratch(
                 });
             }
         }
+        scratch.level_hash[li as usize] = h.finalize();
         li += 1;
     }
     cert_hasher.update(&bytes[levels_start..cur.pos()]);
@@ -324,14 +349,15 @@ pub fn verify_bdag_with_scratch(
     // Section 3: Expressions (hash-consed topological DAG, #102 safe Proj)
     // -------------------------------------------------------------------------
     let exprs_start = cur.pos();
-    let mut pending_proj_checks_exceeded = false;
     let mut ei: u32 = 0;
     while ei < hdr.num_exprs {
         let tag = cur.read_u8()?;
         let mut meta = ExprMeta { tag, a: 0, b: 0 };
+        let mut h = entry_hasher(3, tag);
         match tag {
             EXPR_BVAR => {
                 meta.a = cur.read_u32_le()?;
+                h.update_u32_le(meta.a);
             }
             EXPR_SORT => {
                 let lvl = cur.read_u32_le()?;
@@ -342,6 +368,7 @@ pub fn verify_bdag_with_scratch(
                         target: lvl,
                     });
                 }
+                absorb(&mut h, scratch.level_hash, lvl);
                 meta.a = lvl;
             }
             EXPR_CONST => {
@@ -354,6 +381,8 @@ pub fn verify_bdag_with_scratch(
                     });
                 }
                 let n_lvls = cur.read_u16_le()? as usize;
+                absorb(&mut h, scratch.name_hash, cname);
+                h.update_u32_le(n_lvls as u32);
                 let mut k = 0;
                 while k < n_lvls {
                     let lv = cur.read_u32_le()?;
@@ -364,6 +393,7 @@ pub fn verify_bdag_with_scratch(
                             target: lv,
                         });
                     }
+                    absorb(&mut h, scratch.level_hash, lv);
                     k += 1;
                 }
                 meta.a = cname;
@@ -379,6 +409,8 @@ pub fn verify_bdag_with_scratch(
                         target: f.max(a),
                     });
                 }
+                absorb(&mut h, scratch.expr_hash, f);
+                absorb(&mut h, scratch.expr_hash, a);
                 meta.a = f;
                 meta.b = a;
             }
@@ -394,6 +426,9 @@ pub fn verify_bdag_with_scratch(
                         target: ty.max(body),
                     });
                 }
+                // The name and annotation of the bound variable do not change the meaning.
+                absorb(&mut h, scratch.expr_hash, ty);
+                absorb(&mut h, scratch.expr_hash, body);
                 meta.a = ty;
                 meta.b = body;
             }
@@ -409,6 +444,9 @@ pub fn verify_bdag_with_scratch(
                         target: ty.max(val).max(body),
                     });
                 }
+                absorb(&mut h, scratch.expr_hash, ty);
+                absorb(&mut h, scratch.expr_hash, val);
+                absorb(&mut h, scratch.expr_hash, body);
                 meta.a = val;
                 meta.b = body;
             }
@@ -423,15 +461,19 @@ pub fn verify_bdag_with_scratch(
                         target: sexpr,
                     });
                 }
+                absorb(&mut h, scratch.name_hash, sname);
+                h.update_u32_le(field_idx as u32);
+                absorb(&mut h, scratch.expr_hash, sexpr);
                 meta.a = sname;
                 meta.b = field_idx as u32;
             }
             EXPR_NAT_LIT => {
-                let _val = cur.read_u64_le()?;
+                h.update_u64_le(cur.read_u64_le()?);
             }
             EXPR_STR_LIT => {
                 let slen = cur.read_u16_le()? as usize;
-                let _s = cur.read_bytes(slen)?;
+                h.update_u32_le(slen as u32);
+                h.update(cur.read_bytes(slen)?);
             }
             _ => {
                 return Err(BdagError::InvalidTag {
@@ -441,14 +483,10 @@ pub fn verify_bdag_with_scratch(
                 });
             }
         }
-        if (ei as usize) < scratch.expr_meta.len() {
-            scratch.expr_meta[ei as usize] = meta;
-        } else if tag == EXPR_PROJ {
-            pending_proj_checks_exceeded = true;
-        }
+        scratch.expr_meta[ei as usize] = meta;
+        scratch.expr_hash[ei as usize] = h.finalize();
         ei += 1;
     }
-    let _ = pending_proj_checks_exceeded;
     cert_hasher.update(&bytes[exprs_start..cur.pos()]);
 
     // -------------------------------------------------------------------------
@@ -459,8 +497,7 @@ pub fn verify_bdag_with_scratch(
     let mut num_structs_recorded: usize = 0;
     let max_structs = scratch.struct_name_idx.len().min(scratch.struct_ctor0_fields.len());
 
-    let mut root_name_idx: u32 = 0;
-    let mut root_type_expr: u32 = 0;
+    let mut root = (0u8, 0u32, 0u16, 0u32);
 
     let mut di: u32 = 0;
     while di < hdr.num_decls {
@@ -476,20 +513,12 @@ pub fn verify_bdag_with_scratch(
             });
         }
         if di == hdr.root_decl_idx {
-            root_name_idx = name_idx;
-            root_type_expr = type_expr;
+            root = (kind, name_idx, n_lparams, type_expr);
         }
 
         match kind {
             DECL_AXIOM => {
-                let ax_flag = classify_standard_axiom(
-                    name_idx,
-                    names_section,
-                    None,
-                    scratch.name_parent,
-                    scratch.name_kind,
-                    scratch.name_is_dotted_root,
-                )?;
+                let ax_flag = classify_standard_axiom(name_idx, scratch)?;
                 computed_flags |= ax_flag;
                 if ax_flag == FLAG_CUSTOM_AXIOM && !policy.permit_custom_axioms {
                     return Err(BdagError::CustomAxiomRejected { decl_index: di });
@@ -529,7 +558,10 @@ pub fn verify_bdag_with_scratch(
                 if is_nested == 1 || is_mutual == 1 {
                     computed_flags |= FLAG_LEAN_COMPAT;
                 }
-                if num_ctors == 1 && num_indices == 0 && num_structs_recorded < max_structs {
+                if num_ctors == 1 && num_indices == 0 {
+                    if num_structs_recorded >= max_structs {
+                        return Err(BdagError::LimitExceeded);
+                    }
                     scratch.struct_name_idx[num_structs_recorded] = name_idx;
                     scratch.struct_ctor0_fields[num_structs_recorded] = num_fields_ctor0;
                     num_structs_recorded += 1;
@@ -545,6 +577,9 @@ pub fn verify_bdag_with_scratch(
                 computed_flags |= upstream_flags | FLAG_PRUNED_BOUNDARY;
                 num_pruned_boundaries += 1;
                 sig_hasher.update(b"BOUNDARY:");
+                absorb(&mut sig_hasher, scratch.name_hash, name_idx);
+                sig_hasher.update_u32_le(n_lparams as u32);
+                absorb(&mut sig_hasher, scratch.expr_hash, type_expr);
                 sig_hasher.update(upstream_sig);
                 sig_hasher.update_u32_le(upstream_flags);
             }
@@ -556,15 +591,13 @@ pub fn verify_bdag_with_scratch(
                 });
             }
         }
-        let _ = n_lparams;
         di += 1;
     }
     cert_hasher.update(&bytes[decls_start..cur.pos()]);
 
     // #102 total fail-closed `Expr::Proj` validation against recorded 1-ctor structure arities
-    let checked_exprs = (hdr.num_exprs as usize).min(scratch.expr_meta.len());
     let mut pi = 0;
-    while pi < checked_exprs {
+    while pi < num_exprs {
         let m = scratch.expr_meta[pi];
         if m.tag == EXPR_PROJ {
             let sname = m.a;
@@ -605,7 +638,7 @@ pub fn verify_bdag_with_scratch(
         conv_bytes,
         hdr.num_conv_ops,
         hdr.num_exprs,
-        &scratch.expr_meta[..checked_exprs],
+        &scratch.expr_meta[..num_exprs],
     )?;
     computed_flags |= conv_flags;
     cert_hasher.update(conv_bytes);
@@ -650,9 +683,11 @@ pub fn verify_bdag_with_scratch(
         });
     }
 
-    // Finalize `(H_sig, H_cert)` — `H_sig` commits to root decl + monotonic transitive flags!
-    sig_hasher.update_u32_le(root_name_idx);
-    sig_hasher.update_u32_le(root_type_expr);
+    let (root_kind, root_name, root_lparams, root_type) = root;
+    sig_hasher.update(&[root_kind]);
+    absorb(&mut sig_hasher, scratch.name_hash, root_name);
+    sig_hasher.update_u32_le(root_lparams as u32);
+    absorb(&mut sig_hasher, scratch.expr_hash, root_type);
     sig_hasher.update_u32_le(computed_flags);
     let h_sig = sig_hasher.finalize();
     let h_cert = cert_hasher.finalize();
@@ -715,11 +750,15 @@ fn verify_embedded_lrat_section(
 }
 
 /// Convenience stack-backed validator for small Plane-1 / bare-metal RV64GC payloads
-/// (`<= 2048` exprs, `<= 1024` names, `<= 128` structs).
+/// (`<= 2048` exprs, `<= 1024` names, `<= 256` levels, `<= 128` structs). Uses about 140 KiB
+/// of stack. Callers with less must pass their own buffers to [`verify_bdag_with_scratch`].
 pub fn verify_bdag_small_nostd(
     bytes: &[u8],
     policy: VerifyPolicy,
 ) -> Result<VerifyReceipt, BdagError> {
+    let mut name_hash = [[0u8; 32]; 1024];
+    let mut level_hash = [[0u8; 32]; 256];
+    let mut expr_hash = [[0u8; 32]; 2048];
     let mut expr_meta = [ExprMeta::default(); 2048];
     let mut name_parent = [0u32; 1024];
     let mut name_kind = [0u8; 1024];
@@ -729,6 +768,9 @@ pub fn verify_bdag_small_nostd(
     let mut lrat_marks = [0u16; 256];
     let mut lrat_dir = [0u32; 256];
     let mut scratch = BdagScratch {
+        name_hash: &mut name_hash,
+        level_hash: &mut level_hash,
+        expr_hash: &mut expr_hash,
         expr_meta: &mut expr_meta,
         name_parent: &mut name_parent,
         name_kind: &mut name_kind,
@@ -748,15 +790,23 @@ pub fn verify_bdag_alloc(
     policy: VerifyPolicy,
 ) -> Result<VerifyReceipt, BdagError> {
     let hdr = BdagHeader::parse(bytes)?;
-    let mut expr_meta = std::vec![ExprMeta::default(); (hdr.num_exprs as usize).max(1)];
-    let mut name_parent = std::vec![0u32; (hdr.num_names as usize).max(1)];
-    let mut name_kind = std::vec![0u8; (hdr.num_names as usize).max(1)];
-    let mut name_is_dotted_root = std::vec![0u8; (hdr.num_names as usize).max(1)];
-    let mut struct_ctor0_fields = std::vec![0u16; (hdr.num_decls as usize).min(8192).max(16)];
-    let mut struct_name_idx = std::vec![0u32; (hdr.num_decls as usize).min(8192).max(16)];
+    let (names, levels) = (hdr.num_names as usize, hdr.num_levels as usize);
+    let (exprs, decls) = (hdr.num_exprs as usize, hdr.num_decls as usize);
+    let mut name_hash = std::vec![[0u8; 32]; names];
+    let mut level_hash = std::vec![[0u8; 32]; levels];
+    let mut expr_hash = std::vec![[0u8; 32]; exprs];
+    let mut expr_meta = std::vec![ExprMeta::default(); exprs];
+    let mut name_parent = std::vec![0u32; names];
+    let mut name_kind = std::vec![0u8; names];
+    let mut name_is_dotted_root = std::vec![0u8; names];
+    let mut struct_ctor0_fields = std::vec![0u16; decls];
+    let mut struct_name_idx = std::vec![0u32; decls];
     let mut lrat_marks = std::vec![0u16; 4096];
     let mut lrat_dir = std::vec![0u32; 4096];
     let mut scratch = BdagScratch {
+        name_hash: &mut name_hash,
+        level_hash: &mut level_hash,
+        expr_hash: &mut expr_hash,
         expr_meta: &mut expr_meta,
         name_parent: &mut name_parent,
         name_kind: &mut name_kind,

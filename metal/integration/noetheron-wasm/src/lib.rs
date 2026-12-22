@@ -20,9 +20,13 @@ fn panic(_info: &PanicInfo) -> ! {
 pub const INPUT_CAP: usize = 2 * 1024 * 1024; // 2 MiB linear-memory BSS buffer
 const MAX_WASM_EXPRS: usize = 65_536;
 const MAX_WASM_NAMES: usize = 32_768;
+const MAX_WASM_LEVELS: usize = 4_096;
 const MAX_WASM_STRUCTS: usize = 2_048;
 
 static mut INPUT_BUF: [u8; INPUT_CAP] = [0u8; INPUT_CAP];
+static mut NAME_HASH: [[u8; 32]; MAX_WASM_NAMES] = [[0u8; 32]; MAX_WASM_NAMES];
+static mut LEVEL_HASH: [[u8; 32]; MAX_WASM_LEVELS] = [[0u8; 32]; MAX_WASM_LEVELS];
+static mut EXPR_HASH: [[u8; 32]; MAX_WASM_EXPRS] = [[0u8; 32]; MAX_WASM_EXPRS];
 static mut EXPR_META: [ExprMeta; MAX_WASM_EXPRS] = [ExprMeta { tag: 0, a: 0, b: 0 }; MAX_WASM_EXPRS];
 static mut NAME_PARENT: [u32; MAX_WASM_NAMES] = [0u32; MAX_WASM_NAMES];
 static mut NAME_KIND: [u8; MAX_WASM_NAMES] = [0u8; MAX_WASM_NAMES];
@@ -69,6 +73,9 @@ pub extern "C" fn noetheron_verify_bdag(len: u32, permit_custom_axioms: u32) -> 
     unsafe {
         let slice = core::slice::from_raw_parts(core::ptr::addr_of!(INPUT_BUF) as *const u8, n);
         let mut scratch = BdagScratch {
+            name_hash: &mut *core::ptr::addr_of_mut!(NAME_HASH),
+            level_hash: &mut *core::ptr::addr_of_mut!(LEVEL_HASH),
+            expr_hash: &mut *core::ptr::addr_of_mut!(EXPR_HASH),
             expr_meta: &mut *core::ptr::addr_of_mut!(EXPR_META),
             name_parent: &mut *core::ptr::addr_of_mut!(NAME_PARENT),
             name_kind: &mut *core::ptr::addr_of_mut!(NAME_KIND),

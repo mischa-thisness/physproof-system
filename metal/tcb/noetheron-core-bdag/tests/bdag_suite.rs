@@ -1,6 +1,6 @@
 use noetheron_core_bdag::blake3_mini;
 use noetheron_core_bdag::conv_cert::{
-    CONV_FLAG_STRUCT_ETA, EXPR_APP, EXPR_BVAR, EXPR_CONST, EXPR_FORALL, EXPR_LAM, EXPR_NAT_LIT,
+    CONV_FLAG_STRUCT_ETA, ExprMeta, EXPR_APP, EXPR_BVAR, EXPR_CONST, EXPR_FORALL, EXPR_LAM, EXPR_NAT_LIT,
     EXPR_PROJ, EXPR_SORT, OP_BETA, OP_CONGR_APP, OP_ETA, OP_KLR_IOTA, OP_PI, OP_REFL, OP_SYM, OP_TRANS,
 };
 use noetheron_core_bdag::regvm::{
@@ -12,8 +12,8 @@ use noetheron_core_bdag::wire::{
     FLAG_REGVM_VERIFIED,
 };
 use noetheron_core_bdag::{
-    DECL_AXIOM, DECL_INDUCTIVE, DECL_OPAQUE_BOUNDARY, DECL_THM, LEVEL_IMAX, LEVEL_ZERO, NAME_ANON,
-    NAME_STR, VerifyPolicy, verify_bdag_small_nostd,
+    BdagScratch, DECL_AXIOM, DECL_INDUCTIVE, DECL_OPAQUE_BOUNDARY, DECL_THM, LEVEL_IMAX, LEVEL_ZERO, NAME_ANON,
+    NAME_STR, VerifyPolicy, verify_bdag_small_nostd, verify_bdag_with_scratch,
 };
 use stage0_lrat_check::{StepKind, encode_lrat_step};
 use vm_pcbm_format::crc32_ieee;
@@ -510,4 +510,110 @@ fn accepts_an_ill_typed_proof_because_it_does_not_type_check() {
     b.root_decl_idx = b.add_decl_thm(falso, stmt, val, 0, 0);
     let rec = verify_bdag_small_nostd(&b.finish(), VerifyPolicy::default()).unwrap();
     assert!(rec.is_pure_cic0());
+}
+
+/// A one-theorem file. `pad` puts unused entries in front of every table.
+fn one_theorem(name: &str, dom: u32, binder: &str, pad: bool) -> Vec<u8> {
+    let mut b = BdagBuilder::new();
+    let anon = b.add_name_anon();
+    if pad {
+        b.add_name_str(anon, "unused");
+        b.add_level_zero();
+        b.add_expr_nat(7);
+    }
+    let thm = b.add_name_str(anon, name);
+    let x = b.add_name_str(anon, binder);
+    let l0 = b.add_level_zero();
+    let prop = b.add_expr_sort(l0);
+    let bv = b.add_expr_bvar(dom);
+    let stmt = b.add_expr_forall(x, prop, bv);
+    b.root_decl_idx = b.add_decl_thm(thm, stmt, prop, 0, 0);
+    b.finish()
+}
+
+#[test]
+fn h_sig_depends_on_name_and_statement_and_not_on_table_positions() {
+    let sig = |blob: &[u8]| verify_bdag_small_nostd(blob, VerifyPolicy::default()).unwrap().h_sig;
+    let base = sig(&one_theorem("falso", 0, "p", false));
+    assert_ne!(base, sig(&one_theorem("truth", 0, "p", false)), "name");
+    assert_ne!(base, sig(&one_theorem("falso", 7, "p", false)), "statement");
+    assert_eq!(base, sig(&one_theorem("falso", 0, "p", true)), "table positions");
+    assert_eq!(base, sig(&one_theorem("falso", 0, "q", false)), "bound variable name");
+}
+
+#[test]
+fn h_sig_depends_on_the_statement_of_a_boundary() {
+    let sig = |dom| {
+        let mut b = BdagBuilder::new();
+        let anon = b.add_name_anon();
+        let (dep, thm) = (b.add_name_str(anon, "dep"), b.add_name_str(anon, "thm"));
+        let l0 = b.add_level_zero();
+        let prop = b.add_expr_sort(l0);
+        let bv = b.add_expr_bvar(dom);
+        let stmt = b.add_expr_forall(anon, prop, bv);
+        b.add_decl_boundary(dep, stmt, [0xA5; 32], 0);
+        b.root_decl_idx = b.add_decl_thm(thm, prop, prop, 0, 0);
+        verify_bdag_small_nostd(&b.finish(), VerifyPolicy::default()).unwrap().h_sig
+    };
+    assert_ne!(sig(0), sig(1));
+}
+
+#[test]
+fn rejects_tables_that_do_not_fit_the_scratch_buffers() {
+    // The bad projection used to be skipped once it lay behind the last tracked expression.
+    let bad_proj = |padding| {
+        let mut b = BdagBuilder::new();
+        let anon = b.add_name_anon();
+        let name = b.add_name_str(anon, "proj");
+        let l0 = b.add_level_zero();
+        let prop = b.add_expr_sort(l0);
+        for _ in 0..padding {
+            b.add_expr_sort(l0);
+        }
+        let proj = b.add_expr_proj(name, 9999, prop);
+        b.root_decl_idx = b.add_decl_thm(name, prop, proj, 0, 0);
+        b.finish()
+    };
+    let small = |blob: &[u8]| verify_bdag_small_nostd(blob, VerifyPolicy::default()).unwrap_err();
+    assert!(matches!(small(&bad_proj(0)), BdagError::InvalidProjection { .. }));
+    assert_eq!(small(&bad_proj(2048)), BdagError::LimitExceeded);
+
+    // One structure more than the 128 that `verify_bdag_small_nostd` tracks.
+    let mut b = BdagBuilder::new();
+    let anon = b.add_name_anon();
+    let l0 = b.add_level_zero();
+    let prop = b.add_expr_sort(l0);
+    for i in 0..129 {
+        let name = b.add_name_str(anon, &format!("S{i}"));
+        b.add_decl_inductive(name, prop, 0, 1, 1);
+    }
+    assert_eq!(small(&b.finish()), BdagError::LimitExceeded);
+}
+
+/// The fixtures of `vm-stage0/src/bin/noetheron_rv64_self_verify.rs`, with its buffer sizes.
+#[test]
+fn shipped_fixtures_give_the_same_verdicts_with_the_rv64_buffer_sizes() {
+    const TABLE: usize = 8;
+    let verify = |blob: &[u8]| {
+        let mut scratch = BdagScratch {
+            name_hash: &mut [[0; 32]; TABLE],
+            level_hash: &mut [[0; 32]; TABLE],
+            expr_hash: &mut [[0; 32]; TABLE],
+            expr_meta: &mut [ExprMeta::default(); TABLE],
+            name_parent: &mut [0; TABLE],
+            name_kind: &mut [0; TABLE],
+            name_is_dotted_root: &mut [0; TABLE],
+            struct_ctor0_fields: &mut [0; TABLE],
+            struct_name_idx: &mut [0; TABLE],
+            lrat_marks: &mut [0; 64],
+            lrat_dir: &mut [0; 64],
+        };
+        verify_bdag_with_scratch(blob, VerifyPolicy::default(), &mut scratch)
+    };
+    let valid = include_bytes!("../../vm-stage0/fixtures/cic0_dual_p61_lrat.bdag");
+    let rec = verify(valid).unwrap();
+    assert!(rec.is_pure_cic0() && rec.lrat_checked);
+    assert_eq!(rec.h_sig[..8], [0x06, 0xda, 0x6b, 0x77, 0x39, 0xd9, 0xcb, 0x7f]);
+    let spoof = include_bytes!("../../vm-stage0/fixtures/spoof94_mutant.bdag");
+    assert!(matches!(verify(spoof), Err(BdagError::SpoofedSingleComponentAxiom { .. })));
 }
