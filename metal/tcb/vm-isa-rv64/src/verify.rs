@@ -1112,17 +1112,18 @@ fn prove_bounded_loop(
     let init = entry.reg(idx_reg);
     let max_iters = match pattern {
         Pattern::IncLt { bound, .. } => {
-            // do { idx += step } while (idx < bound): neither the first update nor one
-            // that starts below `bound` may wrap.
+            // do { idx += step } while (idx < bound): an update that starts below `bound`
+            // must not wrap. Only the first one may start above, and then it can wrap once.
             let bnd = entry.reg(bound);
-            if step <= 0 {
-                return Err(err);
-            }
             let step_u = step as u64;
-            if bnd.max.checked_add(step_u).is_none() || init.max.checked_add(step_u).is_none() {
+            if step <= 0 || bnd.max.checked_add(step_u).is_none() {
                 return Err(err);
             }
-            bnd.max.saturating_sub(init.min).div_ceil(step_u).max(1)
+            if init.max.checked_add(step_u).is_none() {
+                1 + bnd.max.div_ceil(step_u)
+            } else {
+                bnd.max.saturating_sub(init.min).div_ceil(step_u).max(1)
+            }
         }
         Pattern::IncNe { bound, .. } => {
             // do { idx += 1 } while (idx != bound): `idx` must start strictly below.

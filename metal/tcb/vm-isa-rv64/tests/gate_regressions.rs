@@ -410,13 +410,15 @@ fn host_rejects_return_from_an_internal_call() {
 }
 
 #[test]
-fn host_rejects_counter_that_wraps_on_the_first_step() {
+fn host_counts_iterations_after_a_wrap_on_the_first_step() {
     let p = program!(
-        [li(T0, -1), I::Lui { rd: T1, imm: 0x10_0000 }, addi(T0, T0, 1), I::Bltu { rs1: T0, rs2: T1, imm: -4 }],
+        [li(T0, -1), I::Lui { rd: T1, imm: 0x4_0000 }, addi(T0, T0, 1), I::Bltu { rs1: T0, rs2: T1, imm: -4 }],
         EXIT,
     );
-    assert!(assert_exits(&p, 0) > 2_000_000);
-    assert!(matches!(host(&p, spec(256)), Err(VerifyError::UnboundedLoop { .. })));
+    let cycles = assert_exits(&p, 0);
+    assert!(cycles > 500_000);
+    assert!(matches!(host(&p, spec(256)), Err(VerifyError::WcetExceeded { .. })));
+    assert!(host(&p, spec(1_000_000)).unwrap().proved_wcet_cycles >= cycles);
 }
 
 #[test]
