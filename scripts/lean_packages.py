@@ -70,7 +70,7 @@ def _skip_trivia(src: str, i: int) -> int:
         if m := _TRIVIA_RE.match(src, i):
             i = m.end()
         elif src.startswith("/-", i):
-            depth, i = 1, i + 2
+            depth, i = 1, i + 3  # Lean skips the character after the first `/-` as well
             while depth and i < len(src):
                 if src.startswith("/-", i):
                     depth, i = depth + 1, i + 2
@@ -225,6 +225,10 @@ public import D.«E» import all F--import G
 meta import H'
 open Lean import I"""
     assert header_imports(header) == ["D.E", "F", "H'"], header_imports(header)
+    # In `/-/` the last character does not start or end anything. Lean skips it.
+    for comment in ("/-/", "/-/-/", "/-/- x -/", "/-\n-/", "/-- -/"):
+        closed = comment if comment != "/-/" else "/-/ -/"
+        assert header_imports(f"{closed} import Lean") == ["Lean"], closed
 
     libs = {
         "isa": "PhysProofISA",

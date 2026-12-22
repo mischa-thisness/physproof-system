@@ -117,16 +117,17 @@ def _is_lean_ident_char(ch: str) -> bool:
 
 
 def _raw_str_hashes(src: str, pos: int) -> int:
+    """Number of `#` in the raw string opener at `pos` (0 for `r"`), or -1 if there is none."""
     n = len(src)
     if pos >= n or src[pos] != "r":
-        return 0
-    if pos > 0 and _is_lean_ident_char(src[pos - 1]):
-        return 0
+        return -1
+    if pos > 0 and (src[pos - 1] == "." or _is_lean_ident_char(src[pos - 1])):
+        return -1
     j = pos + 1
     while j < n and src[j] == "#":
         j += 1
     k = j - (pos + 1)
-    return k if (k >= 1 and j < n and src[j] == '"') else 0
+    return k if (j < n and src[j] == '"') else -1
 
 
 def lex_code_only(src: str) -> str:
@@ -169,9 +170,11 @@ def lex_code_only(src: str) -> str:
                     continue
 
             if ch == "/" and nxt == "-":
+                # Lean skips the character after the first `/-` too, so `/-/- x -/` ends here.
+                # In `/--` and `/-!` that character belongs to the opening token.
                 depth = 1
-                out.append("  ")
-                i += 2
+                out.append("".join("\n" if c == "\n" else " " for c in src[i : i + 3]))
+                i += 3
                 continue
             if ch == "-" and nxt == "-":
                 while i < n and src[i] != "\n":
@@ -180,7 +183,7 @@ def lex_code_only(src: str) -> str:
                 continue
 
             raw_k = _raw_str_hashes(src, i)
-            if raw_k > 0:
+            if raw_k >= 0:
                 end_tok = '"' + ("#" * raw_k)
                 open_len = 2 + raw_k
                 out.append('"' + (" " * (open_len - 1)))
@@ -404,6 +407,12 @@ def n := (`native_decide, `Lean.ofReduceBool, `mkEmptyEnvironment, `Kernel.Envir
         ("debug.*AsSorry", "run_cmd withOptions (·.setBool `debug.proofAsSorry true) f"),
         ("debug.skipKernelTC", "run_cmd withOptions (·.setBool `debug.skipKernelTC true) f"),
         ("debug.skipKernelTC", "run_cmd withOptions (·.setBool ``debug.skipKernelTC true) f"),
+        # Lean compiles these. The first characters of a comment or a raw string decide where it ends.
+        ("sorry", "/-/- x -/ theorem s : (1:Nat) = 2 := by sorry"),
+        ("sorry", "/-/-/ theorem s : (1:Nat) = 2 := by sorry"),
+        ("sorry", '/--/ " -/ theorem s : (1:Nat) = 2 := by sorry --"'),
+        ("sorry", '/-!/ " -/ theorem s : (1:Nat) = 2 := by sorry --"'),
+        ("sorry", 'def s := r"\\" theorem t : (1:Nat) = 2 := by sorry --"'),
     ]:
         hits = scan_source("Bad.lean", snippet)
         assert len(hits) == 1 and label in hits[0], f"Missed {label} in {snippet!r}: {hits}"
