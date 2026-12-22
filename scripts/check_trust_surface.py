@@ -18,6 +18,7 @@ Enforces strictly ZERO compiler/kernel escape hatches across all 5 packages
   - `sorry` / `admit` / `axiom` declarations
   - `decide +native` / `(native := true)` / `bv_decide` / `bv_check`
   - `debug.byAsSorry` / `debug.proofAsSorry` / `debug.terminalTacticsAsSorry`
+  - `#eval` / `initialize` / `@[init]` (they run code while the package is built)
 
 Also checks the packages themselves (`scripts/lean_packages.py`): lakefile settings and dependencies
 outside an allow-list, imports such as `import Lean` in a proof package, and `.lean` files that no
@@ -78,6 +79,11 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("axiom", re.compile(r"(?<!`)\baxiom\b")),
     ("decide +native", re.compile(r"\+\s*native\b|\bnative\s*:=(?!\s*false\b)")),
     ("bv_decide", re.compile(r"(?<!`)\bbv_(?:decide|check)\b")),
+    # These need no `import Lean`. They can overwrite compiled modules or scripts before a gate runs.
+    (
+        "code run by the build",
+        re.compile(r"#eval\b|(?<![`.])\b(?:builtin_)?initialize\b|(?:@\[|\battribute\s*\[)[^\]\n]*\b(?:builtin_)?init\b"),
+    ),
 ]
 # Options that skip or fake proofs. These are matched inside `Name` literals too.
 FORBIDDEN_OPTIONS: list[tuple[str, re.Pattern[str]]] = [
@@ -407,6 +413,11 @@ def n := (`native_decide, `Lean.ofReduceBool, `mkEmptyEnvironment, `Kernel.Envir
         ("debug.*AsSorry", "run_cmd withOptions (·.setBool `debug.proofAsSorry true) f"),
         ("debug.skipKernelTC", "run_cmd withOptions (·.setBool `debug.skipKernelTC true) f"),
         ("debug.skipKernelTC", "run_cmd withOptions (·.setBool ``debug.skipKernelTC true) f"),
+        ("code run by the build", '#eval IO.FS.writeFile "x" "y"'),
+        ("code run by the build", '#eval! IO.FS.writeFile "x" "y"'),
+        ("code run by the build", 'initialize IO.FS.writeFile "x" "y"'),
+        ("code run by the build", "@[noinline, init] def x : IO Unit := f"),
+        ("code run by the build", "attribute [init] x"),
         # Lean compiles these. The first characters of a comment or a raw string decide where it ends.
         ("sorry", "/-/- x -/ theorem s : (1:Nat) = 2 := by sorry"),
         ("sorry", "/-/-/ theorem s : (1:Nat) = 2 := by sorry"),
