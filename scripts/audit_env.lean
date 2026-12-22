@@ -73,22 +73,23 @@ def Graph.dependents (g : Graph) (ax : Name) : Std.HashSet Name := Id.run do
 /--
 Lean compiles a recursive definition `f` through `f._unsafe_rec`, and `T.ctorIdx` through
 `T.ctorIdx._impl`. Accept such a helper only next to a definition of its own module that the kernel
-checks. A source-level `partial def f` does not qualify, because its `f` is opaque. The kernel does
-not let a theorem or a safe definition mention a helper, so a helper cannot support a proof.
+checks. A source-level `partial def f` does not qualify, because its `f` is opaque. The helper itself
+must be an `unsafe` or `partial` definition: the kernel does not let a theorem or a safe definition
+mention one, so it cannot support a proof. An `opaque` constant with such a name could.
 -/
-def isCompilerHelper (env : Environment) (n : Name) : Bool :=
-  match n with
-  | .str base "_unsafe_rec" | .str base "_impl" =>
-    env.getModuleIdxFor? base == env.getModuleIdxFor? n &&
+def isCompilerHelper (env : Environment) (ci : ConstantInfo) : Bool :=
+  match ci.name, ci with
+  | .str base "_unsafe_rec", .defnInfo _ | .str base "_impl", .defnInfo _ =>
+    env.getModuleIdxFor? base == env.getModuleIdxFor? ci.name &&
       match env.find? base with
       | some (.defnInfo d) => d.safety == .safe
       | _ => false
-  | _ => false
+  | _, _ => false
 
 /-- Why a constant is not acceptable whatever its axioms are. -/
 def kindProblem? (env : Environment) (ci : ConstantInfo) : Option String :=
   if ci matches .axiomInfo _ then some "declares an axiom"
-  else if isCompilerHelper env ci.name then none
+  else if isCompilerHelper env ci then none
   else if ci.isUnsafe then some "is unsafe"
   else if ci.isPartial then some "is partial"
   else if ci matches .opaqueInfo _ then some "is opaque"
@@ -130,7 +131,8 @@ def audit (modules : Array Name) : IO UInt32 := do
   for (m, data) in audited do
     let n := (data.constants.filter (· matches .thmInfo _)).size
     theorems := theorems + n
-    IO.println s!"module {m} constants={data.constants.size} theorems={n}"
+    let imports := ",".intercalate (data.imports.toList.map (·.module.toString))
+    IO.println s!"module {m} constants={data.constants.size} theorems={n} imports={imports}"
   if theorems == 0 then fail "no theorems found"
   let n ← failures.get
   if n > 0 then

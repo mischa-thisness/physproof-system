@@ -31,7 +31,7 @@ from run_epistemic_sweep import find_lake
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AUDIT_LEAN = Path(__file__).resolve().parent / "audit_env.lean"
-MODULE_LINE_RE = re.compile(r"^module (\S+) constants=(\d+) theorems=(\d+)$", re.M)
+MODULE_LINE_RE = re.compile(r"^module (\S+) constants=(\d+) theorems=(\d+) imports=(\S*)$", re.M)
 TIMEOUT_S = 900
 
 
@@ -53,16 +53,25 @@ def run(cmd: list[str], cwd: Path) -> str:
     return proc.stdout
 
 
-def audit_axioms(pkg_dir: Path, modules: list[str]) -> dict[str, tuple[int, int]]:
-    """Audit `modules` and what they import. Returns {module: (constants, theorems)}."""
+def audit_axioms(pkg_dir: Path, modules: list[str]) -> dict[str, tuple[int, int, list[str]]]:
+    """Audit `modules` and what they import. Returns {module: (constants, theorems, imports)}."""
     out = run([find_lake(), "env", "lean", "--run", str(AUDIT_LEAN), *modules], pkg_dir)
-    counts = {m: (int(c), int(t)) for m, c, t in MODULE_LINE_RE.findall(out)}
+    counts = {m: (int(c), int(t), i.split(",")) for m, c, t, i in MODULE_LINE_RE.findall(out)}
     missing = set(modules) - counts.keys()
     if missing or "Axiom audit PASSED" not in out:
         raise GateError(f"the axiom audit did not report on {sorted(missing) or 'its result'}:\n{out.strip()}")
     if not sum(counts[m][1] for m in modules):
         raise GateError(f"no theorems in {', '.join(modules)}")
     return counts
+
+
+def check_imports(counts: dict[str, tuple[int, int, list[str]]]) -> None:
+    """Apply the import rules to the imports stored in the compiled modules, not to the source text."""
+    allowed = {module for modules, _ in lean_packages.IMPORT_EXCEPTIONS.values() for module in modules}
+    for module, (_, _, imports) in counts.items():
+        for name in imports:
+            if name.split(".")[0] not in lean_packages.PROOF_IMPORT_ROOTS and name not in allowed:
+                raise GateError(f"{module} imports {name}, which a proof package may not import")
 
 
 def replay_kernel(pkg_dir: Path, modules: list[str], jobs: int = 1) -> None:
@@ -98,6 +107,7 @@ def check_package(root: Path, pkg: str, *, build: bool, jobs: int) -> str:
     known = {m for p in lean_packages.PROOF_PACKAGES for m in lean_packages.built_modules(root, p)}
     if stray := counts.keys() - known:
         raise GateError(f"modules from outside the proof packages: {', '.join(sorted(stray))}")
+    check_imports(counts)
     audited = time.monotonic()
     replay_kernel(pkg_dir, [m for m in modules if counts[m][0]], jobs)
     return (

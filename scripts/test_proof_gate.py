@@ -73,6 +73,10 @@ REJECTED_BY_AUDIT = {
     "Partial": ("partial def loop (n : Nat) : Nat := loop (n + 1)\ntheorem t : 1 = 1 := rfl", "`loop` (Forged.Partial) is opaque"),
     "Unsafe": ("unsafe def u : Nat := 0\ntheorem t : 1 = 1 := rfl", "`u` (Forged.Unsafe) is unsafe"),
     "Opaque": ("opaque secret : Nat\ntheorem t : secret = secret := rfl", "`secret` (Forged.Opaque) is opaque"),
+    "OpaqueHelperName": (
+        "def secret : Nat := 0\nopaque secret._impl : Nat\ntheorem t : secret._impl = secret._impl := rfl",
+        "`secret._impl` (Forged.OpaqueHelperName) is opaque",
+    ),
     "ForgedAxiomList": (FORGED_AXIOM_LIST, "`one_eq_two` (Forged.ForgedAxiomList) depends on the axiom `sorryAx`"),
     "Empty": ("def x := 0", "no theorems found"),
 }
@@ -114,7 +118,13 @@ class ForgedProofs(unittest.TestCase):
     def test_sound_module_passes(self) -> None:
         counts = proof_gate.audit_axioms(self.tmp / "Forged", ["Forged.Sound"])
         self.assertEqual(counts.keys(), {"Forged.Sound"})
+        proof_gate.check_imports(counts)
         proof_gate.replay_kernel(self.tmp / "Forged", ["Forged.Sound"])
+
+    def test_import_of_the_elaborator_is_rejected(self) -> None:
+        counts = proof_gate.audit_axioms(self.tmp / "Forged", ["Forged.SkippedKernelCheck"])
+        with self.assertRaisesRegex(proof_gate.GateError, "Forged.SkippedKernelCheck imports Lean"):
+            proof_gate.check_imports(counts)
 
     def test_axiom_audit_rejects(self) -> None:
         for module, (_, expected) in REJECTED_BY_AUDIT.items():
