@@ -1145,8 +1145,9 @@ def main() -> int:
                 "peak_wasm_ram_max_bytes": WASM_RAM_MAX_BYTES,
                 "verify_max_ms": args.wasm_max_ms,
             },
-            "passed": len(gate_failures) == 0,
-            "failures": gate_failures,
+            # An export without the pin check is only for making new pins; `verify_export_dir` must refuse it.
+            "passed": not gate_failures and not args.no_pin_check,
+            "failures": gate_failures + (["signature pins were not checked (--no-pin-check)"] if args.no_pin_check else []),
             "proofs": wasm_rows,
         }
         (args.out_dir / "wasm-gate-report.json").write_text(
@@ -1183,6 +1184,9 @@ def main() -> int:
         if args.write_manifest:
             args.write_manifest.write_text(merged_txt, encoding="utf-8")
             print(f"[manifest] Updated {args.write_manifest} ({len(merged_manifest['proofs'])} total proofs)", flush=True)
+    elif args.no_merge:
+        # A merged manifest that is already here belongs to an earlier export.
+        (args.out_dir / "proofs.json").unlink(missing_ok=True)
 
     print(f"[DONE] Exported & verified {len(exported_entries)}/{len(selected)} closures in {round(time.monotonic() - t_all, 1)}s", flush=True)
 

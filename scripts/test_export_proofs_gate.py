@@ -528,6 +528,30 @@ class ArithmeticGateTests(unittest.TestCase):
         with self._export(*options, "--publish"), self.assertRaisesRegex(SystemExit, "--no-pin-check"):
             ep.main()
 
+    def test_export_without_pins_or_merge_cannot_be_published_later(self) -> None:
+        def passed(tasks: list[tuple], _: object) -> dict[str, dict]:
+            return {key: {"gz_sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for key, path, *_ in tasks}
+
+        pins = self.dir / "pins.json"
+        pins.write_text('{"proofs": {}}', encoding="utf-8")
+        merged = '{"schema": "ppl-proofs-v1", "proofs": []}'
+        with mock.patch.object(ag, "check_closures", side_effect=passed):
+            with self._export() as out:
+                self.assertEqual(ep.main(), 0)
+            (out / "proofs.json").write_text(merged, encoding="utf-8")
+            ep.verify_export_dir(out, list(self.KEYS))
+
+            with self._export("--signature-pins", str(pins), "--no-pin-check") as out:
+                self.assertEqual(ep.main(), 0)
+            (out / "proofs.json").write_text(merged, encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "signature pins were not checked"):
+                ep.verify_export_dir(out, list(self.KEYS))
+
+            with self._export("--no-merge") as out:
+                self.assertEqual(ep.main(), 0)
+            with self.assertRaisesRegex(RuntimeError, "Missing .*proofs.json"):  # the one of the export before
+                ep.verify_export_dir(out, list(self.KEYS))
+
     def test_time_over_the_limit_is_measured_again(self) -> None:
         results = {key: {} for key in self.KEYS}
         cases = {
