@@ -277,7 +277,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Superopt & CT",
         "module": "PhysProofOS.SuperoptChaChaPoly",
         "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_chacha20_headline_bundle",
-        "summary": "RFC 8439 ChaCha20 ARX quarter-round constant-time RV64IM superopt certificate: 25->21 insns (-16.0%), official RFC 8439 §2.1.1 test vector, locked-PMP LeafFuncSysCtEquiv across all 4 words + 2 kernel-rejected mutants (rotl 15, secret beq branch).",
+        "summary": "RFC 8439 ChaCha20 ARX quarter-round constant-time RV64IM superopt certificate: 25->21 insns (-16.0%), official RFC 8439 §2.1.1 test vector, locked-PMP LeafFuncSysCtEquiv across all 4 words + 2 kernel-rejected mutants (rotl 15, secret beq branch; 3,793 decls, 3.14 MiB gz, 3,152 ms 1T Wasm, 0 bv_decide).",
     },
     {
         "key": "leanos_superopt_poly1305",
@@ -285,7 +285,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Superopt & CT",
         "module": "PhysProofOS.SuperoptChaChaPoly",
         "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_poly1305_headline_bundle",
-        "summary": "RFC 8439 Poly1305 F_{2^130-5} 5x26-bit carry propagation & branchless conditional subtraction RV64IM superopt certificate: 67->55 insns (-17.9%), exact boundary c=2^130-5->0 witness, locked-PMP LeafFuncSysCtEquiv across all 5 limbs + 2 kernel-rejected mutants (2^130-4 modulus, secret ld).",
+        "summary": "RFC 8439 Poly1305 F_{2^130-5} 5x26-bit carry propagation & branchless conditional subtraction RV64IM superopt certificate: 67->55 insns (-17.9%), exact boundary c=2^130-5->0 witness, locked-PMP LeafFuncSysCtEquiv across all 5 limbs + 2 kernel-rejected mutants (2^130-4 modulus, secret ld; 3,957 decls, 3.43 MiB gz, 4,260 ms 1T Wasm, 0 bv_decide).",
     },
     {
         "key": "leanos_microkernel_opt",

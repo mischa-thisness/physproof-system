@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added optional `--sim-ledger` / `--policy-model` hook (`emit_cegis_system_sim_ledger`) in `os/scripts/rv64_cegis_superopt.py` emitting deterministic zero-PII seed `SystemSIM` records from the `7` verified crypto/CT RV64IM CEGIS targets without modifying any `.lean` file or `.bin` ROM (`+0 B` Wasm delta; `27/27` `os/scripts/test_*.py` tests PASS; `scripts/check_trust_surface.py` PASS).
 
 ### Changed
+- **Two proof descriptions taken over from the site (`scripts/export_proofs.py` — 2026-12-22):** `leanos_superopt_chacha20` and `leanos_superopt_poly1305` have the same text as in `physproof-live` again. Until now, every publish from here shortened them on the site.
 - **Model policy: Claude may work in this repository directly (`AGENTS.md` — 2026-12-22):** Claude may implement, audit, commit, and push without a Neon hand-off, under the same invariants and verification gate. The Gemini model floor is unchanged. `scripts/system_sim_ledger.py` is unchanged.
 - **Observatory & Public Read-Only Remote API Documentation Sync (`README.md` — 2026-12-21):**
   - Updated live observatory & agent access documentation to reflect `physproof-live v0.19.7`: `22`-tool / `19`-resource Remote MCP `2025-11-25` (including dedicated `physproof_metal_status` & `physproof_epistemic_quorum` tools) and direct zero-auth root endpoints `/metal-status.json`, `/epistemic-manifest.json`, and `/noetheron-fixtures.json`.
