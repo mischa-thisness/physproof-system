@@ -134,6 +134,21 @@ def load_package_specs() -> dict[str, tuple[pathlib.Path, list[str], list[str]]]
         ):
             if _thm not in os_thms:
                 os_thms.append(_thm)
+    os_imports.append("PhysProofOS.SuperoptPQC")
+    os_thms += [
+        f"PhysProofOS.SuperoptPQC.{name}"
+        for name in (
+            "mlkem_montgomery_rv64_equiv",
+            "mlkem_barrett_rv64_equiv",
+            "mlkem_ntt_butterfly_rv64_equiv",
+            "x25519_cswap_rv64_equiv",
+            "x25519_fold51_rv64_equiv",
+            "keccak_chi_lane_rv64_equiv",
+            "keccak_chi_row_rv64_equiv",
+            "keccak_theta_d_rv64_equiv",
+            "superopt_pqc_headline_bundle",
+        )
+    ]
     aeneas_imports, aeneas_thms = _parse_imports_and_axioms(
         _extract_heredoc_block(ci_os_txt, "/tmp/ci_aeneas_axioms.lean")
     )
