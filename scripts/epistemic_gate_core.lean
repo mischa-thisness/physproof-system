@@ -23,6 +23,9 @@ Enforces across every CI-audited theorem:
        even when wrapped in helper definitions or structures.
   5. Unused explicit `Prop` hypothesis detection (including dead `let`/`have _ := h` redexes)
      plus exact two-sided confinement of `_`-prefixed and unused anonymous explicit `Prop` binders.
+  6. Hypotheses that cheap tactics refute, such as `n < 0`, `n = 0` with `n = 1`, or `Fin 0`. This is
+     a search, not a decision procedure: a theorem that passes may still have impossible hypotheses.
+     Only a witness theorem shows that they can hold.
 -/
 
 namespace PhysProofSystem.EpistemicGate
@@ -520,6 +523,29 @@ private def analyzeHypUsage (ty val : Expr) : MetaM HypUsageResult := do
       hasUnusedAnonProp := hasUnusedAnon
     }
 
+/--
+Try to derive `False` from the hypotheses of a theorem with statement `type`, and return the tactic
+that did it. The conclusion is not unfolded, because hypotheses inside a definition belong to what
+the theorem says. A theorem that concludes `False` states on purpose that its hypotheses contradict
+each other, so it is skipped.
+-/
+private def refuteHypotheses? (type : Expr) : MetaM (Option String) :=
+  forallTelescope type fun xs concl => Term.TermElabM.run' do
+    if xs.isEmpty || concl.consumeMData.isConstOf ``False then return none
+    for (label, tac) in [
+        ("contradiction", ← `(tactic| contradiction)),
+        ("omega", ← `(tactic| omega)),
+        ("Fin.elim0", ← `(tactic| exact Fin.elim0 ‹Fin 0›)),
+        ("simp_all", ← `(tactic| (simp_all; done)))] do
+      let refuted ← withoutModifyingState <| tryCatchRuntimeEx
+        (withTheReader Core.Context ({ · with maxHeartbeats := 20000 * 1000 }) <| withCurrHeartbeats do
+          let goal ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
+          let rest ← Tactic.run goal.mvarId! (Tactic.evalTactic tac)
+          return rest.isEmpty && !(← instantiateMVars goal).hasSorry)
+        (fun _ => return false)
+      if refuted then return some label
+    return none
+
 def auditSingleTheorem (cfg : AuditConfig) (declName : Name) : MetaM (Option String × Bool × Bool) := do
   let env ← getEnv
   let some info := env.find? declName
@@ -560,6 +586,8 @@ def auditSingleTheorem (cfg : AuditConfig) (declName : Name) : MetaM (Option Str
     return none
   if let some err := stmtErr? then
     return (some err, false, false)
+  if let some tac ← refuteHypotheses? val.type then
+    return (some s!"impossible hypotheses in `{declName}`: `{tac}` derives `False` from them", false, false)
   let usage ← analyzeHypUsage val.type val.value
   if !usage.unusedNamed.isEmpty then
     return (some s!"unused explicit Prop hypothesis/hypotheses {usage.unusedNamed.toList} in `{declName}`",
@@ -765,6 +793,29 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
   unless hasA do
     throwError "Layer 2 self-test FAILED: unallowlisted unused anonymous Prop hyp was not detected!"
 
+  -- Mutants 13 to 18: hypotheses that no value satisfies.
+  let mut impossible := 0
+  for (label, stx) in [
+      ("n < 0", ← `((fun n h => absurd h (Nat.not_lt_zero n) : ∀ n : Nat, n < 0 → n = 7))),
+      ("n = 0 and n = 1", ← `((fun n h₀ h₁ => by omega : ∀ n : Nat, n = 0 → n = 1 → n = 7))),
+      ("i : Fin 0", ← `((fun i => i.elim0 : ∀ i : Fin 0, i.val = 7))),
+      ("1 = 2", ← `((fun n h => absurd h (by decide) : ∀ n : Nat, (1 : Nat) = 2 → n = 7))),
+      ("decide (n < 0) = true", ← `((fun n h => by simp at h : ∀ n : Nat, decide (n < 0) = true → n = 7))),
+      ("m = m + 1", ← `((fun n h => absurd (h 0) (by decide) : ∀ n : Nat, (∀ m : Nat, m = m + 1) → n = 7)))] do
+    impossible := impossible + 1
+    let val ← elabClosed stx
+    let nm := (`_impossible_hyps).appendIndexAfter impossible
+    addTestThm nm (← inferType val) val
+    let (err?, _, _) ← auditSingleTheorem cfg nm
+    unless (err?.getD "").startsWith "impossible hypotheses" do
+      throwError s!"Layer 2 self-test FAILED: impossible hypotheses `{label}` were not detected ({err?})"
+
+  -- Clean control: a theorem may conclude `False` from hypotheses that contradict each other.
+  let absurdVal ← elabClosed (← `((fun n h => Nat.not_lt_zero n h : ∀ n : Nat, n < 0 → False)))
+  addTestThm `_clean_concludes_false (← inferType absurdVal) absurdVal
+  if let (some err, _, _) ← auditSingleTheorem cfg `_clean_concludes_false then
+    throwError s!"Layer 2 self-test FAILED: a theorem that concludes `False` was rejected: {err}"
+
   -- Clean control: legitimate negation `a ≠ b` + used Prop hyp + nontrivial conclusion MUST PASS.
   let (cTy, cVal) ← withLocalDeclD `a (mkConst ``Nat) fun a => do
     withLocalDeclD `b (mkConst ``Nat) fun b => do
@@ -782,6 +833,6 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
   if cU || cA then
     throwError "Layer 2 self-test FAILED: clean control falsely flagged underscore/anon hyp"
 
-  IO.println "Layer 2 Epistemic Gate self-test PASSED: 12/12 adversarial mutants killed, 1/1 clean control passed."
+  IO.println "Layer 2 Epistemic Gate self-test PASSED: 18/18 adversarial mutants killed, 2/2 clean controls passed."
 
 end PhysProofSystem.EpistemicGate

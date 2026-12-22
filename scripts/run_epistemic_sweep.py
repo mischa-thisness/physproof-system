@@ -259,7 +259,7 @@ def main() -> int:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Run built-in 12-mutant adversarial self-test suite inside withoutModifyingEnv.",
+        help="Run the built-in adversarial self-test suite inside withoutModifyingEnv.",
     )
     parser.add_argument(
         "--jobs",
