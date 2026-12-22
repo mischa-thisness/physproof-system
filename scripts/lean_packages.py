@@ -167,12 +167,15 @@ def scan_lakefiles(root: Path) -> list[str]:
         for req in requires:
             if req != {"name": req.get("name"), "path": allowed_deps.get(req.get("name"))}:
                 findings.append(f"{rel_lake}: dependency {req} is not on the allow-list")
-        # Lake follows the manifest, so it must point at the same directories as the lakefile.
+        # Lake follows the manifest, so it must point at the same directories as the lakefile, and it
+        # must not name another configuration file for them.
         manifest = root / pkg / "lake-manifest.json"
         if manifest.is_file():
             for dep in json.loads(manifest.read_text(encoding="utf-8")).get("packages", []):
-                if dep.get("type") != "path" or dep.get("dir") != allowed_deps.get(dep.get("name"), ""):
-                    findings.append(f"{pkg}/lake-manifest.json: dependency `{dep.get('name')}` is not on the allow-list")
+                name = dep.get("name")
+                source = (dep.get("type"), dep.get("dir"), dep.get("configFile", "lakefile.toml"))
+                if name not in allowed_deps or source != ("path", allowed_deps[name], "lakefile.toml"):
+                    findings.append(f"{pkg}/lake-manifest.json: dependency `{name}` is not on the allow-list")
     return findings
 
 
@@ -213,8 +216,15 @@ def scan_unbuilt_files(root: Path) -> list[str]:
     return findings
 
 
+def scan_build_outputs(root: Path) -> list[str]:
+    """Reject committed Lake build outputs. Lake would use them instead of compiling the sources."""
+    git = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached"], capture_output=True, text=True)
+    tracked = git.stdout.split("\0") if git.returncode == 0 else []  # else: not a git checkout
+    return [f"{rel}: build output of Lake must not be committed" for rel in tracked if ".lake" in Path(rel).parts]
+
+
 def scan_packages(root: Path) -> list[str]:
-    return scan_lakefiles(root) + scan_imports(root) + scan_unbuilt_files(root)
+    return scan_lakefiles(root) + scan_imports(root) + scan_unbuilt_files(root) + scan_build_outputs(root)
 
 
 def run_self_test() -> None:
@@ -245,6 +255,11 @@ open Lean import I"""
     def append(root: Path, rel: str, text: str) -> None:
         write(root, rel, (root / rel).read_text(encoding="utf-8") + text)
 
+    def commit(root: Path, rel: str, text: str) -> None:
+        write(root, rel, text)
+        for args in (["init", "-q"], ["add", "-f", rel]):
+            subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
     def findings_after(rel: str | None = None, text: str = "", edit=write) -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -263,6 +278,7 @@ open Lean import I"""
     assert findings_after() == [], findings_after()
     lakefile_header = 'name = "PhysProofOS"\n[leanOptions]\ndebug.skipKernelTC = true\n'
     manifest = '{"packages": [{"name": "PhysProofISA", "type": "path", "dir": "../elsewhere"}]}'
+    other_lakefile = '{"packages": [{"name": "PhysProofISA", "type": "path", "dir": "../isa", "configFile": "x.toml"}]}'
     for expected, args in [
         ("nothing checks it", ("os/PhysProofOS/New.lean", "import Init\n")),
         ("nothing checks it", ("os/PhysProofOS.lean", "import Init\n")),  # drops the import of Basic
@@ -282,6 +298,9 @@ open Lean import I"""
         ("dependency", ("os/lakefile.toml", '[[require]]\nname = "PhysProofISA"\npath = "../elsewhere"\n', append)),
         ("dependency", ("silicon/lakefile.toml", '[[require]]\nname = "PhysProofOS"\npath = "../os"\n', append)),
         ("dependency `PhysProofISA`", ("os/lake-manifest.json", manifest)),
+        ("dependency `PhysProofISA`", ("os/lake-manifest.json", other_lakefile)),
+        ("dependency `Other`", ("os/lake-manifest.json", '{"packages": [{"name": "Other", "type": "path", "dir": ""}]}')),
+        ("build output", ("isa/.lake/build/lib/lean/PhysProofISA/Basic.olean", "", commit)),
     ]:
         hits = findings_after(*args)
         assert any(expected in hit for hit in hits), f"Missed `{expected}` for {args[:2]}: {hits}"
