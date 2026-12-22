@@ -1422,7 +1422,7 @@ set_option maxRecDepth 65536 in
 set_option maxHeartbeats 1200000 in
 private theorem stage3_baseline_contract_ok :
     passesStage3Contract bootStage3BaselineRom 328 = true := by
-  decide
+  decide +kernel
 
 /-! #### Compositional Fast-Memory Checkpoint Verification for `bootStage3SuperoptRom` -/
 

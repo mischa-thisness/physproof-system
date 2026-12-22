@@ -62,13 +62,13 @@ theorem rtl_phase1_baseline_boots_ok :
     observeRtl (rtlRun (4 * 20) (mkSocState bootBaselineRom [])) =
       { uartTx := expectedUartOk, pmpcfg0 := 0x1F#64, pmpaddr0 := 0x003FFFFFFFFFFFFF#64
       , mcause := 0#64, privMode := PRIV_M, halted := true, trapped := false } := by
-  decide
+  decide +kernel
 
 theorem rtl_phase1_superopt_boots_ok :
     observeRtl (rtlRun (4 * 20) (mkSocState bootSuperoptRom [])) =
       { uartTx := expectedUartOk, pmpcfg0 := 0x1F#64, pmpaddr0 := 0x003FFFFFFFFFFFFF#64
       , mcause := 0#64, privMode := PRIV_M, halted := true, trapped := false } := by
-  decide
+  decide +kernel
 
 theorem rtl_phase1_superopt_equiv_baseline :
     observeRtl (rtlRun (4 * 20) (mkSocState bootSuperoptRom [])) =
@@ -84,7 +84,7 @@ theorem rtl_stage1_baseline_boots_pmp_ok :
       , mcause := CAUSE_LOAD_FAULT, privMode := PRIV_M, halted := true, trapped := false } ∧
     fin.arch.mem 0x80001000#64 = 0xA5#8 ∧
     fin.arch.mtval = 0x80001000#64 := by
-  decide
+  decide +kernel
 
 theorem rtl_stage1_superopt_boots_pmp_ok :
     let fin := rtlRun (4 * 50) (mkSocState bootIsolationSuperoptRom umodeAttackPayload)
@@ -93,7 +93,7 @@ theorem rtl_stage1_superopt_boots_pmp_ok :
       , mcause := CAUSE_LOAD_FAULT, privMode := PRIV_M, halted := true, trapped := false } ∧
     fin.arch.mem 0x80001000#64 = 0xA5#8 ∧
     fin.arch.mtval = 0x80001000#64 := by
-  decide
+  decide +kernel
 
 /-! ### Part 3: Stage-2 Verified Capability `ECALL` Microkernel ROMs on 4-Phase RTL (`"SYS_OK\n"`) -/
 
@@ -107,7 +107,7 @@ theorem rtl_stage2_baseline_boots_sys_ok :
       , mcause := CAUSE_LOAD_FAULT, privMode := PRIV_M, halted := true, trapped := false } ∧
     fin.arch.mem VAULT_OTP_ADDR = 0#8 ∧
     fin.arch.mem VAULT_CANARY_ADDR = 0xA5#8 := by
-  decide
+  decide +kernel
 
 theorem rtl_stage2_superopt_boots_sys_ok :
     let fin := rtlRun (4 * 135) (mkSocState bootMicrokernelSuperoptRom umodeMicrokernelPayload)
@@ -116,7 +116,7 @@ theorem rtl_stage2_superopt_boots_sys_ok :
       , mcause := CAUSE_LOAD_FAULT, privMode := PRIV_M, halted := true, trapped := false } ∧
     fin.arch.mem VAULT_OTP_ADDR = 0#8 ∧
     fin.arch.mem VAULT_CANARY_ADDR = 0xA5#8 := by
-  decide
+  decide +kernel
 
 /-! ### Part 4: Stage-3 Live 3-Level Sv39 + 8-Entry PMP + $\mathbb{F}_{2^{61}-1}$ IPC ROMs (`"IPC_MAC_REJ_MMU_OK\n"`) -/
 
@@ -163,11 +163,11 @@ private theorem passesRtlStage3Contract_unpack (mRom : List (BitVec 32)) (fuel :
 
 private theorem rtl_stage3_baseline_contract_ok :
     passesRtlStage3Contract bootStage3BaselineRom 330 = true := by
-  decide
+  decide +kernel
 
 private theorem rtl_stage3_superopt_contract_ok :
     passesRtlStage3Contract bootStage3SuperoptRom 305 = true := by
-  decide
+  decide +kernel
 
 /-- **Stage-3 Baseline RTL Boot (`rtl_stage3_baseline_boots_ok`)**:
     Boots `bootStage3BaselineRom` + `domAPayload` + `domBPayload` on the 4-phase RTL core
@@ -300,7 +300,7 @@ theorem rtl_soc_tile_selftest_passes :
     readU64 fin.arch.mem 0x80001008#64 = 0#64 ∧
     0 < fin.merasure ∧
     fin.merasure ≤ fin.mtoggle := by
-  decide
+  decide +kernel
 
 /-! ### Part 6: `v0.2` Verified `custom-0` (`pp.mac61` + `pp.zeroize` + U-Mode Trap) ROM (`"C0_OK\n"`) -/
 
@@ -417,7 +417,7 @@ def passesCustom0Contract : Bool :=
   decide (fin.merasure ≤ fin.mtoggle)
 
 private theorem rtl_custom0_contract_ok : passesCustom0Contract = true := by
-  decide
+  decide +kernel
 
 /-- **Headline `v0.2` Custom-0 Boot Proof (`rtl_custom0_rom_passes`)**:
     Verifies end-to-end on the 4-phase RTL core (`4 * 70 = 280` cycles) that:
