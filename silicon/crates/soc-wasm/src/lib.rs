@@ -1,7 +1,11 @@
 //! PhysProof-SoC v0.2 — Cycle-Accurate `#![no_std]` Rust/Wasm RTL Twin
 //!
-//! Bit-for-bit synchronous 4-phase FSM (`fetch -> decode -> exec -> wb`) matching
-//! `PhysProofSoC/SocCore.lean` and `LeanOS/Stage3Isa.lean`:
+//! Synchronous 4-phase FSM (`fetch -> decode -> exec -> wb`) written to behave like
+//! `silicon/PhysProofSoC/SocCore.lean`. No proof connects the two; the tests below compare single
+//! behaviours. `isa/DEVIATIONS.md` lists where both differ from `isa/PhysProofISA/Stage3Isa.lean`:
+//! the vault gate, the MAC unit, `custom-0`, the S-mode CSRs with `sret`, and nine RV64M instructions.
+//!
+//! It has:
 //! - Full RV64IMW + Zicsr + `ecall`/`mret`/`sret`/`wfi`/`fence`/`sfence.vma`
 //! - 8-entry hardware-locked priority NAPOT/TOR/NA4 PMP (`pmpaddr0..7`, `pmpcfg0`)
 //! - Live 3-level Sv39 MMU (`satp`, S-mode CSRs) separating Page Fault (`mcause=12/13/15`)
