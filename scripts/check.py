@@ -125,7 +125,7 @@ CHECKS: list[Check] = [
         ),
         quick=True,
     ),
-    Check("metal-crates", "metal/: no external crates, tcb/ closed, no unsafe code", (py("scripts/check_metal_crates.py"),), needs=("cargo",), quick=True),
+    Check("metal-crates", "metal/: no external crates, tcb/ closed and without unsafe code", (py("scripts/check_metal_crates.py"),), needs=("cargo",), quick=True),
     # Rust
     Check("metal-tests", "cargo tests of metal/", (run("cargo", "test", "--workspace", "--release", cwd="metal"),), needs=("cargo",)),
     Check(

@@ -76,6 +76,17 @@ class MetalCratesTests(unittest.TestCase):
                 self.crate("tcb/user", lib=lib)
                 self.assert_found("does not compile with `-F unsafe_code`")
 
+    def test_unsafe_code_that_a_check_on_this_machine_does_not_compile(self) -> None:
+        unsafe = "pub fn f(p: *const u8) -> u8 { unsafe { *p } }\n"
+        for start in ("#![no_std]\n// #![forbid(unsafe_code)]\n", "#![no_std]\n/*\n#![forbid(unsafe_code)]\n*/\n", "#![no_std]\n"):
+            with self.subTest(start):
+                self.crate("tcb/user", lib=f'{start}#[cfg(target_arch = "riscv64")]\n{unsafe}')
+                self.assert_found("tcb/user/src/lib.rs does not start with `#![forbid(unsafe_code)]`")
+
+    def test_program_next_to_a_library(self) -> None:
+        (self.metal / "tcb/user/src/main.rs").write_text("fn main() { unsafe { std::hint::unreachable_unchecked() } }\n", encoding="utf-8")
+        self.assert_found("tcb/user/src/main.rs does not start with `#![forbid(unsafe_code)]`")
+
 
 if __name__ == "__main__":
     unittest.main()
