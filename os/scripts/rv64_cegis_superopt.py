@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""True offline CEGIS / Z3-assisted RV64IM superoptimizer & pure-Lean 4 crypto certificate loop.
+"""Choose short RV64IM kernels from fixed candidate lists and emit their Lean 4 certificates.
 
-Implements a genuine Counterexample-Guided Inductive Synthesis (CEGIS) loop over branchless,
-constant-time, LP64 C-ABI frame-preserving RV64IM instruction sequences targeting hot
-cryptographic, Mersenne-61 field-arithmetic, and constant-time bit-manipulation kernels:
+Per kernel, `gen_cegis_candidates` yields up to 20 hand-written programs in order of length, some of them
+wrong on purpose. The first one that no counterexample rejects is taken: candidates are run on all inputs
+that refuted an earlier one, and a survivor is checked by z3 or by testing. This is the counterexample
+loop of CEGIS, but over a list. It cannot find a program that nobody typed in, and its result is not
+claimed to be the shortest. `rv64_enum_search.cpp` does search: it enumerates all programs up to a given
+length over a small instruction set. `p61_mul` and `wc_mac_block_p61` come from outside this script.
+
+The kernels (all branch-free, with the LP64 frame conditions, instruction counts with `ret`):
 
   1. `wc_mac_block_p61`  : live `rustc 1.100.0` `rv64_wc_mac_block` (48 -> 14 insns, -70.8%)
   2. `p61_mul`           : `P61Rv64Mac.p61MulRoutine` + `ret` (17 -> 9 insns, -47.1%; canonical via `p61_prime`)
@@ -13,18 +18,15 @@ cryptographic, Mersenne-61 field-arithmetic, and constant-time bit-manipulation 
   6. `ct_eq64`           : branchy `beq` equality (5 -> 3 insns, -40.0%, 1 -> 0 branch CT upgrade)
   7. `ct_is_zero64`      : branchy `beq` zero-test (5 -> 2 insns, -60.0%, 1 -> 0 branch CT upgrade)
 
-CEGIS Verification Backends (`--backend auto|z3|python`):
-  - `z3`     : Exact `z3-solver` `BitVec(64)` symbolic RV64IM equivalence + SMT counterexample extraction.
-  - `python` : Deterministic pure-Python multi-stage verifier (domain-aware algebraic boundary probes,
-               seeded xorshift64 differential testing against both spec and baseline, plus callee-saved
-               sentinel audit) requiring zero external solver dependencies.
-  - `auto`   : Automatically selects `z3` when `z3-solver` is installed, otherwise falls back cleanly to `python`.
+Backends that look for a counterexample (`--backend auto|z3|python`):
+  - `z3`     : equivalence with the specification as a `BitVec(64)` query. Needs the package `z3-solver`.
+  - `python` : boundary inputs and seeded random inputs, against the specification and the baseline, and
+               a check that callee-saved registers keep their values. Needs nothing.
+  - `auto`   : `z3` if it is installed, otherwise `python`.
 
-Epistemic Integrity Rule:
-  STRICTLY ZERO solver trust in the Lean 4 kernel. Both the CEGIS synthesizer and the Z3/Python
-  verifier are 100% untrusted offline oracles; every accepted kernel is independently re-proved
-  universally in pure Lean 4 (`os/PhysProofOS/SuperoptCryptoCerts.lean`, 0 `sorryAx`, 0 `ofReduceBool`,
-  0 `bv_decide`, 0 `native_decide`, axioms subset of `{propext, Classical.choice, Quot.sound}`).
+Neither the list nor the backends are trusted. Every program is proved correct for all inputs in its stated
+range in `os/PhysProofOS/SuperoptCryptoCerts.lean`, without `sorry`, `bv_decide` or `native_decide`, from
+`{propext, Classical.choice, Quot.sound}`.
 """
 
 from __future__ import annotations
@@ -908,15 +910,15 @@ def build_crypto_target_specs(rustc_crypto_lean: pathlib.Path = RUSTC_CRYPTO_LEA
 
 
 # ---------------------------------------------------------------------------
-# Candidate Generator Ordered by Strictly Increasing Length (L < len(baseline))
+# Hand-written candidates in order of length, shorter than the baseline
 # ---------------------------------------------------------------------------
 
 def gen_cegis_candidates(spec: CegisTargetSpec) -> Iterable[List[int]]:
-    """Deterministic RV64IM candidate enumerator ordered by strictly increasing length."""
+    """The fixed list of candidates for one kernel, shortest first. Not an enumeration of programs."""
     max_len = len(spec.baseline_words) - 1
 
     if spec.name == "ct_is_zero64":
-        # Length 2 (1 ALU + ret): systematically enumerate unary I/R ops on a0
+        # Length 2 (1 ALU + ret): some unary operations on a0
         if 2 <= max_len:
             for imm in (1, 0, -1):
                 yield [enc_xori(10, 10, imm), RET_WORD]
@@ -928,7 +930,7 @@ def gen_cegis_candidates(spec: CegisTargetSpec) -> Iterable[List[int]]:
                 yield [op(10, 10, 0), RET_WORD]
 
     elif spec.name == "ct_eq64":
-        # Length 2: single-instruction attempts (eliminated by CEGIS on (1, 1))
+        # Length 2: single-instruction attempts (refuted by (1, 1))
         if 2 <= max_len:
             for imm in (1, 0):
                 yield [enc_sltiu(10, 10, imm), RET_WORD]
@@ -1079,7 +1081,7 @@ def gen_cegis_candidates(spec: CegisTargetSpec) -> Iterable[List[int]]:
 
 
 # ---------------------------------------------------------------------------
-# True Iterative CEGIS Engine
+# Selection with counterexamples
 # ---------------------------------------------------------------------------
 
 def candidate_matches_witnesses(
@@ -1100,12 +1102,12 @@ def cegis_synthesize_target(
     backend: str = "auto",
     max_iterations: int = 32,
 ) -> CegisResult:
-    """Run a genuine Counterexample-Guided Inductive Synthesis (CEGIS) loop for `spec`."""
+    """The first candidate for `spec` that survives; every counterexample is kept for the later ones."""
     t0 = time.perf_counter()
     eff_backend = resolve_backend(backend)
     baseline_ct_ok = check_block_ct_ok(spec.baseline_words, spec.secret_regs)
 
-    # Materialize deterministic candidate space in increasing instruction length (filtered by CT & ABI)
+    # The candidates in order of length, without those that fail the constant-time or ABI check
     all_candidates: List[List[int]] = []
     rejected_ct_abi = 0
     for cand in gen_cegis_candidates(spec):
@@ -1122,7 +1124,7 @@ def cegis_synthesize_target(
     candidates_enumerated = 0
 
     for it in range(1, max_iterations + 1):
-        # SYNTHESIZE: pick shortest candidate satisfying ALL current witnesses in W
+        # Choose: the shortest candidate that is right on all witnesses
         chosen: Optional[List[int]] = None
         for cand in all_candidates:
             candidates_enumerated += 1
@@ -1132,11 +1134,11 @@ def cegis_synthesize_target(
 
         if chosen is None:
             raise RuntimeError(
-                f"CEGIS synthesizer exhausted candidate space for {spec.name} after {it} iterations "
+                f"No candidate is left for {spec.name} after {it} iterations "
                 f"({len(witnesses)} witnesses)"
             )
 
-        # VERIFY: check universal equivalence via Z3 SMT or deterministic pure-Python oracle
+        # Check: ask z3, or test
         vres = verify_candidate(spec, chosen, eff_backend)
         trace.append(
             CegisIteration(
@@ -1172,15 +1174,15 @@ def cegis_synthesize_target(
                 elapsed_ms=elapsed_ms,
             )
 
-        # REFINE: add counterexample c to W and continue loop
+        # Remember the counterexample and go on
         if vres.counterexample is None:
             raise RuntimeError(f"Verifier rejected candidate without counterexample: {vres.reason}")
         if vres.counterexample in witnesses:
-            raise RuntimeError(f"Duplicate CEGIS counterexample on {spec.name}: {vres.counterexample}")
+            raise RuntimeError(f"Repeated counterexample on {spec.name}: {vres.counterexample}")
         witnesses.append(dict(vres.counterexample))
         expected_outs.append(spec.oracle(vres.counterexample))
 
-    raise RuntimeError(f"CEGIS failed to converge for {spec.name} within {max_iterations} iterations")
+    raise RuntimeError(f"No candidate accepted for {spec.name} within {max_iterations} iterations")
 
 
 def run_all_cegis_targets(
@@ -1224,7 +1226,7 @@ def load_imm64_exact(rd: int, val: int) -> List[int]:
 
 
 def build_crypto_qemu_selftest_words(results: Dict[str, CegisResult]) -> List[int]:
-    """Assemble bare-metal RV64IM QEMU `virt` regression ROM comparing all 7 CEGIS-synthesized
+    """Assemble bare-metal RV64IM QEMU `virt` regression ROM comparing all 7
     crypto/field/CT kernels side by side against their baselines + verifying LP64 callee-saved
     sentinels (`sp, s0..s11`). Prints `CEGIS_OK\\n` on 100% pass, `CEGIS_FAIL\\n` on any mismatch."""
     order = [
@@ -1282,7 +1284,7 @@ def build_crypto_qemu_selftest_words(results: Dict[str, CegisResult]) -> List[in
         words.append(enc_jal(1, sub_addr[(target, "base")] - len(words) * 4))
         words.append(enc_addi(29, 10, 0))
 
-        # Call CEGIS winner, compare a0 == t4
+        # Call the chosen program, compare a0 == t4
         words.extend(load_imm64_exact(10, a0_val))
         if a1_val is not None:
             words.extend(load_imm64_exact(11, a1_val))
@@ -1485,7 +1487,7 @@ def _fmt_word_list(words: Sequence[int]) -> str:
 def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
     """Emit standalone pure-Lean 4 kernel certificate module `PhysProofOS.SuperoptCryptoCerts`.
 
-    Asserts exact synthesized winners match the kernel-verified proof templates before emission so
+    Asserts that the chosen programs are the ones the proof templates are about, so
     zero untrusted solver logic ever enters the Lean 4 proof artifact.
     """
     expected = {
@@ -1519,7 +1521,7 @@ def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
     for k, exp_w in expected.items():
         if results[k].opt_words != exp_w:
             raise RuntimeError(
-                f"Synthesized winner for {k} differs from certified template:\n"
+                f"The program chosen for {k} differs from the certified template:\n"
                 f"  got: {[hex(x) for x in results[k].opt_words]}\n"
                 f"  exp: {[hex(x) for x in exp_w]}"
             )
@@ -1570,16 +1572,16 @@ import PhysProofOS.RustcCryptoValidation
 import PhysProofOS.SuperoptEquiv
 
 /-!
-# PhysProofOS.SuperoptCryptoCerts — CEGIS-Synthesized Cryptographic & Field-Arithmetic RV64IM Certificates
+# PhysProofOS.SuperoptCryptoCerts: certificates for short RV64IM crypto and field-arithmetic kernels
 
-Generated deterministically by `os/scripts/rv64_cegis_superopt.py` (offline CEGIS with optional
-`z3-solver` SMT or pure-Python counterexample backend; **strictly zero solver trust in Lean**).
-Every synthesized RV64IM kernel is independently re-proved universally in the pure Lean 4 kernel
-with LP64 C-ABI callee-saved register preservation, memory invariance, `uartTx` invariance,
+Generated by `os/scripts/rv64_cegis_superopt.py`, which picks each program from a fixed list of
+hand-written candidates (filtered with counterexamples) and is not trusted. The programs are short, but
+they are not proved to be the shortest. Every one is proved correct in this file for all inputs in its
+stated range, with LP64 C-ABI callee-saved register preservation, memory invariance, `uartTx` invariance,
 privileged CSR invariance (`privMode`, `pmpcfg0`, `satp`, `mtvec`), static `ConstTime.checkBlockCtOk`,
 dynamic `collectCtTrace` noninterference, and direct links to `PhysProofISA.ItsCrypto`:
 
-| Target Kernel | Baseline | Synthesized | Compression | Branches | CT & Frame |
+| Target Kernel | Baseline | Short version | Difference | Branches | CT & Frame |
 | :--- | ---: | ---: | ---: | :---: | :---: |
 | `wc_mac_block_p61` (vs live `rustc 1.100.0`) | 48 insns (192 B) | 14 insns (56 B) | -70.8% | 0 -> 0 | Verified |
 | `p61_mul` (vs `P61Rv64Mac.p61MulRoutine` + `ret`) | 17 insns (68 B) | 9 insns (36 B) | -47.1% | 0 -> 0 | Verified (`p61_prime`) |
@@ -3136,7 +3138,7 @@ private theorem gmRed64C_exact (x : BitVec 64) :
       ← BitVec.add_assoc, BitVec.add_comm _ (BitVec.ofNat 64 r),
       BitVec.sub_eq_add_neg, BitVec.add_assoc, ← BitVec.sub_eq_add_neg, BitVec.sub_self, BitVec.add_zero]
 
-/-- Pure kernel proof of CEGIS-discovered zero-`mulhu` shifted-by-3 carry-fold `x mod P61` for ALL `2^64` `x`. -/
+/-- The carry fold on `8 * x`, without `mulhu`, is `x mod P61` for all `2^64` values of `x`. -/
 theorem shiftedModP61Bv_exact (x : BitVec 64) :
     shiftedModP61Bv x = BitVec.ofNat 64 (x.toNat % P61) := by
   unfold shiftedModP61Bv; dsimp only
@@ -3991,7 +3993,7 @@ theorem opt_ct_is_zero64_abi_ct_equiv :
 
 /-- Mutant 1 (Subtle Carry-Overflow Bug): a `wc_mac_block_p61` that folds the masked product twice and
     ends in the 3-insn zero-if-P61 finalizer (`sltu; sub zero; and`). Passes `(0,0,0)`, `(1,1,1)`, `(1, P61-1, 1)`, and `(P61-1, P61-1, P61-1)`,
-    but FAILS on CEGIS counterexample `(k1 = 2^32 + 2, k2 = P61 - 1, msg = 2^31 - 1)` where `t = 2^61`! -/
+    but fails on `(k1 = 2^32 + 2, k2 = P61 - 1, msg = 2^31 - 1)` where `t = 2^61`! -/
 def mut_wc_mac_zero_if_p61_words : List (BitVec 32) := [
 {mut_mac_zero_p61}
 ]
@@ -4141,11 +4143,11 @@ theorem mutant_ct_eq_secret_branch_rejected :
 /-! ### Section 3: Browser-Wasm-Friendly Headline Bundle (`superopt_crypto_certs_headline_bundle`) -/
 
 /-- **Headline Bundle (`superopt_crypto_certs_headline_bundle`):**
-    Combines all 7 CEGIS-synthesized constant-time, C-ABI frame-preserving cryptographic,
-    Mersenne-61 field-arithmetic, and bit-manipulation certificates (`100 → 50` insns, `-50.0%`,
+    Combines the certificates of all 7 constant-time, C-ABI frame-preserving cryptographic,
+    Mersenne-61 field-arithmetic, and bit-manipulation kernels (`100 → 50` insns, `-50.0%`,
     `2 → 0` secret branches) together with static `ConstTime.checkBlockCtOk` proofs and all
     4 kernel-rejected negative-control mutants. Engineered for single-threaded browser
-    `nanoda_lib 0.4.33` Wasm verification (`<= 22 MiB` raw / `<= 256 MB` RAM / `<= 5,000 ms`):
+    `nanoda_lib 0.4.33` Wasm verification (`<= 25 MiB` raw / `<= 256 MB` RAM / `<= 5,000 ms`):
     `opt_wc_mac_block_words` is certified directly against `PhysProofISA.ItsCrypto.wcMac61`
     with full C-ABI/memory/`UartAndPrivCsrPreserved` framing (avoiding redundant re-export of
     `RustcCryptoValidation`, already exported as `leanos_rustc_crypto`), while full
@@ -4299,7 +4301,7 @@ def emit_cegis_system_sim_ledger(
     *,
     policy_model: str = "Gemini Neon (High)",
 ) -> Dict[str, Any]:
-    """Emit a deterministic zero-PII `physproof-system-sim/v1` ledger from CEGIS results (+0 B ROM/Wasm)."""
+    """Emit a deterministic zero-PII `physproof-system-sim/v1` ledger from the results (+0 B ROM/Wasm)."""
     scripts_root = REPO_ROOT / "scripts"
     if str(scripts_root) not in sys.path:
         sys.path.insert(0, str(scripts_root))
@@ -4318,7 +4320,7 @@ def emit_cegis_system_sim_ledger(
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Offline CEGIS / Z3-assisted RV64IM superoptimizer & pure-Lean 4 crypto certificate loop"
+        description="Choose short RV64IM kernels from fixed candidate lists and emit their Lean 4 certificates"
     )
     ap.add_argument("--rustc-crypto-lean", type=pathlib.Path, default=RUSTC_CRYPTO_LEAN)
     ap.add_argument(
@@ -4332,7 +4334,7 @@ def main() -> int:
     ap.add_argument("--verify-lean", action="store_true", help="Run lake build + #print axioms check")
     ap.add_argument("--emit-qemu-bin", type=pathlib.Path, default=None, help="Write raw bare-metal RV64IM ROM binary (.bin)")
     ap.add_argument("--emit-qemu-elf", type=pathlib.Path, default=None, help="Write static ELF64 QEMU virt regression image (.elf + .bin)")
-    ap.add_argument("--json-out", type=pathlib.Path, default=None, help="Write CEGIS synthesis telemetry JSON")
+    ap.add_argument("--json-out", type=pathlib.Path, default=None, help="Write the candidates tried and their counterexamples as JSON")
     ap.add_argument(
         "--sim-ledger",
         type=pathlib.Path,
@@ -4352,8 +4354,8 @@ def main() -> int:
     tot_o = sum(len(r.opt_words) for r in results.values())
     tot_it = sum(r.iterations for r in results.values())
     print(
-        f"[cegis] Synthesized & verified {len(results)}/7 RV64IM crypto/field/CT kernels "
-        f"(backend={eff_backend}, z3_installed={HAS_Z3}, total_cegis_iters={tot_it}):"
+        f"[cegis] {len(results)}/7 RV64IM crypto/field/CT kernels chosen from the candidate lists "
+        f"(backend={eff_backend}, z3_installed={HAS_Z3}, candidates_checked={tot_it}):"
     )
     for r in results.values():
         print(
@@ -4375,9 +4377,9 @@ def main() -> int:
     if args.check_lean:
         existing = args.check_lean.read_text(encoding="utf-8")
         if existing.replace("\r\n", "\n") != lean_src.replace("\r\n", "\n"):
-            print(f"ERROR: {args.check_lean} drifts from deterministic CEGIS output!", file=sys.stderr)
+            print(f"ERROR: {args.check_lean} differs from the output of this script!", file=sys.stderr)
             return 1
-        print(f"[check-lean] {args.check_lean} matches deterministic CEGIS output byte-for-byte")
+        print(f"[check-lean] {args.check_lean} matches the output of this script byte for byte")
 
     if args.emit_qemu_bin or args.emit_qemu_elf:
         h_words = build_crypto_qemu_selftest_words(results)

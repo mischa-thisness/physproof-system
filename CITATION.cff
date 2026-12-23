@@ -33,7 +33,7 @@ abstract: >-
   information-theoretic cryptography (PhysProofISA); dual-verified #![no_std]
   Rust firmware (Charon+Aeneas refinement in isolated os-aeneas/ and live
   rustc 1.100.0 RV64GC translation validation across 12 helpers / 140 insns),
-  offline & CEGIS RV64IM superoptimizer certificates, compositional 5-kernel
+  certificates for shortened RV64IM kernels, compositional 5-kernel
   ROM splicing, and Stage-3 Sv39 microkernel (PhysProofOS); stratified
   pure-CIC_0 (0 axioms, 0 Quot, 0 opaque) CMOS static-discipline spine
   (Cmos0, CmosMutants0, CmosBridge, SOC-014, 150 theorems), non-speculative

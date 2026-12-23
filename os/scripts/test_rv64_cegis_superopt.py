@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit & regression tests for the offline CEGIS / Z3-assisted RV64IM superoptimizer."""
+"""Tests for `rv64_cegis_superopt.py`: candidate selection, emitted Lean file and test ROM."""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertTrue(ok_i)
             self.assertEqual(r_i[10], val, f"load_imm64_exact failed on {hex(val)}")
 
-    def test_all_seven_targets_compressed_ct_abi_and_genuine_cegis_refinement(self) -> None:
+    def test_all_seven_targets_are_shorter_and_reject_wrong_candidates_first(self) -> None:
         expected = {
             "wc_mac_block_p61": (48, 14, 3),
             "p61_mul": (17, 9, 3),
@@ -145,7 +145,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertEqual(len(res.baseline_words), b_len)
             self.assertEqual(len(res.opt_words), o_len)
             self.assertLess(len(res.opt_words), len(res.baseline_words))
-            self.assertGreaterEqual(res.iterations, min_iters, f"{name} must perform multi-round CEGIS refinement")
+            self.assertGreaterEqual(res.iterations, min_iters, f"{name} must reject wrong candidates first")
             self.assertEqual(len(res.cegis_trace), res.iterations)
             self.assertTrue(res.cegis_trace[-1].verified)
             for prev in res.cegis_trace[:-1]:
@@ -191,7 +191,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
         self.assertTrue(self.results["ct_eq64"].opt_ct_ok)
         self.assertFalse(self.results["ct_is_zero64"].baseline_ct_ok)
         self.assertTrue(self.results["ct_is_zero64"].opt_ct_ok)
-        # ct_is_zero64 CEGIS trace refines past both `xori 1` (cex=2) and signed `slti 1` (cex=2^63)!
+        # ct_is_zero64: the trace goes past both `xori 1` (cex=2) and signed `slti 1` (cex=2^63)!
         z_res = self.results["ct_is_zero64"]
         cexs = [it.counterexample[10] for it in z_res.cegis_trace[:-1] if it.counterexample is not None]
         self.assertIn(2, cexs)
@@ -207,7 +207,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 cegis.resolve_backend("z3")
 
-        # Pure-Python CEGIS fallback must be 100% deterministic across repeated runs
+        # The Python backend gives the same result on every run
         r2 = cegis.run_all_cegis_targets(backend="python")
         for name, r1 in self.results.items():
             self.assertEqual(r1.opt_words, r2[name].opt_words)

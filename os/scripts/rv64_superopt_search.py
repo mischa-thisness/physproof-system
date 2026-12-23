@@ -6,8 +6,8 @@ untrusted solver in the Lean 4 kernel:
 
 1. Parses live `rustc 1.100.0` machine-word definitions directly from
    `os/PhysProofOS/RustcValidation.lean`.
-2. Runs deterministic offline enumerative / SWAR bit-vector synthesis in strictly increasing
-   instruction count (`L < len(rustc)`) with concrete fingerprint pruning, `ConstTime` taint
+2. Sweeps the constants of a few hand-written program templates per kernel, in order of
+   instruction count (`L < len(rustc)`), with concrete fingerprint pruning, `ConstTime` taint
    filtering, C-ABI callee-saved & memory-frame filtering, and exhaustive + seeded-PRNG
    differential verification against the live `rustc` binary oracle.
 3. Emits a standalone pure-Lean 4 kernel certificate module (`os/PhysProofOS/SuperoptCerts.lean`)
