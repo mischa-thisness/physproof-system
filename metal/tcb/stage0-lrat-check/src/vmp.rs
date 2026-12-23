@@ -230,6 +230,8 @@ pub fn verify_vmp_container(
 }
 
 /// Zero-trust Stage-0 TCB gate (`VCG -> CNF + LRAT`): enforces exact byte-for-byte `expected_packed_cnf`.
+///
+/// Closes the dummy-UNSAT CNF substitution vector (`[[1], [-1]]` with valid CRC32 bindings).
 pub fn verify_vmp_container_against_vcg_cnf_with_scratch(
     vmp_bytes: &[u8],
     expected_text_crc32: u32,

@@ -17,8 +17,9 @@
 //! - The authorised exit `ECALL`. Every other backward branch and every `JALR` is refused.
 //!
 //! **Epistemic Boundary (`CNL-20261220-BC75`):** Imperative `#![no_std]` Rust abstract
-//! interpretation inside `metal/tcb/`; emitted 19-byte packed CNF is a wire-protocol admission
-//! token bound by `stage0-lrat-check`, NOT a bit-precise SMT reduction of machine semantics.
+//! interpretation inside `metal/tcb/` (not yet Lean-verified; Lean-proved RV64IM VCG is P1);
+//! emitted 19-byte packed CNF is a wire-protocol admission token bound by `stage0-lrat-check`,
+//! NOT a bit-precise SMT reduction of machine semantics.
 
 use vm_pcbm_format::{CAP_FB_MMIO, CAP_UART_MMIO, ISA_RV64GC, PcbmHeader};
 
