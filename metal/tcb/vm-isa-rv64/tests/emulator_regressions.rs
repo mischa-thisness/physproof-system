@@ -70,3 +70,26 @@ fn a_split_doubleword_is_refused_in_machine_mode_too() {
         assert_eq!(trap(&m, CODE), Some((TrapCause::LoadAccessFault as u64, DATA)), "lock bit {lock:#x}");
     }
 }
+
+/// Section 3.7.1: `pmpaddr` holds bits 55..2 of an address, and bits 63..54 read as zero.
+#[test]
+fn pmpaddr_has_54_bits() {
+    let mut m = machine(&[]);
+    for i in 0..8 {
+        m.write_csr_mmode(csr::PMPADDR0 + i, u64::MAX);
+        assert_eq!(m.read_csr_mmode(csr::PMPADDR0 + i), (1 << 54) - 1);
+    }
+}
+
+/// Section 2.1: a write to a CSR whose address has both top bits set is an illegal instruction.
+/// Unprivileged ISA, sections 2.5.1 and 2.5.2: a jump or taken branch to an address that is not a
+/// Section 3.1.14: without compressed instructions the low two bits of `mepc` are zero.
+#[test]
+fn mepc_is_a_multiple_of_4() {
+    let mut m = machine(&[I::Csrrw { rd: ZERO, rs1: S1, csr: csr::MEPC }, I::Mret]);
+    m.regs[S1 as usize] = DATA + 3;
+    m.step();
+    assert_eq!(m.mepc, DATA);
+    m.step();
+    assert_eq!(m.pc, DATA);
+}

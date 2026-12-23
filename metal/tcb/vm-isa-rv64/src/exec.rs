@@ -34,6 +34,9 @@ pub const PMP_L: u8 = 1 << 7;
 /// Catch-all 56-bit physical address space NAPOT mask (`pmpaddr` covering all physical RAM/MMIO).
 pub const PMP_NAPOT_ALL: u64 = 0x003F_FFFF_FFFF_FFFF;
 
+/// Bits of a `pmpaddr` CSR that exist: bits 55..2 of an address.
+const PMPADDR_BITS: u64 = (1 << 54) - 1;
+
 /// Default static RAM span starting at `0x8000_0000` (256 KiB covering Monitor + Code + Arena).
 pub const DEFAULT_RAM_SIZE: usize = 256 * 1024;
 
@@ -554,7 +557,7 @@ impl Rv64Emulator {
                 // Set MIE = MPIE, MPIE = 1, MPP = U(0)
                 self.mstatus &= !((1 << 3) | (1 << 7) | (0b11 << 11));
                 self.mstatus |= (mpie << 3) | (1 << 7);
-                next_pc = self.mepc;
+                next_pc = self.mepc & !0b11;
             }
             Instruction::Wfi => {
                 if self.priv_mode != PrivMode::Machine {
@@ -642,7 +645,7 @@ impl Rv64Emulator {
             csr::MIE => self.mie = val,
             csr::MTVEC => self.mtvec = val,
             csr::MSCRATCH => self.mscratch = val,
-            csr::MEPC => self.mepc = val,
+            csr::MEPC => self.mepc = val & !0b11,
             csr::MCAUSE => self.mcause = val,
             csr::MTVAL => self.mtval = val,
             csr::MIP => self.mip = val,
@@ -679,7 +682,7 @@ impl Rv64Emulator {
                         return;
                     }
                 }
-                self.pmpaddr[idx] = val;
+                self.pmpaddr[idx] = val & PMPADDR_BITS;
             }
             _ => {}
         }
