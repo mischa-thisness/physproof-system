@@ -19,8 +19,10 @@ Phase-1 / Stage-1 / Stage-2 definitions or proofs:
   `mstatus`. All traps go to M-mode.
 - **Live 3-Level Sv39 Virtual-to-Physical Translation (`translateStage3`)** inside `stepStage3`:
   separates Sv39 Page Faults (`mcause = 12/13/15`) from hardware PMP Access Faults
-  (`mcause = 1/5/7`), matching QEMU `virt` and `physproof-live/crates/physproof-riscv/src/lib.rs`
-  byte-for-byte.
+  (`mcause = 1/5/7`).
+
+The test in `scripts/lockstep/` compares `stepStage3` step by step with the core `PhysProofSoC.SocCore`, the core with
+its Rust version `soc-wasm`, and both with the simulator of the official Sail model.
 -/
 
 namespace PhysProofISA.Stage3Isa

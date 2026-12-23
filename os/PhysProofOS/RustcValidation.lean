@@ -7,7 +7,7 @@ import PhysProofISA.Stage3Isa
 # PhysProofOS.RustcValidation — Real `rustc` RV64GC Machine-Code Translation Validation
 
 Closes the final Trusted Computing Base (TCB) link between verified `#![no_std]` Rust firmware
-(`firmware/src/lib.rs`) and bare-metal RISC-V RV64GC hardware execution (`PhysProofISA.Stage3Isa.stepStage3`):
+(`firmware/src/lib.rs`) and bare-metal RISC-V RV64IM hardware execution (`PhysProofISA.Stage3Isa.stepStage3`):
 
 1. `firmware/rv64-bin/src/lib.rs` exports 10 `#[no_mangle] pub extern "C"` wrappers calling the
    real `lean_os_firmware` functions directly (zero re-implementation), compiled with live

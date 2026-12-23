@@ -5,7 +5,7 @@ import PhysProofISA.Sv39Hw
 /-!
 # PhysProofOS.SecurityProof — P=NP- & P=BQP-Invariant Hardware Isolation & Noninterference
 
-Mechanically verifies the Stage-1 RV64GC hardware-enforced 4-entry locked PMP isolation model
+Mechanically verifies the Stage-1 RV64I hardware-enforced 4-entry locked PMP isolation model
 (`PhysProofISA.Rv64.SecureState`) with **0 `sorry`**, **0 custom axioms**, and **0 `ofReduceBool`**
 (strictly pure Lean kernel proofs depending only on `⊆ [propext, Classical.choice, Quot.sound]`),
 under universal quantification over ALL arbitrary untrusted U-mode binaries/memory and ANY step

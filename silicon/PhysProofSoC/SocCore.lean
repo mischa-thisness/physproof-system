@@ -12,7 +12,8 @@ Cycle-accurate, strictly non-speculative, cacheless System-on-Chip synchronous F
 for `PhysProof-SoC v0.2`:
 - **4-Phase Synchronous FSM (`fetch -> decode -> exec -> wb`):** Zero speculation, zero shared
   caches, fixed 4-cycle instruction retirement refining `PhysProofISA.Stage3Isa.stepStage3` (and
-  backward-compatible with `PhysProofISA.Rv64.stepSecure`).
+  backward-compatible with `PhysProofISA.Rv64.stepSecure`). The CSR `mcycle` counts instructions, as in
+  `stepStage3`, and not clock cycles. `SocState.clkCount` counts clock cycles.
 - **All instructions and CSRs of `PhysProofISA.Stage3Isa`:** RV64I + RV64M + RV64W + Zicsr, the privileged
   instructions and the CSRs of M-mode and S-mode. The core adds `custom-0`, the M-mode MMIO window, the
   Vault gate and two telemetry CSRs.
@@ -207,6 +208,8 @@ structure RtlSignals where
   vaultZeroize  : Bool       := false
   mac61Active   : Bool       := false
   custom0Active : Bool       := false
+  /-- The mode of the machine is below M and `satp` selects Sv39. Loads and stores in M-mode with `MPRV = 1` can be
+      translated too; this signal does not show it. -/
   sv39Active    : Bool       := false
   uartTxValid   : Bool       := false
   uartTxByte    : BitVec 8   := 0#8
@@ -218,6 +221,7 @@ structure RtlSignals where
 structure SocState where
   arch            : Stage3State := {}
   phase           : FsmPhase    := .fetch
+  /-- Clock cycles since reset. An instruction takes four, but `arch.mcycle` counts it as one. -/
   clkCount        : Nat         := 0
   -- Pipeline / FSM latches
   ir              : BitVec 32   := 0#32
@@ -700,7 +704,8 @@ def execStage3Insn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   | .base baseOp => execBaseInsn s stf nextPc word baseOp
 
 /-- Compute the `exec`-phase architectural transition and physical wire signals from latched
-    `s.fetchStatus` and `s.decOp`. -/
+    `s.fetchStatus` and `s.decOp`. `mcycle` goes up by 1 here, that is once per instruction and not
+    once per clock cycle. -/
 def execDatapath (s : SocState) : ExecOutcome :=
   let st := s.arch
   let stf := bumpWalk { st with mcycle := st.mcycle + 1 }
@@ -726,7 +731,8 @@ def execDatapath (s : SocState) : ExecOutcome :=
         mkOutcome s st2 rd (vce := true) (vwe := true) (vzero := true) (c0Act := true)
           (extraE := eZ) (extraT := tZ)
 
-/-- Execute ONE synchronous hardware clock cycle (`posedge clk`) of `PhysProof-SoC v0.2`. -/
+/-- Execute ONE synchronous hardware clock cycle (`posedge clk`) of `PhysProof-SoC v0.2`. Every cycle counts in
+    `clkCount`. -/
 def rtlStep (s : SocState) : SocState :=
   let locks := pmpLockWireVec s.arch.pmpcfg0
   let sv39On := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39
