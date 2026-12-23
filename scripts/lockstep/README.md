@@ -9,6 +9,7 @@ same programs and compares every step.
 | `lean-soc` | `PhysProofSoC.SocCore.rtlStep`, four clock cycles per step | `lean-isa` |
 | `soc-wasm` | `silicon/crates/soc-wasm`, which the public site runs | `lean-soc` |
 | `vm-isa-rv64` | `metal/tcb/vm-isa-rv64`, the emulator that the fuzz test of the program gates uses | `lean-isa` |
+| `sail` | the simulator of the official Sail model, only if it is given ([below](#comparing-with-the-official-sail-model)) | `lean-isa`, `lean-soc` |
 
 ```text
 python3 scripts/check.py lockstep                                   # what CI runs
@@ -22,7 +23,7 @@ program to `build/check/lockstep/`. `lockstep.py replay FILE` runs it again.
 
 A pass says that the models agree on these programs, except for the accepted differences. It proves
 nothing about other programs, and it does not say that the models follow the RISC-V specification:
-an error that all of them share is not visible here. That needs an outside reference (see below). The
+an error that all of them share is visible only in the comparison with the Sail model (see below). The
 Lean traces come from compiled code, so they also depend on the Lean compiler, which the theorems do not.
 The test compares the state after each instruction. It does not compare the signals of single clock cycles
 (`RtlSignals` in Lean, `WireSample` in `soc-wasm`).
@@ -43,6 +44,7 @@ A new difference is a bug in one of the models or a new entry in `isa/DEVIATIONS
 - `generate.py`: the fixed programs and the random ones.
 - `rv64.py`: encoder, decoder and disassembler.
 - `compare.py`: reading of traces, the rules, the comparison.
+- `sail.py`: runs the simulator of the Sail model and converts its log.
 - `lockstep.py`: runs the models, minimises failing programs, checks the coverage.
 - `faults.py`: the faults for `lockstep.py faults`.
 - `silicon/PhysProofSoC/LockstepTrace.lean` and `twins/`: the programs that print the traces.
@@ -106,21 +108,32 @@ If `mtvec` is 0, a trap stops the machine (DEV-ISA-016). The line then ends afte
 `end stop`. The other reasons are `halt` after `wfi` and `limit` after the largest number of steps. Behind
 the reason there can be totals of the form `<name>=<value>`; they are compared if both traces have them.
 
-## Adding an outside reference
+## Comparing with the official Sail model
 
-The next one is meant to be the simulator that is built from the official Sail model. It is not part of
-this repository, and nothing here has been compared with it yet. It needs an adapter with this job:
+The simulator that is built from the [official Sail model](https://github.com/riscv/sail-riscv) can be a fifth machine. It is not part of
+this repository, and CI does not run it.
 
-1. Write the programs with `lockstep.py generate FILE`, or take any file in the format above.
-2. For each program, put the words into the memory of the simulator, set the start state above, and run it
-   with the RAM and UART addresses above and 8 PMP entries.
-3. Turn its log into a trace. The format needs only what a log of register and memory writes contains. The
-   adapter keeps the registers, the CSRs and the RAM, and prints what is different after each step. An
-   access to an address without a device must raise an access fault.
-4. Compare: `lockstep.py replay FILE --reference sail=TRACE`.
+1. Download `sail-riscv-Linux-x86_64.tar.gz` of release 0.17.1 (3.2 MB) and compare its SHA-256 with
+   `840cc6e51834ad9ef2906bb96f948aee6d5e18ddbe6d40fc30310c58b9d8893d`.
+2. Unpack it and run one of these commands with the path of its `bin/sail_riscv_sim`:
 
-The reference is compared with `lean-isa`. Only the rules with the pair `SPEC` in `compare.py` apply to it. They
-cover open entries of `isa/DEVIATIONS.md` in which the Lean model does not do what the specification says, and
-they are a start: DEV-ISA-003, 004, 016 and 018, the other CSRs of 008 and the other values of 017 have no rule
-yet, because there was no trace to test one with. Choices that the specification leaves open, such as misaligned
-accesses, have to be configured in the simulator as listed there, or need a rule.
+```text
+python3 scripts/lockstep/lockstep.py run --sail PATH     # the programs of the CI run
+python3 scripts/lockstep/lockstep.py roms --sail PATH    # the images of os/build/ up to their last instruction
+python3 scripts/lockstep/lockstep.py replay FILE --sail PATH
+```
+
+With `sail_riscv_sim` on `PATH`, `python3 scripts/check.py lockstep-sail` does both.
+
+`sail.py` configures the simulator as the machine of `Stage3Isa`, puts a program into an ELF file, and turns the log into a trace.
+A few instructions outside the RAM of the program set the start state. A line of the log that it does not know is an error.
+`lean-isa` and `lean-soc` are both compared with it, under the rules with the pairs `SPECS` in `compare.py`. These say where the Lean models
+differ from the specification. Before any rule is asked, the step of the reference has to be one that its instruction can
+make, so a rule cannot hide an unrelated difference. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
+lists what the comparison has shown.
+
+## Adding another reference
+
+Any other simulator needs only a trace in the format above. `lockstep.py generate FILE` writes the programs, and
+`lockstep.py replay FILE --reference NAME=TRACE` compares a trace of them with `lean-isa`. The simulator needs the RAM and UART addresses and the start state
+above and 8 PMP entries, and an access to an address without a device has to raise an access fault. `sail.py` is an example.

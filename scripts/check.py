@@ -72,6 +72,7 @@ TOOLS: dict[str, Tool] = {
     "verilator": program("verilator", "install the package `verilator`"),
     "iverilog": program("iverilog", "install the package `iverilog`"),
     "yosys": program("yosys", "install the package `yosys`"),
+    "sail_riscv_sim": program("sail_riscv_sim", "unpack a release of https://github.com/riscv/sail-riscv and add its bin/ to PATH (scripts/lockstep/README.md)"),
     f"Rust target {WASM}": Tool(f"rustup target add {WASM}", lambda: has_rust_target(WASM)),
     f"Rust target {RV64}": Tool(f"rustup target add {RV64}", lambda: has_rust_target(RV64)),
     f"rustc {RUSTC_PINNED} for {RV64}": Tool(
@@ -195,6 +196,16 @@ CHECKS: list[Check] = [
         "the lockstep test finds every known fault in a copy of a model",
         (py("scripts/lockstep/lockstep.py", "faults"),),
         needs=("lake", "cargo"),
+        after=("lockstep",),
+    ),
+    Check(
+        "lockstep-sail",
+        "the Lean models and the simulator of the official Sail model agree, also on the kernel images",
+        (
+            py("scripts/lockstep/lockstep.py", "roms", "--sail", "sail_riscv_sim"),
+            py("scripts/lockstep/lockstep.py", "run", "--sail", "sail_riscv_sim"),
+        ),
+        needs=("lake", "cargo", "sail_riscv_sim"),
         after=("lockstep",),
     ),
     # Simulators and netlists

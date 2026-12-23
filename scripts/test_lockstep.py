@@ -13,6 +13,7 @@ sys.path.insert(0, str(REPO / "scripts" / "lockstep"))
 import compare as cmp  # noqa: E402
 import lockstep  # noqa: E402
 import rv64  # noqa: E402
+import sail  # noqa: E402
 from faults import FAULTS  # noqa: E402
 from generate import DRAM, DRAM_SIZE, Program, directed_programs, parse, random_programs  # noqa: E402
 
@@ -205,6 +206,141 @@ class Rules(unittest.TestCase):
         self.assertEqual(cmp.unknown_entries(text), [])
         self.assertIn("DEV-VM-001", cmp.unknown_entries(text.replace("| DEV-VM-001 |", "| DEV-VM-999 |")))
         self.assertTrue(all(rule.about and rule.pairs for rule in cmp.RULES))
+
+
+class SailRules(unittest.TestCase):
+    PAIR = ("lean-isa", "sail")
+
+    def test_no_rule_accepts_what_the_instruction_cannot_change(self) -> None:
+        cycle = rv64.encode("csrrs", rd=5, csr=0xC00)
+        a, b = f"80000000 {cycle:08x} 3", f"80000000 {cycle:08x} 3 trap=2:{cycle:x} pc=80000500 mcause=2 mtval={cycle:x} mepc=80000000"
+        self.assertIsNone(compare(self.PAIR, [a], [b])[0])
+        for other in ("x3=1", "[80003000]=1", "satp=1", "uart=0"):
+            with self.subTest(other):
+                self.assertIsNotNone(compare(self.PAIR, [a], [f"{b} {other}"])[0])
+        self.assertIsNotNone(compare(self.PAIR, [a], [b.replace("mcause", "priv=2 mcause")])[0])
+
+    def test_the_uart_can_send_a_zero(self) -> None:
+        sb = rv64.encode("sb", rs1=20, rs2=0)
+        self.assertEqual(compare(cmp.SOC_TWIN, [f"80000000 {sb:08x} 3 uart=0"], [f"80000000 {sb:08x} 3"])[0].items, ["uart"])
+
+    # A page table at 80008000 maps 80000000 to itself with a superpage of 1 GiB.
+    ENTRY = 0x80000 << 10 | 0xDF
+    TABLES = {0x80008010: ENTRY & 0xFFFFFFFF, 0x80008014: ENTRY >> 32}
+    CSRRW = rv64.encode("csrrw", rs1=5, csr=0x180)
+    ENTER = [f"80000000 {CSRRW:08x} 3 satp=8000000000080008", f"80000004 {rv64.WORDS['mret']:08x} 3 priv=0"]
+    STORE = f"80000008 {rv64.encode('sd', rs1=6, rs2=7):08x} 0 [80008010]=0"
+    SFENCE = f"8000000c {rv64.encode('sfence.vma'):08x} 1"
+
+    def under_sv39(self, a: list[str], b: list[str]) -> cmp.Divergence | None:
+        program = Program("p", 10, self.TABLES)
+        return cmp.compare(program, self.PAIR, ([*self.ENTER, *a], "end limit"), ([*self.ENTER, *b], "end limit"), cmp.Tally())
+
+    def test_an_old_translation_needs_a_changed_page_table(self) -> None:
+        fault, fetch = "8000000c - 0 trap=12:8000000c pc=80000500 priv=3 mcause=c", f"8000000c {NOP:08x} 0"
+        self.assertIsNone(self.under_sv39([self.STORE, fault], [self.STORE, fetch]))
+        self.assertIsNotNone(self.under_sv39([fault], [fetch]), "nothing has changed")
+        self.assertIsNotNone(self.under_sv39([self.STORE, self.SFENCE, fault], [self.STORE, self.SFENCE, fetch]), "the TLB is empty")
+
+    def test_an_old_translation_explains_only_memory_accesses(self) -> None:
+        addi = rv64.encode("addi", rd=5, imm=1)
+        a, b = (f"8000000c {addi:08x} 0 x5={value}" for value in (1, 2))
+        self.assertIsNotNone(self.under_sv39([self.STORE, a], [self.STORE, b]))
+
+    def test_a_refused_page_table_entry_has_to_be_wrong(self) -> None:
+        fetch, fault = f"80000008 {NOP:08x} 0", "80000008 - 0 trap=12:80000008 pc=80000500 priv=3 mcause=c"
+        self.assertIsNotNone(self.under_sv39([fetch], [fault]))
+        for bits, accepted in ((1 << 61, True), (1 << 54, True), (1 << 53, False)):
+            entry = self.ENTRY | bits
+            program = Program("p", 10, {0x80008010: entry & 0xFFFFFFFF, 0x80008014: entry >> 32})
+            found = cmp.compare(program, self.PAIR, ([*self.ENTER, fetch], "end limit"), ([*self.ENTER, fault], "end limit"), cmp.Tally())
+            with self.subTest(hex(bits)):
+                self.assertEqual(found is None, accepted)
+
+    def test_only_an_unsupported_cause_is_ignored(self) -> None:
+        word = rv64.encode("csrrw", rs1=5, csr=0x342)
+        for cause, accepted in ((10, True), (14, True), (0x80002000, True), (2, False), (15, False)):
+            with self.subTest(cause):
+                self.assertEqual(compare(self.PAIR, [f"80000000 {word:08x} 3 mcause={cause:x}"], [f"80000000 {word:08x} 3"])[0] is None, accepted)
+
+
+class SailLog(unittest.TestCase):
+    """The conversion of a log. `scripts/check.py lockstep-sail` runs the simulator itself."""
+
+    PROGRAM = Program("p", 9, {DRAM: 0x00500293, DRAM + 4: 0x00000073})
+
+    def boot(self) -> str:
+        blocks = ["Entry point: 0x7ff80000"]
+        for i, word in enumerate(sail.boot_code()):
+            insn = rv64.decode(word)
+            blocks[-1] += f"\nmem[X,0x{sail.BOOT + 4 * i:016X}] -> 0x0000\n[{i}] [M]: 0x{sail.BOOT + 4 * i:016X} (0x{word:08X}) text"
+            if insn.name in ("lui", "addi"):
+                value = {0: 0x2000, 1: 0x1800}.get(i, 0)
+                blocks[-1] += f"\nx{insn.rd} <- 0x{value:016X}"
+            if insn.name == "csrrs":
+                blocks[-1] += "\nCSR mstatus (0x300) <- 0x0000000A00001800"
+            blocks.append("")
+        return "\n\n".join(block.strip("\n") for block in blocks[:-1]) + "\n\n"
+
+    STEPS = """\
+[36] [M]: 0x0000000080000000 (0x00500293) addi x5, x0, 0x5
+x5 <- 0x0000000000000005
+
+[37] [M]: 0x0000000080000004 (0x00000073) ecall
+trapping from M to M to handle m-call
+handling exc#m-call at priv M | tval=0x0000000000000000 | tval2=0x0000000000000000 | tinst=0x0000000000000000
+CSR mstatus (0x300) <- 0x0000000A00001800
+CSR mcause (0x342) <- 0x000000000000000B
+CSR mtval (0x343) <- 0x0000000000000000
+CSR mepc (0x341) <- 0x0000000080000004
+
+[38] [M]: 0x0000000080000500 (0x00533423) sd x5, 0x8(x6)
+mem[W,0x0000000080003008] <- 0x0000000000000005
+
+[39] [M]: 0x0000000080000504 (0x005A0023) sb x5, 0x0(x20)
+mem[W,0x0000000010000000] <- 0x05
+
+[40] [M]: 0x0000000080000508 (0x10500073) wfi
+entering WAIT-WFI state at PC 0x0000000080000508
+
+[41] [M]: 0x000000008000050C (0x00000013) addi x0, x0, 0x0
+"""
+
+    def test_conversion(self) -> None:
+        steps, end = sail.convert(self.PROGRAM, self.boot() + self.STEPS)
+        self.assertEqual(steps, [
+            "80000000 00500293 3 x5=5",
+            "80000004 00000073 3 trap=11:0 pc=80000500 mcause=b mepc=80000004",
+            "80000500 00533423 3 [80003008]=5",
+            "80000504 005a0023 3 uart=5",
+            "80000508 10500073 3",
+        ])  # fmt: skip
+        self.assertEqual(end, "end halt")
+
+    def test_a_line_that_is_not_known_is_an_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unknown line"):
+            sail.convert(self.PROGRAM, self.boot() + self.STEPS + "f1 <- 0x0000000000000005\n")
+
+    def test_the_start_state_is_checked(self) -> None:
+        """The simulator starts with an address in x11. The boot code has to clear every register."""
+        x11 = next(i for i, word in enumerate(sail.boot_code()) if rv64.decode(word).rd == 11)
+        for old, new in [("x11 <- 0x0000000000000000", "x11 <- 0x0000000000001000"), ("0x0000000A00001800", "0x0000000A00000000")]:
+            with self.subTest(old), self.assertRaisesRegex(ValueError, "the start of the log|does not start"):
+                sail.convert(self.PROGRAM, self.boot().replace(old, new) + self.STEPS)
+        self.assertGreater(x11, 0)
+
+    def test_a_log_that_is_too_short_is_an_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, "the log ends"):
+            sail.convert(self.PROGRAM, self.boot() + self.STEPS.split("\n\n")[0])
+
+    def test_configuration_text(self) -> None:
+        self.assertEqual(sail.read_config('{ // a comment\n "a": "x // y", "b\\"//": 1 // "c"\n}'), {"a": "x // y", 'b"//': 1})
+
+    def test_the_image(self) -> None:
+        image = sail.program_elf(self.PROGRAM)
+        self.assertEqual(image[:4], b"\x7fELF")
+        self.assertEqual(int.from_bytes(image[24:32], "little"), sail.BOOT)
+        self.assertEqual(image[-DRAM_SIZE:][:8], bytes.fromhex("93025000 73000000"))
 
 
 class Minimising(unittest.TestCase):

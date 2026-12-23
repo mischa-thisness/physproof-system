@@ -654,6 +654,7 @@ def directed_programs() -> list[Program]:
     one("mcycle", ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mcycle"]}), ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}))
     one("ebreak", ("ebreak", {}), ("csrrs", {"rd": 7, "csr": CSRS["mtval"]}))
     one("reserved-pmpcfg", ("csrrwi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
+    one("mstatus-fields", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}))
     one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 3}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
     programs.append(machine_program("reserved-fence", lambda b: b.word(encode("fence") | 7 << 12)))
 
