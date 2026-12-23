@@ -11,7 +11,7 @@ sources:
     authors: [Andrew Waterman, Krste Asanovic, John Hauser]
     id: https://riscv.org/technical/specifications/
     type: specification
-    location: "Section 3.7 (8-Entry Physical Memory Protection), Section 4.4 (Sv39 Page-Based 39-Bit Virtual Memory), and synchronous execution of RV64I with word instructions, four RV64M instructions and Zicsr"
+    location: "Section 3.7 (8-Entry Physical Memory Protection), Section 4.4 (Sv39 Page-Based 39-Bit Virtual Memory), and synchronous execution of RV64I with word instructions, RV64M and Zicsr"
     relationship: formalizes
     author_endorsement: n/a
   - title: Irreversibility and Heat Generation in the Computing Process

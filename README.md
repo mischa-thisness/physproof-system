@@ -235,7 +235,7 @@ physproof-system/
 │   ├── wasm_verify_gate.mjs          # Isolated 1T WebAssembly.Instance RAM/latency verifier (<=25 MiB / 256 MB / 5s)
 │   ├── nanoda-verify/                # Native Rust verifier pinned to upstream nanoda_lib 0.4.33 (rev 7aa17cf)
 │   └── nanoda-wasm/                  # Hermetic wasm32-unknown-unknown nanoda_lib 0.4.33 verifier
-├── isa/                              # Layer 3 (PhysProofISA, zero deps): Rv64Isa, Sv39Mmu, Stage3Isa, ItsCrypto, ConstTime
+├── isa/                              # Layer 3 (PhysProofISA, zero deps): Rv64Isa, Sv39Mmu, Sv39Hw, Stage3Isa, Stage3Spec, ItsCrypto, ConstTime, Bits, ExecView
 ├── os/                               # Layer 4 (PhysProofOS, depends ONLY on ../isa): BootProof, SecurityProof, Stage0LratValidation,
 │   ├── PhysProofOS/                  #   Microkernel, P61Rv64Mac, Rustc{,Crypto}Validation, MicrokernelHandler, Superopt{Equiv,Certs,RomSplice,CryptoCerts}, Stage3Sv39Ipc, Stage3Regression
 │   ├── firmware/                     #   #![no_std] Rust firmware crate + rv64-bin staticlib target
@@ -368,7 +368,10 @@ CI checks every constant of every module in `isa/`, `os/`, `silicon/` and `integ
 | [`isa/PhysProofISA/Rv64Isa.lean`](isa/PhysProofISA/Rv64Isa.lean) | `BitVec 64` RV64I + Zicsr + `mret`/`ecall`/`wfi` + 4-entry NAPOT/TOR/NA4 PMP (`stage1_napot0_iff..3_iff`) |
 | [`isa/PhysProofISA/ItsCrypto.lean`](isa/PhysProofISA/ItsCrypto.lean) | Zero-Mathlib OTP (`otp_unique_key`), Pocklington primality `p61_prime`, multi-block `wcPolyMac61_forgery_keys_le` ($\le d/P_{61}$) |
 | [`isa/PhysProofISA/Sv39Mmu.lean`](isa/PhysProofISA/Sv39Mmu.lean) | Pure 3-level Sv39 MMU (4 KB/2 MB/1 GB), SMEP/SMAP, W^X, `SFENCE.VMA` TLB coherence, disjoint PT isolation |
-| [`isa/PhysProofISA/Stage3Isa.lean`](isa/PhysProofISA/Stage3Isa.lean) | RV64M + RV64W + `sfence.vma` + 8-entry PMP (`pmp6` RO PT arena) + live Sv39 (`translateStage3_denies_rom_and_vault`) |
+| [`isa/PhysProofISA/Stage3Isa.lean`](isa/PhysProofISA/Stage3Isa.lean) | RV64M + RV64W + `sfence.vma` + 8-entry PMP (`pmp6` RO PT arena) + live Sv39 (`translateStage3_denies_rom_and_vault`), the S-mode CSRs, `sret`, and `MPRV` |
+| [`isa/PhysProofISA/Stage3Spec.lean`](isa/PhysProofISA/Stage3Spec.lean) | What `stepStage3` does in the points of [`isa/DEVIATIONS.md`](isa/DEVIATIONS.md): `MPRV`, `MXR`, `TVM`, `TW`, `TSR`, CSRs, `sret`, RV64M, traps, counters, `mtval` |
+| [`isa/PhysProofISA/Sv39Hw.lean`](isa/PhysProofISA/Sv39Hw.lean) | Sv39 translation with `A`, `D`, `SUM` and `MXR` on the state of `stepSecure`, and its relation to `translateSv39` and `translateStage3` |
+| [`isa/PhysProofISA/Bits.lean`](isa/PhysProofISA/Bits.lean), [`isa/PhysProofISA/ExecView.lean`](isa/PhysProofISA/ExecView.lean) | Lemmas about bits and about one step, used by the other modules |
 | [`isa/PhysProofISA/ConstTime.lean`](isa/PhysProofISA/ConstTime.lean) | Hoisted unlocked & locked-PMP (`CtMModePmpReady`) architectural CT taint verifier (`checkBlockCt_trace_sound{_pmp,_stage3Pmp}`, `checkLeafCt_*`, `checkLoopCt_*`), non-vacuity witness & 8 kernel-rejected mutants |
 | **`os/` (`PhysProofOS` — `../isa` only)** | **Layer 4 microkernel, `rustc` TV, `SysFramePreserved` superopt, crypto kernel certs & ROM splicing** |
 | [`os/PhysProofOS/BootProof.lean`](os/PhysProofOS/BootProof.lean) | Phase-1 (`17→12` insns) & Stage-1 (`58→44` insns) ROM proofs (`superopt_equiv_baseline`, `isolation_superopt_traps_and_boots_ok`) |
