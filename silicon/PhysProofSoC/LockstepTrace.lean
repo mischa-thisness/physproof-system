@@ -146,6 +146,7 @@ def runProgram (m : Model) (p : Program) (checkAll : Bool) : IO String := do
     if trap then out := out ++ s!" trap={b.mcause.toNat}:{hex b.mtval.toNat}"
     if b.trapped then
       out := out ++ "\n"
+      s := s'
       result := "stop"
       break
     if b.pc != a.pc + 4#64 then out := out ++ s!" pc={hex b.pc.toNat}"

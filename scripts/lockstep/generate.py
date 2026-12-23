@@ -754,6 +754,13 @@ def directed_programs() -> list[Program]:
         for reg, address in bad_addresses.items():
             b.li(reg, address)
 
+    def stopped_by_a_trap(b: Builder) -> None:
+        tables(b)
+        b.i("csrrw", csr=CSRS["mtvec"])
+
+    # The step that stops the machine counts its page-table walk too.
+    programs.append(user_program("trap-without-handler-under-sv39", lambda b: None, before=stopped_by_a_trap))
+
     def use_bad_addresses(b: Builder) -> None:
         for reg in bad_addresses:
             b.i("ld", rd=6, rs1=reg)
