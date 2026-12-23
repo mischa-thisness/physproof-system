@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (the last open differences from the Sail model — 2026-12-23)
+- **`isa/`, `silicon/PhysProofSoC/SocCore.lean`, `silicon/crates/soc-wasm`, `metal/synth/vm-rv64-emu/src/exec.rs`:** `isa/DEVIATIONS.md` has no entry with the status `open` any more. What the models do now:
+  - `MPRV`, `MXR`, `TVM`, `TW` and `TSR` in `mstatus` have their effect; before, only `SUM` had (DEV-ISA-007).
+  - `mscratch`, `menvcfg` and `senvcfg` keep what is written (DEV-ISA-008). `stepStage3` has the S-mode CSRs and `sret`, which only `SocCore` had (DEV-ISA-014).
+  - `stepStage3` and `SocCore` have all 13 instructions of the M extension, and `misa` reports M (DEV-ISA-013).
+  - A trap with `mtvec = 0` goes on at address 0 instead of stopping the machine (DEV-ISA-016). The emulator still stops there (new entry DEV-VM-009).
+  - `mcycle` and `minstret` can be written, and a step that traps does not count in `minstret` (DEV-ISA-018).
+  - `mtval` holds the first byte that PMP refuses in a misaligned access (DEV-ISA-024).
+  - `translateSv39` still ignores `A`, `D` and `MXR`. A strict translation is defined next to it, and the vault theorem is proved for that one too (DEV-ISA-023).
+- **New theorems:** `isa/PhysProofISA/Stage3Spec.lean` states for each of these entries what `stepStage3` does, for all states: for example `load_mprv_user`, `page_read_iff`, `sret_denied`, `csrExists_iff`, `eval_eq_spec`, `sstatus_write`, `trap_entry`, `mcycle_write` and `load_fault_addr`. `isa/PhysProofISA/Sv39Hw.lean` has the strict translation and its relation to `translateSv39` and `translateStage3`; the vault theorem for it is `sv39_hw_vault_unmapped_pmp_layered`. `isa/DEVIATIONS.md` names the theorems of each entry.
+- **Theorems with a new assumption:** with `MPRV = 1`, M-mode loads and stores with the rights of another mode, so theorems about M-mode code that accesses memory now assume `MPRV = 0`. These are `checkInstrCt_step_load_sound`, `checkBlockCt_step_trace_sound`, `checkLoopCt_sound` and their variants for PMP and for the core, `rtl_const_time_headline_bundle`, `rtl_const_time_stage3Pmp_headline_bundle`, the three theorems about the Horner loop, and the theorems about the shortened handlers (`HandlerEntry`, `SuperoptReady`). `rtl_mac61_mmio_refines_itscrypto` asks for M-mode as the effective mode. `LowEquiv` and `LowEquiv3` also compare the new registers, so two runs count as equal only if these agree as well. For the programs in U-mode this is not needed (`umode_secret_noninterference_any_aux`, `roundtrip_ecall_noninterference_any_aux`). That `MPRV = 0` is needed is proved for the handler (`superopt_handler_needs_mprv_zero`).
+- **A theorem with a different conclusion:** `umode_cannot_escalate_or_touch_csrs` said that a trap from U-mode needs `mtvec ≠ 0`. Now it says `mtvec ≠ 0` or the flag `trapped` is set. The entry to M-mode at the address in `mtvec` is stated as before.
+- **Premises that no proof used are gone** from `cap_uart_enforcement`, `umode_vault_integrity` and `stepStage3_eq_of_stepAluWord`, and `trapped = false` from several theorems about `SocCore`.
+- **The published theorems keep their text.** Their signature pins are new because the definitions below them changed. The certificate `superopt_certs` is 20.0 MB instead of 24.6 MB before compression.
+- **Lockstep test:** the comparison with the Sail model accepts none of the closed differences any more, and all 12 kernel images match. 223 fixed programs, up from 153, cover the new behaviour, and the random programs reach it too. 190 planted faults, up from 95, check that the programs notice an error. No rule leaves the value of the simulator unchecked any more. A run takes a little longer than before.
+
 ### Fixed (ISA model follows the specification — 2026-12-22)
 - **Differences from the official Sail model (`isa/`, `silicon/PhysProofSoC/SocCore.lean`, `silicon/crates/soc-wasm`, `metal/synth/vm-rv64-emu/src/exec.rs`):** `stepSecure`, `stepStage3`, `SocCore`, the Rust version and the emulator now follow the specification in these points. They were open entries of `isa/DEVIATIONS.md`, and a user program could cause most of them.
   - A jump or taken branch to an address that is not a multiple of 4 traps with cause 0 at the jump. Before, the machine executed the word at that address (DEV-ISA-005b).

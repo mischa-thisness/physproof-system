@@ -453,7 +453,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof-SoC · RTL v0.2",
         "module": "PhysProofSoC.RefinementProof",
         "decl": "PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3",
-        "summary": "The Lean model of the 4-phase core (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 for the instructions that both have (RV64I with word instructions, four RV64M instructions, Zicsr, S-mode/Sv39, 8-entry PMP).",
+        "summary": "The Lean model of the 4-phase core (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 for the instructions that both have (RV64I with word instructions, RV64M, Zicsr, S-mode/Sv39, 8-entry PMP).",
     },
     {
         "key": "soc_sv39_vault_sep",

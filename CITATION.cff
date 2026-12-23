@@ -28,8 +28,8 @@ keywords:
   - physproof
 abstract: >-
   Unified zero-Mathlib Lean 4 (v4.37.0) formal verification stack covering
-  PhysProof Layers 1-4: an RV64I model with word and four RV64M
-  instructions, 8-entry PMP and 3-level Sv39, hoisted
+  PhysProof Layers 1-4: an RV64I model with word instructions and the
+  M extension, 8-entry PMP and 3-level Sv39, hoisted
   locked-PMP architectural constant-time verifier, and F_{2^61-1}
   information-theoretic cryptography (PhysProofISA); the rustc 1.100.0
   machine code of 12 #![no_std] Rust helpers (140 insns), five of them also
