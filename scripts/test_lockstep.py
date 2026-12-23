@@ -133,6 +133,20 @@ class Comparison(unittest.TestCase):
                 with self.subTest(item, pair=pair):
                     self.assertEqual(compare(pair, [base], [other])[0].items, [item])
 
+    def test_every_byte_for_the_uart_is_compared(self) -> None:
+        """An instruction sends at most one byte. Each further one in the same line is compared, too."""
+        step = f"80000000 {rv64.encode('sb', rs1=20, rs2=5):08x} 3"
+        for one, other, items in [
+            ("uart=41", "uart=41 uart=41", ["uart again"]),
+            ("uart=41", "uart=0 uart=41", ["uart", "uart again"]),
+            ("uart=1 uart=2 uart=3", "uart=1 uart=9 uart=3", ["uart again"]),
+        ]:
+            for pair in (*cmp.PAIRS, *cmp.SAIL_PAIRS):
+                for a, b in ((one, other), (other, one)):
+                    with self.subTest(a=a, b=b, pair=pair):
+                        self.assertEqual(compare(pair, [f"{step} {a}"], [f"{step} {b}"])[0].items, items)
+                self.assertIsNone(compare(pair, [f"{step} {other}", step], [f"{step} {other}", f"{step} x5=0"])[0])
+
     def test_the_end_is_compared(self) -> None:
         step = f"80000000 {NOP:08x} 3"
         self.assertIsNotNone(compare(cmp.SOC_TWIN, [step], [step, step])[0])

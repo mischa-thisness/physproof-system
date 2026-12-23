@@ -37,13 +37,16 @@ the machines are in different states, and the rest of that program is not compar
 Before any rule is asked, the step of each side has to be one that its instruction can make, and a trap has to save and
 set what the specification says. A rule then checks that both sides do what the entry says. For loads, stores, fetches and
 CSRs it uses a second description of PMP, Sv39, MPRV, the UARTs, the counters and the legal CSR values in `compare.py`, also
-for the simulator of the Sail model. So the values on both sides are checked, with two exceptions, which are about something
+for the simulator of the Sail model. So the values on both sides are checked, with three exceptions, which are about something
 that only one side of the pair has:
 
 - the results of the instructions that the emulator does not have, for example `div` (DEV-VM-001);
-- the results of `pp.mac61`, `pp.zeroize`, the MAC unit and the CSRs `0xBC0` and `0xBC1` of the SoC core (DEV-ISA-009, DEV-ISA-022).
+- the results of `pp.mac61`, `pp.zeroize`, the MAC unit and the CSRs `0xBC0` and `0xBC1` of the SoC core (DEV-ISA-009, DEV-ISA-022);
+- what an instruction does that only one side has fetched, because the other side translates the address of the instruction in
+  another way or not at all (DEV-ISA-019, DEV-VM-003). The word that each side has fetched is checked, and for a trap also what
+  it saves and sets.
 
-A pair in which both sides have the instruction or the device compares its results.
+A pair in which both sides have the instruction, the device or the translation compares the results.
 
 The CI run also fails if a rule was never needed, if an instruction or a trap cause did not occur, or if
 too few steps were compared. The limits are at the top of `lockstep.py`.
@@ -115,7 +118,7 @@ separated by one space:
 | `priv=<mode>` | The new privilege mode. |
 | `x<n>=<value>` | The new value of an integer register. |
 | `[<address>]=<value>` | The new contents of an aligned doubleword of RAM. A store that crosses a boundary gives two. |
-| `uart=<byte>` | A byte that was sent to the UART. |
+| `uart=<byte>` | A byte that was sent to the UART. An instruction sends at most one, and further ones in a line are compared as well. |
 | `uart+<offset>=<byte>` | A byte that was stored elsewhere in the page of the UART. Only the simulator of the Sail model has memory there (DEV-SAIL-001). |
 | `<csr>=<value>` | The new value of a CSR (see below). |
 
