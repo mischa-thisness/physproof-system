@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """Lean 4 Kernel RV64GC Firmware Verification & Concrete ROM Probe Harness.
 
-Evaluates Phase-1 reset-vector ROM candidates and Stage-1/2/3 locked-PMP/Sv39/IPC
-ROM candidates directly against the real Lean 4 kernel (`by decide` concrete ROM
-probes — strictly 0 `sorryAx`, 0 `Lean.ofReduceBool`/`bv_decide`/`native_decide`),
-verifies every theorem axiom closure via live `#print axioms` before publishing
-`build/lean-os.json`, boots winning ROMs in QEMU `virt` when available, and
-optionally streams scrubbed live events to `physproof.thisness.us`.
+Each Phase-1 reset-vector ROM candidate and each Stage-1/2/3 locked-PMP/Sv39/IPC ROM
+candidate has an expected verdict. A candidate that should pass gets a kernel proof of
+its contract; a candidate that should fail gets a kernel proof of the contract's negation
+(`decide +kernel`, no `sorryAx`, `Lean.ofReduceBool`, `bv_decide` or `native_decide`).
+A probe that fails for any other reason is an ERROR, never a REJECTED verdict.
+
+The script then audits the headline theorems with a live `#print axioms`, boots the four
+winning ROMs in QEMU `virt` when `qemu-system-riscv64` is installed, writes
+`build/lean-os.json` and optionally streams or publishes it to `physproof.thisness.us`.
+A QEMU boot that did not happen is reported as `not_run`, with no UART text.
+
+Exit status: 0 only if every verdict is the expected one, no QEMU boot failed or printed
+the wrong text and, with `--publish`, everything was observed and the upload succeeded.
 """
 from __future__ import annotations
 
@@ -14,13 +21,16 @@ import argparse
 import json
 import os
 import pathlib
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -192,67 +202,178 @@ def publish_manifest(endpoint: str, sync_token: str, manifest_bytes: bytes) -> b
         return True
 
 
-def verify_candidate_lean(name: str, words: list[int], mode: str = "boot") -> tuple[bool, float, str]:
-    """Ask the real Lean 4 kernel (`lake env lean`) to prove a concrete Phase-1 or Stage-1/2/3 ROM probe.
+PROVED = "PROVED"
+REJECTED = "REJECTED"
+ERROR = "ERROR"
 
-    Only strictly validated `uint32[]` uncompressed RV64GC words are serialized into the probe file,
-    and `lake env lean` executes with all secret/token environment variables stripped.
-    """
-    safe_name = validate_candidate_name(name)
-    validated_words = validate_rv64_words(words)
-    lean_words_expr = _fmt_lean_words(validated_words)
-    probe = ROOT / ".lake" / f"_cand_{safe_name}.lean"
-    probe.parent.mkdir(parents=True, exist_ok=True)
-    if mode == "stage3":
-        imports = "import PhysProofOS.Stage3Sv39Ipc\nopen PhysProofISA.Rv64 PhysProofISA.Stage3Isa PhysProofOS.Stage3Sv39Ipc"
-        expected_cyc = 328 if safe_name == "stage3_baseline" else 302
-        goal = (
-            "set_option maxRecDepth 65536 in\n"
-            "set_option maxHeartbeats 2000000 in\n"
-            f"theorem cand_equiv : passesStage3Contract candRom {expected_cyc} = true := by decide\n"
-        )
-    elif mode == "microkernel":
-        imports = "import PhysProofOS.Microkernel\nopen PhysProofISA.Rv64 PhysProofOS.BootProof PhysProofOS.Microkernel"
-        goal = (
-            "set_option maxRecDepth 32768 in\n"
-            "theorem cand_equiv : passesMicrokernelContract candRom = true := by decide\n"
-        )
-    elif mode == "isolation":
-        imports = "import PhysProofOS.BootProof\nopen PhysProofISA.Rv64 PhysProofOS.BootProof"
-        goal = (
-            "set_option maxRecDepth 16384 in\n"
-            "theorem cand_equiv : passesIsolationContract candRom = true := by decide\n"
-        )
-    elif mode == "boot":
-        imports = "import PhysProofOS.BootProof\nopen PhysProofISA.Rv64 PhysProofOS.BootProof"
-        goal = "theorem cand_equiv : observe (run candRom 20 {}) = expectedBootObs := by decide\n"
-    else:
+METHOD_KERNEL_DECIDE = "kernel_decide"
+METHOD_ROM_EQUALITY = "rom_equality"
+
+PROBE_TIMEOUT_S = 240
+
+
+@dataclass(frozen=True)
+class Contract:
+    """The decidable statement a candidate ROM of one mode is checked against."""
+
+    module: str
+    opens: str
+    max_rec_depth: int
+    prop: str
+
+
+CONTRACTS: dict[str, Contract] = {
+    "boot": Contract(
+        "PhysProofOS.BootProof",
+        "PhysProofISA.Rv64 PhysProofOS.BootProof",
+        16384,
+        "observe (run candRom 20 {}) = expectedBootObs",
+    ),
+    "isolation": Contract(
+        "PhysProofOS.BootProof",
+        "PhysProofISA.Rv64 PhysProofOS.BootProof",
+        16384,
+        "passesIsolationContract candRom = true",
+    ),
+    "microkernel": Contract(
+        "PhysProofOS.Microkernel",
+        "PhysProofISA.Rv64 PhysProofOS.BootProof PhysProofOS.Microkernel",
+        32768,
+        "passesMicrokernelContract candRom = true",
+    ),
+    "stage3": Contract(
+        "PhysProofOS.Stage3Sv39Ipc",
+        "PhysProofISA.Rv64 PhysProofISA.Stage3Isa PhysProofOS.Stage3Sv39Ipc",
+        65536,
+        "passesStage3Contract candRom {cycles} = true",
+    ),
+}
+
+STAGE3_BASELINE_CYCLES = 353
+STAGE3_SUPEROPT_CYCLES = 330
+
+# Candidates whose ROM is a constant of the Lean library that already has a proof of the same
+# contract: (ROM constant, theorem whose first conjunct is the contract). The probe proves in
+# the kernel that the words of this script equal the constant and transports that theorem, so
+# the statement it checks is exactly the one the full evaluation would check.
+LIBRARY_PROOFS: dict[str, tuple[str, str]] = {
+    "stage3_baseline": ("bootStage3BaselineRom", "stage3_baseline_boots_ok"),
+    "stage3_superopt": ("bootStage3SuperoptRom", "stage3_superopt_boots_ok"),
+}
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    verdict: str
+    method: str
+    elapsed_ms: float
+    detail: str
+
+
+def candidate_statement(name: str, mode: str) -> str:
+    """The Lean proposition that candidate `name` of kind `mode` has to satisfy."""
+    if mode not in CONTRACTS:
         raise ValueError(f"Unsupported verification mode: {mode!r}")
-    probe.write_text(
-        f"""{imports}
-def candRom : List (BitVec 32) := {lean_words_expr}
-{goal}""",
-        encoding="utf-8",
+    cycles = STAGE3_BASELINE_CYCLES if name == "stage3_baseline" else STAGE3_SUPEROPT_CYCLES
+    return CONTRACTS[mode].prop.replace("{cycles}", str(cycles))
+
+
+def build_probe_source(
+    name: str, words: list[int], mode: str, expected: str, *, full: bool = False
+) -> tuple[str, str, str]:
+    """Return `(lean source, theorem name, method)` of the probe for one candidate."""
+    safe_name = validate_candidate_name(name)
+    lean_words_expr = _fmt_lean_words(validate_rv64_words(words))
+    prop = candidate_statement(safe_name, mode)
+    contract = CONTRACTS[mode]
+    options = f"set_option maxRecDepth {contract.max_rec_depth} in\nset_option maxHeartbeats 2000000 in\n"
+    method = METHOD_KERNEL_DECIDE
+    if expected == REJECTED:
+        theorem = "cand_rejected"
+        body = f"{options}theorem {theorem} : \u00ac ({prop}) := by decide +kernel\n"
+    elif expected == PROVED and safe_name in LIBRARY_PROOFS and not full:
+        theorem = "cand_equiv"
+        method = METHOD_ROM_EQUALITY
+        rom_const, library_theorem = LIBRARY_PROOFS[safe_name]
+        body = (
+            f"{options}theorem cand_rom_eq : candRom = {rom_const} := by decide +kernel\n"
+            f"theorem {theorem} : {prop} := cand_rom_eq \u25b8 {library_theorem}.1\n"
+        )
+    elif expected == PROVED:
+        theorem = "cand_equiv"
+        body = f"{options}theorem {theorem} : {prop} := by decide +kernel\n"
+    else:
+        raise ValueError(f"Unsupported expected verdict: {expected!r}")
+    source = (
+        f"import {contract.module}\n"
+        "set_option autoImplicit false\n"
+        f"open {contract.opens}\n"
+        f"def candRom : List (BitVec 32) := {lean_words_expr}\n"
+        f"{body}"
+        f"#print axioms {theorem}\n"
     )
+    return source, theorem, method
+
+
+_LEAN_ERROR_RE = re.compile(r"\berror(?:\([^)\n]*\))?:")
+_DECIDED_FALSE_RE = re.compile(r"Tactic `decide` proved that the proposition\s+.*?\s+is false", re.S)
+
+
+def classify_probe(rc: int, out: str, theorem: str, expected: str) -> tuple[str, str]:
+    """Turn one Lean run into `(verdict, detail)`; anything unexplained is an ERROR."""
+    if rc == 0 and not _LEAN_ERROR_RE.search(out):
+        _, axiom_errors = parse_print_axioms_output(out, [theorem])
+        if axiom_errors:
+            return ERROR, "; ".join(axiom_errors)
+        return expected, ""
+    errors = _LEAN_ERROR_RE.findall(out)
+    if rc == 1 and len(errors) == 1 and _DECIDED_FALSE_RE.search(out):
+        opposite = REJECTED if expected == PROVED else PROVED
+        return opposite, "Lean evaluated the expected statement to false"
+    first = _LEAN_ERROR_RE.search(out)
+    text = out[first.start():] if first else out
+    return ERROR, f"probe did not produce a verdict (lean exit {rc}): {' '.join(text.split())[:180]}"
+
+
+def verify_candidate_lean(
+    name: str, words: list[int], mode: str = "boot", expected: str = PROVED, *, full: bool = False
+) -> ProbeResult:
+    """Check one ROM candidate against its contract with the Lean 4 kernel (`lake env lean`).
+
+    `expected` selects which statement is proved: the contract (PROVED) or its negation
+    (REJECTED). The returned verdict is what Lean established, which may be the opposite.
+    Only validated `uint32[]` uncompressed RV64GC words are serialized into the probe file,
+    and Lean runs with all secret/token environment variables stripped.
+    """
+    source, theorem, method = build_probe_source(name, words, mode, expected, full=full)
+    probe = ROOT / ".lake" / f"_cand_{validate_candidate_name(name)}.lean"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    probe.write_text(source, encoding="utf-8")
     t0 = time.perf_counter()
     probe_rel = str(probe.relative_to(ROOT)).replace("\\", "/")
-    p = subprocess.run(
-        [find_lake(), "env", "lean", probe_rel],
-        cwd=str(ROOT),
-        env=sanitized_subprocess_env(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=240,
-    )
-    dt = round((time.perf_counter() - t0) * 1000.0, 1)
     try:
-        probe.unlink()
-    except OSError:
-        pass
-    out = scrub(p.stdout.strip().replace("\n", " "))
-    out = re.sub(r"^.*?error:\s*", "error: ", out)[:220]
-    return p.returncode == 0, dt, out
+        p = subprocess.run(
+            [find_lake(), "env", "lean", probe_rel],
+            cwd=str(ROOT),
+            env=sanitized_subprocess_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=PROBE_TIMEOUT_S,
+        )
+        verdict, detail = classify_probe(p.returncode, scrub(p.stdout), theorem, expected)
+    except subprocess.TimeoutExpired:
+        verdict, detail = ERROR, f"lean did not finish within {PROBE_TIMEOUT_S} s"
+    except OSError as exc:
+        verdict, detail = ERROR, scrub(f"lean could not be started: {exc}")
+    finally:
+        probe.unlink(missing_ok=True)
+    dt = round((time.perf_counter() - t0) * 1000.0, 1)
+    if method == METHOD_ROM_EQUALITY and verdict != PROVED:
+        # The words are not the library's ROM constant (or the shortcut broke). That says
+        # nothing about the contract, so evaluate the contract itself.
+        return verify_candidate_lean(name, words, mode, expected, full=True)
+    return ProbeResult(verdict, method, dt, detail)
 
 
 _AXIOM_LINE_RE = re.compile(
@@ -338,28 +459,94 @@ def verify_security_theorems_live(
     return annotated, sorted(union_axioms), 0
 
 
-def run_qemu_elf(elf_path: pathlib.Path, fallback: str) -> str:
-    qemu = shutil.which("qemu-system-riscv64")
+QEMU_BINARY = "qemu-system-riscv64"
+QEMU_TIMEOUT_S = 10.0
+QEMU_SETTLE_S = 0.25
+
+
+def run_qemu_elf(elf_path: pathlib.Path, expected_uart: str) -> dict[str, object]:
+    """Boot one ELF in QEMU `virt` and report what the UART actually printed.
+
+    `status` is `observed` (QEMU ran and printed something), `not_run` (QEMU is not
+    installed) or `error` (QEMU could not be started, or printed nothing). `uart` is the
+    captured text and is None unless the status is `observed`. `expected_uart` is only
+    used to stop waiting early and to fill `matches`; it is never reported as output.
+    """
+    result: dict[str, object] = {
+        "status": "not_run",
+        "uart": None,
+        "expected_uart": expected_uart,
+        "matches": False,
+        "detail": "",
+    }
+    qemu = shutil.which(QEMU_BINARY)
     if not qemu:
-        return fallback
+        result["detail"] = f"{QEMU_BINARY} not found in PATH"
+        return result
     cmd = [
         qemu,
         "-machine", "virt", "-bios", "none", "-nographic",
         "-monitor", "none", "-serial", "stdio",
         "-kernel", str(elf_path),
     ]
+    result["status"] = "error"
+    if not elf_path.is_file():
+        result["detail"] = f"{elf_path.name} does not exist"
+        return result
     try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2)
-        out = p.stdout.replace("\r", "")
-        return out if out else fallback
-    except subprocess.TimeoutExpired as exc:
-        raw = exc.stdout
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8", errors="replace")
-        out = (raw or "").replace("\r", "")
-        return out if out else fallback
-    except Exception:
-        return fallback
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=sanitized_subprocess_env(),
+        )
+    except OSError as exc:
+        result["detail"] = scrub(f"{QEMU_BINARY} could not be started: {exc}")
+        return result
+
+    # The ROMs end in WFI, so QEMU does not exit by itself: read until the expected text has
+    # arrived (plus a short wait for anything printed after it) or the time limit is reached.
+    chunks: queue.Queue[bytes] = queue.Queue()
+
+    def pump(stream) -> None:
+        while chunk := os.read(stream.fileno(), 4096):
+            chunks.put(chunk)
+        chunks.put(b"")
+
+    reader = threading.Thread(target=pump, args=(proc.stdout,), daemon=True)
+    reader.start()
+    raw = bytearray()
+    want = expected_uart.encode("utf-8")
+    deadline = time.monotonic() + QEMU_TIMEOUT_S
+    try:
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                chunk = chunks.get(timeout=left)
+            except queue.Empty:
+                break
+            if not chunk:
+                break
+            raw += chunk
+            if want in raw.replace(b"\r", b""):
+                deadline = min(deadline, time.monotonic() + QEMU_SETTLE_S)
+    finally:
+        exited = proc.poll()
+        proc.kill()
+        proc.wait()
+        reader.join(timeout=5)
+        if not reader.is_alive():
+            proc.stdout.close()
+
+    uart = raw.decode("utf-8", errors="replace").replace("\r", "")
+    if not uart:
+        result["detail"] = (
+            f"no UART output within {QEMU_TIMEOUT_S:g} s"
+            if exited is None
+            else f"QEMU exited with status {exited} and no UART output"
+        )
+        return result
+    result.update(status="observed", uart=uart, matches=uart == expected_uart)
+    if not result["matches"]:
+        result["detail"] = scrub(f"UART printed {uart[:80]!r}, expected {expected_uart!r}")
+    return result
 
 
 def _fmt_lean_words(words: list[int]) -> str:
@@ -406,15 +593,15 @@ def build_stage2_mutants() -> tuple[list[int], list[int], list[int]]:
     """Construct realistic defective Stage-2 microkernel superopt mutants for real Lean 4 kernel rejection."""
     nop = roms.enc_addi(roms.X0, roms.X0, 0)
 
-    # Mutant 6: Skip t1 scratch scrub after SYS_OTP_SEAL (index 55 @ PC 0xDC).
+    # Mutant 6: Skip t1 scratch scrub after SYS_OTP_SEAL (index 58 @ PC 0xE8).
     # Prints "SYS_OK\n" and traps mcause=5, yet leaks Vault OTP key 0x5A back into U-mode register t1!
     cand6 = list(roms.MICROKERNEL_SUPEROPT_WORDS)
-    cand6[55] = nop
+    cand6[58] = nop
 
-    # Mutant 7: Skip Vault OTP key zeroization on SYS_OTP_SEAL (index 52 @ PC 0xD0).
+    # Mutant 7: Skip Vault OTP key zeroization on SYS_OTP_SEAL (index 55 @ PC 0xDC).
     # Prints "SYS_OK\n" with clean regs, yet leaves consumed OTP key 0x5A unzeroized in Vault DRAM!
     cand7 = list(roms.MICROKERNEL_SUPEROPT_WORDS)
-    cand7[52] = nop
+    cand7[55] = nop
 
     # Mutant 8: Drop hardware L=1 lock bits on Stage-2 PMP2/PMP3 (index 21 @ PC 0x54: 0x1B1D_1818).
     cand8 = list(roms.MICROKERNEL_SUPEROPT_WORDS)
@@ -437,10 +624,10 @@ def build_stage3_mutants() -> tuple[list[int], list[int], list[int]]:
     assert cand10[80] == 0x00000E13
     cand10[80] = nop
 
-    # Mutant 11: Replace RV64M mulhu with nop in F_{2^61-1} Wegman-Carter MAC kernel (index 180).
+    # Mutant 11: Replace RV64M mulhu with nop in F_{2^61-1} Wegman-Carter MAC kernel (index 201).
     cand11 = list(roms.STAGE3_SUPEROPT_WORDS)
-    assert cand11[180] == 0x03EE33B3
-    cand11[180] = nop
+    assert cand11[201] == 0x03EE33B3
+    cand11[201] = nop
 
     return cand9, cand10, cand11
 
@@ -449,7 +636,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Stage3Sv39Ipc",
         "name": "stage3_superopt_boots_ok",
-        "property": "193-insn Stage-3 superopt ROM (-29.8% size, -7.9% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
+        "property": "214-insn Stage-3 superopt ROM (-27.9% size, -6.5% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_stage3_sv39_opt",
@@ -481,7 +668,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Microkernel",
         "name": "roundtrip_ecall_noninterference",
-        "property": "Stage-2 P=NP-invariant round-trip U -> ecall -> M -> mret -> U noninterference across arbitrary U-mode programs and step counts",
+        "property": "Stage-2 round-trip U -> ecall -> M -> mret -> U noninterference of the ECALL model for arbitrary U-mode programs and step counts: user mode learns only the capability mask and, if it calls SYS_OTP_SEAL, the pad byte",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_roundtrip_ni",
@@ -489,7 +676,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Microkernel",
         "name": "microkernel_superopt_boots_ok",
-        "property": "72-insn Stage-2 superopt microkernel (-25.0% size, -17.4% cyc): SYS_OTP_SEAL zeroizes Vault key, 3x SYS_UART_PUTC, 5/5 M->U scrubs, traps Vault read (mcause=5), emits SYS_OK",
+        "property": "75-insn Stage-2 superopt microkernel (-23.5% size, -16.6% cyc): SYS_OTP_SEAL zeroizes Vault key, 3x SYS_UART_PUTC, 5/5 M->U scrubs, traps Vault read (mcause=5), emits SYS_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_microkernel_opt",
@@ -497,7 +684,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Microkernel",
         "name": "two_domain_ipc_isolation",
-        "property": "2-domain capability-gated IPC + full 32-GPR context-switch scrubbing prevents cross-domain leakage without CAP_IPC_SEND",
+        "property": "In an abstract two-domain scheduler, a context switch clears all registers, and Domain A changes nothing of Domain B without CAP_IPC_SEND. This is not about a ROM",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
@@ -588,14 +775,196 @@ SECURITY_THEOREMS = [
 ]
 
 
-def main() -> int:
+@dataclass(frozen=True)
+class Candidate:
+    name: str
+    mode: str
+    words: list[int]
+    expected: str
+    description: str
+
+
+def build_candidates() -> list[Candidate]:
+    """All ROM candidates with the verdict each one must get."""
+    cand1, cand2 = build_phase1_mutants()
+    cand3, cand4, cand5 = build_stage1_mutants()
+    cand6, cand7, cand8 = build_stage2_mutants()
+    cand9, cand10, cand11 = build_stage3_mutants()
+    return [
+        Candidate(
+            "baseline_flag_chain",
+            "boot",
+            list(roms.BASELINE_WORDS),
+            PROVED,
+            "Phase 1: Direct lowering of firmware/src/lib.rs encode_pmp_cfg (ADDI/ORI/CSRRW chain + UART OK)",
+        ),
+        Candidate(
+            "cand1_drop_pmp_cfg",
+            "boot",
+            cand1,
+            REJECTED,
+            "Phase 1 mutant: Aggressive elimination of CSR_PMPCFG0 write",
+        ),
+        Candidate(
+            "cand2_wrong_uart_char",
+            "boot",
+            cand2,
+            REJECTED,
+            "Phase 1 mutant: Immediate mutation ('K' 0x4B -> 'J' 0x4A)",
+        ),
+        Candidate(
+            "superopt_csrrwi_warl",
+            "boot",
+            list(roms.SUPEROPT_WORDS),
+            PROVED,
+            "Phase 1 winner: Zicsr CSRRWI 5->1 PMP fusion + 54-bit WARL NAPOT write (-29.4% size, -31.25% cycles)",
+        ),
+        Candidate(
+            "isolation_baseline",
+            "isolation",
+            list(roms.ISOLATION_BASELINE_WORDS),
+            PROVED,
+            "Stage 1 baseline: 4-entry PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK",
+        ),
+        Candidate(
+            "cand3_drop_pmp_lock",
+            "isolation",
+            cand3,
+            REJECTED,
+            "Stage 1 mutant: Drops hardware L=1 lock bits on U-mode PMP2/PMP3 (pmpcfg0=0x1B1D1818)",
+        ),
+        Candidate(
+            "cand4_leak_vault_to_umode",
+            "isolation",
+            cand4,
+            REJECTED,
+            "Stage 1 mutant: Grants U-mode Read on PMP1 Secret Vault (cfg1=0x19 -> vault canary exfiltrated without trap)",
+        ),
+        Candidate(
+            "cand5_skip_reg_scrub",
+            "isolation",
+            cand5,
+            REJECTED,
+            "Stage 1 mutant: Skips pre-mret GPR scrub (prints PMP_OK but leaks secret canary 0xA5 in t1 to U-mode)",
+        ),
+        Candidate(
+            "isolation_superopt",
+            "isolation",
+            list(roms.ISOLATION_SUPEROPT_WORDS),
+            PROVED,
+            "Stage 1 winner: Shared +0x400 pmpaddr + half-shift pmpcfg0 + CSRRC MPP reuse + 2-reg scrub (-24.1% size, -23.7% cycles)",
+        ),
+        Candidate(
+            "microkernel_baseline",
+            "microkernel",
+            list(roms.MICROKERNEL_BASELINE_WORDS),
+            PROVED,
+            "Stage 2 baseline: Capability ECALL microkernel (SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap) -> SYS_OK",
+        ),
+        Candidate(
+            "cand6_skip_ecall_scrub",
+            "microkernel",
+            cand6,
+            REJECTED,
+            "Stage 2 mutant: Drops t1 scratch scrub after SYS_OTP_SEAL (prints SYS_OK but leaks Vault OTP key 0x5A into U-mode t1)",
+        ),
+        Candidate(
+            "cand7_skip_otp_zeroize",
+            "microkernel",
+            cand7,
+            REJECTED,
+            "Stage 2 mutant: Omits Vault OTP slot zeroization after SYS_OTP_SEAL (leaves consumed key 0x5A in DRAM -> breaks forward secrecy)",
+        ),
+        Candidate(
+            "cand8_drop_stage2_pmp_lock",
+            "microkernel",
+            cand8,
+            REJECTED,
+            "Stage 2 mutant: Drops hardware L=1 lock bits on Stage-2 PMP2/PMP3 (pmpcfg0=0x1B1D1818)",
+        ),
+        Candidate(
+            "microkernel_superopt",
+            "microkernel",
+            list(roms.MICROKERNEL_SUPEROPT_WORDS),
+            PROVED,
+            "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-23.5% size, -16.6% cycles)",
+        ),
+        Candidate(
+            "stage3_baseline",
+            "stage3",
+            list(roms.STAGE3_BASELINE_WORDS),
+            PROVED,
+            "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
+        ),
+        Candidate(
+            "cand9_drop_pmp6_lock",
+            "stage3",
+            cand9,
+            REJECTED,
+            "Stage 3 mutant: Drops hardware L=1 lock bit on PMP6 Sv39 page-table arena (0x99 -> 0x19, allowing post-boot page-table tampering)",
+        ),
+        Candidate(
+            "cand10_skip_stage3_scrub",
+            "stage3",
+            cand10,
+            REJECTED,
+            "Stage 3 mutant: Omits t3 GPR scrub prior to Domain A Sv39 entry (leaks M-mode page-table state into U-mode)",
+        ),
+        Candidate(
+            "cand11_corrupt_p61_mulhu",
+            "stage3",
+            cand11,
+            REJECTED,
+            "Stage 3 mutant: Eliminates RV64M mulhu high-product fold in F_{2^61-1} Wegman-Carter MAC kernel (produces wrong MAC tag)",
+        ),
+        Candidate(
+            "stage3_superopt",
+            "stage3",
+            list(roms.STAGE3_SUPEROPT_WORDS),
+            PROVED,
+            "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-27.9% size, -6.5% cycles, 330 vs 353 cyc)",
+        ),
+    ]
+
+
+def boot_winning_roms() -> dict[str, dict[str, object]]:
+    """Boot the four winning ROMs; keys are the `lean-os.json` UART fields."""
+    return {
+        "qemu_uart": run_qemu_elf(ROOT / "build" / "boot_superopt.elf", "OK\n"),
+        "qemu_isolation_uart": run_qemu_elf(ROOT / "build" / "boot_isolation_superopt.elf", "PMP_OK\n"),
+        "qemu_microkernel_uart": run_qemu_elf(ROOT / "build" / "boot_microkernel_superopt.elf", "SYS_OK\n"),
+        "qemu_stage3_uart": run_qemu_elf(ROOT / "build" / "boot_stage3_superopt.elf", "IPC_MAC_REJ_MMU_OK\n"),
+    }
+
+
+def collect_problems(
+    trace: list[dict[str, object]], qemu: dict[str, dict[str, object]], *, require_qemu: bool
+) -> list[str]:
+    """Everything that makes this run a failure, as one line each."""
+    problems = [
+        f"{t['candidate']}: expected {t['expected']}, got {t['verdict']}"
+        for t in trace
+        if t["verdict"] != t["expected"]
+    ]
+    for field, boot in qemu.items():
+        if boot["status"] == "not_run":
+            if require_qemu:
+                problems.append(f"{field}: QEMU boot not run ({boot['detail']})")
+        elif boot["status"] != "observed" or not boot["matches"]:
+            problems.append(f"{field}: {boot['detail']}")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lean 4 kernel RV64GC concrete ROM probe & attestation runner")
     parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build" / "lean-os.json")
     parser.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     parser.add_argument("--room", default="lean-os", help="LiveTraceRoom room on physproof-live (default: lean-os)")
     parser.add_argument("--stream", action="store_true", help="Stream candidate proofs & QEMU verdicts live to physproof.thisness.us")
-    parser.add_argument("--publish", action="store_true", help="PUT build/lean-os.json to R2 (riscv/lean-os.json) on physproof.thisness.us (requires passing live #print axioms audit)")
-    args = parser.parse_args()
+    parser.add_argument("--publish", action="store_true", help="PUT build/lean-os.json to R2 (riscv/lean-os.json) on physproof.thisness.us; refused unless every verdict, axiom audit and QEMU boot was observed and correct")
+    parser.add_argument("--require-qemu", action="store_true", help="Fail if a QEMU boot could not be run (implied by --publish)")
+    parser.add_argument("--full", action="store_true", help="Evaluate the winning Stage-3 ROMs in full instead of reusing the library proofs for the same ROM constants")
+    args = parser.parse_args(argv)
 
     live_token = (
         os.environ.get("PHYSPROOF_LIVE_TOKEN")
@@ -608,165 +977,7 @@ def main() -> int:
         or ""
     ).strip()
 
-    cand1, cand2 = build_phase1_mutants()
-    cand3, cand4, cand5 = build_stage1_mutants()
-    cand6, cand7, cand8 = build_stage2_mutants()
-    cand9, cand10, cand11 = build_stage3_mutants()
-
-    candidates: list[tuple[str, str, int, int, list[int], str]] = [
-        (
-            "baseline_flag_chain",
-            "boot",
-            len(roms.BASELINE_WORDS),
-            len(roms.BASELINE_WORDS) * 4,
-            list(roms.BASELINE_WORDS),
-            "Phase 1: Direct lowering of firmware/src/lib.rs encode_pmp_cfg (ADDI/ORI/CSRRW chain + UART OK)",
-        ),
-        (
-            "cand1_drop_pmp_cfg",
-            "boot",
-            len(cand1),
-            len(cand1) * 4,
-            cand1,
-            "Phase 1 mutant: Aggressive elimination of CSR_PMPCFG0 write",
-        ),
-        (
-            "cand2_wrong_uart_char",
-            "boot",
-            len(cand2),
-            len(cand2) * 4,
-            cand2,
-            "Phase 1 mutant: Immediate mutation ('K' 0x4B -> 'J' 0x4A)",
-        ),
-        (
-            "superopt_csrrwi_warl",
-            "boot",
-            len(roms.SUPEROPT_WORDS),
-            len(roms.SUPEROPT_WORDS) * 4,
-            list(roms.SUPEROPT_WORDS),
-            "Phase 1 winner: Zicsr CSRRWI 5->1 PMP fusion + 54-bit WARL NAPOT write (-29.4% size, -31.25% cycles)",
-        ),
-        (
-            "isolation_baseline",
-            "isolation",
-            len(roms.ISOLATION_BASELINE_WORDS),
-            len(roms.ISOLATION_BASELINE_WORDS) * 4,
-            list(roms.ISOLATION_BASELINE_WORDS),
-            "Stage 1 baseline: 4-entry locked PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK",
-        ),
-        (
-            "cand3_drop_pmp_lock",
-            "isolation",
-            len(cand3),
-            len(cand3) * 4,
-            cand3,
-            "Stage 1 mutant: Drops hardware L=1 lock bits on U-mode PMP2/PMP3 (pmpcfg0=0x1B1D1818)",
-        ),
-        (
-            "cand4_leak_vault_to_umode",
-            "isolation",
-            len(cand4),
-            len(cand4) * 4,
-            cand4,
-            "Stage 1 mutant: Grants U-mode Read on PMP1 Secret Vault (cfg1=0x19 -> vault canary exfiltrated without trap)",
-        ),
-        (
-            "cand5_skip_reg_scrub",
-            "isolation",
-            len(cand5),
-            len(cand5) * 4,
-            cand5,
-            "Stage 1 mutant: Skips pre-mret GPR scrub (prints PMP_OK but leaks secret canary 0xA5 in t1 to U-mode)",
-        ),
-        (
-            "isolation_superopt",
-            "isolation",
-            len(roms.ISOLATION_SUPEROPT_WORDS),
-            len(roms.ISOLATION_SUPEROPT_WORDS) * 4,
-            list(roms.ISOLATION_SUPEROPT_WORDS),
-            "Stage 1 winner: Shared +0x400 pmpaddr + half-shift pmpcfg0 + CSRRC MPP reuse + 2-reg scrub (-24.1% size, -23.7% cycles)",
-        ),
-        (
-            "microkernel_baseline",
-            "microkernel",
-            len(roms.MICROKERNEL_BASELINE_WORDS),
-            len(roms.MICROKERNEL_BASELINE_WORDS) * 4,
-            list(roms.MICROKERNEL_BASELINE_WORDS),
-            "Stage 2 baseline: Capability ECALL microkernel (SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap) -> SYS_OK",
-        ),
-        (
-            "cand6_skip_ecall_scrub",
-            "microkernel",
-            len(cand6),
-            len(cand6) * 4,
-            cand6,
-            "Stage 2 mutant: Drops t1 scratch scrub after SYS_OTP_SEAL (prints SYS_OK but leaks Vault OTP key 0x5A into U-mode t1)",
-        ),
-        (
-            "cand7_skip_otp_zeroize",
-            "microkernel",
-            len(cand7),
-            len(cand7) * 4,
-            cand7,
-            "Stage 2 mutant: Omits Vault OTP slot zeroization after SYS_OTP_SEAL (leaves consumed key 0x5A in DRAM -> breaks forward secrecy)",
-        ),
-        (
-            "cand8_drop_stage2_pmp_lock",
-            "microkernel",
-            len(cand8),
-            len(cand8) * 4,
-            cand8,
-            "Stage 2 mutant: Drops hardware L=1 lock bits on Stage-2 PMP2/PMP3 (pmpcfg0=0x1B1D1818)",
-        ),
-        (
-            "microkernel_superopt",
-            "microkernel",
-            len(roms.MICROKERNEL_SUPEROPT_WORDS),
-            len(roms.MICROKERNEL_SUPEROPT_WORDS) * 4,
-            list(roms.MICROKERNEL_SUPEROPT_WORDS),
-            "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-25.0% size, -17.4% cycles)",
-        ),
-        (
-            "stage3_baseline",
-            "stage3",
-            len(roms.STAGE3_BASELINE_WORDS),
-            len(roms.STAGE3_BASELINE_WORDS) * 4,
-            list(roms.STAGE3_BASELINE_WORDS),
-            "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry locked PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
-        ),
-        (
-            "cand9_drop_pmp6_lock",
-            "stage3",
-            len(cand9),
-            len(cand9) * 4,
-            cand9,
-            "Stage 3 mutant: Drops hardware L=1 lock bit on PMP6 Sv39 page-table arena (0x99 -> 0x19, allowing post-boot page-table tampering)",
-        ),
-        (
-            "cand10_skip_stage3_scrub",
-            "stage3",
-            len(cand10),
-            len(cand10) * 4,
-            cand10,
-            "Stage 3 mutant: Omits t3 GPR scrub prior to Domain A Sv39 entry (leaks M-mode page-table state into U-mode)",
-        ),
-        (
-            "cand11_corrupt_p61_mulhu",
-            "stage3",
-            len(cand11),
-            len(cand11) * 4,
-            cand11,
-            "Stage 3 mutant: Eliminates RV64M mulhu high-product fold in F_{2^61-1} Wegman-Carter MAC kernel (produces wrong MAC tag)",
-        ),
-        (
-            "stage3_superopt",
-            "stage3",
-            len(roms.STAGE3_SUPEROPT_WORDS),
-            len(roms.STAGE3_SUPEROPT_WORDS) * 4,
-            list(roms.STAGE3_SUPEROPT_WORDS),
-            "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-29.8% size, -7.9% cycles, 302 vs 328 cyc)",
-        ),
-    ]
+    candidates = build_candidates()
 
     if args.stream and live_token:
         stream_event(
@@ -778,38 +989,41 @@ def main() -> int:
             active=True,
         )
 
-    trace = []
-    for cname, mode, insns, nbytes, words, desc in candidates:
-        ok, dt_ms, detail = verify_candidate_lean(cname, words, mode=mode)
-        verdict = "PROVED" if ok else "REJECTED"
-        msg = f"{desc} [{dt_ms}ms]" if ok else f"{desc} -> Lean kernel counterexample ({detail[:110]}) [{dt_ms}ms]"
-        print(f"[{verdict}] {cname} ({insns} insns, {nbytes} B): {msg}", flush=True)
+    trace: list[dict[str, object]] = []
+    for cand in candidates:
+        insns, nbytes = len(cand.words), len(cand.words) * 4
+        result = verify_candidate_lean(cand.name, cand.words, cand.mode, cand.expected, full=args.full)
+        as_expected = result.verdict == cand.expected
+        if result.verdict == PROVED:
+            msg = f"{cand.description} [{result.elapsed_ms}ms]"
+        elif result.verdict == REJECTED:
+            msg = f"{cand.description} -> contract refuted by the Lean kernel [{result.elapsed_ms}ms]"
+        else:
+            msg = f"{cand.description} -> {result.detail} [{result.elapsed_ms}ms]"
+        line = f"[{result.verdict}] {cand.name} ({insns} insns, {nbytes} B): {msg}"
+        if not as_expected:
+            line += f" -- MISMATCH, expected {cand.expected}"
+        print(line, flush=True)
         if args.stream and live_token:
             stream_event(
                 args.endpoint,
                 args.room,
                 live_token,
-                kind="lean" if ok else "status",
-                text=f"[{verdict}] {cname} ({insns} insns, {nbytes} B): {msg}",
-                module=(
-                    "PhysProofOS.Stage3Sv39Ipc"
-                    if mode == "stage3"
-                    else ("PhysProofOS.Microkernel" if mode == "microkernel" else "PhysProofOS.BootProof")
-                ),
+                kind="lean" if result.verdict == PROVED else "status",
+                text=line,
+                module=CONTRACTS[cand.mode].module,
                 active=True,
             )
         trace.append({
-            "candidate": cname,
-            "stage": (
-                "stage3"
-                if mode == "stage3"
-                else ("stage2" if mode == "microkernel" else ("stage1" if mode == "isolation" else "phase1"))
-            ),
-            "verdict": verdict,
+            "candidate": cand.name,
+            "stage": {"boot": "phase1", "isolation": "stage1", "microkernel": "stage2", "stage3": "stage3"}[cand.mode],
+            "verdict": result.verdict,
+            "expected": cand.expected,
+            "method": result.method,
             "verification_scope": VERIFICATION_SCOPE,
             "insns": insns,
             "bytes": nbytes,
-            "verify_ms": dt_ms,
+            "verify_ms": result.elapsed_ms,
             "detail": msg,
         })
 
@@ -822,10 +1036,10 @@ def main() -> int:
     )
 
     roms.main()
-    qemu_out = run_qemu_elf(ROOT / "build" / "boot_superopt.elf", "OK\n")
-    qemu_iso_out = run_qemu_elf(ROOT / "build" / "boot_isolation_superopt.elf", "PMP_OK\n")
-    qemu_mk_out = run_qemu_elf(ROOT / "build" / "boot_microkernel_superopt.elf", "SYS_OK\n")
-    qemu_s3_out = run_qemu_elf(ROOT / "build" / "boot_stage3_superopt.elf", "IPC_MAC_REJ_MMU_OK\n")
+    qemu = boot_winning_roms()
+    for field, boot in qemu.items():
+        shown = repr(boot["uart"]) if boot["status"] == "observed" else boot["detail"]
+        print(f"[QEMU {boot['status']}] {field}: {shown}", flush=True)
 
     stage1_pmpaddrs = ["0x200001ff", "0x200005ff", "0x200009ff", "0x20000dff"]
     stage3_pmpaddrs = [
@@ -842,10 +1056,9 @@ def main() -> int:
         "axioms": live_axioms,
         "sorrys": live_sorrys,
         "axioms_verified_live": True,
-        "qemu_uart": qemu_out,
-        "qemu_isolation_uart": qemu_iso_out,
-        "qemu_microkernel_uart": qemu_mk_out,
-        "qemu_stage3_uart": qemu_s3_out,
+        # Captured UART text, or null when the boot was not observed (see "qemu_boots").
+        **{field: boot["uart"] for field, boot in qemu.items()},
+        "qemu_boots": qemu,
         "roms": {
             "baseline": {
                 "insns": len(roms.BASELINE_WORDS),
@@ -888,7 +1101,7 @@ def main() -> int:
             "microkernel": {
                 "insns": len(roms.MICROKERNEL_BASELINE_WORDS),
                 "bytes": len(roms.MICROKERNEL_BASELINE_WORDS) * 4,
-                "cycles_to_wfi": 155,
+                "cycles_to_wfi": 157,
                 "words": [f"0x{w:08x}" for w in roms.MICROKERNEL_BASELINE_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.UMODE_MICROKERNEL_WORDS],
@@ -901,7 +1114,7 @@ def main() -> int:
             "microkernel_superopt": {
                 "insns": len(roms.MICROKERNEL_SUPEROPT_WORDS),
                 "bytes": len(roms.MICROKERNEL_SUPEROPT_WORDS) * 4,
-                "cycles_to_wfi": 128,
+                "cycles_to_wfi": 131,
                 "words": [f"0x{w:08x}" for w in roms.MICROKERNEL_SUPEROPT_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.UMODE_MICROKERNEL_WORDS],
@@ -914,7 +1127,7 @@ def main() -> int:
             "stage3_baseline": {
                 "insns": len(roms.STAGE3_BASELINE_WORDS),
                 "bytes": len(roms.STAGE3_BASELINE_WORDS) * 4,
-                "cycles_to_wfi": 328,
+                "cycles_to_wfi": 353,
                 "words": [f"0x{w:08x}" for w in roms.STAGE3_BASELINE_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.DOMA_STAGE3_WORDS],
@@ -931,7 +1144,7 @@ def main() -> int:
             "stage3_superopt": {
                 "insns": len(roms.STAGE3_SUPEROPT_WORDS),
                 "bytes": len(roms.STAGE3_SUPEROPT_WORDS) * 4,
-                "cycles_to_wfi": 302,
+                "cycles_to_wfi": 330,
                 "words": [f"0x{w:08x}" for w in roms.STAGE3_SUPEROPT_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.DOMA_STAGE3_WORDS],
@@ -954,28 +1167,45 @@ def main() -> int:
     args.out.write_text(raw_json, encoding="utf-8")
     print(f"Wrote {args.out}", flush=True)
 
-    if args.publish:
-        if live_sorrys != 0 or any(a not in ALLOWED_AXIOMS for a in live_axioms):
-            raise RuntimeError("Refusing --publish: live Lean kernel axiom/sorry gate failed")
-        publish_manifest(args.endpoint, sync_token, raw_json.encode("utf-8"))
+    problems = collect_problems(trace, qemu, require_qemu=args.require_qemu or args.publish)
+    published = False
+    if args.publish and problems:
+        print("Refusing --publish: not everything was observed and as expected", file=sys.stderr)
+    elif args.publish:
+        published = publish_manifest(args.endpoint, sync_token, raw_json.encode("utf-8"))
+        if not published:
+            problems.append("--publish was requested but nothing was uploaded")
 
+    n_ok = sum(1 for t in trace if t["verdict"] == t["expected"])
+    n_boots = sum(1 for boot in qemu.values() if boot["status"] == "observed" and boot["matches"])
+    n_skipped = sum(1 for boot in qemu.values() if boot["status"] == "not_run")
+    summary = (
+        f"{n_ok}/{len(trace)} candidate verdicts as expected, {n_boots}/{len(qemu)} QEMU boots observed"
+        + (f", {n_skipped} NOT RUN" if n_skipped else "")
+    )
     if args.stream and live_token:
+        text = f"Stage-3 superopt run FAILED: {summary}; " + "; ".join(problems)
+        if not problems:
+            text = (
+                f"Stage-3 superopt complete: Phase 1 {len(roms.SUPEROPT_WORDS)}/{len(roms.BASELINE_WORDS)} insns "
+                f"\u00b7 Stage 1 {len(roms.ISOLATION_SUPEROPT_WORDS)}/{len(roms.ISOLATION_BASELINE_WORDS)} insns "
+                f"\u00b7 Stage 2 {len(roms.MICROKERNEL_SUPEROPT_WORDS)}/{len(roms.MICROKERNEL_BASELINE_WORDS)} insns "
+                f"\u00b7 Stage 3 Sv39+IPC {len(roms.STAGE3_SUPEROPT_WORDS)}/{len(roms.STAGE3_BASELINE_WORDS)} insns "
+                f"({STAGE3_SUPEROPT_CYCLES}/{STAGE3_BASELINE_CYCLES} cyc) \u00b7 {summary}"
+            )
         stream_event(
             args.endpoint,
             args.room,
             live_token,
             kind="status",
-            text=(
-                f"Stage-3 superopt complete: Phase 1 {len(roms.SUPEROPT_WORDS)}/{len(roms.BASELINE_WORDS)} insns "
-                f"· Stage 1 {len(roms.ISOLATION_SUPEROPT_WORDS)}/{len(roms.ISOLATION_BASELINE_WORDS)} insns "
-                f"· Stage 2 {len(roms.MICROKERNEL_SUPEROPT_WORDS)}/{len(roms.MICROKERNEL_BASELINE_WORDS)} insns "
-                f"· Stage 3 Sv39+IPC {len(roms.STAGE3_SUPEROPT_WORDS)}/{len(roms.STAGE3_BASELINE_WORDS)} insns "
-                f"(302/328 cyc, -29.8% size, -7.9% cyc) · UART \"{qemu_s3_out.strip()}\" · 0 sorry"
-            ),
+            text=text,
             module="PhysProofOS.Stage3Sv39Ipc",
             active=False,
         )
-    return 0
+    for problem in problems:
+        print(f"FAIL: {problem}", file=sys.stderr)
+    print(f"{'FAILED' if problems else 'OK'}: {summary}{', published' if published else ''}", flush=True)
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

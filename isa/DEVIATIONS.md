@@ -1,0 +1,124 @@
+# Known differences between the ISA model and the RISC-V specification
+
+The machine model in `isa/` is written by hand. This list was made by reading the model against the
+Unprivileged ISA and the Privileged Architecture (version 1.12). Since then the model has been run step by step
+against the simulator of the official Sail model ([below](#comparison-with-the-official-sail-model)). Both are tests,
+so the list can still be incomplete. A theorem about the model says something about real hardware only where the two agree.
+
+The table covers `PhysProofISA.Stage3Isa` (`stepStage3`), the model behind the Stage-3 kernel and
+most SoC proofs. A row says so when it is about another model:
+
+- `PhysProofISA.Rv64.step`: the first boot model.
+- `PhysProofISA.Rv64.stepSecure`: the model of the Stage-1 and Stage-2 kernels, with traps and 4 PMP
+  entries.
+- `PhysProofISA.Sv39Mmu.translateSv39`: address translation on the state of `stepSecure`, used by the
+  Stage-2B theorems. `stepSecure` itself does not call it.
+- `PhysProofSoC.SocCore`: the model of the SoC core.
+- `silicon/crates/soc-wasm`: the Rust version of the SoC core. No proof connects it to the Lean
+  model.
+- `metal/synth/vm-rv64-emu`: the emulator of the metal/ workspace. It has its own table below.
+
+CI runs `stepStage3`, `SocCore`, the Rust version and the emulator on the same programs and accepts only
+differences that are listed here ([`scripts/lockstep`](../scripts/lockstep/README.md)). That finds differences
+between the models, not differences between all of them and the specification. The comparison with the Sail model
+is not part of CI.
+
+Status:
+
+- **fixed**: the model now does what the specification says.
+- **open**: the model still differs.
+- **scope**: the feature is left out on purpose, and the theorems say nothing about it.
+
+When an entry changes status, change the row and name the theorem that checks the new behaviour. A
+new difference gets the next free number; numbers are not reused.
+
+## Differences
+
+| ID | Specification | Model | Status | Consequence for the theorems |
+|---|---|---|---|---|
+| DEV-ISA-001 | If PMP entry `i` is locked and uses TOR, writes to `pmpaddr[i-1]` are ignored too. | Only the lock bit of the entry itself was checked. Now `pmpAddrLocked8` also checks the entry above (`writeCsr3_pmpaddr_locked`). | fixed | None for the shipped kernels: they lock NAPOT entries only. |
+| DEV-ISA-002 | The fields of `pmpcfg` are WARL: bits 5 and 6 read as zero, and `R=0, W=1` is reserved. | `writePmpCfg0Locked` stores every unlocked byte as written. An entry with `R=0, W=1` allows writes. | open | Theorems about the PMP values that the kernels lock are not affected, since these values contain no reserved encoding. Theorems over any `pmpcfg0` also cover states that hardware cannot reach. |
+| DEV-ISA-003 | A page-table entry with a reserved bit set in `[63:54]` causes a page fault. | The walk ignores these bits. | open | The model translates addresses that hardware refuses. Isolation theorems over arbitrary page tables therefore cover more than hardware allows. A theorem that ends in a successful translation holds on hardware only if these bits are zero. |
+| DEV-ISA-004 | `D`, `A` and `U` are reserved in a non-leaf page-table entry; if one is set, the walk ends in a page fault. | The walk ignores them. | open | As for DEV-ISA-003. |
+| DEV-ISA-005a | Each page that a misaligned access touches is translated on its own. An implementation may refuse misaligned accesses instead. | Only the first byte was translated, and the rest was taken from the next physical bytes. In the booted Stage-3 system an 8-byte load at the end of the Domain A data page returned bytes of Domain B. Now an access that crosses a page under Sv39 raises address-misaligned (`translateStage3_ok_no_page_cross`, `stage3_booted_page_straddle_traps`). | fixed | Before the fix, the isolation theorems about the translated address held only for the first byte of an access. `translateStage3_ok_bytewise` now extends the result to every byte. |
+| DEV-ISA-005b | Without the C extension, a jump or taken branch to an address that is not a multiple of 4 raises instruction-address-misaligned, and `mepc` holds the address of the jump. | The jump succeeds and the model executes the word at the misaligned address. Only a fetch that crosses a page under Sv39 traps, with `mepc` at the target. | open | The model allows runs that hardware does not have. Isolation theorems over arbitrary user code cover them as well. A program that takes such a jump behaves differently on hardware. `UmodeCodeStd` checks every byte offset for this reason. |
+| DEV-ISA-006 | `FENCE` has `funct3 = 0`. `funct3 = 1` is `FENCE.I` (Zifencei), and other values belong to other extensions or are reserved. | Every word with the opcode `0001111` executes as `fence`, which does nothing but advance `pc`. `Rv64.decode`, used by `stepSecure`, has no `FENCE` and treats it as illegal. | open | Such a word changes no register and no memory, so isolation is not affected. A program that relies on the illegal-instruction trap behaves differently, as does Stage-1 or Stage-2 code that contains `FENCE`. |
+| DEV-ISA-007 | `mstatus` controls interrupts (`MIE`, `MPIE`, `SIE`, `SPIE`), memory access (`MPRV`, `MXR`, `SUM`) and trapping (`TVM`, `TW`, `TSR`). | Only `MPP` and `SUM` have an effect, and `SPP` in `SocCore`. The other bits are stored and read back. Traps and `mret` do not change `MIE` and `MPIE`, and `sret` in `SocCore` does not change `SIE` and `SPIE`. | open | Theorems about M-mode loads and stores hold on hardware only while `MPRV = 0`. With `MXR = 1` hardware can read pages that are executable only, while the model reports a page fault. PMP does not depend on `MXR`. With `TVM`, `TW` or `TSR` set, an access to `satp`, `sfence.vma`, `wfi` or `sret` in S-mode can trap on hardware and does not in the model. |
+| DEV-ISA-008 | Access to a CSR that does not exist raises illegal-instruction. `mscratch`, `mie` and `mip` have to exist, and with S-mode and U-mode also `medeleg`, `mideleg`, `mcounteren`, `scounteren`, `menvcfg` and `senvcfg`. | An access with enough privilege to a CSR that is not modelled reads 0, and a write is ignored. This includes all these registers, `mcountinhibit`, `mhpmcounter3` to `31`, `mhpmevent3` to `31` and the user counters `cycle`, `time` and `instret`. For the delegation, counter-enable and `mhpm` registers the specification allows a constant 0. | open | Firmware that uses `mscratch` cannot be verified with this model. User code reads 0 from the counters, so noninterference theorems do not cover them as a channel. |
+| DEV-ISA-009 | The opcode `custom-0` is reserved for vendor instructions. | `SocCore` decodes `pp.mac61` and `pp.zeroize` there and has the read-only CSRs `0xBC0` and `0xBC1`. `Stage3Isa` treats the opcode as illegal. | scope | Allowed by the specification, but `SocCore` and `Stage3Isa` differ. The refinement theorems exclude these words by a premise (`isStandardStage3Step`, `StdFetch`). |
+| DEV-ISA-010 | `ebreak` raises a breakpoint exception (cause 3). | It was decoded as illegal (cause 2, instruction word in `mtval`). Now cause 3 with `mtval = 0` (`stepStage3_ebreak`). | fixed | No shipped kernel uses `ebreak`. |
+| DEV-ISA-011 | `misa` reports the extensions that are implemented. | It reported A, C, D, F and M. Now it reports I, S and U (`readCsr3_misa`). | fixed | No theorem and no boot ROM uses the value. |
+| DEV-ISA-012 | The lowest-numbered PMP entry that matches any byte of an access has to match all its bytes, or the access fails. | Each byte was checked on its own. Now an aligned 8-byte access that is split between entries is refused (`pmpAllow8Range_split_dword`, `pmp_split_dword_access_fault`). | fixed | None for the shipped kernels: NAPOT entries never split an aligned 8-byte access (`pmpSplitsDword8_of_napotOnly`). |
+| DEV-ISA-013 | The M extension has 13 instructions on RV64. | `Stage3Isa` decodes `mul`, `mulhu`, `divu` and `remu`. The other nine (`mulh`, `mulhsu`, `div`, `rem`, `mulw`, `divw`, `divuw`, `remw`, `remuw`) are illegal there, but `SocCore` and the Rust version execute them. `misa` does not report M. | open | The refinement theorems exclude the nine words by a premise. No theorem says what they compute in `SocCore`. Compiled code that contains one traps in `Stage3Isa`. |
+| DEV-ISA-014 | S-mode has `sstatus`, `stvec`, `sscratch`, `sepc`, `scause`, `stval` and `sret`. | `Stage3Isa` has S-mode as a privilege level only: these CSRs read 0 and `sret` is illegal. `SocCore` and the Rust version have them. All traps go to M-mode, since there is no `medeleg`. | open | No theorem covers an S-mode kernel that handles traps. The refinement theorems exclude these CSRs and `sret` by a premise. |
+| DEV-ISA-015 | Interrupts. | Not modelled. `wfi` in M-mode or S-mode stops the machine (`halted`). | scope | No theorem covers a trap that comes from outside the program. In the boot theorems `wfi` marks the end of the run. |
+| DEV-ISA-016 | A trap jumps to the address in `mtvec`, also if it is 0. | If `mtvec = 0`, the machine stops (`trapped`). | open | A trap before the firmware has set `mtvec` ends the run in the model. The Stage-3 boot theorem states `trapped = false`, so this does not happen in it. |
+| DEV-ISA-017 | `satp`, `mstatus`, `mepc` and `mtvec` are WARL. A `satp` write with an unsupported mode has no effect, `MPP` cannot hold an unsupported mode, the bits of `mstatus` for features that the machine does not have are read-only, and the low two bits of `mepc` read as zero without the C extension. | Values are stored as written. The same holds for `sstatus`, `stvec` and `sepc` in `SocCore`. After a `satp` write with an unsupported mode, S-mode and U-mode accesses fail with an access fault. `mret` with `MPP = 2` enters privilege mode 2, and `mret` jumps to `mepc` without masking. | open | Theorems over arbitrary CSR values also cover states that hardware cannot reach. M-mode code that writes such values behaves differently. |
+| DEV-ISA-018 | `mcycle` counts clock cycles and `minstret` counts retired instructions. Both can be written. | Both read the same counter. It advances by one per step, including steps that trap. Writes are ignored. | open | Theorems about `mcycle` count steps of the model, not clock cycles. |
+| DEV-ISA-019 | The TLB may hold old translations until `sfence.vma`, and with them the results of older PMP checks. Other harts, caches and memory ordering have their own rules. | One hart with sequential memory and no TLB. A change to a page table or to PMP has effect at once; `fence` and `sfence.vma` only advance `pc` (`sfence.vma` traps in U-mode). | scope | This is one allowed behaviour. A missing `sfence.vma` in the firmware, after a change to a page table or to PMP, would not be noticed. |
+| DEV-ISA-020 | (`stepSecure`) As above. | `stepSecure` ignores `satp`, has 4 PMP entries and has no `FENCE`, no RV64M and none of the `*w` instructions of RV64I. | scope | Stage-1 and Stage-2 theorems hold for `satp` in bare mode. `rtl_inst_refines_stepSecure` has this as a premise. |
+| DEV-ISA-021 | (`step`) As above. | `step` covers the few instructions of the first boot ROM. It stores PMP registers but does not check accesses or lock bits, and any trap ends the run. | scope | Theorems about `step` say that the boot sequence runs. They say nothing about protection. |
+| DEV-ISA-022 | (`SocCore`) Devices and extra checks on memory are up to the platform. | `SocCore` and the Rust version return 0 when a load outside M-mode reads the vault, even if PMP allows the load. In M-mode, 8-byte loads and stores from `0x10001000` to `0x10001047` reach the MAC unit and the vault zeroizer. `Stage3Isa` has neither: the load returns the memory contents, and the device addresses raise an access fault. | scope | The check for the vault looks only at the first byte of a load. A misaligned load that starts below the vault returns the vault bytes that it reaches if PMP allows it, so PMP has to protect the vault. Stores to the vault and instruction fetches from it are not checked at all, only PMP stops them. Allowed by the specification, but `SocCore` and `Stage3Isa` differ. `isStandardStage3Step` excludes both cases by a premise. |
+| DEV-ISA-023 | (`translateSv39`) If `A` is clear, or `D` is clear on a store, the access ends in a page fault or hardware sets the bit. | `translateSv39` does not look at `A` and `D`. It also ignores the bits named in DEV-ISA-003 and DEV-ISA-004. It has no access width, so its result is about one address. | open | The model translates addresses that hardware refuses. The Stage-2B theorems that start from a successful translation therefore cover more than hardware allows. |
+| DEV-ISA-024 | If a part of a misaligned access faults, `mtval` is the address of that part. | `mtval` is the address of the whole access. | open | Which accesses fault, and with which cause, is the same. A trap handler that reads `mtval` can see a lower address, by up to 7 bytes. No shipped kernel reads `mtval`. |
+| DEV-ISA-025 | `mcause` and `scause` have to hold only the numbers of traps that exist. What a write of another value does is left open. | Every value is stored. | scope | Allowed by the specification. Only code that writes these CSRs itself can see it. |
+| DEV-ISA-026 | An `mret` or `sret` that enters a mode below M clears `MPRV`. | `MPRV` keeps its value. | open | `MPRV` has no effect in the model (DEV-ISA-007), so only a later read of `mstatus` differs. |
+
+## Differences of the emulator `vm-rv64-emu`
+
+The emulator runs the programs of `metal/`, and the fuzz test of their gates uses it as the oracle. This table lists
+where it differs from `Stage3Isa`. The emulator already does what the specification says in DEV-ISA-002,
+DEV-ISA-005b and DEV-ISA-006, and in DEV-ISA-008 for `mscratch`, `mie` and `mip`. No theorem is about it.
+
+| ID | `Stage3Isa` | Emulator | Status | Consequence |
+|---|---|---|---|---|
+| DEV-VM-001 | Has `divu`, `remu`, `subw`, `sllw`, `srlw`, `sraw`, `slliw`, `srliw`, `sraiw`, `csrrsi`, `csrrci` and `sfence.vma`. | They are illegal instructions, as are the nine of DEV-ISA-013. | scope | A program that contains one traps. The emulator is not a complete RV64I machine. |
+| DEV-VM-002 | Has S-mode as a privilege level. | Only M-mode and U-mode. `mret` with `MPP = 1` or `2` enters U-mode. | scope | The programs of `metal/` do not use S-mode. A machine without S-mode cannot hold these values in `MPP`. |
+| DEV-VM-003 | Translates addresses under Sv39. | `satp` can be written and read, but addresses are never translated. | scope | Only PMP protects memory in the emulator. A machine without address translation reads 0 from `satp`. |
+| DEV-VM-004 | The UART is one transmit register at `0x10000000`. | The UART covers 4 KiB from `0x10000000`, takes accesses of every width, returns what was written to its first 8 registers, and reports an empty transmit queue in register 5. | scope | Up to the platform. |
+| DEV-VM-005 | `misa` reports I, S and U, and `minstret` counts steps. | Both read 0. | open | 0 is allowed for `misa`, not for `minstret` after an instruction. The programs of `metal/` read neither. |
+| DEV-VM-006 | `ebreak` sets `mtval` to 0. | `ebreak` sets `mtval` to its own address. | scope | The specification allows both. |
+| DEV-VM-007 | `mstatus` is `0xa00001800` after reset: `MPP = 3`, 64-bit S-mode and U-mode. | `mstatus` is 0 after reset. | scope | The specification fixes only `MIE`, `MPRV` and `MBE` after reset, and they are 0 in both. The lockstep test starts the emulator with the value of `Stage3Isa`, so it does not show this. |
+
+## Differences of the setup of the Sail simulator
+
+| ID | Lean models | Simulator | Status | Consequence |
+|---|---|---|---|---|
+| DEV-SAIL-001 | The UART is one transmit register at `0x10000000`, and register 5 reports an empty transmit queue. | A region of memory is at least one page. The whole page from `0x10000000` can be read and written with every width, and reads return what was stored, at first 0. | scope | Up to the platform. Only a byte that is stored at `0x10000000` is compared. |
+
+## Choices that the specification leaves open
+
+These are not deviations. They are listed because other implementations, such as QEMU, can choose
+differently.
+
+| Topic | Model |
+|---|---|
+| Misaligned loads and stores inside one page, in bare mode and in M-mode | They succeed. PMP is checked for each byte, as if the access was carried out as several smaller ones. |
+| Misaligned accesses that cross a page under Sv39 | They raise address-misaligned (cause 0, 4 or 6). A page or access fault on the first byte comes first. The Sail model carries out such an access in two parts, and it stores the first part even if the second one faults. |
+| `A` clear, or `D` clear on a store | Page fault. The walk does not write to the page table. |
+| `mtval` | The faulting address for memory faults, the instruction word for illegal instructions, 0 for `ecall` and `ebreak`. |
+| PMP entries | 8. |
+| `mvendorid`, `marchid`, `mimpid`, `mhartid` | Read as 0. |
+| `misa` | Read-only. |
+
+## Comparison with the official Sail model
+
+`scripts/lockstep/lockstep.py run --sail PATH` runs `stepStage3` and `SocCore` step by step against the simulator that is
+built from the [official Sail model](https://github.com/riscv/sail-riscv). It compares the registers, the memory, the CSRs, the mode,
+the traps and the next address after every step. Last run: 2026-12-22 with version 0.17.1, 109 fixed programs and 1500 random ones.
+Every difference that it found is covered by an entry of this file. After most of these differences the machines are in different states, and the rest
+of the program is not compared. So only about 60% of the 250,000 steps were compared: 150,000 of `stepStage3` and 144,000 of `SocCore`. They were equal
+apart from `MIE`, `MPIE` and the CSRs that the models ignore (DEV-ISA-007 and DEV-ISA-008).
+
+- The comparison found DEV-ISA-024, DEV-ISA-025 and DEV-ISA-026, that DEV-ISA-007 and DEV-ISA-017 also apply to CSRs of `SocCore`, and that
+  DEV-ISA-019 also applies to PMP.
+- It confirms the open entries 002, 003, 004, 005b, 006, 007, 008, 013, 014, 016, 017 and 018.
+- The models agree with it in the points of the fixed entries 001, 010, 011 (I, S and U) and 012.
+- The nine instructions of DEV-ISA-013, which no theorem covers, give the same results in `SocCore`.
+- `lockstep.py roms --sail PATH` runs the images of `os/build/`. All of them behave in the same way up to their last instruction, apart from
+  `MIE` and `MPIE` in `mstatus`.
+
+This is a test and no proof. It says nothing about programs that were not run. Only a few programs reach `MPRV`, `MXR`, `TVM`, `TW` and `TSR` of
+DEV-ISA-007. Not tested are `mcountinhibit` and the `mhpm` registers of DEV-ISA-008, interrupts and delegated traps, which `sail.py` does not
+support, and the older models `Rv64.step`, `Rv64.stepSecure` and `Sv39Mmu.translateSv39`. A proof would need the
+[Lean version](https://github.com/riscv/sail-riscv) of the Sail model and a theorem that relates `stepStage3` to it.

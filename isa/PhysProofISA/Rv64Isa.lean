@@ -46,6 +46,11 @@ def CSR_PMPADDR3 : BitVec 12 := 0x3B3#12
 def CSR_MCYCLE   : BitVec 12 := 0xB00#12
 def CSR_MINSTRET : BitVec 12 := 0xB02#12
 
+/-- `misa`, read-only here: `MXL = 2` (RV64) and the letters I (bit 8), S (18) and U (20). A, C, D and
+    F are absent. M (12) is not reported because the models decode only `mul`, `mulhu`, `divu` and
+    `remu`. -/
+def MISA_VALUE : BitVec 64 := 0x8000000000140100#64
+
 /-- RISC-V Privilege Modes (`mstatus.MPP` encoding). -/
 def PRIV_U : BitVec 2 := 0#2
 def PRIV_S : BitVec 2 := 1#2
@@ -54,6 +59,7 @@ def PRIV_M : BitVec 2 := 3#2
 /-- RISC-V Synchronous Exception Cause Codes (`mcause`). -/
 def CAUSE_FETCH_FAULT  : BitVec 64 := 1#64
 def CAUSE_ILLEGAL_INSN : BitVec 64 := 2#64
+def CAUSE_BREAKPOINT   : BitVec 64 := 3#64
 def CAUSE_LOAD_FAULT   : BitVec 64 := 5#64
 def CAUSE_STORE_FAULT  : BitVec 64 := 7#64
 def CAUSE_ECALL_U      : BitVec 64 := 8#64
@@ -215,6 +221,9 @@ def encCsrrci (rd : BitVec 5) (zimm : BitVec 5) (csr : BitVec 12) : BitVec 32 :=
 /-- `ECALL` (Environment Call, RISC-V System Instruction). -/
 def encEcall : BitVec 32 := 0x00000073#32
 
+/-- `ebreak` -/
+def encEbreak : BitVec 32 := 0x00100073#32
+
 /-- `WFI` (Wait For Interrupt, RISC-V Privileged System Instruction). -/
 def encWfi : BitVec 32 := 0x10500073#32
 
@@ -271,6 +280,7 @@ inductive Instr where
   | csrrsi (rd zimm : BitVec 5) (csr : BitVec 12)
   | csrrci (rd zimm : BitVec 5) (csr : BitVec 12)
   | ecall
+  | ebreak
   | wfi
   | mret
   | illegal (word : BitVec 32)
@@ -371,6 +381,7 @@ def decode (w : BitVec 32) : Instr :=
     else if funct3 == 0b101#3 then .csrrwi rd rs1 csr
     else if funct3 == 0b110#3 then .csrrsi rd rs1 csr
     else if funct3 == 0b111#3 then .csrrci rd rs1 csr
+    else if w == encEbreak then .ebreak
     else .illegal w
   else
     .illegal w
@@ -526,6 +537,19 @@ def pmpCfgByte (pmpcfg0 : BitVec 64) (idx : Fin 4) : BitVec 8 :=
 def pmpEntryLocked (pmpcfg0 : BitVec 64) (idx : Fin 4) : Bool :=
   (pmpCfgByte pmpcfg0 idx &&& PMP_L) != 0#8
 
+/-- The configuration byte is a locked top-of-range entry (`L = 1`, `A = TOR`). -/
+def pmpTorLocked (cfg : BitVec 8) : Bool :=
+  (cfg &&& 0x98#8) == 0x88#8
+
+/-- Writes to `pmpaddr_idx` are ignored: entry `idx` is locked, or entry `idx + 1` is a locked TOR
+    entry, which uses `pmpaddr_idx` as its lower bound (Privileged Spec §3.7.1). -/
+def pmpAddrLocked (pmpcfg0 : BitVec 64) (idx : Fin 4) : Bool :=
+  pmpEntryLocked pmpcfg0 idx || pmpTorLocked (pmpcfg0.extractLsb' (8 * (idx.val + 1)) 8)
+
+theorem pmpAddrLocked_of_locked {pmpcfg0 : BitVec 64} {idx : Fin 4}
+    (h : pmpEntryLocked pmpcfg0 idx = true) : pmpAddrLocked pmpcfg0 idx = true := by
+  rw [pmpAddrLocked, h, Bool.true_or]
+
 /-- Read `pmpaddr_idx` (`idx ∈ 0..3`) from `SecureState`. -/
 def pmpAddrAt (st : SecureState) (idx : Fin 4) : BitVec 64 :=
   match idx with
@@ -561,7 +585,7 @@ def csrReadOnly (csr : BitVec 12) : Bool :=
 
 def readCsrSecure (st : SecureState) (csr : BitVec 12) : BitVec 64 :=
   if csr == CSR_MSTATUS then st.mstatus
-  else if csr == CSR_MISA then 0x800000000014112D#64
+  else if csr == CSR_MISA then MISA_VALUE
   else if csr == CSR_MTVEC then st.mtvec
   else if csr == CSR_MEPC then st.mepc
   else if csr == CSR_MCAUSE then st.mcause
@@ -588,16 +612,16 @@ def writeCsrSecure (st : SecureState) (csr : BitVec 12) (v : BitVec 64) : Secure
   else if csr == CSR_PMPCFG0 then
     { st with pmpcfg0 := writePmpCfg0Locked st.pmpcfg0 v }
   else if csr == CSR_PMPADDR0 then
-    if pmpEntryLocked st.pmpcfg0 ⟨0, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨0, by decide⟩ then st
     else { st with pmpaddr0 := v &&& mask54 }
   else if csr == CSR_PMPADDR1 then
-    if pmpEntryLocked st.pmpcfg0 ⟨1, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨1, by decide⟩ then st
     else { st with pmpaddr1 := v &&& mask54 }
   else if csr == CSR_PMPADDR2 then
-    if pmpEntryLocked st.pmpcfg0 ⟨2, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨2, by decide⟩ then st
     else { st with pmpaddr2 := v &&& mask54 }
   else if csr == CSR_PMPADDR3 then
-    if pmpEntryLocked st.pmpcfg0 ⟨3, by decide⟩ then st
+    if pmpAddrLocked st.pmpcfg0 ⟨3, by decide⟩ then st
     else { st with pmpaddr3 := v &&& mask54 }
   else if csr == CSR_SATP then { st with satp := v }
   else st
@@ -651,7 +675,60 @@ def pmpAllowRaw (priv : BitVec 2) (pmpcfg0 pmpaddr0 pmpaddr1 pmpaddr2 pmpaddr3 p
 def pmpAllow (st : SecureState) (paddr : BitVec 64) (accessMask : BitVec 8) : Bool :=
   pmpAllowRaw st.privMode st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3 paddr accessMask
 
-/-- Multi-byte PMP check: EVERY byte of a `1/2/4/8`-byte access must satisfy PMP. -/
+/-- Index of the lowest-numbered entry that matches `paddr`, `none` if no entry does. -/
+def pmpFirstMatch (pmpcfg0 a0 a1 a2 a3 paddr : BitVec 64) : Option Nat :=
+  if pmpEntryMatch (pmpcfg0.extractLsb' 0 8) 0#64 a0 paddr then some 0
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 8 8) a0 a1 paddr then some 1
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 16 8) a1 a2 paddr then some 2
+  else if pmpEntryMatch (pmpcfg0.extractLsb' 24 8) a2 a3 paddr then some 3
+  else none
+
+/-- `base` is 8-byte aligned and the two halves of the doubleword there are decided by different
+    entries. Then the lowest-numbered entry that matches any byte does not match all of them, and
+    the access has to fail whatever the permissions are (Privileged Spec §3.7.1, "Priority and
+    Matching Logic"). Entries match whole 4-byte units, so an aligned access of 1, 2 or 4 bytes
+    cannot be split. A misaligned access is checked byte by byte, as if it was carried out as
+    several smaller accesses, which the specification permits. -/
+def pmpSplitsDword (st : SecureState) (base : BitVec 64) : Bool :=
+  (base &&& 7#64) == 0#64 &&
+  pmpFirstMatch st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3 base !=
+    pmpFirstMatch st.pmpcfg0 st.pmpaddr0 st.pmpaddr1 st.pmpaddr2 st.pmpaddr3 (base + 4#64)
+
+/-- A NAPOT entry covers at least 8 aligned bytes, so it never splits an aligned doubleword; an
+    entry that is off matches nothing. -/
+theorem pmpEntryMatch_dword (cfg : BitVec 8) (prev cur pa : BitVec 64)
+    (hA : (cfg >>> 3) &&& 3#8 = 0#8 ∨ (cfg >>> 3) &&& 3#8 = 3#8) (hAl : pa &&& 7#64 = 0#64) :
+    pmpEntryMatch cfg prev cur (pa + 4#64) = pmpEntryMatch cfg prev cur pa := by
+  rcases hA with h | h
+  · simp [pmpEntryMatch, h]
+  · have hAnd : pa &&& 4#64 = 0#64 := by
+      rw [show 4#64 = 7#64 &&& 4#64 from by decide, ← BitVec.and_assoc, hAl, BitVec.zero_and]
+    have hBit0 : (cur + 1#64)[0] = !cur[0] := by
+      simp only [← BitVec.getLsbD_eq_getElem, BitVec.getLsbD, Nat.testBit_zero, BitVec.toNat_add,
+        BitVec.toNat_ofNat]
+      by_cases hc : cur.toNat % 2 = 1
+      · rw [decide_eq_true hc, Bool.not_true, decide_eq_false (by omega)]
+      · rw [decide_eq_false hc, Bool.not_false, decide_eq_true (by omega)]
+    have h4 : ∀ i, i < 64 → i ≠ 2 → (4#64).getLsbD i = false := by decide
+    have hNapot : napotMatch cur (pa + 4#64) = napotMatch cur pa := by
+      unfold napotMatch
+      split
+      · rfl
+      · dsimp only
+        congr 1
+        rw [BitVec.add_eq_or_of_and_eq_zero _ _ hAnd]
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_or, BitVec.getLsbD_not,
+          BitVec.getLsbD_shiftLeft, hi, decide_true, Bool.true_and]
+        by_cases h2 : i = 2
+        · subst h2
+          simp [hBit0]
+        · rw [h4 i hi h2, Bool.or_false]
+    simp [pmpEntryMatch, h, hNapot]
+
+/-- Multi-byte PMP check: every byte of a `1/2/4/8`-byte access must satisfy PMP, and an aligned
+    8-byte access must not be split between entries. -/
 def pmpAllowRange (st : SecureState) (base : BitVec 64) (width : Nat) (accessMask : BitVec 8) : Bool :=
   match width with
   | 0 => true
@@ -662,7 +739,8 @@ def pmpAllowRange (st : SecureState) (base : BitVec 64) (width : Nat) (accessMas
   | 8 => pmpAllow st base accessMask && pmpAllow st (base + 1#64) accessMask &&
          pmpAllow st (base + 2#64) accessMask && pmpAllow st (base + 3#64) accessMask &&
          pmpAllow st (base + 4#64) accessMask && pmpAllow st (base + 5#64) accessMask &&
-         pmpAllow st (base + 6#64) accessMask && pmpAllow st (base + 7#64) accessMask
+         pmpAllow st (base + 6#64) accessMask && pmpAllow st (base + 7#64) accessMask &&
+         !pmpSplitsDword st base
   | _ => false
 
 /-- Multi-byte DRAM bounds check: EVERY byte of a `1/2/4/8`-byte access lies in 64 KB DRAM. -/
@@ -991,6 +1069,8 @@ def stepSecure (st : SecureState) : SecureState :=
         else if st1.privMode == PRIV_S then CAUSE_ECALL_S
         else CAUSE_ECALL_M
       trapSecure st1 cause 0#64
+    | .ebreak =>
+      trapSecure st1 CAUSE_BREAKPOINT 0#64
     | .wfi =>
       if st1.privMode == PRIV_U then
         trapSecure st1 CAUSE_ILLEGAL_INSN (word.zeroExtend 64)

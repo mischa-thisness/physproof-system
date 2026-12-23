@@ -4,6 +4,7 @@ defaultTargets = [
   "PhysProofSoC",
   "PhysProofSoC.RtlIr",
   "PhysProofSoC.Mac61Tile",
+  "PhysProofSoC.Mac61Ir",
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
@@ -24,6 +25,7 @@ roots = [
   "PhysProofSoC",
   "PhysProofSoC.RtlIr",
   "PhysProofSoC.Mac61Tile",
+  "PhysProofSoC.Mac61Ir",
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
@@ -33,3 +35,8 @@ roots = [
   "PhysProofSoC.CmosBridge",
   "PhysProofSoC.SiliconScopeLedger"
 ]
+
+# Test program of scripts/lockstep/, which is why it is not a default target.
+[[lean_exe]]
+name = "lockstep_trace"
+root = "PhysProofSoC.LockstepTrace"

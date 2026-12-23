@@ -15,10 +15,22 @@ Enforces strictly ZERO compiler/kernel escape hatches across all 5 packages
   - `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv` (`lean4#17202`)
   - `Lean.ofReduceBool` / `Lean.ofReduceNat` / `Lean.trustCompiler`
   - `addDeclCore` / `doCheck := false` / `setEnv` / `sorryAx`
+  - `sorry` / `admit` / `axiom` declarations
+  - `decide +native` / `(native := true)` / `bv_decide` / `bv_check`
+  - `debug.byAsSorry` / `debug.proofAsSorry` / `debug.terminalTacticsAsSorry`
+  - `#eval` / `initialize` / `@[init]` (they run code while the package is built)
+
+Also checks the packages themselves (`scripts/lean_packages.py`): lakefile settings and dependencies
+outside an allow-list, imports such as `import Lean` in a proof package, and `.lean` files that no
+build target reaches.
+
+These are text checks. They give an early, readable error, but a determined author can get around
+them. `scripts/proof_gate.py` checks the compiled proofs.
 
 Uses a nesting-aware Lean 4 lexer that strips `/- ... -/` (incl. nested),
 `--` line comments, `"..."` / `r#"..."#` string bodies, Char literals, and
-backtick `Name` literals before scanning code.
+backtick `Name` literals before scanning code. Option names are also searched for in `Name` literals,
+because ``withOptions (·.setBool `debug.skipKernelTC true)`` sets an option without `set_option`.
 """
 from __future__ import annotations
 
@@ -26,6 +38,8 @@ import argparse
 import re
 import sys
 from pathlib import Path
+
+import lean_packages
 
 PACKAGES = ("isa", "os", "os-aeneas", "silicon", "integration", "metal")
 
@@ -43,7 +57,6 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("implemented_by", re.compile(r"(?<!`)\bimplemented_by\b")),
     ("csimp", re.compile(r"(?<!`)\bcsimp\b")),
     ("@[extern]", re.compile(r"(?:@\[|\battribute\s*\[)(?:[^\[\]\n]|\[[^\[\]\n]*\])*\bextern\b")),
-    ("debug.skipKernelTC", re.compile(r"(?<!`)\b(?:debug\.)?skipKernelTC\b")),
     ("trustedArith", re.compile(r"(?<!`)\btrustedArith\b")),
     ("native_decide", re.compile(r"(?<!`)\bnative_decide\b")),
     ("unsafe", re.compile(r"(?<!`)\bunsafe\b")),
@@ -62,6 +75,20 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("doCheck := false", re.compile(r"\bdoCheck\s*:=\s*false\b")),
     ("setEnv", re.compile(r"(?<!`)\bsetEnv\b")),
     ("sorryAx", re.compile(r"(?<!`)\bsorryAx\b")),
+    ("sorry", re.compile(r"(?<!`)\b(?:sorry|admit)\b")),
+    ("axiom", re.compile(r"(?<!`)\baxiom\b")),
+    ("decide +native", re.compile(r"\+\s*native\b|\bnative\s*:=(?!\s*false\b)")),
+    ("bv_decide", re.compile(r"(?<!`)\bbv_(?:decide|check)\b")),
+    # These need no `import Lean`. They can overwrite compiled modules or scripts before a gate runs.
+    (
+        "code run by the build",
+        re.compile(r"#eval\b|(?<![`.])\b(?:builtin_)?initialize\b|(?:@\[|\battribute\s*\[)[^\]\n]*\b(?:builtin_)?init\b"),
+    ),
+]
+# Options that skip or fake proofs. These are matched inside `Name` literals too.
+FORBIDDEN_OPTIONS: list[tuple[str, re.Pattern[str]]] = [
+    ("debug.skipKernelTC", re.compile(r"\b(?:debug\.)?skipKernelTC\b")),
+    ("debug.*AsSorry", re.compile(r"\b(?:debug\.)?(?:by|proof|terminalTactics)AsSorry\b")),
 ]
 
 # CNL-20261209-F1FD Supply-Chain & Copyleft Boundary Firewall (zero waivers):
@@ -96,16 +123,17 @@ def _is_lean_ident_char(ch: str) -> bool:
 
 
 def _raw_str_hashes(src: str, pos: int) -> int:
+    """Number of `#` in the raw string opener at `pos` (0 for `r"`), or -1 if there is none."""
     n = len(src)
     if pos >= n or src[pos] != "r":
-        return 0
-    if pos > 0 and _is_lean_ident_char(src[pos - 1]):
-        return 0
+        return -1
+    if pos > 0 and (src[pos - 1] == "." or _is_lean_ident_char(src[pos - 1])):
+        return -1
     j = pos + 1
     while j < n and src[j] == "#":
         j += 1
     k = j - (pos + 1)
-    return k if (k >= 1 and j < n and src[j] == '"') else 0
+    return k if (j < n and src[j] == '"') else -1
 
 
 def lex_code_only(src: str) -> str:
@@ -148,9 +176,11 @@ def lex_code_only(src: str) -> str:
                     continue
 
             if ch == "/" and nxt == "-":
+                # Lean skips the character after the first `/-` too, so `/-/- x -/` ends here.
+                # In `/--` and `/-!` that character belongs to the opening token.
                 depth = 1
-                out.append("  ")
-                i += 2
+                out.append("".join("\n" if c == "\n" else " " for c in src[i : i + 3]))
+                i += 3
                 continue
             if ch == "-" and nxt == "-":
                 while i < n and src[i] != "\n":
@@ -159,7 +189,7 @@ def lex_code_only(src: str) -> str:
                 continue
 
             raw_k = _raw_str_hashes(src, i)
-            if raw_k > 0:
+            if raw_k >= 0:
                 end_tok = '"' + ("#" * raw_k)
                 open_len = 2 + raw_k
                 out.append('"' + (" " * (open_len - 1)))
@@ -226,14 +256,16 @@ def mask_backtick_names(code_only: str) -> str:
 
 
 def scan_source(rel: str, src: str) -> list[str]:
-    code = mask_backtick_names(lex_code_only(src))
+    code_with_names = lex_code_only(src)
+    code = mask_backtick_names(code_with_names)
     code_no_aesop = AESOP_ATTR_RE.sub(
         lambda m: re.sub(r"\bunsafe\b", "      ", m.group(0)),
         code,
     )
     findings: list[str] = []
-    for label, rx in FORBIDDEN_PATTERNS:
-        target = code_no_aesop if label == "unsafe" else code
+    targets = [(label, rx, code_no_aesop if label == "unsafe" else code) for label, rx in FORBIDDEN_PATTERNS]
+    targets += [(label, rx, code_with_names) for label, rx in FORBIDDEN_OPTIONS]
+    for label, rx, target in targets:
         for m in rx.finditer(target):
             pos = m.start("kw") if "kw" in rx.groupindex else m.start()
             tok = (m.group("kw") if "kw" in rx.groupindex else m.group(0)).strip()
@@ -428,6 +460,8 @@ def run_self_test() -> None:
     clean = """import Init
 -- unsafe implemented_by csimp @[extern "x"] native_decide prelude mkEmptyEnvironment Kernel.Environment toKernelEnv
 /- outer /- unsafe csimp prelude -/ implemented_by -/
+/-- 0 `sorry`, 0 custom axioms, no axiom at all, no bv_decide, no decide +native, debug.skipKernelTC off -/
+def axiomFree (hasSorry native : Bool) := decide (native := false) hasSorry
 def prelude := 0
 def prelude' := prelude
 def s := "unsafeHelper native_decide debug.skipKernelTC trustedArith prelude mkEmptyEnvironment Kernel.Environment"
@@ -456,6 +490,30 @@ def n := (`native_decide, `Lean.ofReduceBool, `mkEmptyEnvironment, `Kernel.Envir
         ("doCheck := false", "def z := f (doCheck := false)"),
         ("setEnv", "def s := MonadEnv.setEnv env"),
         ("sorryAx", "def a := sorryAx Prop false"),
+        ("sorry", "theorem s : (1:Nat) = 2 := by sorry"),
+        ("sorry", "theorem s : (1:Nat) = 2 := by admit"),
+        ("axiom", "axiom cheat : False"),
+        ("axiom", "/-- doc -/ private axiom cheat : False"),
+        ("decide +native", "theorem n : 2 + 2 = 4 := by decide +native"),
+        ("decide +native", "theorem n : 2 + 2 = 4 := by decide (native := true)"),
+        ("decide +native", "theorem n : 2 + 2 = 4 := by decide (config := { native := true })"),
+        ("bv_decide", "theorem v (x y : BitVec 8) : x + y = y + x := by bv_decide"),
+        ("bv_decide", 'theorem v (x y : BitVec 8) : x + y = y + x := by bv_check "v.lrat"'),
+        ("debug.*AsSorry", "set_option debug.byAsSorry true"),
+        ("debug.*AsSorry", "run_cmd withOptions (·.setBool `debug.proofAsSorry true) f"),
+        ("debug.skipKernelTC", "run_cmd withOptions (·.setBool `debug.skipKernelTC true) f"),
+        ("debug.skipKernelTC", "run_cmd withOptions (·.setBool ``debug.skipKernelTC true) f"),
+        ("code run by the build", '#eval IO.FS.writeFile "x" "y"'),
+        ("code run by the build", '#eval! IO.FS.writeFile "x" "y"'),
+        ("code run by the build", 'initialize IO.FS.writeFile "x" "y"'),
+        ("code run by the build", "@[noinline, init] def x : IO Unit := f"),
+        ("code run by the build", "attribute [init] x"),
+        # Lean compiles these. The first characters of a comment or a raw string decide where it ends.
+        ("sorry", "/-/- x -/ theorem s : (1:Nat) = 2 := by sorry"),
+        ("sorry", "/-/-/ theorem s : (1:Nat) = 2 := by sorry"),
+        ("sorry", '/--/ " -/ theorem s : (1:Nat) = 2 := by sorry --"'),
+        ("sorry", '/-!/ " -/ theorem s : (1:Nat) = 2 := by sorry --"'),
+        ("sorry", 'def s := r"\\" theorem t : (1:Nat) = 2 := by sorry --"'),
     ]:
         hits = scan_source("Bad.lean", snippet)
         assert len(hits) == 1 and label in hits[0], f"Missed {label} in {snippet!r}: {hits}"
@@ -481,6 +539,7 @@ def n := (`native_decide, `Lean.ofReduceBool, `mkEmptyEnvironment, `Kernel.Envir
         hits = scan_supply_chain_text("Manifest.toml", snippet)
         assert any(label in h for h in hits), f"Supply-chain self-test missed {label}: {hits}"
 
+    lean_packages.run_self_test()
     rust_sample = '//! doc\n/* nested /* block */ comment */\nlet s = "// not a comment";\n\nfn ok() -> u32 { 1 } // trailing\n'
     assert count_rust_sloc(rust_sample) == 2, f"Expected 2 Rust SLOC, got {count_rust_sloc(rust_sample)}"
 
@@ -518,6 +577,8 @@ def main() -> int:
         rel = p.relative_to(root).as_posix()
         all_findings.extend(scan_source(rel, p.read_text(encoding="utf-8", errors="replace")))
 
+    all_findings.extend(lean_packages.scan_packages(root))
+
     sc_count, sc_findings = scan_supply_chain(root)
     all_findings.extend(sc_findings)
 
@@ -534,7 +595,7 @@ def main() -> int:
         f"Trust-surface & supply-chain gate PASSED ({len(files)} .lean files + {sc_count} manifests/pkg sources "
         f"+ {metal_count} metal/ crates across {len(PACKAGES)} packages; Stage-0 PCC verifier TCB={stage0_sloc}/<{STAGE0_TCB_SLOC_CEILING} SLOC: "
         f"0 escape hatches incl. prelude/mkEmptyEnvironment/Kernel.Environment, 0 NoCompiler/SpecFloat.lean/rustc_private/LGPL/GPL, "
-        f"0 metal/ external deps, 0 tcb->experimental/synth edges)."
+        f"0 metal/ external deps, 0 tcb->experimental/synth edges, 0 unbuilt .lean files)."
     )
     return 0
 

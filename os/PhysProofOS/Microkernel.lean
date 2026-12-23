@@ -3,39 +3,48 @@ import PhysProofOS.SecurityProof
 import PhysProofOS.BootProof
 
 /-!
-# PhysProofOS.Microkernel — Stage-2 Verified `ECALL` Capability Microkernel & Round-Trip Noninterference
+# PhysProofOS.Microkernel — Stage-2 `ECALL` capability microkernel
 
-Mechanically verifies the Stage-2 RV64GC capability-enforced microkernel on top of the Stage-1
-4-entry hardware-locked PMP (`PhysProofISA.Rv64.SecureState` & `PhysProofOS.SecurityProof`) with **0 `sorry`**,
-**0 `Lean.ofReduceBool`**, and **0 custom axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`):
+A small microkernel on top of the Stage-1 four-entry locked PMP (`PhysProofISA.Rv64.SecureState`,
+`PhysProofOS.SecurityProof`). User mode can ask for two services: print a byte, and seal a byte with
+a one-time pad byte that only machine mode can read. A capability mask in the vault says which of
+them are allowed.
 
-## Part 1: Universal Stage-2 Capability Microkernel, Round-Trip Noninterference & 2-Domain IPC
-1. `ecall_entry_preserves_pmp_and_vault`: Executing `ECALL` in U-mode under Stage-1 PMP traps
-   cleanly into M-mode (`mcause = 8`, `mepc = pc`, `mtval = 0`) while preserving Stage-1 PMP and
-   every byte of the M-mode Secret Vault.
-2. `cap_uart_enforcement`: Without `CAP_UART_PUTC (0x01)`, arbitrary U-mode execution interleaved
-   with arbitrary M-mode `ECALL` round-trips (`runMicrokernel`) can NEVER emit a single UART0 byte
-   across any `n : Nat` steps.
-3. `otp_seal_zeroizes_and_preserves_other_vault`: `SYS_OTP_SEAL` unconditionally zeroizes the
-   consumed OTP slot (`0x8000_1008 := 0x00`), preserves every other vault byte bit-for-bit, scrubs
-   M-mode scratch registers `t0..t2` to `0`, and returns the XOR-sealed byte in `a0` to `PRIV_U`.
-4. `roundtrip_ecall_noninterference`: **Headline Stage-2 Theorem** — across ANY `n : Nat` steps of
-   full round-trip `U → ecall → M → mret → U` execution (`runMicrokernel`), any two states agreeing
-   outside the 4 KB M-mode Secret Vault (`LowEquiv`) remain `LowEquiv` regardless of arbitrary
-   distinct secrets inside the vault.
-5. `two_domain_ipc_isolation`: Two-domain capability isolation (`ctxSwitchScrub_allRegsZero` +
-   `two_domain_no_cap_noninterference`): context switch zeroes all 32 physical CPU GPRs, and without
-   `CAP_IPC_SEND (0x04)`, arbitrary Domain A operations and context switches can never modify
-   Domain B's memory, register bank, or IPC mailbox.
+## Part 1: the syscall model and its security theorems
 
-## Part 2: Executable Stage-2 RV64GC Microkernel Baseline & Superoptimized ROMs
-- `umodeMicrokernelPayload` (12 RV64GC insns / 48 B at `0x8000_2000`): exercises `SYS_OTP_SEAL`
-  (`0x09 ^ 0x5A = 'S'`, zeroizing `0x8000_1008`), three `SYS_UART_PUTC` calls (`"SYS"`), then an
-  adversarial vault read at `0x8000_1000` triggering hardware PMP Load Access Fault (`mcause = 5`).
-- `bootMicrokernelRom` (96 M-mode insns / 384 B / 155 cycles to WFI) and
-  `bootMicrokernelSuperoptRom` (72 M-mode insns / 288 B / 128 cycles to WFI — `-25.0%` size,
-  `-17.4%` cycles): proven observationally equivalent, verified for `t0 = t1 = t2 = 0` at every
-  `M → U` transition, vault OTP zeroization, and `"SYS_OK\n"` UART output via pure kernel `decide`.
+`handleEcallModel` is a Lean function that describes the handler. It reads the capability mask from
+the vault, like the ROM does, and it implements both services. These theorems are about the model;
+`PhysProofOS.MicrokernelHandler` proves that the words of the superoptimised ROM compute the model
+and carries the noninterference theorem over to them.
+
+1. `ecall_entry_preserves_pmp_and_vault`: an `ECALL` in user mode traps to machine mode with
+   `mcause = 8`, `mepc = pc`, `mtval = 0`, and changes neither the PMP nor the vault.
+2. `cap_uart_enforcement`: if the capability mask does not contain `CAP_UART_PUTC`, no number of steps
+   of user code and syscalls (`runMicrokernel`) prints anything.
+3. `otp_seal_zeroizes_and_preserves_other_vault`: `SYS_OTP_SEAL` returns `(a0 &&& 0xFF) ^^^ pad`,
+   overwrites the pad byte with zero, removes the caller's seal capability, and changes no other
+   vault byte. `otp_seal_only_once`, `second_otp_seal_denied`: every later call is refused.
+4. `roundtrip_ecall_noninterference`: user mode learns nothing from the vault except the capability
+   mask and, if it calls `SYS_OTP_SEAL`, the pad byte. `ecall_releases_only_the_pad` says what that
+   call releases, and `pad_zero_after_release` that the byte is zero afterwards.
+5. `two_domain_ipc_isolation`: a separate abstract model of two domains (`DomainState`). The context
+   switch clears all 32 registers, and without `CAP_IPC_SEND` domain A cannot change the memory,
+   registers or mailbox of domain B. This model is not connected to any ROM.
+
+## Part 2: the two ROMs
+
+- `umodeMicrokernelPayload` (12 instructions at `0x8000_2000`) calls `SYS_OTP_SEAL`
+  (`0x09 ^ 0x5A = 'S'`), prints `"SYS"` with three `SYS_UART_PUTC` calls, and then reads the vault at
+  `0x8000_1000`, which the PMP refuses (`mcause = 5`).
+- `bootMicrokernelRom` (98 machine-mode instructions, 157 cycles to `WFI`) and
+  `bootMicrokernelSuperoptRom` (75 instructions, 131 cycles) both pass `passesMicrokernelContract`:
+  the run of this program, and a list of single syscalls that must be refused or served as the model
+  says. These are finitely many test runs evaluated by the kernel, not an equivalence proof.
+- `stripped_rom_rejected`, `backdoor_rom_rejected`, `wrong_slot_rom_rejected`,
+  `putc_leak_rom_rejected`, `leaky_rom_rejected`: the contract rejects a ROM without capability checks,
+  a ROM that returns a vault byte from a refused call, a ROM that tests the pad byte instead of the
+  capability mask, a ROM that returns the pad byte from a print call, and a ROM that copies a vault
+  byte to user memory.
 -/
 
 namespace PhysProofOS.Microkernel
@@ -73,72 +82,111 @@ private def a0 : BitVec 5 := 10#5
 private def a1 : BitVec 5 := 11#5
 private def a7 : BitVec 5 := 17#5
 
-/-! ### Part 1.2: Formal M-Mode `ECALL` Service Model & Round-Trip Step Semantics -/
+/-! ### Part 1.2: M-Mode `ECALL` Handler Model & Round-Trip Step Semantics
 
-/-- Scrub M-mode handler scratch registers (`t0 = x5`, `t1 = x6`, `t2 = x7`) to `0#64`
-    and perform `mret` back to `mepc + 4` in `PRIV_U` with `mstatus.MPP = 00`. -/
-def scrubScratchRegs (st : SecureState) : SecureState :=
-  let s1 := writeRegSecure st 5#5 0#64
-  let s2 := writeRegSecure s1 6#5 0#64
-  let s3 := writeRegSecure s2 7#5 0#64
-  { s3 with
+`handleEcallModel` is a Lean function, not ROM code. It is written to be exactly what the shipped
+superoptimised ROM (`bootMicrokernelSuperoptRom`) does with an `ECALL`, including the number of
+clock cycles. `PhysProofOS.MicrokernelHandler.superopt_handler_refines_model` proves that equality
+for the ROM words. The baseline ROM is not covered by that theorem: it uses more cycles and also
+clears `t2`. -/
+
+/-- The five things that can happen to a syscall. -/
+inductive EcallOutcome where
+  /-- `SYS_UART_PUTC` with `CAP_UART_PUTC` -/
+  | putc
+  /-- `SYS_UART_PUTC` without `CAP_UART_PUTC` -/
+  | putcDenied
+  /-- `SYS_OTP_SEAL` with `CAP_OTP_SEAL`: the only outcome that reads the pad byte -/
+  | seal
+  /-- `SYS_OTP_SEAL` without `CAP_OTP_SEAL` -/
+  | sealDenied
+  /-- any other value of `a7` -/
+  | unknown
+  deriving DecidableEq, Repr
+
+/-- The outcome depends only on `a7` and on the capability mask the kernel keeps in the vault. -/
+def ecallOutcome (st : SecureState) : EcallOutcome :=
+  let caps := st.mem VAULT_CAP_ADDR
+  if readRegSecure st 17#5 == SYS_UART_PUTC then
+    if (caps &&& CAP_UART_PUTC) != 0#8 then .putc else .putcDenied
+  else if readRegSecure st 17#5 == SYS_OTP_SEAL then
+    if (caps &&& CAP_OTP_SEAL) != 0#8 then .seal else .sealDenied
+  else .unknown
+
+/-- Clock cycles from the handler entry to the first user-mode instruction, in the superopt ROM. -/
+def EcallOutcome.cycles : EcallOutcome → Nat
+  | .putc       => 17
+  | .putcDenied => 18
+  | .seal       => 25
+  | .sealDenied => 20
+  | .unknown    => 17
+
+/-- Return to user mode behind the `ecall`: `a0 := result`, the handler's scratch registers `t0` and
+    `t1` are zero, and every other register keeps the caller's value. `cycles` is added to `mcycle`. -/
+def returnToUser (st : SecureState) (result : BitVec 64) (cycles : Nat) : SecureState :=
+  { writeRegSecure (writeRegSecure (writeRegSecure st 10#5 result) 5#5 0#64) 6#5 0#64 with
       pc       := st.mepc + 4#64
+      mepc     := st.mepc + 4#64
       privMode := PRIV_U
-      mstatus  := st.mstatus &&& ~~~0x1800#64 }
+      mstatus  := st.mstatus &&& ~~~0x1800#64
+      mcycle   := st.mcycle + cycles }
 
-/-- Formal M-mode `ECALL` dispatcher model for `SYS_UART_PUTC` (and EPERM denial of
-    unauthorized/unknown syscalls), parameterized by the caller's capability mask `caps`.
-    Never reads or mutates the M-mode Secret Vault. -/
-def handleEcallModel (caps : BitVec 8) (st : SecureState) : SecureState :=
+/-- What the `ECALL` handler does to the machine state.
+    - `SYS_UART_PUTC` sends the low byte of `a0` to the UART and returns 0.
+    - `SYS_OTP_SEAL` returns `(a0 &&& 0xFF) ^^^ pad`, overwrites the pad byte with zero, and removes
+      `CAP_OTP_SEAL` from the capability mask. The pad byte can be used once, so a second call is
+      refused (`second_otp_seal_denied`).
+    - A missing capability or an unknown `a7` returns -1 and changes nothing else. -/
+def handleEcallModel (st : SecureState) : SecureState :=
   if st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U then
-    let sysno := readRegSecure st 17#5
-    if sysno == SYS_UART_PUTC then
-      if (caps &&& CAP_UART_PUTC) != 0#8 then
-        let byte : BitVec 8 := (readRegSecure st 10#5).extractLsb' 0 8
-        let stTx := { st with uartTx := st.uartTx ++ [byte] }
-        scrubScratchRegs (writeRegSecure stTx 10#5 0#64)
-      else
-        scrubScratchRegs (writeRegSecure st 10#5 (-1#64))
-    else
-      scrubScratchRegs (writeRegSecure st 10#5 (-1#64))
+    let cycles := (ecallOutcome st).cycles
+    match ecallOutcome st with
+    | .putc =>
+      let byte : BitVec 8 := (readRegSecure st 10#5).extractLsb' 0 8
+      returnToUser { st with uartTx := st.uartTx ++ [byte] } 0#64 cycles
+    | .seal =>
+      let pad : BitVec 8 := st.mem VAULT_OTP_ADDR
+      let sealed : BitVec 64 := (readRegSecure st 10#5 &&& 0xFF#64) ^^^ pad.zeroExtend 64
+      let caps : BitVec 8 := st.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL
+      returnToUser
+        { st with mem := writeByte (writeByte st.mem VAULT_CAP_ADDR caps) VAULT_OTP_ADDR 0#8 }
+        sealed cycles
+    | .putcDenied | .sealDenied | .unknown => returnToUser st (-1#64) cycles
   else
     st
 
-/-- Formal M-mode `SYS_OTP_SEAL` service model: checks `CAP_OTP_SEAL`, reads the one-time
-    pad byte from `VAULT_OTP_ADDR` (`0x8000_1008`), unconditionally zeroizes `VAULT_OTP_ADDR`
-    to `0#8`, writes `(a0 &&& 0xFF) ^^^ k.zeroExtend 64` into `a0`, scrubs `t0..t2`, and
-    returns to `st.mepc + 4` in `PRIV_U`. -/
-def handleOtpSealModel (caps : BitVec 8) (st : SecureState) : SecureState :=
-  if st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U && readRegSecure st 17#5 == SYS_OTP_SEAL then
-    if (caps &&& CAP_OTP_SEAL) != 0#8 then
-      let k : BitVec 8 := st.mem VAULT_OTP_ADDR
-      let stZero := { st with mem := writeByte st.mem VAULT_OTP_ADDR 0#8 }
-      let sealed : BitVec 64 := (readRegSecure st 10#5 &&& 0xFF#64) ^^^ k.zeroExtend 64
-      scrubScratchRegs (writeRegSecure stZero 10#5 sealed)
-    else
-      scrubScratchRegs (writeRegSecure st 10#5 (-1#64))
-  else
-    st
+/-- The state is a live `ECALL` from user mode that waits for the handler. -/
+def ecallPending (st : SecureState) : Bool :=
+  st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U && !st.halted && !st.trapped
 
 /-- Single round-trip microkernel transition:
     - In `PRIV_U`: executes one real hardware RV64GC instruction via `stepSecure`.
-    - In `PRIV_M` on a live `CAUSE_ECALL_U` trap: services the syscall via `handleEcallModel`
-      and returns cleanly to `PRIV_U` at `mepc + 4`.
-    - Otherwise (non-ECALL fault/halt in M-mode): pauses cleanly at the fault boundary. -/
-def stepMicrokernel (caps : BitVec 8) (st : SecureState) : SecureState :=
+    - On a pending `ECALL`: services the syscall via `handleEcallModel` in one step.
+    - Otherwise (another trap, or halted): stays at the fault boundary. The handler's fault path is
+      not modelled. -/
+def stepMicrokernel (st : SecureState) : SecureState :=
   if st.privMode == PRIV_U then
     stepSecure st
-  else if st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U && !st.halted && !st.trapped then
-    handleEcallModel caps st
+  else if ecallPending st then
+    handleEcallModel st
   else
     st
 
 /-- Multi-step bounded round-trip microkernel execution across arbitrary `n : Nat` steps. -/
-def runMicrokernel (caps : BitVec 8) : Nat → SecureState → SecureState
+def runMicrokernel : Nat → SecureState → SecureState
   | 0, st => st
-  | n + 1, st => runMicrokernel caps n (stepMicrokernel caps st)
+  | n + 1, st => runMicrokernel n (stepMicrokernel st)
 
-/-! ### Part 1.3: Clean Helper Lemmas for `ECALL`, `scrubScratchRegs` & `handleEcallModel` -/
+/-- The next step answers a `SYS_OTP_SEAL` call and thereby hands `a0 ^^^ pad` to user mode. -/
+def releasesPad (st : SecureState) : Bool :=
+  ecallPending st && ecallOutcome st == .seal
+
+/-- One of the first `n` steps from `st` releases the pad byte. -/
+def releasesPadWithin : Nat → SecureState → Bool
+  | 0, _ => false
+  | n + 1, st => releasesPad st || releasesPadWithin n (stepMicrokernel st)
+
+/-! ### Part 1.3: Helper Lemmas for `ECALL`, `returnToUser` & `handleEcallModel` -/
 
 private theorem bv64_and3_eq_zero_mod4 (a : BitVec 64) (h : (a &&& 3#64) = 0#64) :
     a.toNat % 4 = 0 := by
@@ -207,32 +255,18 @@ theorem ecall_entry_preserves_pmp_and_vault (st : SecureState)
              true_and, and_true, implies_true]
   exact hPmp
 
-private theorem scrubScratchRegs_preserves_stage1Pmp (st : SecureState) (hPmp : stage1PmpActive st) :
-    stage1PmpActive (scrubScratchRegs st) := by
+private theorem returnToUser_preserves_stage1Pmp (st : SecureState) (v : BitVec 64) (c : Nat)
+    (hPmp : stage1PmpActive st) : stage1PmpActive (returnToUser st v c) := by
   rcases hPmp with ⟨h0, h1, h2, h3, h4⟩
-  unfold scrubScratchRegs
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [writeRegSecure, h0, h1, h2, h3, h4]
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [returnToUser, writeRegSecure, h0, h1, h2, h3, h4]
 
-private theorem scrubScratchRegs_uartTx (st : SecureState) :
-    (scrubScratchRegs st).uartTx = st.uartTx := by
-  unfold scrubScratchRegs
-  simp [writeRegSecure]
+private theorem returnToUser_uartTx (st : SecureState) (v : BitVec 64) (c : Nat) :
+    (returnToUser st v c).uartTx = st.uartTx := by
+  simp [returnToUser, writeRegSecure]
 
-private theorem scrubScratchRegs_mem (st : SecureState) :
-    (scrubScratchRegs st).mem = st.mem := by
-  unfold scrubScratchRegs
-  simp [writeRegSecure]
-
-private theorem scrubScratchRegs_scratch_zero (st : SecureState) :
-    readRegSecure (scrubScratchRegs st) 5#5 = 0#64 ∧
-    readRegSecure (scrubScratchRegs st) 6#5 = 0#64 ∧
-    readRegSecure (scrubScratchRegs st) 7#5 = 0#64 := by
-  refine ⟨?_, ?_, ?_⟩ <;>
-    simp [scrubScratchRegs, readRegSecure, writeRegSecure]
-
-private theorem scrubScratchRegs_read_a0 (st : SecureState) :
-    readRegSecure (scrubScratchRegs st) 10#5 = readRegSecure st 10#5 := by
-  simp [scrubScratchRegs, readRegSecure, writeRegSecure]
+private theorem returnToUser_mem (st : SecureState) (v : BitVec 64) (c : Nat) :
+    (returnToUser st v c).mem = st.mem := by
+  simp [returnToUser, writeRegSecure]
 
 private theorem lowEquiv_writeReg {s1 s2 : SecureState} (h : LowEquiv s1 s2)
     (r : BitVec 5) {v1 v2 : BitVec 64} (hv : v1 = v2) :
@@ -242,227 +276,377 @@ private theorem lowEquiv_writeReg {s1 s2 : SecureState} (h : LowEquiv s1 s2)
   · exact h
   · exact { h with regs := by rw [h.regs, hv] }
 
-private theorem lowEquiv_scrubScratchRegs {s1 s2 : SecureState} (h : LowEquiv s1 s2) :
-    LowEquiv (scrubScratchRegs s1) (scrubScratchRegs s2) := by
-  have h1 : LowEquiv (writeRegSecure s1 5#5 0#64) (writeRegSecure s2 5#5 0#64) :=
-    lowEquiv_writeReg h 5#5 rfl
-  have h2 : LowEquiv (writeRegSecure (writeRegSecure s1 5#5 0#64) 6#5 0#64)
-                     (writeRegSecure (writeRegSecure s2 5#5 0#64) 6#5 0#64) :=
-    lowEquiv_writeReg h1 6#5 rfl
-  have h3 : LowEquiv (writeRegSecure (writeRegSecure (writeRegSecure s1 5#5 0#64) 6#5 0#64) 7#5 0#64)
-                     (writeRegSecure (writeRegSecure (writeRegSecure s2 5#5 0#64) 6#5 0#64) 7#5 0#64) :=
-    lowEquiv_writeReg h2 7#5 rfl
-  unfold scrubScratchRegs
-  dsimp only
+private theorem lowEquiv_returnToUser {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    {v1 v2 : BitVec 64} (hv : v1 = v2) {c1 c2 : Nat} (hc : c1 = c2) :
+    LowEquiv (returnToUser s1 v1 c1) (returnToUser s2 v2 c2) := by
+  have h3 := lowEquiv_writeReg (lowEquiv_writeReg (lowEquiv_writeReg h 10#5 hv) 5#5 (rfl : 0#64 = 0#64))
+    6#5 (rfl : 0#64 = 0#64)
+  unfold returnToUser
   exact { h3 with
             pc       := by rw [h.mepc]
+            mepc     := by rw [h.mepc]
             privMode := rfl
-            mstatus  := by rw [h.mstatus] }
+            mstatus  := by rw [h.mstatus]
+            mcycle   := by rw [h.mcycle, hc] }
 
-private theorem handleEcallModel_preserves_stage1Pmp (caps : BitVec 8) (st : SecureState)
-    (hPmp : stage1PmpActive st) :
-    stage1PmpActive (handleEcallModel caps st) := by
+/-- Zeroing the pad byte (or writing any other vault byte) on both sides keeps `LowEquiv`. -/
+private theorem lowEquiv_writeVaultByte {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    (a : BitVec 64) (v : BitVec 8) :
+    LowEquiv { s1 with mem := writeByte s1.mem a v } { s2 with mem := writeByte s2.mem a v } := by
+  refine { h with memNonVault := fun k hk => ?_ }
+  simp only [writeByte]
+  split
+  · rfl
+  · exact h.memNonVault k hk
+
+private theorem lowEquiv_appendUart {s1 s2 : SecureState} (h : LowEquiv s1 s2) (b : BitVec 8) :
+    LowEquiv { s1 with uartTx := s1.uartTx ++ [b] } { s2 with uartTx := s2.uartTx ++ [b] } :=
+  { h with uartTx := by rw [h.uartTx] }
+
+theorem ecallOutcome_eq_of_lowEquiv {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR) :
+    ecallOutcome s2 = ecallOutcome s1 := by
+  have hSys : readRegSecure s2 17#5 = readRegSecure s1 17#5 := by unfold readRegSecure; rw [h.regs]
+  unfold ecallOutcome
+  rw [hSys, hCaps]
+
+theorem ecallPending_eq_of_lowEquiv {s1 s2 : SecureState} (h : LowEquiv s1 s2) :
+    ecallPending s2 = ecallPending s1 := by
+  simp only [ecallPending, h.privMode, h.mcause, h.halted, h.trapped]
+
+private theorem handleEcallModel_preserves_stage1Pmp (st : SecureState)
+    (hPmp : stage1PmpActive st) : stage1PmpActive (handleEcallModel st) := by
   unfold handleEcallModel
   split
   · dsimp only
-    split
-    · split
-      · apply scrubScratchRegs_preserves_stage1Pmp
-        rcases hPmp with ⟨h0, h1, h2, h3, h4⟩
-        refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [writeRegSecure, h0, h1, h2, h3, h4]
-      · apply scrubScratchRegs_preserves_stage1Pmp
-        rcases hPmp with ⟨h0, h1, h2, h3, h4⟩
-        refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [writeRegSecure, h0, h1, h2, h3, h4]
-    · apply scrubScratchRegs_preserves_stage1Pmp
-      rcases hPmp with ⟨h0, h1, h2, h3, h4⟩
-      refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [writeRegSecure, h0, h1, h2, h3, h4]
+    split <;> exact returnToUser_preserves_stage1Pmp _ _ _ hPmp
   · exact hPmp
 
-private theorem handleEcallModel_no_uart_without_cap (caps : BitVec 8) (st : SecureState)
-    (hNoCap : (caps &&& CAP_UART_PUTC) = 0#8) :
-    (handleEcallModel caps st).uartTx = st.uartTx := by
+/-- The handler writes no memory except when it releases the pad. Then it zeroes the pad byte and
+    removes `CAP_OTP_SEAL` from the capability mask. -/
+private theorem handleEcallModel_mem (st : SecureState) :
+    (handleEcallModel st).mem = st.mem ∨
+      (handleEcallModel st).mem = writeByte (writeByte st.mem VAULT_CAP_ADDR
+        (st.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL)) VAULT_OTP_ADDR 0#8 := by
   unfold handleEcallModel
   split
   · dsimp only
     split
-    · have hCond : ((caps &&& CAP_UART_PUTC) != 0#8) = false := by simp [hNoCap]
-      simp only [hCond, Bool.false_eq_true, ↓reduceIte]
-      rw [scrubScratchRegs_uartTx]
-      simp [writeRegSecure]
-    · rw [scrubScratchRegs_uartTx]
-      simp [writeRegSecure]
+    · exact Or.inl (returnToUser_mem _ _ _)
+    · exact Or.inr (returnToUser_mem _ _ _)
+    all_goals exact Or.inl (returnToUser_mem _ _ _)
+  · exact Or.inl rfl
+
+private theorem handleEcallModel_no_uart_without_cap (st : SecureState)
+    (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8) :
+    (handleEcallModel st).uartTx = st.uartTx := by
+  unfold handleEcallModel
+  split
+  · dsimp only
+    split
+    · rename_i hOut
+      simp only [ecallOutcome, hNoCap] at hOut
+      split at hOut
+      · simp at hOut
+      · split at hOut
+        · split at hOut <;> cases hOut
+        · cases hOut
+    all_goals exact returnToUser_uartTx _ _ _
   · rfl
 
-private theorem handleEcallModel_preserves_LowEquiv (caps : BitVec 8) {s1 s2 : SecureState}
-    (h : LowEquiv s1 s2) :
-    LowEquiv (handleEcallModel caps s1) (handleEcallModel caps s2) := by
+/-- One syscall keeps `LowEquiv` if the capability masks agree and, only when the pad byte is
+    released, the pad bytes agree. -/
+private theorem handleEcallModel_preserves_LowEquiv {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
+    (hPad : ecallOutcome s1 = .seal → s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR) :
+    LowEquiv (handleEcallModel s1) (handleEcallModel s2) := by
+  have hReg : ∀ r, readRegSecure s2 r = readRegSecure s1 r := fun r => by
+    unfold readRegSecure; rw [h.regs]
   unfold handleEcallModel
-  have hCond : (s2.privMode == PRIV_M && s2.mcause == CAUSE_ECALL_U) =
-               (s1.privMode == PRIV_M && s1.mcause == CAUSE_ECALL_U) := by
-    rw [h.privMode, h.mcause]
-  rw [hCond]
+  rw [show (s2.privMode == PRIV_M && s2.mcause == CAUSE_ECALL_U) =
+        (s1.privMode == PRIV_M && s1.mcause == CAUSE_ECALL_U) by rw [h.privMode, h.mcause],
+      ecallOutcome_eq_of_lowEquiv h hCaps]
   split
   · dsimp only
-    have hSys : readRegSecure s2 17#5 = readRegSecure s1 17#5 := by
-      unfold readRegSecure; rw [h.regs]
-    rw [hSys]
     split
-    · split
-      · have hA0 : readRegSecure s2 10#5 = readRegSecure s1 10#5 := by
-          unfold readRegSecure; rw [h.regs]
-        rw [hA0]
-        have hTx : LowEquiv { s1 with uartTx := s1.uartTx ++ [(readRegSecure s1 10#5).extractLsb' 0 8] }
-                            { s2 with uartTx := s2.uartTx ++ [(readRegSecure s1 10#5).extractLsb' 0 8] } :=
-          { h with uartTx := by rw [h.uartTx] }
-        exact lowEquiv_scrubScratchRegs (lowEquiv_writeReg hTx 10#5 rfl)
-      · exact lowEquiv_scrubScratchRegs (lowEquiv_writeReg h 10#5 rfl)
-    · exact lowEquiv_scrubScratchRegs (lowEquiv_writeReg h 10#5 rfl)
+    · rw [hReg]
+      exact lowEquiv_returnToUser (lowEquiv_appendUart h _) rfl rfl
+    · rename_i hOut
+      rw [← hCaps]
+      exact lowEquiv_returnToUser (lowEquiv_writeVaultByte (lowEquiv_writeVaultByte h _ _) _ _)
+        (by rw [hReg, hPad hOut]) rfl
+    all_goals exact lowEquiv_returnToUser h rfl rfl
   · exact h
 
-private theorem stepMicrokernel_preserves_stage1Pmp (caps : BitVec 8) (st : SecureState)
+private theorem stepWhileUmode_of_user {st : SecureState} (hU : (st.privMode == PRIV_U) = true) :
+    stepSecure st = stepWhileUmode st := by
+  unfold stepWhileUmode; simp [hU]
+
+theorem stepMicrokernel_preserves_stage1Pmp (st : SecureState)
     (hPmp : stage1PmpActive st) :
-    stage1PmpActive (stepMicrokernel caps st) := by
+    stage1PmpActive (stepMicrokernel st) := by
   unfold stepMicrokernel
   split
   · rename_i hU
-    have hEq : stepSecure st = stepWhileUmode st := by
-      unfold stepWhileUmode; simp [hU]
-    rw [hEq]
+    rw [stepWhileUmode_of_user hU]
     exact stepWhileUmode_preserves_stage1Pmp st hPmp
   · split
-    · exact handleEcallModel_preserves_stage1Pmp caps st hPmp
+    · exact handleEcallModel_preserves_stage1Pmp st hPmp
     · exact hPmp
 
-private theorem stepMicrokernel_no_uart_without_cap (caps : BitVec 8) (st : SecureState)
-    (hNoCap : (caps &&& CAP_UART_PUTC) = 0#8) (hPmp : stage1PmpActive st) :
-    (stepMicrokernel caps st).uartTx = st.uartTx := by
+/-- One step changes no vault byte except the pad, which can only become zero, and the capability
+    mask, which can only lose `CAP_OTP_SEAL`. -/
+theorem stepMicrokernel_vault (st : SecureState) (hPmp : stage1PmpActive st)
+    (a : BitVec 64) (hA : inUData a = false) :
+    (stepMicrokernel st).mem a = st.mem a ∨
+      (a = VAULT_OTP_ADDR ∧ (stepMicrokernel st).mem a = 0#8) ∨
+      (a = VAULT_CAP_ADDR ∧ (stepMicrokernel st).mem a = st.mem a &&& ~~~CAP_OTP_SEAL) := by
   unfold stepMicrokernel
   split
   · rename_i hU
-    have hEq : stepSecure st = stepWhileUmode st := by
-      unfold stepWhileUmode; simp [hU]
-    rw [hEq]
+    rw [stepWhileUmode_of_user hU]
+    exact Or.inl (stepWhileUmode_mem_only_udata st a hPmp hA).1
+  · split
+    · rcases handleEcallModel_mem st with hM | hM
+      · exact Or.inl (by rw [hM])
+      · rw [hM]
+        by_cases hEq : a = VAULT_OTP_ADDR
+        · exact Or.inr (Or.inl ⟨hEq, by simp [writeByte, hEq]⟩)
+        · by_cases hEq' : a = VAULT_CAP_ADDR
+          · subst hEq'
+            exact Or.inr (Or.inr ⟨rfl, by simp [writeByte, VAULT_CAP_ADDR, VAULT_OTP_ADDR]⟩)
+          · exact Or.inl (by simp [writeByte, hEq, hEq'])
+    · exact Or.inl rfl
+
+/-- One step keeps the capability mask or removes `CAP_OTP_SEAL` from it. -/
+theorem stepMicrokernel_caps (st : SecureState) (hPmp : stage1PmpActive st) :
+    (stepMicrokernel st).mem VAULT_CAP_ADDR = st.mem VAULT_CAP_ADDR ∨
+      (stepMicrokernel st).mem VAULT_CAP_ADDR = st.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL := by
+  rcases stepMicrokernel_vault st hPmp VAULT_CAP_ADDR (by decide) with h | ⟨h, _⟩ | ⟨_, h⟩
+  · exact Or.inl h
+  · exact absurd h (by decide)
+  · exact Or.inr h
+
+/-- A capability that the mask lacks is still missing after a step. -/
+private theorem stepMicrokernel_no_new_cap (st : SecureState) (hPmp : stage1PmpActive st)
+    (cap : BitVec 8) (h : (st.mem VAULT_CAP_ADDR &&& cap) = 0#8) :
+    ((stepMicrokernel st).mem VAULT_CAP_ADDR &&& cap) = 0#8 := by
+  rcases stepMicrokernel_caps st hPmp with h' | h'
+  · rw [h', h]
+  · rw [h', BitVec.and_assoc, BitVec.and_comm _ cap, ← BitVec.and_assoc, h, BitVec.zero_and]
+
+theorem runMicrokernel_preserves_stage1Pmp (n : Nat) (st : SecureState)
+    (hPmp : stage1PmpActive st) : stage1PmpActive (runMicrokernel n st) := by
+  induction n generalizing st with
+  | zero => exact hPmp
+  | succ k ih => exact ih _ (stepMicrokernel_preserves_stage1Pmp st hPmp)
+
+private theorem stepMicrokernel_no_uart_without_cap (st : SecureState)
+    (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8) (hPmp : stage1PmpActive st) :
+    (stepMicrokernel st).uartTx = st.uartTx := by
+  unfold stepMicrokernel
+  split
+  · rename_i hU
+    rw [stepWhileUmode_of_user hU]
     exact (stepWhileUmode_mem_only_udata st UART0_BASE hPmp (by decide)).2
   · split
-    · exact handleEcallModel_no_uart_without_cap caps st hNoCap
+    · exact handleEcallModel_no_uart_without_cap st hNoCap
     · rfl
 
-private theorem runMicrokernel_no_uart_without_cap_aux (caps : BitVec 8) (n : Nat) (st : SecureState)
-    (hNoCap : (caps &&& CAP_UART_PUTC) = 0#8) (hPmp : stage1PmpActive st) :
-    (runMicrokernel caps n st).uartTx = st.uartTx := by
+private theorem runMicrokernel_no_uart_without_cap (n : Nat) (st : SecureState)
+    (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8) (hPmp : stage1PmpActive st) :
+    (runMicrokernel n st).uartTx = st.uartTx := by
   induction n generalizing st with
   | zero => rfl
   | succ k ih =>
-    have h1 := stepMicrokernel_no_uart_without_cap caps st hNoCap hPmp
-    have hPmp1 := stepMicrokernel_preserves_stage1Pmp caps st hPmp
-    exact (ih (stepMicrokernel caps st) hPmp1).trans h1
+    have h1 := stepMicrokernel_no_uart_without_cap st hNoCap hPmp
+    exact (ih _ (stepMicrokernel_no_new_cap st hPmp _ hNoCap)
+      (stepMicrokernel_preserves_stage1Pmp st hPmp)).trans h1
 
-/-- Theorem 2 (`cap_uart_enforcement`): Without `CAP_UART_PUTC (0x01)` in `caps`, NO sequence
-    of `n : Nat` round-trip U-mode + M-mode `ECALL` microkernel steps under active Stage-1 PMP
-    can ever append a single byte to NS16550A `uartTx`. -/
-theorem cap_uart_enforcement (caps : BitVec 8) (n : Nat) (st : SecureState)
-    (hNoCap : (caps &&& CAP_UART_PUTC) = 0#8)
+/-- Theorem 2 (`cap_uart_enforcement`): if the capability mask in the vault lacks
+    `CAP_UART_PUTC (0x01)`, no sequence of `n : Nat` user-mode and `ECALL` steps under active
+    Stage-1 PMP appends a byte to the UART. The mask is read from memory at every syscall, so this
+    includes that user code cannot give itself the capability. -/
+theorem cap_uart_enforcement (n : Nat) (st : SecureState)
+    (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8)
     (hPmp : stage1PmpActive st)
     (_hU : st.privMode = PRIV_U) :
-    (runMicrokernel caps n st).uartTx = st.uartTx :=
-  runMicrokernel_no_uart_without_cap_aux caps n st hNoCap hPmp
+    (runMicrokernel n st).uartTx = st.uartTx :=
+  runMicrokernel_no_uart_without_cap n st hNoCap hPmp
 
-/-- Theorem 3 (`otp_seal_zeroizes_and_preserves_other_vault`): Invoking `handleOtpSealModel`
-    with `CAP_OTP_SEAL` unconditionally zeroizes `VAULT_OTP_ADDR` (`0x8000_1008 := 0x00`),
-    preserves ALL other memory bytes `a ≠ VAULT_OTP_ADDR` bit-for-bit, writes the XOR-sealed
-    byte `(a0 &&& 0xFF) ^^^ k.zeroExtend 64` into `a0`, scrubs M-mode scratch registers
-    `t0 = t1 = t2 = 0#64`, preserves `stage1PmpActive`, and returns to `st.mepc + 4` in `PRIV_U`. -/
-theorem otp_seal_zeroizes_and_preserves_other_vault (caps : BitVec 8) (st : SecureState)
+private theorem handleEcallModel_seal_eq (st : SecureState)
+    (hM : st.privMode = PRIV_M) (hCause : st.mcause = CAUSE_ECALL_U)
+    (hOut : ecallOutcome st = .seal) :
+    handleEcallModel st =
+      returnToUser
+        { st with
+          mem := writeByte (writeByte st.mem VAULT_CAP_ADDR (st.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL))
+            VAULT_OTP_ADDR 0#8 }
+        ((readRegSecure st 10#5 &&& 0xFF#64) ^^^ (st.mem VAULT_OTP_ADDR).zeroExtend 64)
+        EcallOutcome.seal.cycles := by
+  unfold handleEcallModel
+  simp [hM, hCause, hOut]
+
+/-- Theorem 3 (`otp_seal_zeroizes_and_preserves_other_vault`): `SYS_OTP_SEAL` with `CAP_OTP_SEAL`
+    zeroes the pad byte (`0x8000_1008`), removes `CAP_OTP_SEAL` from the capability mask
+    (`0x8000_1010`), changes no other memory byte, returns `(a0 &&& 0xFF) ^^^ pad` in `a0`, leaves
+    `t0 = t1 = 0` and every other register as it was, keeps the Stage-1 PMP active, and returns to
+    `mepc + 4` in user mode. -/
+theorem otp_seal_zeroizes_and_preserves_other_vault (st : SecureState)
     (hM : st.privMode = PRIV_M)
     (hCause : st.mcause = CAUSE_ECALL_U)
     (hSys : readRegSecure st 17#5 = SYS_OTP_SEAL)
-    (hCap : (caps &&& CAP_OTP_SEAL) ≠ 0#8) :
-    let st' := handleOtpSealModel caps st
+    (hCap : (st.mem VAULT_CAP_ADDR &&& CAP_OTP_SEAL) ≠ 0#8) :
+    let st' := handleEcallModel st
     st'.mem VAULT_OTP_ADDR = 0#8 ∧
-    (∀ a : BitVec 64, a ≠ VAULT_OTP_ADDR → st'.mem a = st.mem a) ∧
+    st'.mem VAULT_CAP_ADDR = st.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL ∧
+    (∀ a : BitVec 64, a ≠ VAULT_OTP_ADDR → a ≠ VAULT_CAP_ADDR → st'.mem a = st.mem a) ∧
     readRegSecure st' 10#5 = ((readRegSecure st 10#5 &&& 0xFF#64) ^^^ (st.mem VAULT_OTP_ADDR).zeroExtend 64) ∧
     readRegSecure st' 5#5 = 0#64 ∧
     readRegSecure st' 6#5 = 0#64 ∧
-    readRegSecure st' 7#5 = 0#64 ∧
+    (∀ r : BitVec 5, r ≠ 5#5 → r ≠ 6#5 → r ≠ 10#5 → readRegSecure st' r = readRegSecure st r) ∧
     st'.privMode = PRIV_U ∧
     st'.pc = st.mepc + 4#64 ∧
     (stage1PmpActive st → stage1PmpActive st') := by
-  have hCapBne : ((caps &&& CAP_OTP_SEAL) != 0#8) = true := by
-    simp [bne_iff_ne, hCap]
-  have hEval : handleOtpSealModel caps st =
-      scrubScratchRegs
-        (writeRegSecure { st with mem := writeByte st.mem VAULT_OTP_ADDR 0#8 }
-          10#5 ((readRegSecure st 10#5 &&& 0xFF#64) ^^^ (st.mem VAULT_OTP_ADDR).zeroExtend 64)) := by
-    unfold handleOtpSealModel
-    simp [hM, hCause, hSys, hCapBne]
+  have hOut : ecallOutcome st = .seal := by
+    simp [ecallOutcome, hSys, SYS_UART_PUTC, SYS_OTP_SEAL, bne_iff_ne, hCap]
   dsimp only
-  rw [hEval]
-  have hScrub := scrubScratchRegs_scratch_zero
-    (writeRegSecure { st with mem := writeByte st.mem VAULT_OTP_ADDR 0#8 }
-      10#5 ((readRegSecure st 10#5 &&& 0xFF#64) ^^^ (st.mem VAULT_OTP_ADDR).zeroExtend 64))
-  refine ⟨?_, ?_, ?_, hScrub.1, hScrub.2.1, hScrub.2.2, ?_, ?_, ?_⟩
-  · rw [scrubScratchRegs_mem]
-    simp [writeRegSecure, writeByte]
-  · intro a hne
-    rw [scrubScratchRegs_mem]
-    have hbeq : (a == VAULT_OTP_ADDR) = false := beq_false_of_ne hne
-    simp [writeRegSecure, writeByte, hbeq]
-  · rw [scrubScratchRegs_read_a0]
-    simp [readRegSecure, writeRegSecure]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, handleEcallModel_preserves_stage1Pmp st⟩ <;>
+    rw [handleEcallModel_seal_eq st hM hCause hOut]
+  · rw [returnToUser_mem]; simp [writeByte]
+  · rw [returnToUser_mem]; simp [writeByte, VAULT_CAP_ADDR, VAULT_OTP_ADDR]
+  · intro a hne hne'
+    rw [returnToUser_mem]; simp [writeByte, hne, hne']
+  · simp [returnToUser, readRegSecure, writeRegSecure]
+  · simp [returnToUser, readRegSecure, writeRegSecure]
+  · simp [returnToUser, readRegSecure, writeRegSecure]
+  · intro r h5 h6 h10
+    simp [returnToUser, readRegSecure, writeRegSecure, h5, h6, h10]
   · rfl
-  · simp [scrubScratchRegs, writeRegSecure]
-  · intro hPmp
-    apply scrubScratchRegs_preserves_stage1Pmp
-    rcases hPmp with ⟨h0, h1, h2, h3, h4⟩
-    refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [writeRegSecure, h0, h1, h2, h3, h4]
+  · rfl
 
-private theorem stepMicrokernel_preserves_LowEquiv (caps : BitVec 8) (s1 s2 : SecureState)
-    (hPmp1 : stage1PmpActive s1) (hLow : LowEquiv s1 s2) :
-    LowEquiv (stepMicrokernel caps s1) (stepMicrokernel caps s2) := by
+private theorem stepMicrokernel_preserves_LowEquiv (s1 s2 : SecureState)
+    (hPmp1 : stage1PmpActive s1) (hLow : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
+    (hPad : releasesPad s1 = true → s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR) :
+    LowEquiv (stepMicrokernel s1) (stepMicrokernel s2) := by
   unfold stepMicrokernel
   have hUeq : (s2.privMode == PRIV_U) = (s1.privMode == PRIV_U) := by rw [hLow.privMode]
-  rw [hUeq]
+  rw [hUeq, ecallPending_eq_of_lowEquiv hLow]
   split
   · rename_i hU
-    have h1 : stepSecure s1 = stepWhileUmode s1 := by unfold stepWhileUmode; simp [hU]
-    have h2 : stepSecure s2 = stepWhileUmode s2 := by
-      unfold stepWhileUmode; rw [hUeq]; simp [hU]
-    rw [h1, h2]
+    rw [stepWhileUmode_of_user hU, stepWhileUmode_of_user (hUeq.trans hU)]
     exact stepWhileUmode_preserves_LowEquiv s1 s2 hPmp1 hLow
-  · have hEeq : (s2.privMode == PRIV_M && s2.mcause == CAUSE_ECALL_U && !s2.halted && !s2.trapped) =
-                (s1.privMode == PRIV_M && s1.mcause == CAUSE_ECALL_U && !s1.halted && !s1.trapped) := by
-      rw [hLow.privMode, hLow.mcause, hLow.halted, hLow.trapped]
-    rw [hEeq]
-    split
-    · exact handleEcallModel_preserves_LowEquiv caps hLow
+  · split
+    · rename_i hP
+      exact handleEcallModel_preserves_LowEquiv hLow hCaps
+        (fun hOut => hPad (by simp [releasesPad, hP, hOut]))
     · exact hLow
 
-/-- Theorem 4 (`roundtrip_ecall_noninterference`): **Headline Stage-2 Cross-Trap Noninterference**.
-    Across ANY `n : Nat` steps of full round-trip `U → ecall → M → mret → U` execution
-    (`runMicrokernel caps n`) for ANY untrusted U-mode program, if `s1` and `s2` satisfy
-    `stage1PmpActive` and agree everywhere outside the 4 KB Secret Vault (`LowEquiv s1 s2`)
-    with completely arbitrary distinct secrets inside the vault, then
-    `LowEquiv (runMicrokernel caps n s1) (runMicrokernel caps n s2)` holds unconditionally. -/
-theorem roundtrip_ecall_noninterference (caps : BitVec 8) (n : Nat) (s1 s2 : SecureState)
-    (hPmp1 : stage1PmpActive s1) (_hPmp2 : stage1PmpActive s2) (hLow : LowEquiv s1 s2) :
-    LowEquiv (runMicrokernel caps n s1) (runMicrokernel caps n s2) := by
+theorem stage1PmpActive_of_lowEquiv {s1 s2 : SecureState} (h : LowEquiv s1 s2)
+    (hPmp : stage1PmpActive s1) : stage1PmpActive s2 := by
+  rcases hPmp with ⟨h0, h1, h2, h3, h4⟩
+  exact ⟨h.pmpcfg0.symm.trans h0, h.pmpaddr0.symm.trans h1, h.pmpaddr1.symm.trans h2,
+         h.pmpaddr2.symm.trans h3, h.pmpaddr3.symm.trans h4⟩
+
+/-- After a step, capability masks that agreed still agree. -/
+theorem stepMicrokernel_caps_eq (s1 s2 : SecureState)
+    (hPmp1 : stage1PmpActive s1) (hLow : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR) :
+    (stepMicrokernel s1).mem VAULT_CAP_ADDR = (stepMicrokernel s2).mem VAULT_CAP_ADDR := by
+  have hPmp2 := stage1PmpActive_of_lowEquiv hLow hPmp1
+  unfold stepMicrokernel
+  rw [show (s2.privMode == PRIV_U) = (s1.privMode == PRIV_U) by rw [hLow.privMode],
+      ecallPending_eq_of_lowEquiv hLow]
+  split
+  · rename_i hU
+    rw [stepWhileUmode_of_user hU, stepWhileUmode_of_user (by rw [← hLow.privMode]; exact hU),
+        (stepWhileUmode_mem_only_udata s1 VAULT_CAP_ADDR hPmp1 (by decide)).1,
+        (stepWhileUmode_mem_only_udata s2 VAULT_CAP_ADDR hPmp2 (by decide)).1]
+    exact hCaps
+  · split
+    · unfold handleEcallModel
+      rw [show (s2.privMode == PRIV_M && s2.mcause == CAUSE_ECALL_U) =
+            (s1.privMode == PRIV_M && s1.mcause == CAUSE_ECALL_U) by rw [hLow.privMode, hLow.mcause],
+          ecallOutcome_eq_of_lowEquiv hLow hCaps, ← hCaps]
+      split
+      · dsimp only
+        split <;> simp only [returnToUser_mem, writeByte, hCaps]
+      · exact hCaps
+    · exact hCaps
+
+/-- After a step, pad bytes that agreed still agree. -/
+theorem stepMicrokernel_pad_eq (s1 s2 : SecureState)
+    (hPmp1 : stage1PmpActive s1) (hLow : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
+    (hPad : s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR) :
+    (stepMicrokernel s1).mem VAULT_OTP_ADDR = (stepMicrokernel s2).mem VAULT_OTP_ADDR := by
+  have hPmp2 := stage1PmpActive_of_lowEquiv hLow hPmp1
+  unfold stepMicrokernel
+  rw [show (s2.privMode == PRIV_U) = (s1.privMode == PRIV_U) by rw [hLow.privMode],
+      ecallPending_eq_of_lowEquiv hLow]
+  split
+  · rename_i hU
+    rw [stepWhileUmode_of_user hU, stepWhileUmode_of_user (by rw [← hLow.privMode]; exact hU),
+        (stepWhileUmode_mem_only_udata s1 VAULT_OTP_ADDR hPmp1 (by decide)).1,
+        (stepWhileUmode_mem_only_udata s2 VAULT_OTP_ADDR hPmp2 (by decide)).1]
+    exact hPad
+  · split
+    · unfold handleEcallModel
+      rw [show (s2.privMode == PRIV_M && s2.mcause == CAUSE_ECALL_U) =
+            (s1.privMode == PRIV_M && s1.mcause == CAUSE_ECALL_U) by rw [hLow.privMode, hLow.mcause],
+          ecallOutcome_eq_of_lowEquiv hLow hCaps]
+      split
+      · dsimp only
+        split <;> simp only [returnToUser_mem, writeByte, beq_self_eq_true, ↓reduceIte, hPad]
+      · exact hPad
+    · exact hPad
+
+/-- Theorem 4 (`roundtrip_ecall_noninterference`): user mode learns nothing from the vault except the
+    capability mask and, if it asks for it, the one pad byte.
+
+    Take any two states `s1`, `s2` with the Stage-1 PMP active that agree on everything outside the
+    4 KB vault (`LowEquiv`: registers, CSRs, non-vault memory, UART output, cycle counter). Run any
+    user program for any number `n` of steps `U → ecall → M → mret → U`. The two runs still agree on
+    all of that, whatever the other vault bytes are, provided that
+    - `hCaps`: the capability masks are equal. The kernel shows the mask to user mode through the
+      return values of the syscalls, so it is not a secret;
+    - `hPad`: *if* one of these `n` steps answers a `SYS_OTP_SEAL` call, the pad bytes are equal.
+      That call returns `a0 ^^^ pad`, so it releases the pad byte on purpose and the conclusion is
+      false without this hypothesis (`otp_seal_releases_the_pad`). A run that does not make the call
+      needs no such hypothesis.
+
+    `ecall_releases_only_the_pad` says what exactly one call releases when the pads differ,
+    `pad_zero_after_release` that the byte is zero from then on, and `otp_seal_only_once` that no
+    later call releases it again.
+
+    This is a theorem about `handleEcallModel`.
+    `PhysProofOS.MicrokernelHandler.superopt_rom_noninterference` is the same statement about the
+    words of the superoptimised ROM. -/
+theorem roundtrip_ecall_noninterference (n : Nat) (s1 s2 : SecureState)
+    (hPmp1 : stage1PmpActive s1) (_hPmp2 : stage1PmpActive s2) (hLow : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
+    (hPad : releasesPadWithin n s1 = true → s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR) :
+    LowEquiv (runMicrokernel n s1) (runMicrokernel n s2) := by
   induction n generalizing s1 s2 with
   | zero => exact hLow
   | succ k ih =>
-    have hPmp1' := stepMicrokernel_preserves_stage1Pmp caps s1 hPmp1
-    have hLow'  := stepMicrokernel_preserves_LowEquiv caps s1 s2 hPmp1 hLow
-    have hPmp2' : stage1PmpActive (stepMicrokernel caps s2) := by
-      rcases hPmp1' with ⟨h0, h1, h2, h3, h4⟩
-      exact ⟨hLow'.pmpcfg0.symm.trans h0, hLow'.pmpaddr0.symm.trans h1,
-             hLow'.pmpaddr1.symm.trans h2, hLow'.pmpaddr2.symm.trans h3,
-             hLow'.pmpaddr3.symm.trans h4⟩
-    exact ih (stepMicrokernel caps s1) (stepMicrokernel caps s2) hPmp1' hPmp2' hLow'
+    have hPad0 : releasesPad s1 = true → s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR :=
+      fun h => hPad (by simp [releasesPadWithin, h])
+    refine ih _ _ (stepMicrokernel_preserves_stage1Pmp s1 hPmp1)
+      (stepMicrokernel_preserves_stage1Pmp s2 _hPmp2)
+      (stepMicrokernel_preserves_LowEquiv s1 s2 hPmp1 hLow hCaps hPad0) ?_ ?_
+    · exact stepMicrokernel_caps_eq s1 s2 hPmp1 hLow hCaps
+    · intro h
+      exact stepMicrokernel_pad_eq s1 s2 hPmp1 hLow hCaps (hPad (by simp [releasesPadWithin, h]))
 
 /-- Unpacked observable-field corollary of `roundtrip_ecall_noninterference`. -/
-theorem roundtrip_ecall_noninterference_obs (caps : BitVec 8) (n : Nat) (s1 s2 : SecureState)
-    (hPmp1 : stage1PmpActive s1) (hPmp2 : stage1PmpActive s2) (hLow : LowEquiv s1 s2) :
-    let r1 := runMicrokernel caps n s1
-    let r2 := runMicrokernel caps n s2
+theorem roundtrip_ecall_noninterference_obs (n : Nat) (s1 s2 : SecureState)
+    (hPmp1 : stage1PmpActive s1) (hPmp2 : stage1PmpActive s2) (hLow : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
+    (hPad : releasesPadWithin n s1 = true → s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR) :
+    let r1 := runMicrokernel n s1
+    let r2 := runMicrokernel n s2
     r1.pc = r2.pc ∧
     r1.regs = r2.regs ∧
     (∀ a, inUData a = true → r1.mem a = r2.mem a) ∧
@@ -473,9 +657,165 @@ theorem roundtrip_ecall_noninterference_obs (caps : BitVec 8) (n : Nat) (s1 s2 :
     r1.privMode = r2.privMode ∧
     r1.halted = r2.halted ∧
     r1.trapped = r2.trapped := by
-  have h := roundtrip_ecall_noninterference caps n s1 s2 hPmp1 hPmp2 hLow
+  have h := roundtrip_ecall_noninterference n s1 s2 hPmp1 hPmp2 hLow hCaps hPad
   exact ⟨h.pc, h.regs, fun a hD => h.memNonVault a (inUData_not_inVault a hD),
          h.uartTx, h.mcause, h.mepc, h.mtval, h.privMode, h.halted, h.trapped⟩
+
+/-- What one syscall can release, for two states that agree outside the vault and have the same
+    capability mask but possibly different pad bytes. Without a release the results agree outside the
+    vault. With a release they agree outside the vault in everything but `a0`, the two values of `a0`
+    differ by exactly `pad1 ^^^ pad2`, and both pad bytes are zero afterwards. -/
+theorem ecall_releases_only_the_pad (s1 s2 : SecureState) (hLow : LowEquiv s1 s2)
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR) (hPending : ecallPending s1 = true) :
+    let t1 := handleEcallModel s1
+    let t2 := handleEcallModel s2
+    (releasesPad s1 = false → LowEquiv t1 t2) ∧
+    (releasesPad s1 = true →
+      LowEquiv (writeRegSecure t1 10#5 0#64) (writeRegSecure t2 10#5 0#64) ∧
+      readRegSecure t1 10#5 ^^^ readRegSecure t2 10#5 =
+        (s1.mem VAULT_OTP_ADDR ^^^ s2.mem VAULT_OTP_ADDR).zeroExtend 64 ∧
+      t1.mem VAULT_OTP_ADDR = 0#8 ∧ t2.mem VAULT_OTP_ADDR = 0#8) := by
+  dsimp only
+  constructor
+  · intro hNo
+    refine handleEcallModel_preserves_LowEquiv hLow hCaps (fun hOut => ?_)
+    simp [releasesPad, hPending, hOut] at hNo
+  · intro hRel
+    have hP := hPending
+    simp only [releasesPad, ecallPending, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hRel hP
+    have hOut1 : ecallOutcome s1 = .seal := hRel.2
+    have hOut2 : ecallOutcome s2 = .seal := (ecallOutcome_eq_of_lowEquiv hLow hCaps).trans hOut1
+    have hA0 : readRegSecure s2 10#5 = readRegSecure s1 10#5 := by
+      unfold readRegSecure; rw [hLow.regs]
+    rw [handleEcallModel_seal_eq s1 hP.1.1.1 hP.1.1.2 hOut1,
+        handleEcallModel_seal_eq s2 (hLow.privMode.symm.trans hP.1.1.1)
+          (hLow.mcause.symm.trans hP.1.1.2) hOut2]
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · have h0 := lowEquiv_returnToUser (lowEquiv_writeVaultByte
+          (lowEquiv_writeVaultByte hLow VAULT_CAP_ADDR (s1.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL))
+          VAULT_OTP_ADDR 0#8)
+        (rfl : 0#64 = 0#64) (rfl : EcallOutcome.seal.cycles = EcallOutcome.seal.cycles)
+      have hW : ∀ (s : SecureState) (v : BitVec 64) (c : Nat),
+          writeRegSecure (returnToUser s v c) 10#5 0#64 = returnToUser s 0#64 c := by
+        intro s v c
+        simp only [returnToUser, writeRegSecure, show ((10#5 : BitVec 5) == 0#5) = false from rfl,
+          show ((5#5 : BitVec 5) == 0#5) = false from rfl,
+          show ((6#5 : BitVec 5) == 0#5) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+        congr 1
+        funext k
+        by_cases h10 : k = 10#5 <;> simp [h10]
+      rw [hW, hW, ← hCaps]
+      exact h0
+    · have hRead : ∀ (s : SecureState) (v : BitVec 64) (c : Nat),
+          readRegSecure (returnToUser s v c) 10#5 = v := by
+        intro s v c
+        simp [returnToUser, readRegSecure, writeRegSecure]
+      rw [hRead, hRead, hA0]
+      generalize readRegSecure s1 10#5 &&& 0xFF#64 = x
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      simp only [BitVec.getLsbD_xor, BitVec.truncate_eq_setWidth, BitVec.getLsbD_setWidth, hi,
+        decide_true, Bool.true_and]
+      cases x.getLsbD i <;> cases (s1.mem VAULT_OTP_ADDR).getLsbD i <;>
+        cases (s2.mem VAULT_OTP_ADDR).getLsbD i <;> rfl
+    · rw [returnToUser_mem]; simp [writeByte]
+    · rw [returnToUser_mem]; simp [writeByte]
+
+/-- Once the pad byte has been released it is zero, and it stays zero for the rest of the run. -/
+theorem pad_zero_after_release (n : Nat) (st : SecureState) (hPmp : stage1PmpActive st)
+    (hRel : releasesPadWithin n st = true) : (runMicrokernel n st).mem VAULT_OTP_ADDR = 0#8 := by
+  have hStay : ∀ (k : Nat) (s : SecureState), stage1PmpActive s → s.mem VAULT_OTP_ADDR = 0#8 →
+      (runMicrokernel k s).mem VAULT_OTP_ADDR = 0#8 := by
+    intro k
+    induction k with
+    | zero => intro s _ h; exact h
+    | succ k ih =>
+      intro s hP h
+      refine ih _ (stepMicrokernel_preserves_stage1Pmp s hP) ?_
+      rcases stepMicrokernel_vault s hP VAULT_OTP_ADDR (by decide) with h' | ⟨_, h'⟩ | ⟨h', _⟩
+      · rw [h', h]
+      · exact h'
+      · exact absurd h' (by decide)
+  induction n generalizing st with
+  | zero => simp [releasesPadWithin] at hRel
+  | succ k ih =>
+    have hPmp' := stepMicrokernel_preserves_stage1Pmp st hPmp
+    by_cases hNow : releasesPad st = true
+    · refine hStay k _ hPmp' ?_
+      simp only [releasesPad, Bool.and_eq_true, beq_iff_eq] at hNow
+      have hP := hNow.1
+      simp only [ecallPending, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hP
+      have hNotU : (st.privMode == PRIV_U) = false := by rw [hP.1.1.1]; decide
+      simp only [stepMicrokernel, hNotU, Bool.false_eq_true, ↓reduceIte, hNow.1]
+      rw [handleEcallModel_seal_eq st hP.1.1.1 hP.1.1.2 hNow.2, returnToUser_mem]
+      simp [writeByte]
+    · refine ih _ hPmp' ?_
+      simpa [releasesPadWithin, hNow] using hRel
+
+/-- After a step that released the pad byte the mask lacks `CAP_OTP_SEAL`. -/
+private theorem stepMicrokernel_revokes_seal (st : SecureState) (hRel : releasesPad st = true) :
+    ((stepMicrokernel st).mem VAULT_CAP_ADDR &&& CAP_OTP_SEAL) = 0#8 := by
+  simp only [releasesPad, Bool.and_eq_true, beq_iff_eq] at hRel
+  have hP := hRel.1
+  simp only [ecallPending, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hP
+  have hNotU : (st.privMode == PRIV_U) = false := by rw [hP.1.1.1]; decide
+  simp only [stepMicrokernel, hNotU, Bool.false_eq_true, ↓reduceIte, hRel.1]
+  rw [handleEcallModel_seal_eq st hP.1.1.1 hP.1.1.2 hRel.2, returnToUser_mem]
+  have hNe : (VAULT_CAP_ADDR == VAULT_OTP_ADDR) = false := by decide
+  simp only [writeByte, hNe, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+  rw [BitVec.and_assoc, show (~~~CAP_OTP_SEAL &&& CAP_OTP_SEAL) = 0#8 from by decide, BitVec.and_zero]
+
+private theorem ecallOutcome_ne_seal (st : SecureState)
+    (h : (st.mem VAULT_CAP_ADDR &&& CAP_OTP_SEAL) = 0#8) : ecallOutcome st ≠ .seal := by
+  unfold ecallOutcome
+  simp only [h, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+  split
+  · split <;> simp
+  · split <;> simp
+
+private theorem runMicrokernel_no_new_cap (n : Nat) (st : SecureState) (hPmp : stage1PmpActive st)
+    (cap : BitVec 8) (h : (st.mem VAULT_CAP_ADDR &&& cap) = 0#8) :
+    ((runMicrokernel n st).mem VAULT_CAP_ADDR &&& cap) = 0#8 := by
+  induction n generalizing st with
+  | zero => exact h
+  | succ k ih =>
+    exact ih _ (stepMicrokernel_preserves_stage1Pmp st hPmp) (stepMicrokernel_no_new_cap st hPmp cap h)
+
+/-- The pad byte is released at most once: after a step that released it, no later step does. -/
+theorem otp_seal_only_once (n : Nat) (st : SecureState) (hPmp : stage1PmpActive st)
+    (hRel : releasesPad st = true) : releasesPadWithin n (stepMicrokernel st) = false := by
+  have hNone : ∀ (k : Nat) (s : SecureState), stage1PmpActive s →
+      (s.mem VAULT_CAP_ADDR &&& CAP_OTP_SEAL) = 0#8 → releasesPadWithin k s = false := by
+    intro k
+    induction k with
+    | zero => intro s _ _; rfl
+    | succ k ih =>
+      intro s hP h
+      have hNow : releasesPad s = false := by simp [releasesPad, ecallOutcome_ne_seal s h]
+      simp only [releasesPadWithin, hNow, Bool.false_or]
+      exact ih _ (stepMicrokernel_preserves_stage1Pmp s hP) (stepMicrokernel_no_new_cap s hP _ h)
+  exact hNone n _ (stepMicrokernel_preserves_stage1Pmp st hPmp) (stepMicrokernel_revokes_seal st hRel)
+
+/-- A second `SYS_OTP_SEAL` call, at any later time, returns -1 and writes no memory. Without the
+    revoked capability it would return the caller's plaintext byte, because the pad is zero by then. -/
+theorem second_otp_seal_denied (n : Nat) (st : SecureState) (hPmp : stage1PmpActive st)
+    (hRel : releasesPad st = true) :
+    let later := runMicrokernel n (stepMicrokernel st)
+    ecallPending later = true → readRegSecure later 17#5 = SYS_OTP_SEAL →
+    readRegSecure (handleEcallModel later) 10#5 = -1#64 ∧ (handleEcallModel later).mem = later.mem := by
+  dsimp only
+  have hCap := runMicrokernel_no_new_cap n (stepMicrokernel st)
+    (stepMicrokernel_preserves_stage1Pmp st hPmp) CAP_OTP_SEAL (stepMicrokernel_revokes_seal st hRel)
+  generalize runMicrokernel n (stepMicrokernel st) = later at hCap
+  intro hP hSys
+  simp only [ecallPending, Bool.and_eq_true, beq_iff_eq] at hP
+  have hOut : ecallOutcome later = .sealDenied := by
+    simp [ecallOutcome, hSys, SYS_UART_PUTC, SYS_OTP_SEAL, hCap]
+  have hEq : handleEcallModel later = returnToUser later (-1#64) EcallOutcome.sealDenied.cycles := by
+    unfold handleEcallModel
+    simp [hP.1.1.1, hP.1.1.2, hOut]
+  rw [hEq]
+  exact ⟨by simp [returnToUser, readRegSecure, writeRegSecure], returnToUser_mem _ _ _⟩
 
 /-! ### Part 1.4: Two-Domain Context-Switch Scrubbing & Capability-Gated IPC Isolation -/
 
@@ -626,8 +966,9 @@ theorem two_domain_no_cap_noninterference (ops : List DomainAOp) (ds : DomainSta
     have h2 := ih (stepDomainA op ds) hNoCap'
     exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.trans h1.2.2.2.2⟩
 
-/-- Combined Theorem 5 (`two_domain_ipc_isolation`): bundles context-switch 32-GPR scrubbing
-    and capability-gated two-domain noninterference into a single Stage-2 theorem. -/
+/-- Combined Theorem 5 (`two_domain_ipc_isolation`): in the abstract scheduler `DomainState`, a
+    context switch clears all registers, and without `CAP_IPC_SEND` Domain A changes nothing of
+    Domain B. The two memories are separate by definition, so this says nothing about a ROM. -/
 theorem two_domain_ipc_isolation :
     (∀ ds : DomainState, ∀ r : BitVec 5, (ctxSwitchScrub ds).cpuRegs r = 0#64) ∧
     (∀ (ops : List DomainAOp) (ds : DomainState),
@@ -666,7 +1007,7 @@ def umodeMicrokernelPayload : List (BitVec 32) :=
   , encJalBack4                  -- 8000202C: unreachable fallback loop
   ]
 
-/-- Stage-2 Baseline Capability Microkernel ROM (96 M-mode instructions, 384 bytes, 155 cycles to WFI).
+/-- Stage-2 Baseline Capability Microkernel ROM (98 M-mode instructions, 392 bytes, 157 cycles to WFI).
     Direct unoptimized lowering: independent vault slot materialization, independent `pmpaddr0..3`,
     byte-by-byte `pmpcfg0`, 5-register pre-`mret` scrub, 3-register syscall handler (`t0..t2`),
     and per-syscall `mret` epilogues. -/
@@ -727,10 +1068,10 @@ def bootMicrokernelRom : List (BitVec 32) :=
   , encAddi  a1 x0 0#12               -- 0B0: addi  a1, x0, 0
     -- 0xB4: Enter untrusted U-mode
   , encMret                           -- 0B4: mret
-    -- 0xB8..0x17C: M-mode Trap & Capability Syscall Handler
+    -- 0xB8..0x184: M-mode Trap & Capability Syscall Handler
   , encCsrrs t0 x0 CSR_MCAUSE         -- 0B8: csrrs t0, mcause, x0
   , encAddi  t1 x0 8#12               -- 0BC: addi  t1, x0, 8       (CAUSE_ECALL_U)
-  , encBne   t0 t1 140#13             -- 0C0: bne   t0, t1, +140    (-> 0x14C check_fault)
+  , encBne   t0 t1 148#13             -- 0C0: bne   t0, t1, +148    (-> 0x154 check_fault)
     -- Advance mepc := mepc + 4
   , encCsrrs t0 x0 CSR_MEPC           -- 0C4: csrrs t0, mepc, x0
   , encAddi  t0 t0 4#12               -- 0C8: addi  t0, t0, 4
@@ -743,7 +1084,7 @@ def bootMicrokernelRom : List (BitVec 32) :=
   , encAddi  t1 x0 1#12               -- 0DC: addi  t1, x0, 1
   , encBne   a7 t1 40#13              -- 0E0: bne   a7, t1, +40     (-> 0x108 check_otp)
   , encAndi  t1 t2 1#12               -- 0E4: andi  t1, t2, 1       (CAP_UART_PUTC)
-  , encBeq   t1 x0 80#13              -- 0E8: beq   t1, x0, +80     (-> 0x138 eperm)
+  , encBeq   t1 x0 88#13              -- 0E8: beq   t1, x0, +88     (-> 0x140 eperm)
   , encLui   t1 0x10000#20            -- 0EC: lui   t1, 0x10000     (UART0_BASE)
   , encSb    t1 a0 0#12               -- 0F0: sb    a0, 0(t1)
   , encAddi  a0 x0 0#12               -- 0F4: addi  a0, x0, 0
@@ -753,42 +1094,44 @@ def bootMicrokernelRom : List (BitVec 32) :=
   , encMret                           -- 104: mret
     -- check_otp (0x108): Dispatch SYS_OTP_SEAL (a7 == 2)
   , encAddi  t1 x0 2#12               -- 108: addi  t1, x0, 2
-  , encBne   a7 t1 44#13              -- 10C: bne   a7, t1, +44     (-> 0x138 eperm)
+  , encBne   a7 t1 52#13              -- 10C: bne   a7, t1, +52     (-> 0x140 eperm)
   , encAndi  t1 t2 2#12               -- 110: andi  t1, t2, 2       (CAP_OTP_SEAL)
-  , encBeq   t1 x0 36#13              -- 114: beq   t1, x0, +36     (-> 0x138 eperm)
-  , encLbu   t1 t0 8#12               -- 118: lbu   t1, 8(t0)       (OTP key = mem[0x8000_1008])
-  , encSb    t0 x0 8#12               -- 11C: sb    x0, 8(t0)       (ZEROIZE mem[0x8000_1008]!)
-  , encAndi  a0 a0 0x0FF#12           -- 120: andi  a0, a0, 0xFF
-  , encXor   a0 a0 t1                 -- 124: xor   a0, a0, t1
-  , encAddi  t0 x0 0#12               -- 128: scrub t0
-  , encAddi  t1 x0 0#12               -- 12C: scrub t1
-  , encAddi  t2 x0 0#12               -- 130: scrub t2
-  , encMret                           -- 134: mret
-    -- eperm (0x138): Denied / unknown syscall
-  , encAddi  a0 x0 0xFFF#12           -- 138: addi  a0, x0, -1      (EPERM)
-  , encAddi  t0 x0 0#12               -- 13C: scrub t0
-  , encAddi  t1 x0 0#12               -- 140: scrub t1
-  , encAddi  t2 x0 0#12               -- 144: scrub t2
-  , encMret                           -- 148: mret
-    -- check_fault (0x14C): Verify mcause == 5, emit "_OK\n", halt
-  , encAddi  t1 x0 5#12               -- 14C: addi  t1, x0, 5       (CAUSE_LOAD_FAULT)
-  , encBne   t0 t1 40#13              -- 150: bne   t0, t1, +40     (-> 0x178 halt_loop)
-  , encLui   a0 0x10000#20            -- 154: lui   a0, 0x10000     (UART0_BASE)
-  , encAddi  a1 x0 0x05F#12           -- 158: addi  a1, x0, '_'
-  , encSb    a0 a1 0#12               -- 15C: sb    a1, 0(a0)
-  , encAddi  a1 x0 0x04F#12           -- 160: addi  a1, x0, 'O'
+  , encBeq   t1 x0 44#13              -- 114: beq   t1, x0, +44     (-> 0x140 eperm)
+  , encAndi  t1 t2 0xFFD#12           -- 118: andi  t1, t2, -3      (remove CAP_OTP_SEAL)
+  , encSb    t0 t1 16#12              -- 11C: sb    t1, 16(t0)      (the pad can be used once)
+  , encLbu   t1 t0 8#12               -- 120: lbu   t1, 8(t0)       (OTP key = mem[0x8000_1008])
+  , encSb    t0 x0 8#12               -- 124: sb    x0, 8(t0)       (ZEROIZE mem[0x8000_1008]!)
+  , encAndi  a0 a0 0x0FF#12           -- 128: andi  a0, a0, 0xFF
+  , encXor   a0 a0 t1                 -- 12C: xor   a0, a0, t1
+  , encAddi  t0 x0 0#12               -- 130: scrub t0
+  , encAddi  t1 x0 0#12               -- 134: scrub t1
+  , encAddi  t2 x0 0#12               -- 138: scrub t2
+  , encMret                           -- 13C: mret
+    -- eperm (0x140): Denied / unknown syscall
+  , encAddi  a0 x0 0xFFF#12           -- 140: addi  a0, x0, -1      (EPERM)
+  , encAddi  t0 x0 0#12               -- 144: scrub t0
+  , encAddi  t1 x0 0#12               -- 148: scrub t1
+  , encAddi  t2 x0 0#12               -- 14C: scrub t2
+  , encMret                           -- 150: mret
+    -- check_fault (0x154): Verify mcause == 5, emit "_OK\n", halt
+  , encAddi  t1 x0 5#12               -- 154: addi  t1, x0, 5       (CAUSE_LOAD_FAULT)
+  , encBne   t0 t1 40#13              -- 158: bne   t0, t1, +40     (-> 0x180 halt_loop)
+  , encLui   a0 0x10000#20            -- 15C: lui   a0, 0x10000     (UART0_BASE)
+  , encAddi  a1 x0 0x05F#12           -- 160: addi  a1, x0, '_'
   , encSb    a0 a1 0#12               -- 164: sb    a1, 0(a0)
-  , encAddi  a1 x0 0x04B#12           -- 168: addi  a1, x0, 'K'
+  , encAddi  a1 x0 0x04F#12           -- 168: addi  a1, x0, 'O'
   , encSb    a0 a1 0#12               -- 16C: sb    a1, 0(a0)
-  , encAddi  a1 x0 0x00A#12           -- 170: addi  a1, x0, '\n'
+  , encAddi  a1 x0 0x04B#12           -- 170: addi  a1, x0, 'K'
   , encSb    a0 a1 0#12               -- 174: sb    a1, 0(a0)
-    -- halt_loop (0x178)
-  , encWfi                            -- 178: wfi
-  , encJalBack4                       -- 17C: jal   x0, -4
+  , encAddi  a1 x0 0x00A#12           -- 178: addi  a1, x0, '\n'
+  , encSb    a0 a1 0#12               -- 17C: sb    a1, 0(a0)
+    -- halt_loop (0x180)
+  , encWfi                            -- 180: wfi
+  , encJalBack4                       -- 184: jal   x0, -4
   ]
 
-/-- Stage-2 Superoptimized Capability Microkernel ROM (72 M-mode instructions, 288 bytes,
-    128 cycles to WFI — `-25.0%` smaller (`-24` insns / `-96` B) and `-17.4%` faster (`-27` cycles)):
+/-- Stage-2 Superoptimized Capability Microkernel ROM (75 M-mode instructions, 300 bytes,
+    131 cycles to WFI — `-23.5%` smaller (`-23` insns / `-92` B) and `-16.6%` faster (`-26` cycles)):
     1. Reset-PC `AUIPC` fusion for `mepc = 0x8000_2000` & shared Vault pointer `0x8000_1008`
        initializing all 3 vault slots at `-8`, `0`, `+8` in one base.
     2. Shared-base incremental `pmpaddr0..3` (`+0x400` stepping).
@@ -835,10 +1178,10 @@ def bootMicrokernelSuperoptRom : List (BitVec 32) :=
   , encAddi  t1 x0 0#12               -- 06C: addi  t1, x0, 0
     -- 0x70: Enter untrusted U-mode
   , encMret                           -- 070: mret
-    -- 0x74..0x11C: Superopt M-mode Trap & Capability Syscall Handler (2-reg t0/t1, shared epilogue)
+    -- 0x74..0x128: Superopt M-mode Trap & Capability Syscall Handler (2-reg t0/t1, shared epilogue)
   , encCsrrs t0 x0 CSR_MCAUSE         -- 074: csrrs t0, mcause, x0
   , encAddi  t0 t0 0xFF8#12           -- 078: addi  t0, t0, -8      (0 iff ECALL_U, -3 iff LOAD_FAULT)
-  , encBne   t0 x0 112#13             -- 07C: bne   t0, x0, +112    (-> 0xEC check_fault)
+  , encBne   t0 x0 124#13             -- 07C: bne   t0, x0, +124    (-> 0xF8 check_fault)
     -- Advance mepc := mepc + 4
   , encCsrrs t0 x0 CSR_MEPC           -- 080: csrrs t0, mepc, x0
   , encAddi  t0 t0 4#12               -- 084: addi  t0, t0, 4
@@ -850,7 +1193,7 @@ def bootMicrokernelSuperoptRom : List (BitVec 32) :=
     -- Hot path: SYS_UART_PUTC (t1 is already 0, t2 untouched; falls straight into ecall_ret_t0!)
   , encLbu   t0 t0 0xF84#12           -- 098: lbu   t0, -0x7C(t0)   (caps = mem[0x8000_1010])
   , encAndi  t0 t0 1#12               -- 09C: andi  t0, t0, 1       (CAP_UART_PUTC)
-  , encBeq   t0 x0 68#13              -- 0A0: beq   t0, x0, +68     (-> 0xE4 eperm)
+  , encBeq   t0 x0 80#13              -- 0A0: beq   t0, x0, +80     (-> 0xF0 eperm)
   , encLui   t0 0x10000#20            -- 0A4: lui   t0, 0x10000     (UART0_BASE)
   , encSb    t0 a0 0#12               -- 0A8: sb    a0, 0(t0)
   , encAddi  a0 x0 0#12               -- 0AC: addi  a0, x0, 0
@@ -859,35 +1202,38 @@ def bootMicrokernelSuperoptRom : List (BitVec 32) :=
   , encMret                           -- 0B4: mret
     -- check_otp (0xB8): SYS_OTP_SEAL (t0 = 0x8000_108C, t1 = a7 - 1)
   , encAddi  t1 t1 0xFFF#12           -- 0B8: addi  t1, t1, -1      (0 iff SYS_OTP_SEAL)
-  , encBne   t1 x0 40#13              -- 0BC: bne   t1, x0, +40     (-> 0xE4 eperm)
+  , encBne   t1 x0 52#13              -- 0BC: bne   t1, x0, +52     (-> 0xF0 eperm)
   , encLbu   t1 t0 0xF84#12           -- 0C0: lbu   t1, -0x7C(t0)   (caps = mem[0x8000_1010])
   , encAndi  t1 t1 2#12               -- 0C4: andi  t1, t1, 2       (CAP_OTP_SEAL)
-  , encBeq   t1 x0 28#13              -- 0C8: beq   t1, x0, +28     (-> 0xE4 eperm)
-  , encLbu   t1 t0 0xF7C#12           -- 0CC: lbu   t1, -0x84(t0)   (OTP = mem[0x8000_1008])
-  , encSb    t0 x0 0xF7C#12           -- 0D0: sb    x0, -0x84(t0)   (ZEROIZE mem[0x8000_1008]!)
-  , encAndi  a0 a0 0x0FF#12           -- 0D4: andi  a0, a0, 0xFF
-  , encXor   a0 a0 t1                 -- 0D8: xor   a0, a0, t1
-    -- ecall_scrub_t1 (0xDC): Scrub t1 (destroys OTP key residue) & jump to ecall_ret_t0
-  , encAddi  t1 x0 0#12               -- 0DC: scrub t1
-  , encJal   x0 (-48#21)              -- 0E0: jal   x0, -48         (-> 0xB0 ecall_ret_t0)
-    -- eperm (0xE4): Denied / unknown syscall
-  , encAddi  a0 x0 0xFFF#12           -- 0E4: addi  a0, x0, -1      (EPERM)
-  , encJal   x0 (-12#21)              -- 0E8: jal   x0, -12         (-> 0xDC ecall_scrub_t1)
-    -- check_fault (0xEC): t0 already holds (mcause - 8)
-  , encAddi  t0 t0 3#12               -- 0EC: addi  t0, t0, 3       (mcause - 5)
-  , encBne   t0 x0 40#13              -- 0F0: bne   t0, x0, +40     (-> 0x118 halt_loop)
-  , encLui   a0 0x10000#20            -- 0F4: lui   a0, 0x10000     (UART0_BASE)
-  , encAddi  a1 x0 0x05F#12           -- 0F8: addi  a1, x0, '_'
-  , encSb    a0 a1 0#12               -- 0FC: sb    a1, 0(a0)
-  , encAddi  a1 x0 0x04F#12           -- 100: addi  a1, x0, 'O'
-  , encSb    a0 a1 0#12               -- 104: sb    a1, 0(a0)
-  , encAddi  a1 x0 0x04B#12           -- 108: addi  a1, x0, 'K'
-  , encSb    a0 a1 0#12               -- 10C: sb    a1, 0(a0)
-  , encAddi  a1 x0 0x00A#12           -- 110: addi  a1, x0, '\n'
-  , encSb    a0 a1 0#12               -- 114: sb    a1, 0(a0)
-    -- halt_loop (0x118)
-  , encWfi                            -- 118: wfi
-  , encJalBack4                       -- 11C: jal   x0, -4
+  , encBeq   t1 x0 40#13              -- 0C8: beq   t1, x0, +40     (-> 0xF0 eperm)
+  , encLbu   t1 t0 0xF84#12           -- 0CC: lbu   t1, -0x7C(t0)   (caps again)
+  , encAndi  t1 t1 0xFFD#12           -- 0D0: andi  t1, t1, -3      (remove CAP_OTP_SEAL)
+  , encSb    t0 t1 0xF84#12           -- 0D4: sb    t1, -0x7C(t0)   (the pad can be used once)
+  , encLbu   t1 t0 0xF7C#12           -- 0D8: lbu   t1, -0x84(t0)   (OTP = mem[0x8000_1008])
+  , encSb    t0 x0 0xF7C#12           -- 0DC: sb    x0, -0x84(t0)   (ZEROIZE mem[0x8000_1008]!)
+  , encAndi  a0 a0 0x0FF#12           -- 0E0: andi  a0, a0, 0xFF
+  , encXor   a0 a0 t1                 -- 0E4: xor   a0, a0, t1
+    -- ecall_scrub_t1 (0xE8): Scrub t1 (destroys OTP key residue) & jump to ecall_ret_t0
+  , encAddi  t1 x0 0#12               -- 0E8: scrub t1
+  , encJal   x0 (-60#21)              -- 0EC: jal   x0, -60         (-> 0xB0 ecall_ret_t0)
+    -- eperm (0xF0): Denied / unknown syscall
+  , encAddi  a0 x0 0xFFF#12           -- 0F0: addi  a0, x0, -1      (EPERM)
+  , encJal   x0 (-12#21)              -- 0F4: jal   x0, -12         (-> 0xE8 ecall_scrub_t1)
+    -- check_fault (0xF8): t0 already holds (mcause - 8)
+  , encAddi  t0 t0 3#12               -- 0F8: addi  t0, t0, 3       (mcause - 5)
+  , encBne   t0 x0 40#13              -- 0FC: bne   t0, x0, +40     (-> 0x124 halt_loop)
+  , encLui   a0 0x10000#20            -- 100: lui   a0, 0x10000     (UART0_BASE)
+  , encAddi  a1 x0 0x05F#12           -- 104: addi  a1, x0, '_'
+  , encSb    a0 a1 0#12               -- 108: sb    a1, 0(a0)
+  , encAddi  a1 x0 0x04F#12           -- 10C: addi  a1, x0, 'O'
+  , encSb    a0 a1 0#12               -- 110: sb    a1, 0(a0)
+  , encAddi  a1 x0 0x04B#12           -- 114: addi  a1, x0, 'K'
+  , encSb    a0 a1 0#12               -- 118: sb    a1, 0(a0)
+  , encAddi  a1 x0 0x00A#12           -- 11C: addi  a1, x0, '\n'
+  , encSb    a0 a1 0#12               -- 120: sb    a1, 0(a0)
+    -- halt_loop (0x124)
+  , encWfi                            -- 124: wfi
+  , encJalBack4                       -- 128: jal   x0, -4
   ]
 
 /-! ### Part 2.1: Stage-2 Microkernel Observable Contract & Pure Kernel Verification -/
@@ -935,7 +1281,7 @@ def observeMicrokernel (st : SecureState) : MicrokernelObservable :=
 /-- Exact expected post-syscall/post-fault Stage-2 microkernel state:
     `"SYS_OK\n"` on UART0, Stage-1 locked PMP active, `mcause = 5`, `mtval = 0x8000_1000`,
     `mepc = 0x8000_2028`, canary `0xA5` intact, OTP slot `0x8000_1008` zeroized (`0x00`),
-    capability mask `0x03` intact, and halted cleanly via `WFI`. -/
+    capability mask `0x01` (the seal capability is used up), and halted cleanly via `WFI`. -/
 def expectedMicrokernelObs : MicrokernelObservable :=
   { uartTx       := expectedUartSysOk
   , pmpcfg0      := STAGE1_PMPCFG0
@@ -949,7 +1295,7 @@ def expectedMicrokernelObs : MicrokernelObservable :=
   , privMode     := PRIV_M
   , vaultCanary  := 0xA5#8
   , vaultOtpSlot := 0x00#8
-  , vaultCapMask := 0x03#8
+  , vaultCapMask := 0x01#8
   , halted       := true
   , trapped      := false }
 
@@ -981,14 +1327,18 @@ theorem verifyMicrokernelTrace_state (n : Nat) (st : SecureState) (ok : Bool) (c
     · exact ih (stepSecure st) _ _
     · exact ih (stepSecure st) _ _
 
-/-- Complete Stage-2 end-to-end microkernel contract verified against any candidate M-mode ROM:
+/-- The boot run with the shipped user program `umodeMicrokernelPayload`:
     (1) First U-mode entry is at `0x8000_2000` with `allRegsZero`, Stage-1 locked 4-entry PMP
         active, and Vault initialized (`0xA5`, `0x5A`, `0x03`);
     (2) EVERY `M → U` transition across all 165 cycles (boot `mret` + 4 syscall `mret` returns = 5)
         has M-mode scratch registers `t0 = t1 = t2 = 0#64`;
     (3) Final halted state equals `expectedMicrokernelObs` (`"SYS_OK\n"`, OTP slot zeroized `0x00`,
-        canary `0xA5` intact, `mcause = 5`, `mtval = 0x8000_1000`). -/
-def passesMicrokernelContract (mRom : List (BitVec 32)) : Bool :=
+        canary `0xA5` intact, `mcause = 5`, `mtval = 0x8000_1000`).
+
+    This program only makes calls that are allowed. A ROM without any capability check passes, and so
+    does a ROM that returns a vault byte instead of -1 (`stripped_rom_rejected`,
+    `backdoor_rom_rejected`). `passesSyscallProbes` tests the refusals. -/
+def passesMicrokernelBootRun (mRom : List (BitVec 32)) : Bool :=
   let init := mkSecureState mRom umodeMicrokernelPayload
   match BootProof.findUmodeEntry 50 init with
   | none => false
@@ -1008,11 +1358,126 @@ def passesMicrokernelContract (mRom : List (BitVec 32)) : Bool :=
     traceRes.2.1 == 5 &&
     observeMicrokernel traceRes.2.2 == expectedMicrokernelObs
 
+/-- Run until the next return to user mode, for at most `n` cycles. -/
+def runToUser : Nat → SecureState → Option SecureState
+  | 0, _ => none
+  | n + 1, st =>
+    let st' := stepSecure st
+    if st'.privMode == PRIV_U then some st' else runToUser n st'
+
+/-- Caller registers of a probe: `a7 = sys`, `a0 = arg`, and a different nonzero value in every other
+    register, so that a register the handler should not change, or should clear, is noticed. -/
+def probeRegs (sys arg : BitVec 64) (r : BitVec 5) : BitVec 64 :=
+  if r == 0#5 then 0#64
+  else if r == 10#5 then arg
+  else if r == 17#5 then sys
+  else 0xD1B7#16 ++ 0x5A5A5A5A5A5#43 ++ r
+
+/-- `got` agrees with the state that `handleEcallModel` prescribes (`want`) in the registers, `pc`,
+    UART output, the vault bytes in use and the byte behind the pad, the PMP and `mtvec`. `t2` may also
+    be zero, because the baseline ROM clears it. The cycle counter is not compared. Neither is user
+    memory: `PROBE_PMPCFG0` makes a handler that writes there fail. -/
+def matchesEcallModel (want got : SecureState) : Bool :=
+  got.pc == want.pc && got.uartTx == want.uartTx &&
+  ((List.range 32).all fun i =>
+    let r := BitVec.ofNat 5 i
+    got.regs r == want.regs r || (r == 7#5 && got.regs r == 0#64)) &&
+  got.mem VAULT_CANARY_ADDR == want.mem VAULT_CANARY_ADDR &&
+  got.mem VAULT_OTP_ADDR == want.mem VAULT_OTP_ADDR &&
+  got.mem (VAULT_OTP_ADDR + 1#64) == want.mem (VAULT_OTP_ADDR + 1#64) &&
+  got.mem VAULT_CAP_ADDR == want.mem VAULT_CAP_ADDR &&
+  got.pmpcfg0 == want.pmpcfg0 && got.pmpaddr0 == want.pmpaddr0 && got.pmpaddr1 == want.pmpaddr1 &&
+  got.pmpaddr2 == want.pmpaddr2 && got.pmpaddr3 == want.pmpaddr3 && got.mtvec == want.mtvec &&
+  !got.halted && !got.trapped
+
+/-- Offset in the user program, behind the shipped one, where the probes put their `ecall`. -/
+def PROBE_ECALL_OFFSET : BitVec 64 := 0x34#64
+
+/-- The Stage-1 PMP, but with user data memory (entry 3) read-only. The entry is locked, so it binds
+    machine mode too: under this PMP a handler that stores to user data memory traps instead of
+    returning. No syscall writes there, and user mode can read no other memory that the handler could
+    write to. -/
+def PROBE_PMPCFG0 : BitVec 64 := STAGE1_PMPCFG0 &&& ~~~0x02000000#64
+
+/-- Make the calls `(a7, a0)` one after the other from user state `user`, always with the `ecall` at
+    `PROBE_ECALL_OFFSET`. Each of them must reach the handler, and return to user mode within 39 cycles
+    in the state that `handleEcallModel` prescribes. -/
+def syscallsMatchModel : List (BitVec 64 × BitVec 64) → SecureState → Bool
+  | [], _ => true
+  | (sys, arg) :: rest, user =>
+    let entry := stepSecure
+      { user with pc := UCODE_BASE + PROBE_ECALL_OFFSET, regs := probeRegs sys arg }
+    ecallPending entry &&
+    match runToUser 39 entry with
+    | none => false
+    | some got => matchesEcallModel (handleEcallModel entry) got && syscallsMatchModel rest got
+
+/-- The probes: a capability mask, and the calls `(a7, a0)` to make with it.
+    - Every mask bit except `CAP_UART_PUTC`: `SYS_UART_PUTC` is refused.
+    - Every mask bit except `CAP_OTP_SEAL`: `SYS_OTP_SEAL` is refused while the pad is unused. The
+      last call of the last probe does not replace this one: there the pad is zero, and a ROM that
+      refuses because of the pad and never looks at the mask would pass (`wrong_slot_rom_rejected`).
+    - Both capabilities, and numbers that are not syscalls: `0`, `3`, and two that a comparison of the
+      low bits only would take for 1 and 2.
+    - All mask bits set. `SYS_UART_PUTC` is served while the pad is unused. In the boot run the pad is
+      already zero at that point, and a ROM that returns the pad byte passes
+      (`putc_leak_rom_rejected`). Then `SYS_OTP_SEAL` twice: the first call clears only
+      `CAP_OTP_SEAL`, so the second one is refused although every other bit is set. -/
+def syscallProbes : List (BitVec 8 × List (BitVec 64 × BitVec 64)) :=
+  [ (0xFE#8, [(SYS_UART_PUTC, 0x43#64)])
+  , (0xFD#8, [(SYS_OTP_SEAL, 0x42#64)])
+  , (0x03#8, [(0#64, 0x44#64), (SYS_IPC_SEND, 0x44#64)])
+  , (0x03#8, [(0x100000001#64, 0x45#64), (0x8000000000000002#64, 0x45#64)])
+  , (0xFF#8, [(SYS_UART_PUTC, 0xFFFFFFFFFFFFFF47#64), (SYS_OTP_SEAL, 0xFFFFFFFFFFFFFFFF#64),
+      (SYS_OTP_SEAL, 0x09#64)]) ]
+
+/-- The pad byte in the probes. It is not the byte that the boot code writes, so that a ROM with a
+    built-in pad is noticed, and its top bit is set, so that a sign-extending load is. -/
+def PROBE_PAD : BitVec 8 := 0xE7#8
+
+/-- One element of `syscallProbes`, from user state `user`. User data memory becomes read-only, and
+    memory gets the capability mask, a new pad byte, a nonzero byte behind the pad, and an `ecall`
+    instruction (`0x00000073`; the memory there is zero). -/
+def passesProbe (user : SecureState) (probe : BitVec 8 × List (BitVec 64 × BitVec 64)) : Bool :=
+  syscallsMatchModel probe.2
+    { user with
+      pmpcfg0 := PROBE_PMPCFG0
+      mem := writeByte
+        (writeByte
+          (writeByte (writeByte user.mem VAULT_CAP_ADDR probe.1) VAULT_OTP_ADDR PROBE_PAD)
+          (VAULT_OTP_ADDR + 1#64) 0xC3#8)
+        (UCODE_BASE + PROBE_ECALL_OFFSET) 0x73#8 }
+
+/-- An illegal instruction in user mode (a zero word behind the shipped user program) halts the
+    machine without output and without a return to user mode. -/
+def illegalInstrHalts (user : SecureState) : Bool :=
+  let bad := { user with pc := UCODE_BASE + 0x30#64 }
+  let fin := runSecure 40 bad
+  (runToUser 40 bad).isNone && fin.halted && fin.uartTx == user.uartTx
+
+/-- Boot `mRom` and compare its answers to `syscallProbes` with `handleEcallModel`.
+
+    These are finitely many runs. They cannot find a backdoor behind an `a7` value that is not in the
+    list, and nothing looks at what the boot code leaves in user memory. For
+    `bootMicrokernelSuperoptRom` the general statement about syscalls is
+    `PhysProofOS.MicrokernelHandler.superopt_handler_refines_model`. -/
+def passesSyscallProbes (mRom : List (BitVec 32)) : Bool :=
+  match BootProof.findUmodeEntry 50 (mkSecureState mRom umodeMicrokernelPayload) with
+  | none => false
+  | some user => illegalInstrHalts user && syscallProbes.all (passesProbe user)
+
+/-- Stage-2 contract for a candidate M-mode ROM: the boot run with the shipped user program, and the
+    syscall probes. Both are finite tests evaluated by the kernel, not a proof about all runs. -/
+def passesMicrokernelContract (mRom : List (BitVec 32)) : Bool :=
+  passesMicrokernelBootRun mRom && passesSyscallProbes mRom
+
 private theorem passesMicrokernelContract_obs (mRom : List (BitVec 32))
     (h : passesMicrokernelContract mRom = true) :
     observeMicrokernel (runSecure 165 (mkSecureState mRom umodeMicrokernelPayload)) =
       expectedMicrokernelObs := by
-  unfold passesMicrokernelContract at h
+  simp only [passesMicrokernelContract, Bool.and_eq_true] at h
+  replace h := h.1
+  unfold passesMicrokernelBootRun at h
   dsimp only at h
   cases hf : BootProof.findUmodeEntry 50 (mkSecureState mRom umodeMicrokernelPayload) with
   | none => simp [hf] at h
@@ -1021,15 +1486,14 @@ private theorem passesMicrokernelContract_obs (mRom : List (BitVec 32))
     rw [← verifyMicrokernelTrace_state 165 (mkSecureState mRom umodeMicrokernelPayload) true 0]
     exact h.2
 
-set_option maxRecDepth 32768 in
 private theorem microkernel_baseline_contract_ok :
     passesMicrokernelContract bootMicrokernelRom = true := by
-  decide
+  decide +kernel
 
-/-- Stage-2 ROM Theorem 1 (`microkernel_baseline_boots_ok`): Baseline microkernel ROM (96 insns /
-    384 B) satisfies the full Stage-2 contract (boot `allRegsZero`, all 5 `M → U` returns scrubbed,
-    OTP seal + zeroization, `"SYS_OK\n"` UART output, PMP fault `mcause = 5`, `mtval = 0x8000_1000`)
-    and halts cleanly in 155 cycles. -/
+/-- Stage-2 ROM Theorem 1 (`microkernel_baseline_boots_ok`): Baseline microkernel ROM (98 insns /
+    392 B) satisfies the Stage-2 contract (syscall probes, boot `allRegsZero`, all 5 `M → U` returns
+    scrubbed, OTP seal + zeroization, `"SYS_OK\n"` UART output, PMP fault `mcause = 5`, `mtval = 0x8000_1000`)
+    and halts cleanly in 157 cycles. -/
 theorem microkernel_baseline_boots_ok :
     passesMicrokernelContract bootMicrokernelRom = true ∧
     observeMicrokernel (runSecure 165 (mkSecureState bootMicrokernelRom umodeMicrokernelPayload)) =
@@ -1144,7 +1608,7 @@ private def mkSupMem1 : BitVec 64 → BitVec 8 :=
     VAULT_CAP_ADDR 0x03#8
 
 private def mkSupMem2 : BitVec 64 → BitVec 8 :=
-  writeByte mkSupMem1 VAULT_OTP_ADDR 0#8
+  writeByte (writeByte mkSupMem1 VAULT_CAP_ADDR 0x01#8) VAULT_OTP_ADDR 0#8
 
 private def mkSupS29 : SecureState :=
   { pc       := 0x80002000#64
@@ -1167,44 +1631,44 @@ private def mkSupS29 : SecureState :=
     halted   := false
     trapped  := false }
 
-private def mkSupS54 : SecureState :=
+private def mkSupS57 : SecureState :=
   { mkSupS29 with
     pc     := 0x8000200C#64
     mepc   := 0x8000200C#64
     mcause := 8#64
-    mcycle := 54
+    mcycle := 57
     mem    := mkSupMem2
     regs   := fun r => if r == 10#5 then 0x53#64 else if r == 17#5 then 2#64 else 0#64 }
 
-private def mkSupS73 : SecureState :=
-  { mkSupS54 with
+private def mkSupS76 : SecureState :=
+  { mkSupS57 with
     pc     := 0x80002014#64
     mepc   := 0x80002014#64
-    mcycle := 73
+    mcycle := 76
     uartTx := [0x53#8]
     regs   := fun r => if r == 17#5 then 1#64 else 0#64 }
 
-private def mkSupS92 : SecureState :=
-  { mkSupS73 with
+private def mkSupS95 : SecureState :=
+  { mkSupS76 with
     pc     := 0x8000201C#64
     mepc   := 0x8000201C#64
-    mcycle := 92
+    mcycle := 95
     uartTx := [0x53#8, 0x59#8] }
 
-private def mkSupS111 : SecureState :=
-  { mkSupS92 with
+private def mkSupS114 : SecureState :=
+  { mkSupS95 with
     pc     := 0x80002024#64
     mepc   := 0x80002024#64
-    mcycle := 111
+    mcycle := 114
     uartTx := [0x53#8, 0x59#8, 0x53#8] }
 
-private def mkSupS128 : SecureState :=
-  { mkSupS111 with
-    pc       := 0x8000011C#64
+private def mkSupS131 : SecureState :=
+  { mkSupS114 with
+    pc       := 0x80000128#64
     mepc     := 0x80002028#64
     mcause   := 5#64
     mtval    := 0x80001000#64
-    mcycle   := 128
+    mcycle   := 131
     privMode := PRIV_M
     halted   := true
     uartTx   := expectedUartSysOk
@@ -1226,32 +1690,32 @@ private theorem mkSup_chunk1 :
 
 set_option maxRecDepth 16384 in
 private theorem mkSup_chunk2 :
-    verifyMicrokernelTrace 25 mkSupS29 true 1 = (true, 2, mkSupS54) :=
-  mkTraceChunk_eq _ true 2 mkSupS54 rfl rfl
+    verifyMicrokernelTrace 28 mkSupS29 true 1 = (true, 2, mkSupS57) :=
+  mkTraceChunk_eq _ true 2 mkSupS57 rfl rfl
 
 set_option maxRecDepth 16384 in
 private theorem mkSup_chunk3 :
-    verifyMicrokernelTrace 19 mkSupS54 true 2 = (true, 3, mkSupS73) :=
-  mkTraceChunk_eq _ true 3 mkSupS73 rfl rfl
+    verifyMicrokernelTrace 19 mkSupS57 true 2 = (true, 3, mkSupS76) :=
+  mkTraceChunk_eq _ true 3 mkSupS76 rfl rfl
 
 set_option maxRecDepth 16384 in
 private theorem mkSup_chunk4 :
-    verifyMicrokernelTrace 19 mkSupS73 true 3 = (true, 4, mkSupS92) :=
-  mkTraceChunk_eq _ true 4 mkSupS92 rfl rfl
+    verifyMicrokernelTrace 19 mkSupS76 true 3 = (true, 4, mkSupS95) :=
+  mkTraceChunk_eq _ true 4 mkSupS95 rfl rfl
 
 set_option maxRecDepth 16384 in
 private theorem mkSup_chunk5 :
-    verifyMicrokernelTrace 19 mkSupS92 true 4 = (true, 5, mkSupS111) :=
-  mkTraceChunk_eq _ true 5 mkSupS111 rfl rfl
+    verifyMicrokernelTrace 19 mkSupS95 true 4 = (true, 5, mkSupS114) :=
+  mkTraceChunk_eq _ true 5 mkSupS114 rfl rfl
 
 set_option maxRecDepth 16384 in
 private theorem mkSup_chunk6 :
-    verifyMicrokernelTrace 17 mkSupS111 true 5 = (true, 5, mkSupS128) :=
-  mkTraceChunk_eq _ true 5 mkSupS128 rfl rfl
+    verifyMicrokernelTrace 17 mkSupS114 true 5 = (true, 5, mkSupS131) :=
+  mkTraceChunk_eq _ true 5 mkSupS131 rfl rfl
 
 private theorem mkSup_trace_165 :
-    verifyMicrokernelTrace 165 mkSupInit true 0 = (true, 5, mkSupS128) := by
-  have h165 : (165 : Nat) = 29 + (25 + (19 + (19 + (19 + (17 + 37))))) := rfl
+    verifyMicrokernelTrace 165 mkSupInit true 0 = (true, 5, mkSupS131) := by
+  have h165 : (165 : Nat) = 29 + (28 + (19 + (19 + (19 + (17 + 34))))) := rfl
   rw [h165, verifyMicrokernelTrace_add, mkSup_chunk1]
   dsimp only
   rw [verifyMicrokernelTrace_add, mkSup_chunk2]
@@ -1264,21 +1728,43 @@ private theorem mkSup_trace_165 :
   dsimp only
   rw [verifyMicrokernelTrace_add, mkSup_chunk6]
   dsimp only
-  exact verifyMicrokernelTrace_halted 37 mkSupS128 true 5 rfl rfl
+  exact verifyMicrokernelTrace_halted 34 mkSupS131 true 5 rfl rfl
 
-private theorem microkernel_superopt_contract_ok :
-    passesMicrokernelContract bootMicrokernelSuperoptRom = true := by
-  unfold passesMicrokernelContract
+private theorem microkernel_superopt_boot_run_ok :
+    passesMicrokernelBootRun bootMicrokernelSuperoptRom = true := by
+  unfold passesMicrokernelBootRun
   dsimp only
   have hF : BootProof.findUmodeEntry 50 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) =
       some mkSupS29 := mkSup_findUmode
   have hT : verifyMicrokernelTrace 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) true 0 =
-      (true, 5, mkSupS128) := mkSup_trace_165
+      (true, 5, mkSupS131) := mkSup_trace_165
   rw [hF, hT]
   rfl
 
+-- The probes are evaluated one by one from the explicit state `mkSupS29` at user-mode entry. This
+-- keeps the memory use of the kernel low.
+private theorem mkSup_illegal : illegalInstrHalts mkSupS29 = true := by decide +kernel
+private theorem mkSup_probe0 : passesProbe mkSupS29 syscallProbes[0] = true := by decide +kernel
+private theorem mkSup_probe1 : passesProbe mkSupS29 syscallProbes[1] = true := by decide +kernel
+private theorem mkSup_probe2 : passesProbe mkSupS29 syscallProbes[2] = true := by decide +kernel
+private theorem mkSup_probe3 : passesProbe mkSupS29 syscallProbes[3] = true := by decide +kernel
+private theorem mkSup_probe4 : passesProbe mkSupS29 syscallProbes[4] = true := by decide +kernel
+
+private theorem microkernel_superopt_contract_ok :
+    passesMicrokernelContract bootMicrokernelSuperoptRom = true := by
+  rw [passesMicrokernelContract, microkernel_superopt_boot_run_ok, Bool.true_and,
+    passesSyscallProbes, show BootProof.findUmodeEntry 50
+      (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) = some mkSupS29
+      from mkSup_findUmode]
+  have hList : syscallProbes = [syscallProbes[0], syscallProbes[1], syscallProbes[2],
+      syscallProbes[3], syscallProbes[4]] := rfl
+  dsimp only
+  rw [mkSup_illegal, hList]
+  simp only [List.all_cons, List.all_nil, mkSup_probe0, mkSup_probe1, mkSup_probe2, mkSup_probe3,
+    mkSup_probe4, Bool.and_self]
+
 /-- Stage-2 ROM Theorem 2 (`microkernel_superopt_boots_ok`): Superoptimized microkernel ROM
-    (72 insns / 288 B) satisfies the exact same full Stage-2 contract in 128 cycles. -/
+    (75 insns / 300 B) satisfies the same Stage-2 contract; its boot run takes 131 cycles. -/
 theorem microkernel_superopt_boots_ok :
     passesMicrokernelContract bootMicrokernelSuperoptRom = true ∧
     observeMicrokernel (runSecure 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload)) =
@@ -1286,9 +1772,10 @@ theorem microkernel_superopt_boots_ok :
   ⟨microkernel_superopt_contract_ok,
    passesMicrokernelContract_obs bootMicrokernelSuperoptRom microkernel_superopt_contract_ok⟩
 
-/-- Stage-2 ROM Theorem 3 (`microkernel_superopt_equiv_baseline`): Bit-for-bit observational
-    equivalence between superoptimized and baseline Stage-2 microkernel ROMs across UART output,
-    all 4 PMP regions, trap CSRs, canary integrity, OTP zeroization, capability mask, and halt status. -/
+/-- Stage-2 ROM Theorem 3 (`microkernel_superopt_equiv_baseline`): with the shipped user program, the
+    two ROMs end in the same observable state (`MicrokernelObservable`: UART output, PMP, trap CSRs,
+    three vault bytes, halt status). This compares one run, it is not an equivalence of the two
+    programs. -/
 theorem microkernel_superopt_equiv_baseline :
     observeMicrokernel (runSecure 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload)) =
       observeMicrokernel (runSecure 165 (mkSecureState bootMicrokernelRom umodeMicrokernelPayload)) := by
@@ -1296,7 +1783,7 @@ theorem microkernel_superopt_equiv_baseline :
 
 set_option maxRecDepth 32768 in
 /-- Stage-2 ROM Theorem 4 (`microkernel_superopt_strictly_faster`): Strict size reduction
-    (`72 < 96` insns = `-25.0%` / `-96` B) AND strict cycle reduction (`128 < 155` cycles = `-17.4%`)
+    (`75 < 98` insns = `-23.5%` / `-92` B) AND strict cycle reduction (`131 < 157` cycles = `-16.6%`)
     of `bootMicrokernelSuperoptRom` over `bootMicrokernelRom`. -/
 theorem microkernel_superopt_strictly_faster :
     bootMicrokernelSuperoptRom.length < bootMicrokernelRom.length ∧
@@ -1304,7 +1791,73 @@ theorem microkernel_superopt_strictly_faster :
       (runSecure 165 (mkSecureState bootMicrokernelRom umodeMicrokernelPayload)).mcycle := by
   decide
 
-/-! ### Part 2.2: Non-Vacuity Witness for Stage-2 Round-Trip `ECALL` Noninterference -/
+/-! ### Part 2.2: Bad ROMs that the boot run accepts and the syscall probes reject -/
+
+/-- The superopt ROM without its three refusal branches (`0xA0`: no print capability, `0xBC`: unknown
+    syscall, `0xC8`: no seal capability): every syscall is served to everyone. -/
+def strippedMicrokernelRom : List (BitVec 32) :=
+  let nop := encAddi x0 x0 0#12
+  ((bootMicrokernelSuperoptRom.set (0xA0 / 4) nop).set (0xBC / 4) nop).set (0xC8 / 4) nop
+
+/-- The superopt ROM with one word changed: a refused or unknown syscall returns the canary byte from
+    the vault instead of -1 (`0xF0`, where `t0 = 0x8000108C`). -/
+def backdoorMicrokernelRom : List (BitVec 32) :=
+  bootMicrokernelSuperoptRom.set (0xF0 / 4) (encLbu a0 t0 0xF74#12)
+
+/-- The superopt ROM with one word changed: the seal path tests bit 1 of the pad byte instead of bit 1
+    of the capability mask (`0xC0`). The first call is served to everyone, and later ones are refused
+    only because the pad is zero by then. -/
+def wrongSlotMicrokernelRom : List (BitVec 32) :=
+  bootMicrokernelSuperoptRom.set (0xC0 / 4) (encLbu t1 t0 0xF7C#12)
+
+/-- The baseline ROM with one word changed: a served `SYS_UART_PUTC` returns the pad byte instead of 0
+    (`0xF4`, where `t0 = 0x80001000`). -/
+def putcLeakMicrokernelRom : List (BitVec 32) :=
+  bootMicrokernelRom.set (0xF4 / 4) (encLbu a0 t0 8#12)
+
+/-- The superopt ROM with the refusal path extended by code behind its last word: a refused or unknown
+    syscall returns -1 as it should, but first copies the canary byte to `0x80003130`, in user data
+    memory. -/
+def leakyMicrokernelRom : List (BitVec 32) :=
+  bootMicrokernelSuperoptRom.set (0xF0 / 4) (encJal x0 (60#21)) ++  -- 0F0: jump to 0x12C
+  [ encAuipc t0 1#20                  -- 12C: t0 = 0x8000112C
+  , encLbu   t1 t0 0xED4#12           -- 130: lbu   t1, -0x12C(t0)  (canary)
+  , encAuipc t0 3#20                  -- 134: t0 = 0x80003134
+  , encSb    t0 t1 0xFFC#12           -- 138: sb    t1, -4(t0)      (user data memory)
+  , encAddi  a0 x0 0xFFF#12           -- 13C: addi  a0, x0, -1
+  , encJal   x0 (-88#21) ]            -- 140: back to 0xE8 (ecall_scrub_t1)
+
+theorem stripped_rom_rejected :
+    passesMicrokernelBootRun strippedMicrokernelRom = true ∧
+    passesMicrokernelContract strippedMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes strippedMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+theorem backdoor_rom_rejected :
+    passesMicrokernelBootRun backdoorMicrokernelRom = true ∧
+    passesMicrokernelContract backdoorMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes backdoorMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+theorem wrong_slot_rom_rejected :
+    passesMicrokernelBootRun wrongSlotMicrokernelRom = true ∧
+    passesMicrokernelContract wrongSlotMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes wrongSlotMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+theorem putc_leak_rom_rejected :
+    passesMicrokernelBootRun putcLeakMicrokernelRom = true ∧
+    passesMicrokernelContract putcLeakMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes putcLeakMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+theorem leaky_rom_rejected :
+    passesMicrokernelBootRun leakyMicrokernelRom = true ∧
+    passesMicrokernelContract leakyMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes leakyMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+/-! ### Part 2.3: Non-Vacuity Witness for Stage-2 Round-Trip `ECALL` Noninterference -/
 
 /-- Minimal U-mode round-trip `SYS_UART_PUTC` payload for non-vacuity verification:
     emits `'S'` via `ECALL`, then halts at an illegal vault load (`mcause = 5`). -/
@@ -1317,9 +1870,20 @@ def roundtripWitnessPayload : List (BitVec 32) :=
   , encJalBack4                -- 80002014: spin
   ]
 
-private def roundtripWitnessState (secretByte : BitVec 8) : SecureState :=
+/-- U-mode payload that seals a byte with the pad and prints the result. -/
+def sealAndPrintPayload : List (BitVec 32) :=
+  [ encAddi  a7 x0 2#12        -- 80002000: a7 = SYS_OTP_SEAL (2)
+  , encAddi  a0 x0 0x009#12    -- 80002004: a0 = 0x09
+  , encEcall                   -- 80002008: a0 := 0x09 ^ pad
+  , encAddi  a7 x0 1#12        -- 8000200C: a7 = SYS_UART_PUTC (1)
+  , encEcall                   -- 80002010: print it
+  , encJalBack4                -- 80002014: spin
+  ]
+
+private def witnessState (payload : List (BitVec 32)) (canary pad caps : BitVec 8) : SecureState :=
   { pc       := UCODE_BASE
-    mem      := writeByte (initSecureMem [] roundtripWitnessPayload) VAULT_CANARY_ADDR secretByte
+    mem      := writeByte (writeByte (writeByte (initSecureMem [] payload)
+                  VAULT_CANARY_ADDR canary) VAULT_OTP_ADDR pad) VAULT_CAP_ADDR caps
     pmpcfg0  := STAGE1_PMPCFG0
     pmpaddr0 := STAGE1_PMPADDR0
     pmpaddr1 := STAGE1_PMPADDR1
@@ -1328,40 +1892,58 @@ private def roundtripWitnessState (secretByte : BitVec 8) : SecureState :=
     mtvec    := MROM_BASE + 0x80#64
     privMode := PRIV_U }
 
-private theorem writeByte_ne_local (mem : BitVec 64 → BitVec 8) (a k : BitVec 64) (v : BitVec 8)
-    (hne : k ≠ a) : writeByte mem a v k = mem k := by
-  unfold writeByte
-  have h : (k == a) = false := beq_false_of_ne hne
-  simp [h]
+private theorem witnessState_lowEquiv (payload : List (BitVec 32)) (c1 p1 k1 c2 p2 k2 : BitVec 8) :
+    LowEquiv (witnessState payload c1 p1 k1) (witnessState payload c2 p2 k2) := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  intro a hNV
+  have h1 : (a == VAULT_CANARY_ADDR) = false := beq_false_of_ne (by rintro rfl; revert hNV; decide)
+  have h2 : (a == VAULT_OTP_ADDR) = false := beq_false_of_ne (by rintro rfl; revert hNV; decide)
+  have h3 : (a == VAULT_CAP_ADDR) = false := beq_false_of_ne (by rintro rfl; revert hNV; decide)
+  simp only [witnessState, writeByte, h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
 
-/-- Non-vacuity witness: concrete states with DISTINCT vault secrets (`0xAA` vs `0x55`)
-    satisfy `stage1PmpActive` and `LowEquiv`, execute TWO full `U → ecall → M → mret → U`
-    round-trips under `runMicrokernel CAP_UART_PUTC 7`, emit identical `"S!"`, scrub `t0..t2`,
-    and stay in `PRIV_U` at `0x8000_2014`. -/
+/-- Non-vacuity of `roundtrip_ecall_noninterference`: two states with different canaries and different
+    pad bytes satisfy all its hypotheses, make two `U → ecall → M → mret → U` round trips, print the
+    same `"S!"` and are back in user mode at `0x8000_2014`. The third state lacks `CAP_UART_PUTC` and
+    prints nothing. -/
 theorem nonvacuous_roundtrip_ecall_witness :
+    ∃ s1 s2 s0 : SecureState,
+      stage1PmpActive s1 ∧
+      stage1PmpActive s2 ∧
+      LowEquiv s1 s2 ∧
+      s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR ∧
+      releasesPadWithin 7 s1 = false ∧
+      s1.mem VAULT_CANARY_ADDR ≠ s2.mem VAULT_CANARY_ADDR ∧
+      s1.mem VAULT_OTP_ADDR ≠ s2.mem VAULT_OTP_ADDR ∧
+      (runMicrokernel 7 s1).uartTx = [0x53#8, 0x21#8] ∧
+      (runMicrokernel 7 s1).privMode = PRIV_U ∧
+      (runMicrokernel 7 s1).pc = UCODE_BASE + 0x14#64 ∧
+      (runMicrokernel 7 s2).uartTx = [0x53#8, 0x21#8] ∧
+      s0.mem VAULT_CAP_ADDR = 0#8 ∧
+      (runMicrokernel 7 s0).uartTx = [] :=
+  ⟨witnessState roundtripWitnessPayload 0xAA#8 0x5A#8 CAP_UART_PUTC,
+   witnessState roundtripWitnessPayload 0x55#8 0x11#8 CAP_UART_PUTC,
+   witnessState roundtripWitnessPayload 0xAA#8 0x5A#8 0#8,
+   ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, witnessState_lowEquiv _ _ _ _ _ _ _,
+   rfl, by decide +kernel, by decide, by decide, by decide +kernel, by decide +kernel,
+   by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+
+/-- The hypothesis `hPad` of `roundtrip_ecall_noninterference` cannot be dropped: these two states
+    differ only in the pad byte, satisfy everything else, and print different bytes. -/
+theorem otp_seal_releases_the_pad :
     ∃ s1 s2 : SecureState,
       stage1PmpActive s1 ∧
       stage1PmpActive s2 ∧
       LowEquiv s1 s2 ∧
-      s1.mem VAULT_CANARY_ADDR ≠ s2.mem VAULT_CANARY_ADDR ∧
-      (runMicrokernel CAP_UART_PUTC 7 s1).uartTx = [0x53#8, 0x21#8] ∧
-      (runMicrokernel CAP_UART_PUTC 7 s1).privMode = PRIV_U ∧
-      (runMicrokernel CAP_UART_PUTC 7 s1).pc = UCODE_BASE + 0x14#64 ∧
-      (runMicrokernel CAP_UART_PUTC 7 s2).uartTx = [0x53#8, 0x21#8] ∧
-      (runMicrokernel 0#8 7 s1).uartTx = [] := by
-  refine ⟨roundtripWitnessState 0xAA#8, roundtripWitnessState 0x55#8,
-          ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
-    intro a hNV
-    have hne : a ≠ VAULT_CANARY_ADDR := by
-      intro heq; subst heq; revert hNV; decide
-    exact (writeByte_ne_local _ VAULT_CANARY_ADDR a 0xAA#8 hne).trans
-          (writeByte_ne_local _ VAULT_CANARY_ADDR a 0x55#8 hne).symm
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
+      s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR ∧
+      (∀ a, a ≠ VAULT_OTP_ADDR → s1.mem a = s2.mem a) ∧
+      releasesPadWithin 7 s1 = true ∧
+      (runMicrokernel 7 s1).uartTx = [0x09#8 ^^^ 0x5A#8] ∧
+      (runMicrokernel 7 s2).uartTx = [0x09#8 ^^^ 0x11#8] := by
+  refine ⟨witnessState sealAndPrintPayload 0xA5#8 0x5A#8 0x03#8,
+          witnessState sealAndPrintPayload 0xA5#8 0x11#8 0x03#8,
+          ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, witnessState_lowEquiv _ _ _ _ _ _ _,
+          rfl, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  intro a hne
+  simp only [witnessState, writeByte, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
 
 end PhysProofOS.Microkernel

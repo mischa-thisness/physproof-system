@@ -7,7 +7,15 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'os-aeneas/**'
+      - 'scripts/check.py'
+      - 'scripts/test_check.py'
+      - 'scripts/check_layout.py'
+      - 'scripts/test_check_layout.py'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
+      - 'scripts/proof_gate.py'
+      - 'scripts/test_proof_gate.py'
+      - 'scripts/audit_env.lean'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
@@ -17,7 +25,15 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'os-aeneas/**'
+      - 'scripts/check.py'
+      - 'scripts/test_check.py'
+      - 'scripts/check_layout.py'
+      - 'scripts/test_check_layout.py'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
+      - 'scripts/proof_gate.py'
+      - 'scripts/test_proof_gate.py'
+      - 'scripts/audit_env.lean'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
@@ -34,7 +50,7 @@ concurrency:
 jobs:
   verify-os:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: os
@@ -47,26 +63,9 @@ jobs:
       - name: Verify lean-toolchain parity across root and all 5 packages & hoisted PhysProofISA.ConstTime hygiene
         working-directory: .
         run: |
-          for pkg in isa os os-aeneas silicon integration; do
-            diff -u lean-toolchain "${pkg}/lean-toolchain"
-          done
-          python3 - <<'PY'
-          import pathlib, re
-          isa_ct = pathlib.Path("isa/PhysProofISA/ConstTime.lean").read_text(encoding="utf-8")
-          isa_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", isa_ct, re.M)
-          assert isa_imports, "isa/PhysProofISA/ConstTime.lean must declare explicit PhysProofISA imports"
-          bad_isa = [m for m in isa_imports if not m.startswith("PhysProofISA.")]
-          assert not bad_isa, f"isa/PhysProofISA/ConstTime.lean must import strictly PhysProofISA.*, found: {bad_isa}"
-          os_ct = pathlib.Path("os/PhysProofOS/ConstTime.lean").read_text(encoding="utf-8")
-          os_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", os_ct, re.M)
-          assert os_imports == ["PhysProofISA.ConstTime"], f"os/PhysProofOS/ConstTime.lean shim must import only PhysProofISA.ConstTime, found: {os_imports}"
-          for pkg in ("isa", "os", "silicon", "integration"):
-              lm = pathlib.Path(pkg) / "lake-manifest.json"
-              if lm.is_file():
-                  assert "mathlib" not in lm.read_text(encoding="utf-8").lower(), f"Zero-Mathlib core violated in {lm}"
-          print(f"Hoisted ConstTime hygiene + zero-Mathlib manifest gate PASSED: isa={isa_imports}, os_shim={os_imports}")
-          PY
-          python3 scripts/check_trust_surface.py --self-test
+          python3 scripts/test_check.py
+          python3 scripts/test_check_layout.py
+          python3 scripts/check.py --require-all layout trust-surface
 
       - name: Cache Lean 4 toolchain & isa/os .lake build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -97,7 +96,7 @@ jobs:
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 259-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
+      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 278-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
           (cd ../isa && bash ../scripts/run_bwrap_lake.sh lake build)
           bash ../scripts/run_bwrap_lake.sh lake build
@@ -119,6 +118,7 @@ jobs:
           import PhysProofOS.SuperoptRomSplice
           import PhysProofOS.SuperoptCryptoCerts
           import PhysProofOS.Stage3Sv39Ipc
+          import PhysProofOS.Stage3Regression
 
           -- PhysProofISA.Rv64Isa (10)
           #print axioms PhysProofISA.Rv64.readReg_x0_zero
@@ -228,7 +228,7 @@ jobs:
           #print axioms PhysProofOS.Microkernel.microkernel_superopt_strictly_faster
           #print axioms PhysProofOS.Microkernel.nonvacuous_roundtrip_ecall_witness
 
-          -- PhysProofISA.Stage3Isa (7: 8-entry locked PMP + live Sv39 defense-in-depth)
+          -- PhysProofISA.Stage3Isa (15: 8-entry locked PMP + live Sv39 defense-in-depth)
           #print axioms PhysProofISA.Stage3Isa.pmpAllow8_eq_pmpAllowRaw_when_hi_off
           #print axioms PhysProofISA.Stage3Isa.stage3_napot4_iff
           #print axioms PhysProofISA.Stage3Isa.stage3_napot5_iff
@@ -236,6 +236,14 @@ jobs:
           #print axioms PhysProofISA.Stage3Isa.stage3_pmp_denies_rom_and_vault
           #print axioms PhysProofISA.Stage3Isa.stage3_pt_arena_locked_read_only
           #print axioms PhysProofISA.Stage3Isa.translateStage3_denies_rom_and_vault
+          #print axioms PhysProofISA.Stage3Isa.translateStage3_ok_no_page_cross
+          #print axioms PhysProofISA.Stage3Isa.translateStage3_ok_bytewise
+          #print axioms PhysProofISA.Stage3Isa.stepStage3_ebreak
+          #print axioms PhysProofISA.Stage3Isa.readCsr3_misa
+          #print axioms PhysProofISA.Stage3Isa.writeCsr3_pmpaddr_locked
+          #print axioms PhysProofISA.Stage3Isa.pmpSplitsDword8_of_napotOnly
+          #print axioms PhysProofISA.Stage3Isa.pmpAllow8Range_split_dword
+          #print axioms PhysProofISA.Stage3Isa.pmp_split_dword_access_fault
 
           -- PhysProofOS.P61Rv64Mac (10 headline constant-time bare-metal F_{2^61-1} RV64M MAC theorems)
           #print axioms PhysProofOS.P61Rv64Mac.p61Mul_math_exact
@@ -267,7 +275,7 @@ jobs:
           #print axioms PhysProofOS.RustcValidation.rustc_sv39_pte_is_wx_safe_valid
           #print axioms PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end
 
-          -- PhysProofOS.Stage3Sv39Ipc (11: Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs)
+          -- PhysProofOS.Stage3Sv39Ipc (17: Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs)
           #print axioms PhysProofOS.Stage3Sv39Ipc.rv64m_mersenne61_mac_exact
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_ipc_tag_eq_wcMac61
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_sv39_cross_domain_page_fault
@@ -279,6 +287,18 @@ jobs:
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_superopt_strictly_faster
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_cross_domain_page_fault
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_page_straddle_traps
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_no_page_cross
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_send_all_states
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_refused_all_states
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_verify_all_states
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_ecall_entry_reached
+
+          -- PhysProofOS.Stage3Regression (4: the isolation contract rejects the old, leaky Stage-3 ROM)
+          #print axioms PhysProofOS.Stage3Sv39Ipc.leakyStage3Rom_passes_boot
+          #print axioms PhysProofOS.Stage3Sv39Ipc.leakyStage3Rom_fails_isolation
+          #print axioms PhysProofOS.Stage3Sv39Ipc.leakyStage3Rom_rejected
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_roms_isolate_probe
 
           -- PhysProofOS.RustcCryptoValidation (5: live rustc 1.100.0 RV64GC crypto translation validation + C-ABI frame proof)
           #print axioms PhysProofOS.RustcCryptoValidation.rustc_vault_otp_seal_byte_valid
@@ -375,12 +395,13 @@ jobs:
           #print axioms PhysProofOS.SuperoptRomSplice.spliced_rom_strictly_smaller_and_faster
           #print axioms PhysProofOS.SuperoptRomSplice.superopt_rom_splice_headline_bundle
 
-          -- PhysProofOS.SuperoptCryptoCerts (34: offline CEGIS RV64IM crypto/field/CT superoptimizer pure-Lean 4 certificates & 4 kernel-killed mutants)
-          #print axioms PhysProofOS.SuperoptCryptoCerts.fusedWcMac61Bv_exact
+          -- PhysProofOS.SuperoptCryptoCerts (35: certificates for short RV64IM crypto/field/CT kernels & 4 kernel-killed mutants)
+          #print axioms PhysProofOS.SuperoptCryptoCerts.shl3WcMac61Bv_exact
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_valid_frame
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_abi_equiv
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_abi_ct_equiv
           #print axioms PhysProofOS.SuperoptCryptoCerts.p61MulNoSubBv_exact
+          #print axioms PhysProofOS.SuperoptCryptoCerts.shl3P61MulBv_exact
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_p61_mul_body_valid_frame
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_p61_mul_body_equiv_p61MulRoutine
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_p61_mul_valid_frame
@@ -418,15 +439,23 @@ jobs:
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           text = os.environ["CI_AXIOMS_OUT"]
           blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-          assert len(blocks) == 259, f"Expected 259 axiom blocks, got {len(blocks)}"
+          assert len(blocks) == 278, f"Expected 278 axiom blocks, got {len(blocks)}"
           for name, raw in blocks:
               axs = [a.strip() for a in raw.split(",") if a.strip()]
               bad = [a for a in axs if a not in allowed]
               if bad:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
-          print(f"Axiom gate PASSED: {len(blocks)}/259 theorems strictly within {sorted(allowed)}")
+          print(f"Axiom gate PASSED: {len(blocks)}/278 theorems strictly within {sorted(allowed)}")
           PY
           python3 ../scripts/run_epistemic_sweep.py --pkg os --self-test
+
+      - name: Audit axioms and replay the kernel for every isa/ and os/ module; reject forged proofs
+        run: |
+          python3 ../scripts/test_proof_gate.py
+          python3 ../scripts/proof_gate.py --pkg isa --pkg os
+
+      - name: Replace each instruction of the Stage-3 kernel ROMs by a nop; the contract must notice, or the word must be explained
+        run: lake env lean --run scripts/stage3_nop_sweep.lean
 
       - name: Test #![no_std] Rust firmware crate & verify live rustc 1.100.0 RV64GC binary parity (12/12 functions)
         run: |
@@ -435,7 +464,7 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --target riscv64gc-unknown-none-elf
           RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean --verify-against PhysProofOS/RustcCryptoValidation.lean
 
-      - name: Install QEMU RISC-V and verify byte-identical boot of all 11 ROMs (8 core + superopt certs + spliced + CEGIS crypto)
+      - name: Install QEMU RISC-V and verify byte-identical boot of all 11 ROMs (8 core + superopt certs + spliced + crypto kernels)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-riscv || sudo apt-get install -y -qq qemu-system-misc
@@ -444,37 +473,10 @@ jobs:
           python3 scripts/test_rv64_superopt_search.py
           python3 scripts/rv64_superopt_search.py --check-lean PhysProofOS/SuperoptCerts.lean --emit-qemu-elf build/boot_superopt_certs.elf
           python3 scripts/test_rv64_cegis_superopt.py
+          python3 scripts/test_rv64_enum_search.py
           python3 scripts/rv64_cegis_superopt.py --check-lean PhysProofOS/SuperoptCryptoCerts.lean --emit-qemu-elf build/boot_superopt_crypto_certs.elf
-          python3 -c 'import pathlib, sys; sys.path.insert(0, "scripts"); import emit_roms; pathlib.Path("build/boot_superopt_rom_splice.elf").write_bytes(emit_roms.wrap_elf64_riscv(pathlib.Path("build/boot_superopt_rom_splice.bin").read_bytes(), flags=7, memsz=0x4000))'
-          for rom in boot_baseline boot_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "OK"
-          done
-          for rom in boot_isolation boot_isolation_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "PMP_OK"
-          done
-          for rom in boot_microkernel boot_microkernel_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "SYS_OK"
-          done
-          for rom in boot_stage3 boot_stage3_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "IPC_MAC_REJ_MMU_OK"
-          done
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_certs.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_certs: [${OUT}]"
-          test "$OUT" = "SOPT_OK"
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_rom_splice.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_rom_splice: [${OUT}]"
-          test "$OUT" = "SPLICE_OK"
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_crypto_certs.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_crypto_certs: [${OUT}]"
-          test "$OUT" = "CEGIS_OK"
+          python3 scripts/test_boot_roms.py
+          python3 scripts/boot_roms.py
 
       - name: Run autonomous verification & superopt loop & sync live to physproof.thisness.us
         env:
@@ -484,7 +486,7 @@ jobs:
         run: |
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL
-          FLAGS="--out build/lean-os.json"
+          FLAGS="--out build/lean-os.json --require-qemu"
           if [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             if [ -n "$PHYSPROOF_LIVE_TOKEN" ]; then
               FLAGS="$FLAGS --stream"

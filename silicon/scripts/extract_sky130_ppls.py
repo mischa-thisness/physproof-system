@@ -9,6 +9,9 @@ metrics into:
   2. `build/sky130_metrics.json` (zero-PII real SKY130 PPA & DRC/LVS signoff metrics)
 
 Zero fake/synthetic cell geometry: fails loudly if real DEF/LEF/metrics are absent.
+
+The signoff status is computed from the metrics (see `signoff_status`). `pass` and `timing_missed`
+exit with 0; `fail` and `incomplete` write the metrics, exit with 3 and publish nothing.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -375,6 +379,33 @@ def pick_metric(m: dict[str, Any], *keys: str, default: Any = None) -> Any:
     return default
 
 
+def finite(value: Any) -> float | None:
+    """`value` as a number, or None: an infinite slack means that no path was timed."""
+    return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+SIGNOFF_ERROR_COUNTS = ("magic_drc_errors", "netgen_lvs_errors", "antenna_violations")
+SIGNOFF_SLACKS = ("setup_wns_ns", "hold_wns_ns")
+
+
+def signoff_status(metrics: dict[str, Any]) -> tuple[str, list[str]]:
+    """Signoff status and the reasons for anything other than `pass`.
+
+    fail           a DRC, LVS or antenna error was counted
+    incomplete     no error was counted, but a needed metric is missing from the run
+    timing_missed  the layout is clean, but the worst setup or hold slack is negative
+    pass           all error counts are 0 and both slacks are at least 0
+    """
+    errors = [f"{k}={metrics[k]}" for k in SIGNOFF_ERROR_COUNTS if metrics.get(k)]
+    if errors:
+        return "fail", errors
+    missing = [f"{k} missing" for k in SIGNOFF_ERROR_COUNTS + SIGNOFF_SLACKS if metrics.get(k) is None]
+    if missing:
+        return "incomplete", missing
+    late = [f"{k}={metrics[k]}" for k in SIGNOFF_SLACKS if metrics[k] < 0]
+    return ("timing_missed", late) if late else ("pass", [])
+
+
 def extract_signoff_metrics(
     run_dir: pathlib.Path,
     def_info: dict[str, Any],
@@ -396,27 +427,18 @@ def extract_signoff_metrics(
             resolved = {}
 
     clk_ns = float(resolved.get("CLOCK_PERIOD", 20.0))
-    wns = pick_metric(
-        raw_m,
-        "timing__setup__ws",
-        "timing__setup__ws__corner:nom_tt_025C_1v80",
-        "timing__setup__ws__corner:*",
-    )
+    # "ws" is the worst slack over all corners
+    wns = finite(pick_metric(raw_m, "timing__setup__ws", "timing__setup__ws__corner:*"))
     tns = pick_metric(
         raw_m,
         "timing__setup__tns",
         "timing__setup__tns__corner:nom_tt_025C_1v80",
         "timing__setup__tns__corner:*",
     )
-    hold_wns = pick_metric(
-        raw_m,
-        "timing__hold__ws",
-        "timing__hold__ws__corner:nom_tt_025C_1v80",
-        "timing__hold__ws__corner:*",
-    )
+    hold_wns = finite(pick_metric(raw_m, "timing__hold__ws", "timing__hold__ws__corner:*"))
     fmax_mhz: float | None = None
-    if isinstance(wns, (int, float)):
-        eff_period = clk_ns - float(wns)
+    if wns is not None:
+        eff_period = clk_ns - wns
         if eff_period > 0.01:
             fmax_mhz = round(1000.0 / eff_period, 2)
 
@@ -445,8 +467,7 @@ def extract_signoff_metrics(
     bd = def_info["module_breakdown"]
     active_logic_cells = bd["pp_vault_gate"] + bd["pp_pmp_lock_byte"] + bd["pp_mac61_unit"] + bd["wrapper_logic"]
 
-    return {
-        "status": "pass",
+    metrics: dict[str, Any] = {
         "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "flow": f"LibreLane {ll_ver}",
         "pdk": pdk,
@@ -470,9 +491,9 @@ def extract_signoff_metrics(
         "combinational_count": def_info["combinational_count"],
         "routed_nets": def_info["routed_nets"],
         "wirelength_um": round(float(wirelen), 1) if isinstance(wirelen, (int, float)) else None,
-        "setup_wns_ns": round(float(wns), 4) if isinstance(wns, (int, float)) else None,
+        "setup_wns_ns": round(wns, 4) if wns is not None else None,
         "setup_tns_ns": round(float(tns), 4) if isinstance(tns, (int, float)) else None,
-        "hold_wns_ns": round(float(hold_wns), 4) if isinstance(hold_wns, (int, float)) else None,
+        "hold_wns_ns": round(hold_wns, 4) if hold_wns is not None else None,
         "fmax_mhz": fmax_mhz,
         "total_power_mw": power_mw,
         "magic_drc_errors": int(drc_err) if isinstance(drc_err, (int, float)) else None,
@@ -486,6 +507,9 @@ def extract_signoff_metrics(
         "ppls_size_bytes": len(ppls_bytes),
         "ppls_sha256": sha256_file(ppls_path),
     }
+    # The unrounded slacks decide: -0.00004 is a miss.
+    status, reasons = signoff_status({**metrics, "setup_wns_ns": wns, "hold_wns_ns": hold_wns})
+    return {"status": status, "status_reasons": reasons, **metrics}
 
 
 def stream_live(endpoint: str, token: str, kind: str, module: str, text: str, active: bool = True) -> None:
@@ -551,7 +575,7 @@ def publish_r2_file(endpoint: str, token: str, target_file: str, data: bytes, co
         return False
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Extract real SKY130 LibreLane DEF/LEF/metrics into PPLS soc-die.bin")
     ap.add_argument("--run-dir", default="runs/sky130_guard", help="LibreLane run directory")
     ap.add_argument("--design", default="tt_um_physproof_guard", help="Top module name")
@@ -562,7 +586,7 @@ def main() -> int:
     ap.add_argument("--publish", action="store_true", help="Publish soc/soc-die.bin (and merged soc/manifest.json) to R2")
     ap.add_argument("--stream", action="store_true", help="Stream SKY130 signoff summary to room=soc")
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_ENDPOINT", DEFAULT_ENDPOINT))
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     run_dir = pathlib.Path(args.run_dir)
     if not run_dir.is_absolute():
@@ -603,8 +627,10 @@ def main() -> int:
     out_metrics.parent.mkdir(parents=True, exist_ok=True)
     out_metrics.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
 
+    status = metrics["status"]
+    verdict = status.upper().replace("_", " ") + (f" ({', '.join(metrics['status_reasons'])})" if metrics["status_reasons"] else "")
     summary = (
-        f"SKY130A LibreLane GDSII PASS: {metrics['design_name']} "
+        f"SKY130A LibreLane signoff {verdict}: {metrics['design_name']} "
         f"{metrics['die_w_um']}x{metrics['die_h_um']} um ({metrics['die_area_um2']} um^2) · "
         f"{metrics['ppls_cell_count']} placed cells ({metrics['active_logic_cells']} logic, {metrics['sequential_ff_count']} FF) · "
         f"{metrics['routed_nets']} nets · Fmax={metrics['fmax_mhz']} MHz · "
@@ -626,10 +652,17 @@ def main() -> int:
             merged_bytes = merged_text.encode("utf-8")
             print(f"[sky130] Merged eda.sky130_librelane into {mpath.name}")
 
+    if status in ("fail", "incomplete"):
+        print(f"ERROR: SKY130 signoff {verdict}; nothing published", file=sys.stderr)
+        return 3
+
     sync_token = os.environ.get("PHYSPROOF_SYNC_TOKEN", "")
     live_token = os.environ.get("PHYSPROOF_LIVE_TOKEN", "")
 
-    if args.publish and sync_token:
+    if args.publish and not sync_token:
+        print("ERROR: --publish needs PHYSPROOF_SYNC_TOKEN", file=sys.stderr)
+        return 2
+    if args.publish:
         ok_die = publish_r2_file(
             args.endpoint, sync_token, "soc/soc-die.bin", ppls_bytes, "application/octet-stream"
         )

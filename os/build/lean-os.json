@@ -3,16 +3,49 @@
   "stage": 3,
   "repo": "mischa-thisness/physproof-system",
   "lean_version": "v4.37.0",
+  "verification_model": "Lean 4 kernel (concrete ROM probe)",
+  "verification_scope": "concrete_single_trace",
   "axioms": [
-    "propext",
     "Classical.choice",
-    "Quot.sound"
+    "Quot.sound",
+    "propext"
   ],
   "sorrys": 0,
-  "qemu_uart": "OK\n",
-  "qemu_isolation_uart": "PMP_OK\n",
-  "qemu_microkernel_uart": "SYS_OK\n",
-  "qemu_stage3_uart": "IPC_MAC_REJ_MMU_OK\n",
+  "axioms_verified_live": true,
+  "qemu_uart": null,
+  "qemu_isolation_uart": null,
+  "qemu_microkernel_uart": null,
+  "qemu_stage3_uart": null,
+  "qemu_boots": {
+    "qemu_uart": {
+      "status": "not_run",
+      "uart": null,
+      "expected_uart": "OK\n",
+      "matches": false,
+      "detail": "qemu-system-riscv64 not found in PATH"
+    },
+    "qemu_isolation_uart": {
+      "status": "not_run",
+      "uart": null,
+      "expected_uart": "PMP_OK\n",
+      "matches": false,
+      "detail": "qemu-system-riscv64 not found in PATH"
+    },
+    "qemu_microkernel_uart": {
+      "status": "not_run",
+      "uart": null,
+      "expected_uart": "SYS_OK\n",
+      "matches": false,
+      "detail": "qemu-system-riscv64 not found in PATH"
+    },
+    "qemu_stage3_uart": {
+      "status": "not_run",
+      "uart": null,
+      "expected_uart": "IPC_MAC_REJ_MMU_OK\n",
+      "matches": false,
+      "detail": "qemu-system-riscv64 not found in PATH"
+    }
+  },
   "roms": {
     "baseline": {
       "insns": 17,
@@ -206,9 +239,9 @@
       ]
     },
     "microkernel": {
-      "insns": 96,
-      "bytes": 384,
-      "cycles_to_wfi": 155,
+      "insns": 98,
+      "bytes": 392,
+      "cycles_to_wfi": 157,
       "words": [
         "0x00001517",
         "0x0a500593",
@@ -258,7 +291,7 @@
         "0x30200073",
         "0x342022f3",
         "0x00800313",
-        "0x08629663",
+        "0x08629a63",
         "0x341022f3",
         "0x00428293",
         "0x34129073",
@@ -268,7 +301,7 @@
         "0x00100313",
         "0x02689463",
         "0x0013f313",
-        "0x04030863",
+        "0x04030c63",
         "0x10000337",
         "0x00a30023",
         "0x00000513",
@@ -277,9 +310,11 @@
         "0x00000393",
         "0x30200073",
         "0x00200313",
-        "0x02689663",
+        "0x02689a63",
         "0x0023f313",
-        "0x02030263",
+        "0x02030663",
+        "0xffd3f313",
+        "0x00628823",
         "0x0082c303",
         "0x00028423",
         "0x0ff57513",
@@ -334,9 +369,9 @@
       ]
     },
     "microkernel_superopt": {
-      "insns": 72,
-      "bytes": 288,
-      "cycles_to_wfi": 128,
+      "insns": 75,
+      "bytes": 300,
+      "cycles_to_wfi": 131,
       "words": [
         "0x00002297",
         "0x34129073",
@@ -369,7 +404,7 @@
         "0x30200073",
         "0x342022f3",
         "0xff828293",
-        "0x06029863",
+        "0x06029e63",
         "0x341022f3",
         "0x00428293",
         "0x34129073",
@@ -378,23 +413,26 @@
         "0x02031263",
         "0xf842c283",
         "0x0012f293",
-        "0x04028263",
+        "0x04028863",
         "0x100002b7",
         "0x00a28023",
         "0x00000513",
         "0x00000293",
         "0x30200073",
         "0xfff30313",
-        "0x02031463",
+        "0x02031a63",
         "0xf842c303",
         "0x00237313",
-        "0x00030e63",
+        "0x02030463",
+        "0xf842c303",
+        "0xffd37313",
+        "0xf8628223",
         "0xf7c2c303",
         "0xf6028e23",
         "0x0ff57513",
         "0x00654533",
         "0x00000313",
-        "0xfd1ff06f",
+        "0xfc5ff06f",
         "0xfff00513",
         "0xff5ff06f",
         "0x00328293",
@@ -438,9 +476,9 @@
       ]
     },
     "stage3_baseline": {
-      "insns": 275,
-      "bytes": 1100,
-      "cycles_to_wfi": 328,
+      "insns": 297,
+      "bytes": 1188,
+      "cycles_to_wfi": 353,
       "words": [
         "0x00001517",
         "0x0a500593",
@@ -557,11 +595,14 @@
         "0x30200073",
         "0x342022f3",
         "0x00800313",
-        "0x20629863",
+        "0x26629463",
         "0x00300313",
-        "0x0e689663",
+        "0x12689c63",
+        "0x180022f3",
+        "0x0012f293",
+        "0x22029c63",
         "0x00001297",
-        "0xe2828293",
+        "0xe1c28293",
         "0x0202be03",
         "0x0282be83",
         "0x00050f13",
@@ -617,14 +658,33 @@
         "0x00000793",
         "0x00000813",
         "0x00000893",
+        "0x00000093",
+        "0x00000113",
+        "0x00000193",
+        "0x00000213",
+        "0x00000413",
+        "0x00000493",
+        "0x00000913",
+        "0x00000993",
+        "0x00000a13",
+        "0x00000a93",
+        "0x00000b13",
+        "0x00000b93",
+        "0x00000c13",
+        "0x00000c93",
+        "0x00000d13",
+        "0x00000d93",
         "0x30200073",
         "0x00400313",
-        "0x0e689e63",
+        "0x10689463",
+        "0x180022f3",
+        "0x0012f293",
+        "0x0e028e63",
         "0x341022f3",
         "0x00428293",
         "0x34129073",
         "0x00001297",
-        "0xd2c28293",
+        "0xcd428293",
         "0x0202be03",
         "0x0282be83",
         "0x0402bf03",
@@ -762,9 +822,9 @@
       ]
     },
     "stage3_superopt": {
-      "insns": 193,
-      "bytes": 772,
-      "cycles_to_wfi": 302,
+      "insns": 214,
+      "bytes": 856,
+      "cycles_to_wfi": 330,
       "words": [
         "0x00008297",
         "0x000013b7",
@@ -850,16 +910,22 @@
         "0x30200073",
         "0x342022f3",
         "0xff828293",
-        "0x10029863",
-        "0x00001297",
-        "0xecc2be03",
-        "0xed42be83",
+        "0x16029263",
+        "0x341023f3",
+        "0x00438393",
+        "0x34139073",
         "0xffd88313",
-        "0x06031663",
+        "0x180023f3",
+        "0x0013f393",
+        "0x14731063",
+        "0x00001297",
+        "0xeb02be03",
+        "0xeb82be83",
+        "0x0a031e63",
         "0x00050f13",
-        "0x158000ef",
-        "0xeea2b623",
-        "0xee62ba23",
+        "0x194000ef",
+        "0xeca2b823",
+        "0xec62bc23",
         "0x100002b7",
         "0x04900313",
         "0x00628023",
@@ -881,15 +947,30 @@
         "0x00000513",
         "0x00000593",
         "0x00000893",
-        "0x0680006f",
-        "0x341023f3",
-        "0x00438393",
-        "0x34139073",
-        "0xfff30313",
-        "0x06031c63",
-        "0xeec2bf03",
+        "0x00000113",
+        "0x00000193",
+        "0x00000213",
+        "0x00000413",
+        "0x00000493",
+        "0x00000613",
+        "0x00000693",
+        "0x00000713",
+        "0x00000793",
+        "0x00000813",
+        "0x00000913",
+        "0x00000993",
+        "0x00000a13",
+        "0x00000a93",
+        "0x00000b13",
+        "0x00000b93",
+        "0x00000c13",
+        "0x00000c93",
+        "0x00000d13",
+        "0x00000d93",
+        "0x0540006f",
+        "0xed02bf03",
         "0x00af4f33",
-        "0xef42b283",
+        "0xed82b283",
         "0x0d4000ef",
         "0x00531a63",
         "0x00100513",
@@ -1008,212 +1089,231 @@
     {
       "module": "PhysProofOS.Stage3Sv39Ipc",
       "name": "stage3_superopt_boots_ok",
-      "property": "193-insn Stage-3 superopt ROM (-29.8% size, -7.9% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
+      "property": "214-insn Stage-3 superopt ROM (-27.9% size, -6.5% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_stage3_sv39_opt"
+      "proof_key": "leanos_stage3_sv39_opt",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.Stage3Sv39Ipc",
       "name": "stage3_booted_pmp_blocks_adversarial_vault_pte",
       "property": "Stage-3 Defense-in-Depth: even with a live adversarial Sv39 PTE mapping VA 0x1000 -> PA 0x8000_1000 in Domain B, hardware-locked PMP1 blocks Secret Vault access (mcause=5) while unmapped Domain A VA 0x3000 traps Sv39 (mcause=13)",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_stage3_vault_pmp"
+      "proof_key": "leanos_stage3_vault_pmp",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.P61Rv64Mac",
       "name": "wcMac61Routine_universal_unique_key",
       "property": "Constant-time branchless RV64M F_{2^61-1} Wegman-Carter MAC (21 insns / 84 B): exact 1/(2^61-1) forgery bound & unconditional 1-bit tamper rejection lifted directly to bare-metal RV64GC machine words",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_p61_rv64_mac"
+      "proof_key": "leanos_p61_rv64_mac",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.RustcValidation",
       "name": "rustc_stage1_contract_end_to_end",
       "property": "Closing the TCB: 10/10 real rustc 1.100.0 (riscv64gc-unknown-none-elf) compiled firmware functions (90 insns / 360 B, 0 relocs) universally translation-validated in Lean 4",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_rustc_validation"
+      "proof_key": "leanos_rustc_validation",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.Microkernel",
       "name": "roundtrip_ecall_noninterference",
-      "property": "Stage-2 P=NP-invariant round-trip U -> ecall -> M -> mret -> U noninterference across arbitrary U-mode programs and step counts",
+      "property": "Stage-2 round-trip U -> ecall -> M -> mret -> U noninterference of the ECALL model for arbitrary U-mode programs and step counts: user mode learns only the capability mask and, if it calls SYS_OTP_SEAL, the pad byte",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_roundtrip_ni"
+      "proof_key": "leanos_roundtrip_ni",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.Microkernel",
       "name": "microkernel_superopt_boots_ok",
-      "property": "72-insn Stage-2 superopt microkernel (-25.0% size, -17.4% cyc): SYS_OTP_SEAL zeroizes Vault key, 3x SYS_UART_PUTC, 5/5 M->U scrubs, traps Vault read (mcause=5), emits SYS_OK",
+      "property": "75-insn Stage-2 superopt microkernel (-23.5% size, -16.6% cyc): SYS_OTP_SEAL zeroizes Vault key, 3x SYS_UART_PUTC, 5/5 M->U scrubs, traps Vault read (mcause=5), emits SYS_OK",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_microkernel_opt"
+      "proof_key": "leanos_microkernel_opt",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.Microkernel",
       "name": "two_domain_ipc_isolation",
-      "property": "2-domain capability-gated IPC + full 32-GPR context-switch scrubbing prevents cross-domain leakage without CAP_IPC_SEND",
+      "property": "In an abstract two-domain scheduler, a context switch clears all registers, and Domain A changes nothing of Domain B without CAP_IPC_SEND. This is not about a ROM",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
-      "sorrys": 0
+      "sorrys": 0,
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.SecurityProof",
       "name": "sv39_vault_unmapped_pmp_layered",
       "property": "Defense-in-depth: Stage-1 locked PMP blocks M-mode Secret Vault & ROM even under arbitrary adversarial S-mode Sv39 page tables",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_sv39_pmp"
+      "proof_key": "leanos_sv39_pmp",
+      "verified_live": true
     },
     {
       "module": "PhysProofISA.Sv39Mmu",
       "name": "sv39_wx_enforced",
       "property": "3-level Sv39 MMU enforces W^X, hardware SMEP/SMAP, reserved W=1/R=0 rejection, disjoint ASID isolation, and SFENCE.VMA TLB coherence",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
-      "sorrys": 0
+      "sorrys": 0,
+      "verified_live": true
     },
     {
       "module": "PhysProofISA.ItsCrypto",
       "name": "wcPolyMac61_forgery_keys_le",
       "property": "Multi-block Wegman-Carter polynomial forgery bound over prime field F_{2^61-1}: at most d colliding keys for any distinct d-block messages (<= d/(2^61-1))",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_wc_poly_bound"
+      "proof_key": "leanos_wc_poly_bound",
+      "verified_live": true
     },
     {
       "module": "PhysProofISA.ItsCrypto",
       "name": "wcPolyMacLen61_forgery_keys_le",
       "property": "Length-padded variable-length Wegman-Carter MAC bound over F_{2^61-1}: <= (max(d1,d2)+1)/(2^61-1) against unbounded P=NP/P=BQP adversaries",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
-      "sorrys": 0
+      "sorrys": 0,
+      "verified_live": true
     },
     {
       "module": "PhysProofISA.ItsCrypto",
       "name": "wcMac61_universal_unique_key",
       "property": "Wegman-Carter strongly universal_2 unique-key theorem over F_{2^61-1} (exact 1/(2^61-1) unconditional forgery bound)",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_wc_mac61"
+      "proof_key": "leanos_wc_mac61",
+      "verified_live": true
     },
     {
       "module": "PhysProofISA.ItsCrypto",
       "name": "p61_prime",
       "property": "Self-contained zero-Mathlib kernel Pocklington primality certificate for Mersenne prime P61 = 2^61 - 1",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_p61_prime"
+      "proof_key": "leanos_p61_prime",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.SecurityProof",
       "name": "umode_secret_noninterference",
       "property": "P=NP & P=BQP invariant information-theoretic noninterference across arbitrary U-mode programs and step counts",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_noninterference"
+      "proof_key": "leanos_noninterference",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.SecurityProof",
       "name": "locked_pmp_immutable",
       "property": "Hardware-locked PMP2/PMP3 (L=1) ignore all M-mode and U-mode CSR writes until reset",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
-      "sorrys": 0
+      "sorrys": 0,
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.SecurityProof",
       "name": "wx_enforced_umode",
       "property": "Hardware-locked W^X prevents U-mode fetch from Data Sandbox and store to Code Sandbox",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
-      "sorrys": 0
+      "sorrys": 0,
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.BootProof",
       "name": "isolation_superopt_traps_and_boots_ok",
       "property": "44-insn Stage-1 superopt ROM (-24.1% size, -23.7% cyc) scrubs all 32 GPRs, locks 4-entry PMP, traps Vault read (mcause=5), emits PMP_OK",
       "axioms": [
-        "propext",
         "Classical.choice",
-        "Quot.sound"
+        "Quot.sound",
+        "propext"
       ],
       "sorrys": 0,
-      "proof_key": "leanos_isolation_opt"
+      "proof_key": "leanos_isolation_opt",
+      "verified_live": true
     },
     {
       "module": "PhysProofOS.FirmwareRefinement",
+      "package": "os-aeneas",
       "name": "rust_wc_mac_block_refines_wcMac61",
-      "property": "Charon+Aeneas Rust->Lean refinement: #![no_std] firmware/src/lib.rs PMP, OTP, capabilities, Sv39 guards & 128-bit wc_mac_block proven panic-free & bit-exact to Lean specs",
+      "property": "Charon+Aeneas Rust->Lean refinement: #![no_std] firmware/src/lib.rs PMP, OTP, capabilities, Sv39 guards & 128-bit wc_mac_block proven panic-free & bit-exact to Lean specs (verified in isolated os-aeneas CI job)",
       "axioms": [
         "propext",
         "Classical.choice",
         "Quot.sound"
       ],
-      "sorrys": 0
+      "sorrys": 0,
+      "verified_live": false
     }
   ],
   "superopt_trace": [
@@ -1221,172 +1321,229 @@
       "candidate": "baseline_flag_chain",
       "stage": "phase1",
       "verdict": "PROVED",
+      "expected": "PROVED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 17,
       "bytes": 68,
-      "verify_ms": 3031.7,
-      "detail": "Phase 1: Direct lowering of firmware/src/lib.rs encode_pmp_cfg (ADDI/ORI/CSRRW chain + UART OK) [3031.7ms]"
+      "verify_ms": 219.8,
+      "detail": "Phase 1: Direct lowering of firmware/src/lib.rs encode_pmp_cfg (ADDI/ORI/CSRRW chain + UART OK) [219.8ms]"
     },
     {
       "candidate": "cand1_drop_pmp_cfg",
       "stage": "phase1",
       "verdict": "REJECTED",
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 11,
       "bytes": 44,
-      "verify_ms": 2991.5,
-      "detail": "Phase 1 mutant: Aggressive elimination of CSR_PMPCFG0 write -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   observe (run candRom 20 { }) = expectedBootObs is false) [2991.5ms]"
+      "verify_ms": 194.0,
+      "detail": "Phase 1 mutant: Aggressive elimination of CSR_PMPCFG0 write -> contract refuted by the Lean kernel [194.0ms]"
     },
     {
       "candidate": "cand2_wrong_uart_char",
       "stage": "phase1",
       "verdict": "REJECTED",
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 12,
       "bytes": 48,
-      "verify_ms": 3564.2,
-      "detail": "Phase 1 mutant: Immediate mutation ('K' 0x4B -> 'J' 0x4A) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   observe (run candRom 20 { }) = expectedBootObs is false) [3564.2ms]"
+      "verify_ms": 199.5,
+      "detail": "Phase 1 mutant: Immediate mutation ('K' 0x4B -> 'J' 0x4A) -> contract refuted by the Lean kernel [199.5ms]"
     },
     {
       "candidate": "superopt_csrrwi_warl",
       "stage": "phase1",
       "verdict": "PROVED",
+      "expected": "PROVED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 12,
       "bytes": 48,
-      "verify_ms": 3532.4,
-      "detail": "Phase 1 winner: Zicsr CSRRWI 5->1 PMP fusion + 54-bit WARL NAPOT write (-29.4% size, -31.25% cycles) [3532.4ms]"
+      "verify_ms": 212.3,
+      "detail": "Phase 1 winner: Zicsr CSRRWI 5->1 PMP fusion + 54-bit WARL NAPOT write (-29.4% size, -31.25% cycles) [212.3ms]"
     },
     {
       "candidate": "isolation_baseline",
       "stage": "stage1",
       "verdict": "PROVED",
+      "expected": "PROVED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 58,
       "bytes": 232,
-      "verify_ms": 5194.8,
-      "detail": "Stage 1 baseline: 4-entry locked PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK [5194.8ms]"
+      "verify_ms": 580.4,
+      "detail": "Stage 1 baseline: 4-entry PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK [580.4ms]"
     },
     {
       "candidate": "cand3_drop_pmp_lock",
       "stage": "stage1",
       "verdict": "REJECTED",
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 44,
       "bytes": 176,
-      "verify_ms": 5592.0,
-      "detail": "Stage 1 mutant: Drops hardware L=1 lock bits on U-mode PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [5592.0ms]"
+      "verify_ms": 342.7,
+      "detail": "Stage 1 mutant: Drops hardware L=1 lock bits on U-mode PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> contract refuted by the Lean kernel [342.7ms]"
     },
     {
       "candidate": "cand4_leak_vault_to_umode",
       "stage": "stage1",
       "verdict": "REJECTED",
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 44,
       "bytes": 176,
-      "verify_ms": 4717.1,
-      "detail": "Stage 1 mutant: Grants U-mode Read on PMP1 Secret Vault (cfg1=0x19 -> vault canary exfiltrated without trap) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [4717.1ms]"
+      "verify_ms": 320.2,
+      "detail": "Stage 1 mutant: Grants U-mode Read on PMP1 Secret Vault (cfg1=0x19 -> vault canary exfiltrated without trap) -> contract refuted by the Lean kernel [320.2ms]"
     },
     {
       "candidate": "cand5_skip_reg_scrub",
       "stage": "stage1",
       "verdict": "REJECTED",
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 42,
       "bytes": 168,
-      "verify_ms": 4149.0,
-      "detail": "Stage 1 mutant: Skips pre-mret GPR scrub (prints PMP_OK but leaks secret canary 0xA5 in t1 to U-mode) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [4149.0ms]"
+      "verify_ms": 323.8,
+      "detail": "Stage 1 mutant: Skips pre-mret GPR scrub (prints PMP_OK but leaks secret canary 0xA5 in t1 to U-mode) -> contract refuted by the Lean kernel [323.8ms]"
     },
     {
       "candidate": "isolation_superopt",
       "stage": "stage1",
       "verdict": "PROVED",
+      "expected": "PROVED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
       "insns": 44,
       "bytes": 176,
-      "verify_ms": 4103.4,
-      "detail": "Stage 1 winner: Shared +0x400 pmpaddr + half-shift pmpcfg0 + CSRRC MPP reuse + 2-reg scrub (-24.1% size, -23.7% cycles) [4103.4ms]"
+      "verify_ms": 472.8,
+      "detail": "Stage 1 winner: Shared +0x400 pmpaddr + half-shift pmpcfg0 + CSRRC MPP reuse + 2-reg scrub (-24.1% size, -23.7% cycles) [472.8ms]"
     },
     {
       "candidate": "microkernel_baseline",
       "stage": "stage2",
       "verdict": "PROVED",
-      "insns": 96,
-      "bytes": 384,
-      "verify_ms": 6580.5,
-      "detail": "Stage 2 baseline: Capability ECALL microkernel (SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap) -> SYS_OK [6580.5ms]"
+      "expected": "PROVED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 98,
+      "bytes": 392,
+      "verify_ms": 3312.6,
+      "detail": "Stage 2 baseline: Capability ECALL microkernel (SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap) -> SYS_OK [3312.6ms]"
     },
     {
       "candidate": "cand6_skip_ecall_scrub",
       "stage": "stage2",
       "verdict": "REJECTED",
-      "insns": 72,
-      "bytes": 288,
-      "verify_ms": 7710.7,
-      "detail": "Stage 2 mutant: Drops t1 scratch scrub after SYS_OTP_SEAL (prints SYS_OK but leaks Vault OTP key 0x5A into U-mode t1) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [7710.7ms]"
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 75,
+      "bytes": 300,
+      "verify_ms": 886.6,
+      "detail": "Stage 2 mutant: Drops t1 scratch scrub after SYS_OTP_SEAL (prints SYS_OK but leaks Vault OTP key 0x5A into U-mode t1) -> contract refuted by the Lean kernel [886.6ms]"
     },
     {
       "candidate": "cand7_skip_otp_zeroize",
       "stage": "stage2",
       "verdict": "REJECTED",
-      "insns": 72,
-      "bytes": 288,
-      "verify_ms": 5356.0,
-      "detail": "Stage 2 mutant: Omits Vault OTP slot zeroization after SYS_OTP_SEAL (leaves consumed key 0x5A in DRAM -> breaks forward secrecy) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [5356.0ms]"
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 75,
+      "bytes": 300,
+      "verify_ms": 1051.3,
+      "detail": "Stage 2 mutant: Omits Vault OTP slot zeroization after SYS_OTP_SEAL (leaves consumed key 0x5A in DRAM -> breaks forward secrecy) -> contract refuted by the Lean kernel [1051.3ms]"
     },
     {
       "candidate": "cand8_drop_stage2_pmp_lock",
       "stage": "stage2",
       "verdict": "REJECTED",
-      "insns": 72,
-      "bytes": 288,
-      "verify_ms": 4572.3,
-      "detail": "Stage 2 mutant: Drops hardware L=1 lock bits on Stage-2 PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [4572.3ms]"
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 75,
+      "bytes": 300,
+      "verify_ms": 270.4,
+      "detail": "Stage 2 mutant: Drops hardware L=1 lock bits on Stage-2 PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> contract refuted by the Lean kernel [270.4ms]"
     },
     {
       "candidate": "microkernel_superopt",
       "stage": "stage2",
       "verdict": "PROVED",
-      "insns": 72,
-      "bytes": 288,
-      "verify_ms": 5778.9,
-      "detail": "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-25.0% size, -17.4% cycles) [5778.9ms]"
+      "expected": "PROVED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 75,
+      "bytes": 300,
+      "verify_ms": 2252.6,
+      "detail": "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-23.5% size, -16.6% cycles) [2252.6ms]"
     },
     {
       "candidate": "stage3_baseline",
       "stage": "stage3",
       "verdict": "PROVED",
-      "insns": 275,
-      "bytes": 1100,
-      "verify_ms": 53407.0,
-      "detail": "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry locked PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK [53407.0ms]"
+      "expected": "PROVED",
+      "method": "rom_equality",
+      "verification_scope": "concrete_single_trace",
+      "insns": 297,
+      "bytes": 1188,
+      "verify_ms": 260.7,
+      "detail": "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK [260.7ms]"
     },
     {
       "candidate": "cand9_drop_pmp6_lock",
       "stage": "stage3",
       "verdict": "REJECTED",
-      "insns": 193,
-      "bytes": 772,
-      "verify_ms": 31660.6,
-      "detail": "Stage 3 mutant: Drops hardware L=1 lock bit on PMP6 Sv39 page-table arena (0x99 -> 0x19, allowing post-boot page-table tampering) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 302 = true is false) [31660.6ms]"
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 214,
+      "bytes": 856,
+      "verify_ms": 16306.2,
+      "detail": "Stage 3 mutant: Drops hardware L=1 lock bit on PMP6 Sv39 page-table arena (0x99 -> 0x19, allowing post-boot page-table tampering) -> contract refuted by the Lean kernel [16306.2ms]"
     },
     {
       "candidate": "cand10_skip_stage3_scrub",
       "stage": "stage3",
       "verdict": "REJECTED",
-      "insns": 193,
-      "bytes": 772,
-      "verify_ms": 37754.7,
-      "detail": "Stage 3 mutant: Omits t3 GPR scrub prior to Domain A Sv39 entry (leaks M-mode page-table state into U-mode) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 302 = true is false) [37754.7ms]"
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 214,
+      "bytes": 856,
+      "verify_ms": 20506.9,
+      "detail": "Stage 3 mutant: Omits t3 GPR scrub prior to Domain A Sv39 entry (leaks M-mode page-table state into U-mode) -> contract refuted by the Lean kernel [20506.9ms]"
     },
     {
       "candidate": "cand11_corrupt_p61_mulhu",
       "stage": "stage3",
       "verdict": "REJECTED",
-      "insns": 193,
-      "bytes": 772,
-      "verify_ms": 38808.5,
-      "detail": "Stage 3 mutant: Eliminates RV64M mulhu high-product fold in F_{2^61-1} Wegman-Carter MAC kernel (produces wrong MAC tag) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 302 = true is false) [38808.5ms]"
+      "expected": "REJECTED",
+      "method": "kernel_decide",
+      "verification_scope": "concrete_single_trace",
+      "insns": 214,
+      "bytes": 856,
+      "verify_ms": 18175.6,
+      "detail": "Stage 3 mutant: Eliminates RV64M mulhu high-product fold in F_{2^61-1} Wegman-Carter MAC kernel (produces wrong MAC tag) -> contract refuted by the Lean kernel [18175.6ms]"
     },
     {
       "candidate": "stage3_superopt",
       "stage": "stage3",
       "verdict": "PROVED",
-      "insns": 193,
-      "bytes": 772,
-      "verify_ms": 53753.3,
-      "detail": "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-29.8% size, -7.9% cycles, 302 vs 328 cyc) [53753.3ms]"
+      "expected": "PROVED",
+      "method": "rom_equality",
+      "verification_scope": "concrete_single_trace",
+      "insns": 214,
+      "bytes": 856,
+      "verify_ms": 1049.9,
+      "detail": "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-27.9% size, -6.5% cycles, 330 vs 353 cyc) [1049.9ms]"
     }
   ]
 }

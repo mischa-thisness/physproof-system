@@ -34,6 +34,9 @@ pub const PMP_L: u8 = 1 << 7;
 /// Catch-all 56-bit physical address space NAPOT mask (`pmpaddr` covering all physical RAM/MMIO).
 pub const PMP_NAPOT_ALL: u64 = 0x003F_FFFF_FFFF_FFFF;
 
+/// Bits of a `pmpaddr` CSR that exist: bits 55..2 of an address.
+const PMPADDR_BITS: u64 = (1 << 54) - 1;
+
 /// Default static RAM span starting at `0x8000_0000` (256 KiB covering Monitor + Code + Arena).
 pub const DEFAULT_RAM_SIZE: usize = 256 * 1024;
 
@@ -177,6 +180,11 @@ impl Rv64Emulator {
         self.ram.get(off).copied()
     }
 
+    /// All of physical DRAM, starting at `0x8000_0000` (test inspection helper).
+    pub fn ram(&self) -> &[u8] {
+        &self.ram
+    }
+
     /// Access all bytes transmitted via NS16550A UART0 (`0x1000_0000`).
     pub fn uart_output(&self) -> &[u8] {
         &self.uart_tx
@@ -288,6 +296,7 @@ impl Rv64Emulator {
         };
 
         let mut next_pc = pc.wrapping_add(4);
+        let mut link = 0;
 
         match inst {
             Instruction::Lui { rd, imm } => self.set_reg(rd, (imm as i64) as u64),
@@ -295,13 +304,12 @@ impl Rv64Emulator {
                 self.set_reg(rd, pc.wrapping_add((imm as i64) as u64));
             }
             Instruction::Jal { rd, imm } => {
-                self.set_reg(rd, next_pc);
+                link = rd;
                 next_pc = pc.wrapping_add((imm as i64) as u64);
             }
             Instruction::Jalr { rd, rs1, imm } => {
-                let target = self.reg(rs1).wrapping_add((imm as i64) as u64) & !1;
-                self.set_reg(rd, next_pc);
-                next_pc = target;
+                link = rd;
+                next_pc = self.reg(rs1).wrapping_add((imm as i64) as u64) & !1;
             }
             Instruction::Beq { rs1, rs2, imm } => {
                 if self.reg(rs1) == self.reg(rs2) {
@@ -491,7 +499,7 @@ impl Rv64Emulator {
             Instruction::Fence | Instruction::FenceI => {}
 
             Instruction::Csrrw { rd, rs1, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, true) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let src = self.reg(rs1);
@@ -500,7 +508,7 @@ impl Rv64Emulator {
                 self.set_reg(rd, old);
             }
             Instruction::Csrrs { rd, rs1, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, rs1 != 0) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let mask = self.reg(rs1);
@@ -511,7 +519,7 @@ impl Rv64Emulator {
                 self.set_reg(rd, old);
             }
             Instruction::Csrrc { rd, rs1, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, rs1 != 0) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let mask = self.reg(rs1);
@@ -522,7 +530,7 @@ impl Rv64Emulator {
                 self.set_reg(rd, old);
             }
             Instruction::Csrrwi { rd, zimm, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, true) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let old = self.read_csr_mmode(addr);
@@ -554,7 +562,7 @@ impl Rv64Emulator {
                 // Set MIE = MPIE, MPIE = 1, MPP = U(0)
                 self.mstatus &= !((1 << 3) | (1 << 7) | (0b11 << 11));
                 self.mstatus |= (mpie << 3) | (1 << 7);
-                next_pc = self.mepc;
+                next_pc = self.mepc & !0b11;
             }
             Instruction::Wfi => {
                 if self.priv_mode != PrivMode::Machine {
@@ -566,6 +574,11 @@ impl Rv64Emulator {
             }
         }
 
+        // The jump or branch itself traps, before it writes the link register.
+        if (next_pc & 3) != 0 {
+            return self.raise_trap(TrapCause::InstructionAddressMisaligned, next_pc);
+        }
+        self.set_reg(link, pc.wrapping_add(4));
         self.pc = next_pc;
         self.regs[0] = 0;
         None
@@ -608,12 +621,10 @@ impl Rv64Emulator {
         None
     }
 
-    fn csr_accessible(&self, addr: u16) -> bool {
+    fn csr_accessible(&self, addr: u16, write: bool) -> bool {
+        let read_only = (addr >> 10) & 0b11 == 0b11;
         let min_priv = (addr >> 8) & 0b11;
-        match self.priv_mode {
-            PrivMode::Machine => true,
-            PrivMode::User => min_priv == 0,
-        }
+        !(write && read_only) && (self.priv_mode == PrivMode::Machine || min_priv == 0)
     }
 
     /// Read a CSR (M-mode view).
@@ -642,7 +653,7 @@ impl Rv64Emulator {
             csr::MIE => self.mie = val,
             csr::MTVEC => self.mtvec = val,
             csr::MSCRATCH => self.mscratch = val,
-            csr::MEPC => self.mepc = val,
+            csr::MEPC => self.mepc = val & !0b11,
             csr::MCAUSE => self.mcause = val,
             csr::MTVAL => self.mtval = val,
             csr::MIP => self.mip = val,
@@ -679,7 +690,7 @@ impl Rv64Emulator {
                         return;
                     }
                 }
-                self.pmpaddr[idx] = val;
+                self.pmpaddr[idx] = val & PMPADDR_BITS;
             }
             _ => {}
         }
@@ -721,25 +732,35 @@ impl Rv64Emulator {
         }
     }
 
-    fn check_pmp_byte(&self, byte_addr: u64, kind: AccessKind) -> bool {
-        for idx in 0..8 {
-            let cfg = ((self.pmpcfg0 >> (idx * 8)) & 0xFF) as u8;
-            if self.pmp_entry_matches(idx, cfg, byte_addr) {
-                if self.priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {
-                    return true;
-                }
-                let need = match kind {
-                    AccessKind::Read => PMP_R,
-                    AccessKind::Write => PMP_W,
-                    AccessKind::Exec => PMP_X,
-                };
-                return (cfg & need) != 0;
-            }
-        }
-        // Default policy when no PMP entry matches: M-mode allowed, U-mode denied.
-        self.priv_mode == PrivMode::Machine
+    fn pmp_cfg(&self, idx: usize) -> u8 {
+        ((self.pmpcfg0 >> (idx * 8)) & 0xFF) as u8
     }
 
+    /// Index of the lowest-numbered PMP entry that matches `byte_addr`.
+    fn pmp_first_match(&self, byte_addr: u64) -> Option<usize> {
+        (0..8).find(|&idx| self.pmp_entry_matches(idx, self.pmp_cfg(idx), byte_addr))
+    }
+
+    fn check_pmp_byte(&self, byte_addr: u64, kind: AccessKind) -> bool {
+        // Default policy when no PMP entry matches: M-mode allowed, U-mode denied.
+        let Some(idx) = self.pmp_first_match(byte_addr) else {
+            return self.priv_mode == PrivMode::Machine;
+        };
+        let cfg = self.pmp_cfg(idx);
+        if self.priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {
+            return true;
+        }
+        let need = match kind {
+            AccessKind::Read => PMP_R,
+            AccessKind::Write => PMP_W,
+            AccessKind::Exec => PMP_X,
+        };
+        (cfg & need) != 0
+    }
+
+    /// PMP check of an access. An aligned access also fails if different entries decide its bytes
+    /// (Privileged Architecture 1.12, section 3.7.1). Entries match whole 4-byte units, so that can
+    /// happen to a doubleword only. A misaligned access counts as one access per byte.
     fn check_pmp_range(&self, addr: u64, width: u64, kind: AccessKind) -> Result<(), TrapCause> {
         let fault = match kind {
             AccessKind::Read => TrapCause::LoadAccessFault,
@@ -747,6 +768,9 @@ impl Rv64Emulator {
             AccessKind::Exec => TrapCause::InstructionAccessFault,
         };
         let _end = addr.checked_add(width - 1).ok_or(fault)?;
+        if width == 8 && addr & 7 == 0 && self.pmp_first_match(addr) != self.pmp_first_match(addr + 4) {
+            return Err(fault);
+        }
         for off in 0..width {
             if !self.check_pmp_byte(addr + off, kind) {
                 return Err(fault);
@@ -786,6 +810,11 @@ impl Rv64Emulator {
         self.ram.get(off).copied().ok_or(TrapCause::LoadAccessFault)
     }
 
+    /// UART or RAM answers at `addr`.
+    fn is_mapped(&self, addr: u64) -> bool {
+        (UART0_MMIO_BASE..UART0_MMIO_BASE + UART0_MMIO_SIZE).contains(&addr) || self.peek_ram(addr).is_some()
+    }
+
     fn write_byte_bus(&mut self, addr: u64, byte: u8) -> Result<(), TrapCause> {
         if addr >= UART0_MMIO_BASE && addr < UART0_MMIO_BASE + UART0_MMIO_SIZE {
             let reg_off = (addr - UART0_MMIO_BASE) as usize;
@@ -816,6 +845,10 @@ impl Rv64Emulator {
 
     fn store_bytes(&mut self, addr: u64, width: u64, val: u64) -> Result<(), TrapCause> {
         self.check_pmp_range(addr, width, AccessKind::Write)?;
+        // A store that faults must not leave a part of its bytes behind.
+        if !(0..width).all(|i| self.is_mapped(addr + i)) {
+            return Err(TrapCause::StoreAccessFault);
+        }
         for i in 0..width {
             let b = ((val >> (i * 8)) & 0xFF) as u8;
             self.write_byte_bus(addr + i, b)?;

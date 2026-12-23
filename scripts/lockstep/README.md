@@ -1,0 +1,141 @@
+# Lockstep test of the machine models
+
+The repository has several hand-written models of the same RISC-V machine. This test runs them on the
+same programs and compares every step.
+
+| Name in the traces | Model | Compared with |
+|---|---|---|
+| `lean-isa` | `PhysProofISA.Stage3Isa.stepStage3` | |
+| `lean-soc` | `PhysProofSoC.SocCore.rtlStep`, four clock cycles per step | `lean-isa` |
+| `soc-wasm` | `silicon/crates/soc-wasm`, which the public site runs | `lean-soc` |
+| `vm-rv64-emu` | `metal/synth/vm-rv64-emu`, the emulator that the fuzz test of the program gates uses | `lean-isa` |
+| `sail` | the simulator of the official Sail model, only if it is given ([below](#comparing-with-the-official-sail-model)) | `lean-isa`, `lean-soc` |
+
+```text
+python3 scripts/check.py lockstep                                   # what CI runs
+python3 scripts/lockstep/lockstep.py run --seed 7 --programs 50000  # a longer run
+python3 scripts/lockstep/lockstep.py faults                         # does the CI run notice known faults?
+```
+
+The random programs depend only on the seed, so a failure can be repeated. For a failure the test
+prints the first step that differs and a smaller program that differs in the same items, and writes that
+program to `build/check/lockstep/`. `lockstep.py replay FILE` runs it again.
+
+A pass says that the models agree on these programs, except for the accepted differences. It proves
+nothing about other programs, and it does not say that the models follow the RISC-V specification:
+an error that all of them share is visible only in the comparison with the Sail model (see below). The
+Lean traces come from compiled code, so they also depend on the Lean compiler, which the theorems do not.
+The test compares the state after each instruction. It does not compare the signals of single clock cycles
+(`RtlSignals` in Lean, `WireSample` in `soc-wasm`).
+
+## Accepted differences
+
+The models differ on purpose in some points. Each such point is a rule in `compare.py` with the number of
+its entry in [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md). Everything else is a failure. After most accepted differences
+the machines are in different states, and the rest of that program is not compared for that pair.
+
+The CI run also fails if a rule was never needed, if an instruction or a trap cause did not occur, or if
+too few steps were compared. The limits are at the top of `lockstep.py`.
+
+A new difference is a bug in one of the models or a new entry in `isa/DEVIATIONS.md` with a rule.
+
+## Files
+
+- `generate.py`: the fixed programs and the random ones.
+- `rv64.py`: encoder, decoder and disassembler.
+- `compare.py`: reading of traces, the rules, the comparison.
+- `sail.py`: runs the simulator of the Sail model and converts its log.
+- `lockstep.py`: runs the models, minimises failing programs, checks the coverage.
+- `faults.py`: the faults for `lockstep.py faults`.
+- `silicon/PhysProofSoC/LockstepTrace.lean` and `twins/`: the programs that print the traces.
+
+`scripts/test_lockstep.py` tests the Python part without Lean and Cargo.
+
+## Format of the programs
+
+Plain text. All numbers are hexadecimal, except the step count. Lines that start with `#` are comments.
+
+```text
+program pmp-locks 400
+@80000000 00000f97 500f8e93 305e9073
+@80000500 34102e73
+```
+
+`program <name> <steps>` starts a program and gives the largest number of steps. `@<address> <word>...`
+puts 32-bit words at an address and behind it. The rest of memory is 0.
+
+Every program starts in this state:
+
+- 64 KiB of RAM at `80000000`, and a UART whose transmit register is at `10000000`;
+- `pc` = `80000000`, M-mode, all registers 0;
+- `mstatus` = `a00001800`, which is `MPP` = 3 and 64-bit S-mode and U-mode (DEV-VM-007); all other CSRs 0, no PMP entry in use.
+
+## Format of a trace
+
+An example, shortened:
+
+```text
+# lockstep trace 1 lean-isa
+program example
+80000000 00000f97 3 x31=80000000
+80000004 30200073 3 pc=80002000 priv=0 mstatus=a00000000
+80002000 0062b423 0 [80003008]=1122334455667788
+80002004 0072b023 0 trap=7:80001000 pc=80000500 priv=3 mepc=80002004 mcause=7 mtval=80001000
+80000500 10500073 3
+end halt
+```
+
+The first line names the version of the format and the model. A program is a line `program <name>`, one line
+for each step, and a line `end <reason>`. A step is an instruction that retires or a trap. Its fields are
+separated by one space:
+
+1. The address of the instruction, without leading zeros.
+2. The instruction word with 8 digits, or `-` if the fetch itself failed.
+3. The privilege mode in which the instruction ran: 0, 1 or 3.
+4. What the step changed, in any order. A value that stays the same is left out, also if it was written.
+
+| Field | Meaning |
+|---|---|
+| `trap=<cause>:<tval>` | The step was a trap. The cause is a decimal number. |
+| `pc=<address>` | The next address, if it is not the address of this instruction plus 4. |
+| `priv=<mode>` | The new privilege mode. |
+| `x<n>=<value>` | The new value of an integer register. |
+| `[<address>]=<value>` | The new contents of an aligned doubleword of RAM. A store that crosses a boundary gives two. |
+| `uart=<byte>` | A byte that was sent to the UART. |
+| `<csr>=<value>` | The new value of a CSR: `mstatus`, `mtvec`, `mepc`, `mcause`, `mtval`, `satp`, `pmpcfg0`, `pmpaddr0` to `pmpaddr7`. A model lists others that it has, but never counters. |
+
+If `mtvec` is 0, a trap stops the machine (DEV-ISA-016). The line then ends after `trap=`, and the last line is
+`end stop`. The other reasons are `halt` after `wfi` and `limit` after the largest number of steps. Behind
+the reason there can be totals of the form `<name>=<value>`; they are compared if both traces have them.
+
+## Comparing with the official Sail model
+
+The simulator that is built from the [official Sail model](https://github.com/riscv/sail-riscv) can be a fifth machine. It is not part of
+this repository, and CI does not run it.
+
+1. Download `sail-riscv-Linux-x86_64.tar.gz` of release 0.17.1 (3.2 MB) and compare its SHA-256 with
+   `840cc6e51834ad9ef2906bb96f948aee6d5e18ddbe6d40fc30310c58b9d8893d`.
+2. Unpack it and run one of these commands with the path of its `bin/sail_riscv_sim`:
+
+```text
+python3 scripts/lockstep/lockstep.py run --sail PATH     # the programs of the CI run
+python3 scripts/lockstep/lockstep.py roms --sail PATH    # the images of os/build/ up to their last instruction
+python3 scripts/lockstep/lockstep.py replay FILE --sail PATH
+```
+
+With `sail_riscv_sim` on `PATH`, `python3 scripts/check.py lockstep-sail` does both.
+
+`sail.py` configures the simulator as the machine of `Stage3Isa`, puts a program into an ELF file, and turns the log into a trace.
+A few instructions outside the RAM of the program set the start state. A line of the log that it does not know is an error.
+`lean-isa` and `lean-soc` are both compared with it, under the rules with the pairs `SPECS` in `compare.py`. These say where the Lean models
+differ from the specification. Before any rule is asked, the step of each side has to be one that its instruction can
+make. A rule then checks that the Lean model does what the entry says. For loads, stores and fetches it uses a second description of
+PMP and Sv39 in `compare.py`. If only one side executes the instruction, the result is not checked here. For `pp.mac61`, `pp.zeroize` and
+the devices of the core, only the comparison with `soc-wasm` does that. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
+lists what the comparison has shown.
+
+## Adding another reference
+
+Any other simulator needs only a trace in the format above. `lockstep.py generate FILE` writes the programs, and
+`lockstep.py replay FILE --reference NAME=TRACE` compares a trace of them with `lean-isa`. The simulator needs the RAM and UART addresses and the start state
+above and 8 PMP entries, and an access to an address without a device has to raise an access fault. `sail.py` is an example.

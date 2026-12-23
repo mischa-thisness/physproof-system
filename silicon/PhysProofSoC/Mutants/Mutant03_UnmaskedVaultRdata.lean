@@ -27,12 +27,25 @@ def vaultRdataLeakMutant : RtlModule :=
         ]
   }
 
+/-- Outside M-mode the Vault read-data bus is 0. -/
+abbrev Spec (m : RtlModule) : Prop :=
+  ∀ env : String → BitVec 128,
+    env "priv_mode" ≠ 3#128 →
+    let out := evalWires env m.wires
+    out "vault_rdata_bus" = 0#128
+
+-- CONTROL: vaultRdataLeakMutant => pmpVaultGateModule
 /-- MUST FAIL: `vault_rdata_bus` exposes raw Vault secrets in U-mode. -/
-theorem mutant03_vault_rdata_masked (env : String → BitVec 128)
-    (hNonM : env "priv_mode" ≠ 3#128) :
-    let out := evalWires env vaultRdataLeakMutant.wires
-    out "vault_rdata_bus" = 0#128 := by
+theorem mutant03_vault_rdata_masked : Spec vaultRdataLeakMutant := by
+  intro env hNonM
   have hNeq : (env "priv_mode" == 3#128) = false := beq_false_of_ne hNonM
   simp [vaultRdataLeakMutant, evalWires, evalExpr, widthMask, hNeq]
+
+/-- Counterexample: U-mode, with `0xA5` on the raw Vault SRAM output. -/
+theorem mutant03_counterexample : ¬ Spec vaultRdataLeakMutant := by
+  intro h
+  have h1 := h (fun k => if k = "vault_raw_rdata" then 0xA5#128 else 0#128) (by decide)
+  revert h1
+  decide
 
 end PhysProofSoC.Mutants.Mutant03

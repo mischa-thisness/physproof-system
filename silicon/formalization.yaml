@@ -2,7 +2,7 @@
 version: v0.4
 project:
   name: physproof-soc
-  description: Zero-Mathlib Lean 4 Proof-to-Transistor RISC-V SoC (pure-CIC_0 Cmos0 transistor static-discipline spine + CmosMutants0 6/6 + CmosBridge + RV64IMW + Zicsr + S-mode/Sv39 3-level MMU + 8-entry hardware-locked NAPOT PMP + physically CE-gated Secret Vault SRAM + verified custom-0 pp.mac61 & M-mode-only pp.zeroize opcodes + locked-PMP RTL CT & pp_ct_mul_ctrl + Landauer erasure telemetry CSRs + 17/17 killed HW mutants + SOC-001..SOC-014) refining PhysProofISA / PhysProofOS Stage-1/2/3 to Verilog-2005, soc.wasm, Lattice ECP5, and SKY130A silicon.
+  description: "Zero-Mathlib Lean 4 proofs about a cycle-accurate model of a 4-phase RISC-V SoC core (Sv39, 8 PMP entries, gated secret vault, custom-0 opcodes, erasure counters), about a typed RTL IR from which five Verilog-2005 tiles are printed, and about a switch-level CMOS model. The core refines the ISA model of PhysProofISA for the instructions that both have. No Verilog of the core exists; six further Verilog modules are hand-written."
   authors: [Mischa]
   responsible_maintainers: [Mischa]
   license: MIT
@@ -11,7 +11,7 @@ sources:
     authors: [Andrew Waterman, Krste Asanovic, John Hauser]
     id: https://riscv.org/technical/specifications/
     type: specification
-    location: "Section 3.7 (8-Entry Physical Memory Protection), Section 4.4 (Sv39 Page-Based 39-Bit Virtual Memory), and RV64IMW/Zicsr synchronous execution semantics"
+    location: "Section 3.7 (8-Entry Physical Memory Protection), Section 4.4 (Sv39 Page-Based 39-Bit Virtual Memory), and synchronous execution of RV64I with word instructions, four RV64M instructions and Zicsr"
     relationship: formalizes
     author_endorsement: n/a
   - title: Irreversibility and Heat Generation in the Computing Process
@@ -42,7 +42,7 @@ related_formalizations:
     note: "4-package diamond architecture: silicon/ (PhysProofSoC) depends ONLY on isa/ (PhysProofISA) with zero OS dependency; integration/ (PhysProofSystem) proves all 10 OS+SoC ROMs."
   - id: https://github.com/mischa-thisness/PhysProof
     relationship: other
-    note: Parent mathematical physics corpus; 18 theory modules are traced directly to RTL blocks via PhysProofSoC.SiliconScopeLedger.theoremToSiliconChain (including L6<->L2/L3 bridges PP-0027, PP-0028, and PP-0029).
+    note: Parent mathematical physics corpus; 18 theory modules are linked by name to hardware blocks, some of which exist only as Lean models, via PhysProofSoC.SiliconScopeLedger.theoremToSiliconChain (including L6<->L2/L3 bridges PP-0027, PP-0028, and PP-0029).
 classification:
   arxiv: [cs.AR, cs.LO, cs.CR, quant-ph]
   msc2020: ["68V20", "68M07", "94A60", "94A17"]
@@ -54,9 +54,9 @@ automation:
       tool_setup: "Zero-Mathlib Lean 4 (v4.37.0), Verilator, Icarus Verilog, Yosys ECP5 + yosys equiv (9/9), LibreLane 3.0.17 SKY130A PnR, and #![no_std] Rust soc.wasm"
     - method: manual
       prompting_notes: "Mischa directs non-speculative 4-phase RTL architecture, Stage-3 Sv39 + 8-PMP defense-in-depth, verified custom-0 ISA extensions, SiliconScopeLedger honesty tiers, and adversarial hardware mutant gates."
-  notes: Deterministic gatekeeper (scripts/soc_loop.py) checks Lean build, 48 headline #print axioms gates (+5 Custom0Lowering in CI) + 150 SOC-014 Cmos0/CmosMutants0/CmosBridge theorems, 17/17 killed HW mutants (11/11 RTL + 6/6 pure-CIC_0 CMOS), lake exe emit_soc, soc.wasm, and Linux EDA (9/9 yosys equiv).
+  notes: "scripts/soc_loop.py checks the Lean build, a list of headline axioms, 11 RTL mutants (each with a control and a proved counterexample), 6 CMOS mutants, the emitted Verilog, soc.wasm and, where the tools are installed, Verilator, Icarus and Yosys."
 status:
-  scope: 10 standalone silicon Lean modules (Cmos0, CmosMutants0, CmosBridge, RtlIr, Mac61Tile, LandauerTile, SocCore, RefinementProof, RtlConstTime, SiliconScopeLedger — zero OS dep) plus 3 integration modules (PhysProofSystem.BootVerification, Custom0Lowering, EmitMain), 17/17 killed HW mutants (11/11 mandatory failing RTL mutants + 6/6 pure-CIC_0 CMOS mutants), 10 ledger / RTL-verified ROMs (8 interactive Wasm / 11 QEMU virt), 14-entry SiliconScopeLedger (SOC-001..SOC-014), and unified 18-edge Theory<->ISA/OS<->Silicon chain.
+  scope: "All modules of the PhysProofSoC package. scripts/proof_gate.py audits every constant of every module. SiliconScopeLedger (SOC-001..SOC-014) says for each claim whether it is proved in Lean, checked outside Lean, or trusted."
   sorry_count: 0
   sorry_in_definitions: 0
   axioms: [propext, Classical.choice, Quot.sound]
@@ -87,19 +87,19 @@ status:
     - {declaration: PhysProofSystem.Custom0Lowering.custom0_mac61_full_lowering_triangle, file: ../integration/PhysProofSystem/Custom0Lowering.lean, sorry_count: 0, axioms: [propext, Classical.choice, Quot.sound]}
     - {declaration: PhysProofSoC.SiliconScopeLedger.chain_count_exact, file: PhysProofSoC/SiliconScopeLedger.lean, sorry_count: 0, axioms: []}
 fidelity:
-  divergences: "Four-stratum SiliconScopeLedger honesty boundary: SOC-014 (Cmos0/CmosMutants0, pure CIC_0 {}, 0 axioms / 0 Quot / 0 opaque, bridged by Tier-1 CmosBridge) proves SKY130 static-discipline voltage bands, 4-valued contention/metastability, Buridan No-Go, restoring cells, dual-phase DFF timing, >500,000x Landauer switching floor, Fin-indexed RTL lowering, and 6/6 killed CMOS mutants; SOC-001..SOC-006 and SOC-009..SOC-013 are Lean 4 kernel-proved over the digital synchronous RTL model (Stage-3 RV64IMW + Sv39 + 8-PMP + custom-0 + unlocked & active locked-PMP M-mode digital RTL CT) and emitted IR AST (incl. pp_ct_mul_ctrl); SOC-007 (Verilog-2005 vs synthesized ECP5/SKY130 gate netlist across 9 modules including pp_pmp_firewall8, pp_custom0_dec, and pp_ct_mul_ctrl) is checked outside Lean by Yosys SAT equivalence (yosys equiv); SOC-008 (OpenROAD/LibreLane placement and routing, analog SPICE PDEs, foundry lithography, analog TRNG entropy, Hamming switching counters erasureDelta/toggleDelta, M-mode vaultRdataBus, and EM/DPA power side channels) lies explicitly in the Physical TCB outside formal proof."
+  divergences: "Four-stratum SiliconScopeLedger honesty boundary: SOC-014 (Cmos0/CmosMutants0, pure CIC_0 {}, 0 axioms / 0 Quot / 0 opaque, bridged by Tier-1 CmosBridge) proves SKY130 static-discipline voltage bands, 4-valued contention/metastability, Buridan No-Go, restoring cells, dual-phase DFF timing, >500,000x Landauer switching floor, Fin-indexed RTL lowering, and 6/6 killed CMOS mutants; SOC-001..SOC-006 and SOC-009..SOC-013 are Lean 4 kernel-proved over the Lean model of the core (Sv39 + 8-PMP + custom-0 + unlocked & active locked-PMP M-mode digital RTL CT) and emitted IR AST (incl. pp_ct_mul_ctrl); SOC-007 (Verilog-2005 of 9 modules vs its generic Yosys netlist, not the ECP5 or SKY130 netlist and not the Lean IR) is checked outside Lean by Yosys SAT equivalence (yosys equiv); SOC-008 (OpenROAD/LibreLane placement and routing, analog SPICE PDEs, foundry lithography, analog TRNG entropy, Hamming switching counters erasureDelta/toggleDelta, M-mode vaultRdataBus, and EM/DPA power side channels) lies explicitly in the Physical TCB outside formal proof."
 review:
   status: agent-reviewed
-  notes: "CI (.github/workflows/ci-silicon.yml) runs scripts/soc_loop.py (lake build, 48-theorem #print axioms gate + 5 Custom0Lowering in CI + 150 SOC-014 Cmos0/CmosMutants0/CmosBridge theorems with 0 sorryAx/0 Lean.ofReduceBool, 17/17 killed HW mutants [11/11 RTL + 6/6 CMOS], lake exe emit_soc, cargo test + soc.wasm, Verilator 6 tops, Icarus TB 9/9, Yosys ECP5 + 9/9 equiv) and LibreLane 3.0.17 SKY130A GDSII DRC/LVS signoff; 20 silicon closures (6 pure-CIC_0 cmos0_* + 14 RTL soc_*) + 1 integration lowering closure are independently re-checked in native & 3-axis 1T kernel.wasm nanoda_lib 0.4.33 with 0 legacy ceilings."
+  notes: "CI (.github/workflows/ci-silicon.yml) runs scripts/soc_loop.py, the kernel replay, Verilator, Icarus and Yosys, and a LibreLane SKY130A layout of the demo tile. The recorded layout passes DRC and LVS and misses its clock target (setup slack -14.55 ns at 20 ns)."
 alignment:
   statements:
     - {source: "SOC-001: Vault CE/WE/rdata/zeroize identically 0 in non-M mode", lean: PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode, module: PhysProofSoC.RtlIr, status: proved, note: "Emitted pp_vault_gate AST; proof_key soc_vault_gate."}
     - {source: "SOC-002: PMP L=1 lock byte immutable until hardware reset (all 8 entries)", lean: PhysProofSoC.RtlIr.ir_pmp_lock_byte_immutable, module: PhysProofSoC.RtlIr, status: proved, note: "Emitted pp_pmp_lock_byte AST + writePmpCfg0Locked_preserves_locked8; proof_key soc_pmp_lock."}
     - {source: "SOC-003: Constant-time F_{2^61-1} MAC61 equals PhysProofISA.ItsCrypto.wcMac61", lean: PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61, module: PhysProofSoC.Mac61Tile, status: proved, note: "1/(2^61-1) P=NP-invariant bound; proof_key soc_mac61_eq."}
     - {source: "SOC-004: Landauer erasure <= toggle <= 64, zeroize = popcount(secret)", lean: PhysProofSoC.LandauerTile.bitErasures_zeroize_exact, module: PhysProofSoC.LandauerTile, status: proved, note: "Architectural CSRs 0xBC0/0xBC1; proof_key soc_landauer_zeroize."}
-    - {source: "SOC-005: 4-phase RTL FSM refines PhysProofISA.Stage3Isa.stepStage3 & boots 10 ROMs", lean: PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3, module: PhysProofSoC.RefinementProof, status: proved, note: "RV64IMW+Zicsr+S-mode+Sv39+8-PMP+UART0; proof_key soc_stage3_refines."}
-    - {source: "SOC-006: Cycle-accurate wire-level Secret Vault noninterference (Sv39+8-PMP+custom-0)", lean: PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference, module: PhysProofSoC.RefinementProof, status: proved, note: "Covers digital RTL wires + Sv39 PTW + Landauer CSRs; proof_key soc_cycle_ni."}
-    - {source: "SOC-007: Emitted Verilog-2005 vs ECP5/SKY130 gate netlist equivalence (9/9)", lean: "(Yosys equiv / SymbiYosys)", module: PhysProofSoC.SiliconScopeLedger, status: equivalence-checked, note: "Compositional SAT equivalence outside Lean kernel (incl. pp_ct_mul_ctrl)."}
+    - {source: "SOC-005: 4-phase core model refines PhysProofISA.Stage3Isa.stepStage3 & boots 10 ROMs", lean: PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3, module: PhysProofSoC.RefinementProof, status: proved, note: "For the instructions that both models have (isStandardStage3Step); Lean model, no Verilog; proof_key soc_stage3_refines."}
+    - {source: "SOC-006: Cycle-accurate wire-level Secret Vault noninterference (Sv39+8-PMP+custom-0)", lean: PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference, module: PhysProofSoC.RefinementProof, status: proved, note: "For any number of U-mode steps up to the first trap, in the Lean core model, with Sv39 PTW and Landauer CSRs; proof_key soc_cycle_ni."}
+    - {source: "SOC-007: Emitted Verilog-2005 of 9 modules vs its own generic Yosys netlist", lean: "(Yosys equiv / SymbiYosys)", module: PhysProofSoC.SiliconScopeLedger, status: equivalence-checked, note: "Compositional SAT equivalence outside Lean kernel (incl. pp_ct_mul_ctrl)."}
     - {source: "SOC-008: OpenROAD PnR, lithography, analog TRNG, EM/DPA side channels", lean: "(Explicit Physical TCB)", module: PhysProofSoC.SiliconScopeLedger, status: physical-tcb, note: "Outside formal proof; LibreLane DRC/LVS/STA on SKY130A."}
     - {source: "SOC-009: Verified custom-0 (pp.mac61 + M-mode-only pp.zeroize trap)", lean: PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode, module: PhysProofSoC.RefinementProof, status: proved, note: "pp_custom0_dec AST + 4-phase RTL; proof_keys soc_custom0_dec, soc_custom0_mac61, soc_custom0_zeroize_trap."}
     - {source: "SOC-010: Live Sv39 Page Fault vs physical Vault PMP1 Access Fault separation", lean: PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault, module: PhysProofSoC.RefinementProof, status: proved, note: "mcause=12/13/15 vs mcause=5 with vault_ce=0; proof_key soc_sv39_vault_sep."}

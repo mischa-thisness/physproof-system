@@ -3,12 +3,16 @@
 
 Executes the deterministic hardware verification conveyor:
   1. Lean 4 kernel build (`lake build`) + strict `#print axioms` audit (0 sorryAx, 0 ofReduceBool)
-  2. Mandatory adversarial hardware mutant suite (11/11 mutants MUST fail Lean compilation)
+  2. Hardware mutant suite: Lean must reject the design property for every mutant, prove its
+     negation from a concrete counterexample, and accept the same proof for the real design
   3. Deterministic Verilog-2005 & ROM emission (`lake exe emit_soc`)
   4. Cycle-accurate `#![no_std]` Rust/Wasm twin verification (`cargo test` + `wasm32`)
   5. Linux EDA (when available on Colab / GitHub Actions): Verilator lint, Icarus Verilog TB,
      Yosys Lattice ECP5 synthesis + real LUT/FF/DSP counts, and compositional `yosys equiv` (9/9)
   6. Emits `build/soc.json` (zero fake data) and optionally streams live to `physproof.thisness.us`
+
+An EDA stage whose tool is missing is reported as `skipped`, never as passed. `--require-eda`
+(used in CI, implied by `--publish`) turns every EDA status other than `pass` into a failure.
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -44,6 +49,8 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMersenne61Fold_toNat_eq_mod"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_universal_unique_key"),
+    ("PhysProofSoC.Mac61Ir", "PhysProofSoC.Mac61Ir.ir_mac61_tag_eq_hwMac61"),
+    ("PhysProofSoC.Mac61Ir", "PhysProofSoC.Mac61Ir.ir_mac61_verify_ok"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_le_bitToggles"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_zeroize_exact"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_vault_ce_low_in_non_mmode"),
@@ -52,6 +59,8 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_inst_refines_stepSecure"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_n_umode_insts_refines_runStage3"),
+    ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_umode_code_refines_runStage3"),
+    ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.nonvacuous_rtl_n_umode_insts_refines_runStage3_witness"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.writePmpCfg0Locked_preserves_locked8"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_pmp_lock_wire_immutable"),
@@ -287,51 +296,181 @@ REQUIRED_HW_MUTANTS = (
 )
 
 
-_MUTANT_INFRA_OR_SYNTAX_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"TIMEOUT after", re.IGNORECASE),
-    re.compile(r"unknown module prefix", re.IGNORECASE),
-    re.compile(r"bad import", re.IGNORECASE),
-    re.compile(r"object file '[^']*' of module .* does not exist", re.IGNORECASE),
-    re.compile(r"no such file or directory", re.IGNORECASE),
-    re.compile(r"error:\s+unexpected token", re.IGNORECASE),
-    re.compile(r"error:\s+unexpected end of input", re.IGNORECASE),
-    re.compile(r"error:\s+expected\s+'", re.IGNORECASE),
-    re.compile(r"error:\s+unknown identifier", re.IGNORECASE),
-    re.compile(r"error:\s+unknown constant", re.IGNORECASE),
-    re.compile(r"error:\s+invalid field", re.IGNORECASE),
-)
+# Lean 4.37 prints `file:line:col: error: message`, or `error(lean.unknownIdentifier): message`
+# for errors that have a name.
+_LEAN_ERROR = re.compile(r"^(?P<file>.+?):(?P<line>\d+):\d+: error(?:\((?P<tag>[^)]*)\))?: ?(?P<msg>.*)$")
 
-_MUTANT_PROOF_REJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"error:\s+unsolved goals"),
-    re.compile(r"error:\s+Tactic `decide` proved that the proposition"),
-    re.compile(r"error:\s+Tactic `decide` failed"),
-    re.compile(r"error:\s+.*type mismatch"),
-    re.compile(r"error:\s+`simp` made no progress"),
-    re.compile(r"error:\s+omega could not prove"),
-    re.compile(r"error:\s+The `rfl` tactic failed"),
+# Only these messages mean "the statement could not be proved". Everything else (unknown name,
+# type mismatch, syntax, import, `decide` failing to reduce) says that the script itself is broken.
+_MUTANT_PROOF_REJECTIONS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"unsolved goals"),
+    re.compile(r"Tactic `decide` proved that the proposition"),
+    re.compile(r"omega could not prove"),
+    re.compile(r"The `rfl` tactic failed"),
 )
 
 
-def classify_mutant_result(rc: int, out: str) -> tuple[bool, str, str]:
+class MutantFormatError(ValueError):
+    """The mutant file lacks a part that the mutant check needs."""
+
+
+@dataclass(frozen=True)
+class MutantFile:
+    """The parts of a `Mutants/MutantNN_*.lean` file.
+
+    Each file states one property `Spec` of a design, then has, in this order:
+      `-- CONTROL: <mutant> => <real design>`
+      `theorem <rejected> : Spec <mutant>`          (must fail)
+      `theorem <counterexample> : ¬ Spec <mutant>`  (must be proved)
+    """
+
+    source: str
+    namespace: str
+    mutant: str
+    real: str
+    rejected: str
+    counterexample: str
+    span: tuple[int, int]  # lines of the rejected theorem, first and last
+
+    @classmethod
+    def parse(cls, source: str) -> "MutantFile":
+        def need(pattern: str, what: str) -> re.Match[str]:
+            found = list(re.finditer(pattern, source, re.MULTILINE))
+            if len(found) != 1:
+                raise MutantFormatError(f"expected exactly one {what}, found {len(found)}")
+            return found[0]
+
+        namespace = need(r"^namespace (\S+)$", "`namespace`").group(1)
+        control = need(r"^-- CONTROL: (\S+) => (\S+)$", "`-- CONTROL: <mutant> => <real>` line")
+        mutant, real = control.groups()
+        if mutant == real:
+            raise MutantFormatError(f"the control design is the mutant itself: {mutant}")
+        rejected = need(rf"^theorem (\S+) : Spec {re.escape(mutant)} := by$", f"`theorem _ : Spec {mutant}`")
+        counter = need(rf"^theorem (\S+) : ¬ Spec {re.escape(mutant)} := by$", f"`theorem _ : ¬ Spec {mutant}`")
+        block_end = source.rfind("/--", rejected.end(), counter.start())
+        if not control.end() < rejected.start() < counter.start() or block_end < 0:
+            raise MutantFormatError("expected the CONTROL line, the rejected theorem, then the counterexample")
+        return cls(
+            source=source,
+            namespace=namespace,
+            mutant=mutant,
+            real=real,
+            rejected=f"{namespace}.{rejected.group(1)}",
+            counterexample=f"{namespace}.{counter.group(1)}",
+            span=(source.count("\n", 0, rejected.start()) + 1, source.count("\n", 0, block_end)),
+        )
+
+    def mutant_source(self) -> str:
+        return f"{self.source.rstrip()}\n\n#print axioms {self.counterexample}\n"
+
+    def control_source(self) -> str:
+        """The rejected theorem with its script, stated for the real design; the rest is unchanged."""
+        lines = self.source.splitlines()
+        first, last = self.span
+        name = re.compile(rf"(?<![\w.]){re.escape(self.mutant)}(?![\w.])")
+        block = [name.sub(self.real, ln) for ln in lines[first - 1 : last]]
+        return "\n".join(lines[: first - 1] + block + ["", f"end {self.namespace}", "", f"#print axioms {self.rejected}", ""])
+
+
+def lean_errors(out: str) -> list[tuple[int, str, str]]:
+    """All error messages in Lean output as (line, tag, first line of the message)."""
+    found = []
+    for ln in out.splitlines():
+        m = _LEAN_ERROR.match(ln.strip())
+        if m:
+            found.append((int(m["line"]), m["tag"] or "", m["msg"].strip()))
+    return found
+
+
+def classify_mutant_result(rc: int, out: str, span: tuple[int, int] | None = None) -> tuple[bool, str, str]:
     """Fail-closed classification of a hardware mutant Lean elaboration check.
 
-    Rejects `rc == 0` (survived), `rc == 124` (timeout), missing imports, syntax
-    errors, and unrecognized non-proof failures so only genuine Lean proof/kernel
-    rejections (`rc == 1` + proof-rejection diagnostic) count as killed.
+    Counts as killed only if Lean exits with 1 and every error it reports is a rejected proof,
+    located in `span` (the lines of the theorem that must fail) when a span is given.
     """
-    err_lines = [ln.strip() for ln in out.splitlines() if "error:" in ln]
+    err_lines = [ln.strip() for ln in out.splitlines() if re.search(r"\berror(\([^)]*\))?:", ln)]
     first_line = err_lines[0] if err_lines else (out.splitlines()[0].strip() if out.splitlines() else "")
     diag = scrub(first_line)[:260]
     if rc == 0:
         return False, "survived", diag or "Mutant compiled with rc=0 (NOT killed)"
     if rc == 124 or "TIMEOUT after" in out:
         return False, "error_timeout", diag or f"TIMEOUT (rc={rc}) — fail-closed, NOT counted as killed"
-    for pat in _MUTANT_INFRA_OR_SYNTAX_PATTERNS:
-        if pat.search(out):
-            return False, "error_infra_or_syntax", diag or f"Infra/syntax error (rc={rc}) — NOT counted as killed"
-    if rc == 1 and any(pat.search(out) for pat in _MUTANT_PROOF_REJECTION_PATTERNS):
-        return True, "killed_proof_rejected", diag
-    return False, "error_unrecognized_failure", diag or f"Unrecognized failure (rc={rc}) — fail-closed"
+    if rc != 1 or not err_lines:
+        return False, "error_unrecognized_failure", diag or f"Unrecognized failure (rc={rc}) — fail-closed"
+    errors = lean_errors(out)
+    if len(errors) != len(err_lines):
+        return False, "error_unrecognized_failure", diag
+    for line, tag, msg in errors:
+        shown = scrub(f"line {line}: error{f'({tag})' if tag else ''}: {msg}")[:260]
+        if tag or not any(pat.match(msg) for pat in _MUTANT_PROOF_REJECTIONS):
+            return False, "error_infra_or_syntax", shown
+        if span is not None and not span[0] <= line <= span[1]:
+            return False, "error_outside_theorem", shown
+    return True, "killed_proof_rejected", diag
+
+
+def axioms_of(out: str, theorem: str) -> list[str] | None:
+    """Axioms that `#print axioms <theorem>` reported in `out`, or None if it did not report any result."""
+    name = re.escape(theorem)
+    if re.search(rf"'{name}'\s+does\s+not\s+depend\s+on\s+any\s+axioms", out):
+        return []
+    m = re.search(rf"'{name}'\s+depends\s+on\s+axioms:\s*\[(.*?)\]", out, re.DOTALL)
+    return [a.strip() for a in m.group(1).split(",") if a.strip()] if m else None
+
+
+def run_lean_source(lake: str, source: str, shown_as: str) -> tuple[int, str, float]:
+    """Check `source` with Lean; messages name `shown_as` instead of the temporary file."""
+    (ROOT / "build").mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", suffix=".lean", dir=str(ROOT / "build"), delete=False, encoding="utf-8") as f:
+        f.write(source)
+        path = pathlib.Path(f.name)
+    try:
+        rc, out, dt = run_cmd([lake, "env", "lean", str(path)])
+    finally:
+        path.unlink(missing_ok=True)
+    return rc, out.replace(str(path), shown_as), dt
+
+
+def check_mutant(lake: str, name: str, source: str) -> dict[str, Any]:
+    """Run one mutant file and its control; see `MutantFile` for what each must show."""
+    shown = f"PhysProofSoC/Mutants/{name}"
+    entry: dict[str, Any] = {
+        "id": pathlib.Path(name).stem,
+        "file": shown,
+        "killed_by_lean": False,
+        "status": "error_bad_format",
+        "elapsed_s": 0.0,
+        "diagnostic": "",
+    }
+    try:
+        mf = MutantFile.parse(source)
+    except MutantFormatError as exc:
+        return entry | {"diagnostic": str(exc)}
+
+    rc, out, dt = run_lean_source(lake, mf.mutant_source(), shown)
+    killed, status, diagnostic = classify_mutant_result(rc, out, mf.span)
+    cx_axioms = axioms_of(out, mf.counterexample)
+    cx_ok = cx_axioms is not None and set(cx_axioms) <= ALLOWED_AXIOMS
+
+    rc_c, out_c, dt_c = run_lean_source(lake, mf.control_source(), f"{shown} (control: {mf.real})")
+    ctl_axioms = axioms_of(out_c, mf.rejected)
+    ctl_ok = rc_c == 0 and ctl_axioms is not None and set(ctl_axioms) <= ALLOWED_AXIOMS
+
+    if killed and not cx_ok:
+        killed, status = False, "error_counterexample_not_proved"
+        diagnostic = f"{mf.counterexample}: axioms {cx_axioms}"
+    elif killed and not ctl_ok:
+        killed, status = False, "error_control_failed"
+        first = next((ln.strip() for ln in out_c.splitlines() if "error" in ln), f"rc={rc_c}, axioms {ctl_axioms}")
+        diagnostic = f"the same proof fails for {mf.real}: {scrub(first)[:220]}"
+    return entry | {
+        "killed_by_lean": killed,
+        "status": status,
+        "elapsed_s": dt,
+        "diagnostic": diagnostic,
+        "counterexample": {"theorem": mf.counterexample, "proved": cx_ok, "axioms": cx_axioms},
+        "control": {"design": mf.real, "passed": ctl_ok, "elapsed_s": dt_c, "axioms": ctl_axioms},
+    }
 
 
 def stage_mutants(lake: str) -> dict[str, Any]:
@@ -340,7 +479,6 @@ def stage_mutants(lake: str) -> dict[str, Any]:
     present = {mf.name for mf in mut_files}
     missing = [name for name in REQUIRED_HW_MUTANTS if name not in present]
     entries = []
-    all_killed = len(mut_files) > 0 and len(missing) == 0
     for name in missing:
         entries.append(
             {
@@ -353,26 +491,25 @@ def stage_mutants(lake: str) -> dict[str, Any]:
             }
         )
     for mf in mut_files:
-        rc, out, dt = run_cmd([lake, "env", "lean", str(mf)])
-        killed, status, diagnostic = classify_mutant_result(rc, out)
-        if not killed:
-            all_killed = False
-        entries.append(
-            {
-                "id": mf.stem,
-                "file": f"PhysProofSoC/Mutants/{mf.name}",
-                "killed_by_lean": killed,
-                "status": status,
-                "elapsed_s": dt,
-                "diagnostic": diagnostic,
-            }
-        )
+        entries.append(check_mutant(lake, mf.name, mf.read_text(encoding="utf-8")))
     return {
-        "passed": all_killed,
+        "passed": bool(entries) and all(e["killed_by_lean"] for e in entries),
         "killed_count": sum(1 for e in entries if e["killed_by_lean"]),
         "total_count": len(entries),
+        "controls_passed": sum(1 for e in entries if e.get("control", {}).get("passed")),
+        "counterexamples_proved": sum(1 for e in entries if e.get("counterexample", {}).get("proved")),
         "mutants": entries,
     }
+
+
+def print_mutants(mutants: dict[str, Any]) -> None:
+    total = mutants["total_count"]
+    print(
+        f"[2/5 HW MUTANTS] {'PASS' if mutants['passed'] else 'FAIL'} ({mutants['killed_count']}/{total} killed by Lean 4, "
+        f"{mutants['counterexamples_proved']}/{total} counterexamples proved, {mutants['controls_passed']}/{total} controls passed)"
+    )
+    if not mutants["passed"]:
+        print(json.dumps(mutants, indent=2))
 
 
 def stage_rust_wasm() -> dict[str, Any]:
@@ -427,12 +564,13 @@ def stage_rust_wasm() -> dict[str, Any]:
 def stage_linux_eda() -> dict[str, Any]:
     rtl = ROOT / "rtl" / "physproof_soc.v"
     tb = ROOT / "rtl" / "tb_physproof_soc.v"
+    needs = {"verilator": ["verilator"], "iverilog_tb": ["iverilog", "vvp"], "yosys_ecp5": ["yosys"], "yosys_equiv": ["yosys"]}
     eda: dict[str, Any] = {
-        "verilator": {"status": "not_installed_locally"},
-        "iverilog_tb": {"status": "not_installed_locally"},
-        "yosys_ecp5": {"status": "not_installed_locally"},
-        "yosys_equiv": {"status": "not_installed_locally"},
+        stage: {"status": "skipped", "reason": f"not found in PATH: {', '.join(t for t in tools if not find_bin(t))}"}
+        for stage, tools in needs.items()
     }
+    if not tb.is_file():
+        eda["iverilog_tb"] = {"status": "fail", "output": "missing testbench rtl/tb_physproof_soc.v"}
 
     verilator = find_bin("verilator")
     if verilator:
@@ -557,19 +695,87 @@ def stage_linux_eda() -> dict[str, Any]:
     return eda
 
 
-def main() -> int:
+def eda_verdict(eda: dict[str, Any], require: bool) -> tuple[list[str], list[str]]:
+    """Split the EDA stages that did not pass into (failed, skipped); with `require` a skip is a failure."""
+    failed, skipped = [], []
+    for stage, res in eda.items():
+        status = res.get("status")
+        if status == "pass":
+            continue
+        if status == "skipped" and not require:
+            skipped.append(f"{stage} ({res.get('reason', 'no reason given')})")
+        else:
+            failed.append(f"{stage} ({status}{': ' + res['reason'] if res.get('reason') else ''})")
+    return failed, skipped
+
+
+def report_eda(eda: dict[str, Any], require: bool) -> tuple[list[str], list[str]]:
+    for stage, res in eda.items():
+        print(f"  [EDA {stage}] {res.get('status')}", flush=True)
+        if res.get("status") not in ("pass", "skipped"):
+            print(json.dumps(res, indent=2), flush=True)
+    failed, skipped = eda_verdict(eda, require)
+    if skipped:
+        print(f"[5/5 EDA] SKIPPED: {'; '.join(skipped)}")
+    if failed:
+        print(f"[5/5 EDA] FAIL{' (--require-eda)' if require else ''}: {'; '.join(failed)}", file=sys.stderr)
+    return failed, skipped
+
+
+def git_state(path: pathlib.Path) -> str | None:
+    """"differs" if `path` is not the version in the index, which the next commit takes. Otherwise
+    "committed" if the current commit has that version too, else "staged". None if git cannot tell."""
+    for state, against in (("differs", []), ("staged", ["HEAD"])):
+        rc, _, _ = run_cmd(["git", "diff", "--quiet", *against, "--", str(path)], cwd=path.parent)
+        if rc != 0:
+            return {1: state}.get(rc)
+    return "committed"
+
+
+def emitted_rtl_error(state: str | None, publish: bool) -> str | None:
+    """Why the run cannot go on with the emitted Verilog in `state` (see `git_state`), or None."""
+    if state == "differs":
+        return (
+            "silicon/rtl/physproof_soc.v in git is not what the Lean sources emit.\n"
+            "This run has written the emitted file. Look at `git diff -- silicon/rtl`, then add it to the commit\n"
+            "with `git add silicon/rtl/physproof_soc.v` and run the check again. To emit it without this script:\n"
+            "    cd integration && lake exe emit_soc ../silicon"
+        )
+    if publish and state != "committed":
+        return "refusing to publish: the emitted Verilog is not the committed file"
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="PhysProof-SoC v0.2 Autonomous Verification Gatekeeper")
     ap.add_argument("--out", default=str(ROOT / "build" / "soc.json"))
     ap.add_argument("--stream", action="store_true", help="Stream live events to physproof.thisness.us/?ch=live&room=soc")
     ap.add_argument("--publish", action="store_true", help="Publish build/soc.json to R2 (soc/manifest.json)")
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_ENDPOINT", DEFAULT_ENDPOINT))
     ap.add_argument("--room", default="soc")
-    args = ap.parse_args()
+    ap.add_argument("--require-eda", action="store_true", help="Fail if an EDA stage was skipped (implied by --publish)")
+    ap.add_argument("--no-eda", action="store_true", help="Leave the EDA stages out; run them with --only eda")
+    ap.add_argument("--only", choices=("mutants", "eda"), help="Run a single stage and write no manifest")
+    args = ap.parse_args(argv)
+    if args.no_eda and (args.publish or args.require_eda or args.only == "eda"):
+        ap.error("--no-eda cannot be combined with --publish, --require-eda or --only eda")
+    if args.only == "mutants" and args.require_eda:
+        ap.error("--require-eda cannot be combined with --only mutants, which runs no EDA stage")
+    if args.only and (args.publish or args.stream):
+        ap.error("--only cannot be combined with --publish or --stream")
+    require_eda = args.require_eda or args.publish
 
     sync_token = os.environ.get("PHYSPROOF_SYNC_TOKEN") or os.environ.get("SYNC_TOKEN") or ""
     live_token = os.environ.get("PHYSPROOF_LIVE_TOKEN") or os.environ.get("LIVE_INGEST_TOKEN") or sync_token
     do_stream = args.stream and bool(live_token)
+    if args.publish and not sync_token:
+        print("ERROR: --publish needs PHYSPROOF_SYNC_TOKEN", file=sys.stderr)
+        return 1
     (ROOT / "build").mkdir(parents=True, exist_ok=True)
+
+    if args.only == "eda":
+        failed, _ = report_eda(stage_linux_eda(), require_eda)
+        return 1 if failed else 0
 
     lake = find_bin("lake", [pathlib.Path.home() / ".elan" / "bin"])
     if not lake:
@@ -583,6 +789,10 @@ def main() -> int:
     if rc_build != 0:
         print(out_build)
         return rc_build
+    if args.only == "mutants":
+        mutants = stage_mutants(lake)
+        print_mutants(mutants)
+        return 0 if mutants["passed"] else 1
     rc_int, out_int, dt_int = run_cmd([lake, "build"], cwd=INTEGRATION_ROOT, timeout=900)
     if rc_int != 0:
         print(out_int)
@@ -591,7 +801,11 @@ def main() -> int:
     print(f"[1/5 LEAN BUILD] PASS ({dt_build}s)")
 
     axioms = stage_lean_axioms(lake)
-    print(f"[1b/5 AXIOMS] {'PASS' if axioms['passed'] else 'FAIL'} ({axioms['theorem_count']} theorems, 0 sorryAx, 0 ofReduceBool, {axioms['elapsed_s']}s)")
+    clean = sum(1 for t in axioms["theorems"] if t["pure_kernel"])
+    print(
+        f"[1b/5 AXIOMS] {'PASS' if axioms['passed'] else 'FAIL'} ({clean}/{axioms['theorem_count']} theorems "
+        f"use only {', '.join(sorted(ALLOWED_AXIOMS))}; {axioms['elapsed_s']}s)"
+    )
     if not axioms["passed"]:
         print(json.dumps(axioms, indent=2))
         return 1
@@ -600,9 +814,8 @@ def main() -> int:
         n_mut = len(list((ROOT / "PhysProofSoC" / "Mutants").glob("Mutant*.lean")))
         stream_event(args.endpoint, args.room, live_token, kind="tool", module="PhysProofSoC.Mutants", text=f"[2/5 MUTANTS] Running {n_mut} adversarial hardware mutants (all must fail Lean kernel)...")
     mutants = stage_mutants(lake)
-    print(f"[2/5 HW MUTANTS] {'PASS' if mutants['passed'] else 'FAIL'} ({mutants['killed_count']}/{mutants['total_count']} killed by Lean 4)")
+    print_mutants(mutants)
     if not mutants["passed"]:
-        print(json.dumps(mutants, indent=2))
         return 1
 
     if do_stream:
@@ -612,7 +825,18 @@ def main() -> int:
         print(out_emit)
         return rc_emit
     rtl_path = ROOT / "rtl" / "physproof_soc.v"
-    print(f"[3/5 EMIT RTL] PASS ({dt_emit}s, {rtl_path.stat().st_size} B)")
+    rtl_state = git_state(rtl_path)
+    rtl_error = emitted_rtl_error(rtl_state, args.publish)
+    state_note = {
+        "committed": "equal to the committed file",
+        "staged": "equal to the staged file, which is not committed yet",
+        "differs": "DIFFERS from the version in git",
+        None: "not compared with the committed file: git cannot tell",
+    }[rtl_state]
+    print(f"[3/5 EMIT RTL] {'FAIL' if rtl_error else 'PASS'} ({dt_emit}s, {rtl_path.stat().st_size} B, {state_note})")
+    if rtl_error:
+        print(f"ERROR: {rtl_error}", file=sys.stderr)
+        return 1
 
     if do_stream:
         stream_event(args.endpoint, args.room, live_token, kind="tool", module="crates/soc-wasm", text="[4/5 WASM] Testing & compiling cycle-accurate #![no_std] soc.wasm...")
@@ -623,13 +847,8 @@ def main() -> int:
 
     if do_stream:
         stream_event(args.endpoint, args.room, live_token, kind="tool", module="rtl/physproof_soc.v", text="[5/5 EDA] Running Verilator / Icarus TB / Yosys ECP5 + equiv...")
-    eda_res = stage_linux_eda()
-    eda_failed = False
-    for k, v in eda_res.items():
-        print(f"  [EDA {k}] {v.get('status')}", flush=True)
-        if v.get("status") in ("fail", "compile_fail"):
-            print(json.dumps(v, indent=2), flush=True)
-            eda_failed = True
+    eda_res = {} if args.no_eda else stage_linux_eda()
+    eda_failed, eda_skipped = report_eda(eda_res, require_eda)
     if eda_failed:
         return 1
 
@@ -667,7 +886,7 @@ def main() -> int:
             "dsp_mult18": stats.get("dsp_mult18", 0),
             "total_cells": stats.get("total_cells", 0),
             "synth_s": stats.get("elapsed_s", 0),
-            "equiv_status": (equiv_mods.get(mod_name) or {}).get("status", "submodules_verified"),
+            "equiv_status": (equiv_mods.get(mod_name) or {}).get("status", "not_checked"),
         })
 
     manifest = {
@@ -686,6 +905,7 @@ def main() -> int:
             "bytes": rtl_path.stat().st_size,
             "sha256": sha256_file(rtl_path),
             "emit_elapsed_s": dt_emit,
+            "matches_commit": None if rtl_state is None else rtl_state == "committed",
         },
         "soc_wasm": wasm_res,
         "eda": eda_res,
@@ -698,22 +918,26 @@ def main() -> int:
     out_path = pathlib.Path(args.out)
     out_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     out_path.write_bytes(out_bytes)
-    print(f"[DONE] Wrote {out_path} ({len(out_bytes)} B)")
+    skip_note = f"; EDA skipped: {'; '.join(eda_skipped)}" if eda_skipped else "; EDA left out (--no-eda)" if args.no_eda else ""
+    print(f"[DONE] Wrote {out_path} ({len(out_bytes)} B){skip_note}")
 
-    if args.publish and sync_token:
+    if args.publish:
         ok_pub = publish_r2_file(args.endpoint, sync_token, "soc/manifest.json", out_bytes, "application/json; charset=utf-8")
         print(f"[PUBLISH] R2 soc/manifest.json: {'OK' if ok_pub else 'FAILED'}")
         wasm_path = ROOT / "crates" / "soc-wasm" / "target" / "wasm32-unknown-unknown" / "release" / "physproof_soc_wasm.wasm"
         if wasm_path.is_file():
             ok_wasm = publish_r2_file(args.endpoint, sync_token, "soc/soc.wasm", wasm_path.read_bytes(), "application/wasm")
             print(f"[PUBLISH] R2 soc/soc.wasm ({wasm_path.stat().st_size} B): {'OK' if ok_wasm else 'FAILED'}")
+            ok_pub = ok_pub and ok_wasm
+        if not ok_pub:
+            return 1
     if do_stream:
         stream_event(
             args.endpoint,
             args.room,
             live_token,
             kind="lean",
-            text=f"PhysProof-SoC v{manifest['version']} PASS: {axioms['theorem_count']}/{len(HEADLINE_THEOREMS)} kernel theorems, {mutants['killed_count']}/{mutants['total_count']} HW mutants killed, soc.wasm {wasm_res.get('wasm_size_bytes', 0)} B.",
+            text=f"PhysProof-SoC v{manifest['version']} PASS: {axioms['theorem_count']}/{len(HEADLINE_THEOREMS)} kernel theorems, {mutants['killed_count']}/{mutants['total_count']} HW mutants killed, soc.wasm {wasm_res.get('wasm_size_bytes', 0)} B{skip_note}.",
             active=False,
         )
     return 0

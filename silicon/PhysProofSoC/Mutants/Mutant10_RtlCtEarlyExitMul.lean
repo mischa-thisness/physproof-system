@@ -11,12 +11,20 @@ The Lean 4 kernel MUST reject `mutant10_rtl_early_exit_mul_ct`!
 
 namespace PhysProofSoC.Mutants.Mutant10
 
+open PhysProofSoC.SocCore
 open PhysProofSoC.RtlConstTime
 
+/-- Two runs that differ only in a secret multiplier operand give the same 4-cycle trace. -/
+abbrev Spec (trace : Nat → SocState → List RtlCtObs) : Prop :=
+  trace 4 earlyExitMulStateZero = trace 4 earlyExitMulStateOne
+
+-- CONTROL: collectRtlCtTraceEarlyExit => collectRtlCtTrace
 /-- MUST FAIL: data-dependent 3-cycle early-exit on `a0 == 0` breaks cycle-accurate RTL CT! -/
-theorem mutant10_rtl_early_exit_mul_ct :
-    collectRtlCtTraceEarlyExit 4 earlyExitMulStateZero =
-    collectRtlCtTraceEarlyExit 4 earlyExitMulStateOne := by
+theorem mutant10_rtl_early_exit_mul_ct : Spec collectRtlCtTraceEarlyExit := by
+  decide
+
+/-- Counterexample: the two traces differ. -/
+theorem mutant10_counterexample : ¬ Spec collectRtlCtTraceEarlyExit := by
   decide
 
 end PhysProofSoC.Mutants.Mutant10

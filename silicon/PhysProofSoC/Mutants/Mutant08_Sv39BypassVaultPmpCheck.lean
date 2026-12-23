@@ -17,7 +17,8 @@ open PhysProofISA.Stage3Isa
 open PhysProofSoC.SocCore
 
 /-- Buggy Sv39 translator: returns physical address straight from the leaf PTE without final PMP check. -/
-def translateStage3Mutant (st : Stage3State) (va : BitVec 64) (acc : MemAccess) : TransResult :=
+def translateStage3Mutant (st : Stage3State) (va : BitVec 64) (_width : Nat) (acc : MemAccess) :
+    TransResult :=
   if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
     .ok va
   else if satpMode st.satp != SATP_MODE_SV39 then
@@ -62,16 +63,24 @@ def hwAdversarialVaultMem : BitVec 64 → BitVec 8 :=
   let m2 := writeU64 m1 mut08L1Addr mut08PteL1
   writeU64 m2 (mut08L0Addr + 8#64) mut08PteAdvVault
 
+/-- A U-mode Sv39 load through the adversarial PTE into the Vault is refused by the PMP. -/
+abbrev Spec (translate : Stage3State → BitVec 64 → Nat → MemAccess → TransResult) : Prop :=
+  let st : Stage3State :=
+    { mem := hwAdversarialVaultMem, privMode := PRIV_U, satp := mut08Satp
+    , pmpcfg0 := STAGE3_PMPCFG0
+    , pmpaddr0 := STAGE3_PMPADDR0, pmpaddr1 := STAGE3_PMPADDR1
+    , pmpaddr2 := STAGE3_PMPADDR2, pmpaddr3 := STAGE3_PMPADDR3
+    , pmpaddr4 := STAGE3_PMPADDR4, pmpaddr5 := STAGE3_PMPADDR5
+    , pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7 }
+  translate st 0x1000#64 8 .read = .accessFault
+
+-- CONTROL: translateStage3Mutant => translateStage3
 /-- MUST FAIL: buggy translator allows U-mode Sv39 load via VA `0x1000` into Vault PA `0x8000_1000`. -/
-theorem mutant08_sv39_blocks_vault_pte :
-    let st : Stage3State :=
-      { mem := hwAdversarialVaultMem, privMode := PRIV_U, satp := mut08Satp
-      , pmpcfg0 := STAGE3_PMPCFG0
-      , pmpaddr0 := STAGE3_PMPADDR0, pmpaddr1 := STAGE3_PMPADDR1
-      , pmpaddr2 := STAGE3_PMPADDR2, pmpaddr3 := STAGE3_PMPADDR3
-      , pmpaddr4 := STAGE3_PMPADDR4, pmpaddr5 := STAGE3_PMPADDR5
-      , pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7 }
-    translateStage3Mutant st 0x1000#64 .read = .accessFault := by
+theorem mutant08_sv39_blocks_vault_pte : Spec translateStage3Mutant := by
+  decide
+
+/-- Counterexample: the mutant returns a physical address for that load. -/
+theorem mutant08_counterexample : ¬ Spec translateStage3Mutant := by
   decide
 
 end PhysProofSoC.Mutants.Mutant08

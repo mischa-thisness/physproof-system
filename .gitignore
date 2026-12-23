@@ -15,7 +15,10 @@ integration/.lake/
 os-aeneas/.lake/
 scripts/nanoda-verify/target/
 scripts/nanoda-wasm/target/
+scripts/lockstep/twins/target/
+scripts/lockstep/twins/Cargo.lock
 build/proofs/
+build/check/
 metal/target/
 metal/Cargo.lock
 metal/**/target/

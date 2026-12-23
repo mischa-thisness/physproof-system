@@ -3,26 +3,57 @@
 //! `#![no_std]` zero-allocation Stage-0 RV64IM Verification Condition Gate (`PR-0b`).
 //!
 //! Runs inside M-mode (`vm-stage0`) directly over a `.pcbm` v1 header and raw 32-bit
-//! RV64IM `.text` words without heap allocation, decoding every machine word, checking
-//! the 6 hardware capability & termination invariants with sound forward CFG joins,
-//! conservative signed-byte (`Lb`) widening, and full-width monotonic backward `BLTU`
-//! loop verification.
+//! RV64IM `.text` words without heap allocation. One sweep in address order decodes every
+//! machine word and tracks an unsigned interval per register, checking the 6 hardware
+//! capability and termination obligations listed at `STAGE0_VCG_CANONICAL_PACKED_CNF`.
+//!
+//! Control flow accepted by the sweep:
+//! - Forward branches and jumps. Their register state is joined in at the target.
+//! - Loops `head..=back` closed by `BLTU iv, bound`, neither nested nor overlapping, and
+//!   entered only at `head`. `bound` is a known constant that the body never writes. The
+//!   body writes `iv` only by adding positive immediates, at least one of them on every
+//!   path from `head` to `back`. At `head` every other register written in the body becomes
+//!   unknown, so one pass over the body covers all iterations and all ways out of it.
+//! - The authorised exit `ECALL`. Every other backward branch and every `JALR` is refused.
+//!
+//! `metal/synth/vm-rv64-emu/tests/gate_fuzz.rs` checks admitted random programs against the emulator, and
+//! `gate_regressions.rs` next to it holds one program per rule.
+//!
+//! **Epistemic Boundary (`CNL-20261220-BC75`):** This crate is an imperative `#![no_std]`
+//! Rust abstract-interpretation gate inside `metal/tcb/` (not yet Lean-verified; Lean-proved
+//! RV64IM VCG is P1). The emitted 19-byte packed CNF (`STAGE0_VCG_CANONICAL_PACKED_CNF`) is
+//! a deterministic wire-protocol admission token bound by `stage0-lrat-check`, NOT a
+//! bit-precise SMT reduction of machine semantics.
 
-use vm_pcbm_format::{ISA_RV64GC, PcbmHeader};
+use vm_pcbm_format::{CAP_FB_MMIO, CAP_UART_MMIO, ISA_RV64GC, PcbmHeader};
 
 use crate::decode::{Instruction, decode, reg};
 use crate::pmp::PCBM_ECALL_EXIT;
 
+/// Canonical variable count emitted by the Stage-0 RV64IM VCG refutation CNF.
 pub const STAGE0_VCG_NUM_VARS: u32 = 6;
+/// Canonical clause count (`6` discharged safety unit clauses + `1` negated target clause).
 pub const STAGE0_VCG_NUM_CLAUSES: u32 = 7;
+/// Exact byte length of the canonical packed `VMP1` VCG CNF (`6 * 2 + 7 = 19` bytes).
 pub const STAGE0_VCG_PACKED_CNF_LEN: usize = 19;
 
+/// Canonical 19-byte packed LEB128 wire representation of:
+/// `[+1], [+2], [+3], [+4], [+5], [+6], [-1, -2, -3, -4, -5, -6]`.
 pub const STAGE0_VCG_CANONICAL_PACKED_CNF: [u8; STAGE0_VCG_PACKED_CNF_LEN] = [
-    2, 0, 4, 0, 6, 0, 8, 0, 10, 0, 12, 0, 3, 5, 7, 9, 11, 13, 0,
+    2, 0, // Clause 1: [+1] CFI & non-privileged RV64IM decode
+    4, 0, // Clause 2: [+2] Arena memory loads/stores strictly in-bounds
+    6, 0, // Clause 3: [+3] MMIO memory loads/stores strictly within authorized aperture
+    8, 0, // Clause 4: [+4] All effective addresses strictly disjoint from Stage-0 Monitor RAM
+    10, 0, // Clause 5: [+5] Counted backward loops & total WCET <= header.wcet_cycles
+    12, 0, // Clause 6: [+6] Every U-mode ECALL carries authorized exit ID (a7 == 93)
+    3, 5, 7, 9, 11, 13, 0, // Clause 7: [-1, -2, -3, -4, -5, -6] (negated safety conjunction)
 ];
 
+/// Canonical 11-byte binary `LRAT` UNSAT proof deriving empty clause `□` (ID 8)
+/// from `[1, 2, 3, 4, 5, 6, 7]` in `O(|P|)` linear time.
 pub const STAGE0_VCG_CANONICAL_LRAT: [u8; 11] = [b'a', 8, 0, 1, 2, 3, 4, 5, 6, 7, 0];
 
+/// Explicit fail-closed Stage-0 VCG rejection reasons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage0VcgError {
     WrongIsa(u32),
@@ -59,6 +90,7 @@ impl RegBounds {
     }
 }
 
+/// Bounded stack table of pending forward CFG branch-merge states (`12 * 520 B ~= 6.2 KiB`).
 const MAX_PENDING_JOINS: usize = 12;
 
 fn record_forward_join(
@@ -106,6 +138,19 @@ fn take_forward_join(
     None
 }
 
+/// True if a recorded forward branch or jump still has to land at or before `last`.
+///
+/// Every recorded target lies after the instruction being swept, so at index `i` this
+/// means "some earlier branch jumps over `i` into `i+1..=last`".
+fn join_pending_within(
+    joins: &[(usize, [RegBounds; 32]); MAX_PENDING_JOINS],
+    count: usize,
+    last: usize,
+) -> bool {
+    joins[..count].iter().any(|j| j.0 <= last)
+}
+
+/// Destination register of a decoded instruction, or `x0` if it writes none.
 #[inline]
 const fn insn_dest_reg(insn: Instruction, word: u32) -> u8 {
     match insn {
@@ -127,6 +172,82 @@ const fn insn_dest_reg(insn: Instruction, word: u32) -> u8 {
         | Instruction::Wfi => reg::ZERO,
         _ => ((word >> 7) & 0x1F) as u8,
     }
+}
+
+#[inline]
+fn fetch(text: &[u8], idx: usize) -> u32 {
+    let off = idx * 4;
+    u32::from_le_bytes([text[off], text[off + 1], text[off + 2], text[off + 3]])
+}
+
+/// Counted loop `head..=back`, closed by `BLTU iv, bound` at `back`.
+#[derive(Clone, Copy)]
+struct CountedLoop {
+    head: usize,
+    back: usize,
+    iv: u8,
+    bound: u8,
+    /// Bit `r` is set if some instruction of the loop writes `x{r}`.
+    written: u32,
+}
+
+/// Finds the first backward (or self-targeting) conditional branch at or after `from`
+/// and checks the syntactic half of the loop rule:
+///
+/// * it is `BLTU iv, bound` with `iv`, `bound` distinct and not `x0`;
+/// * its target is at or after `from`, so accepted loops neither nest nor overlap;
+/// * the body writes `iv` only through `ADDI iv, iv, k` with `k > 0`, and never `bound`.
+fn next_counted_loop(
+    text: &[u8],
+    code_base: u64,
+    from: usize,
+) -> Result<Option<CountedLoop>, Stage0VcgError> {
+    let mut back = from;
+    while back < text.len() / 4 {
+        let (iv, bound, imm) = match decode(fetch(text, back)) {
+            Ok(Instruction::Bltu { rs1, rs2, imm }) if imm <= 0 => (rs1, rs2, imm),
+            Ok(
+                Instruction::Beq { imm, .. }
+                | Instruction::Bne { imm, .. }
+                | Instruction::Blt { imm, .. }
+                | Instruction::Bge { imm, .. }
+                | Instruction::Bgeu { imm, .. },
+            ) if imm <= 0 => (reg::ZERO, reg::ZERO, imm),
+            // Undecodable words are rejected by the sweep itself.
+            _ => {
+                back += 1;
+                continue;
+            }
+        };
+        let pc = code_base + (back as u64) * 4;
+        let dist = (imm.unsigned_abs() / 4) as usize;
+        if (imm & 3) != 0 || dist > back {
+            let target = (back as i128) * 4 + (imm as i128);
+            return Err(Stage0VcgError::InvalidControlFlowTarget { pc, target });
+        }
+        let head = back - dist;
+        if iv == reg::ZERO || bound == reg::ZERO || iv == bound || head < from {
+            return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
+        }
+        let mut written = 0u32;
+        let mut i = head;
+        while i < back {
+            let word = fetch(text, i);
+            if let Ok(insn) = decode(word) {
+                let rd = insn_dest_reg(insn, word);
+                let counts_up =
+                    matches!(insn, Instruction::Addi { rs1, imm, .. } if rs1 == iv && imm > 0);
+                if rd == bound || (rd == iv && !counts_up) {
+                    let pc = code_base + (i as u64) * 4;
+                    return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
+                }
+                written |= 1u32 << rd;
+            }
+            i += 1;
+        }
+        return Ok(Some(CountedLoop { head, back, iv, bound, written }));
+    }
+    Ok(None)
 }
 
 #[inline]
@@ -174,6 +295,11 @@ fn check_mem_access(
         return Err(Stage0VcgError::MonitorVaultOverlap { pc, lo, hi: hi_end });
     }
 
+    // A header whose windows cover the code must not turn into permission to rewrite it.
+    if is_store && ranges_overlap(lo, hi_end, ctx.code_base, ctx.code_end) {
+        return Err(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_end });
+    }
+
     let arena_end = ctx
         .header
         .arena_base
@@ -188,7 +314,9 @@ fn check_mem_access(
         .mmio_base
         .checked_add(ctx.header.mmio_size)
         .ok_or(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_end })?;
-    if ctx.header.mmio_size > 0 && lo >= ctx.header.mmio_base && hi_end <= mmio_end {
+    // Without an MMIO capability bit the header's window authorises nothing.
+    let has_mmio = (ctx.header.cap_flags & (CAP_UART_MMIO | CAP_FB_MMIO)) != 0;
+    if has_mmio && lo >= ctx.header.mmio_base && hi_end <= mmio_end {
         return Ok(());
     }
 
@@ -207,7 +335,6 @@ fn step_alu_or_mem(
     pc: u64,
     regs: &mut [RegBounds; 32],
     ctx: &MemCtx<'_>,
-    loop_iv: Option<(u8, u64)>,
 ) -> Result<bool, Stage0VcgError> {
     match insn {
         Instruction::Lui { rd, imm } => {
@@ -222,18 +349,14 @@ fn step_alu_or_mem(
         }
         Instruction::Addi { rd, rs1, imm } => {
             if rd != reg::ZERO {
-                if let Some((iv_reg, limit)) = loop_iv && rd == iv_reg {
-                    regs[rd as usize] = RegBounds { lo: 0, hi: limit };
+                let b = regs[rs1 as usize];
+                regs[rd as usize] = if let Some(c) = b.is_exact() {
+                    RegBounds::exact(c.wrapping_add((imm as i64) as u64))
+                } else if imm >= 0 && let Some(hi) = b.hi.checked_add(imm as u64) {
+                    RegBounds { lo: b.lo + (imm as u64), hi }
                 } else {
-                    let b = regs[rs1 as usize];
-                    regs[rd as usize] = if let Some(c) = b.is_exact() {
-                        RegBounds::exact(c.wrapping_add((imm as i64) as u64))
-                    } else if imm >= 0 && let Some(hi) = b.hi.checked_add(imm as u64) {
-                        RegBounds { lo: b.lo + (imm as u64), hi }
-                    } else {
-                        RegBounds::top()
-                    };
-                }
+                    RegBounds::top()
+                };
             }
         }
         Instruction::Andi { rd, rs1, imm } => {
@@ -344,11 +467,25 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
     let n_insns = text.len() / 4;
     let mut regs = [RegBounds::top(); 32];
     regs[reg::ZERO as usize] = RegBounds::exact(0);
+    // Sound forward-CFG merge table: every forward branch/JAL records its pre-branch
+    // register state at `target_idx` so fallthrough narrowing never leaks past a merge point.
     let mut pending_joins = [(usize::MAX, [RegBounds::top(); 32]); MAX_PENDING_JOINS];
     let mut pending_join_count = 0usize;
     let mut fallthrough_live = true;
     let mut extra_loop_cycles: u64 = 0;
     let mut terminal_exit = false;
+
+    // Execution starts at `entry_offset` with unknown registers, whatever precedes it.
+    let entry = header.entry_offset as usize;
+    if (entry & 3) != 0 || entry >= text.len() {
+        return Err(Stage0VcgError::InvalidControlFlowTarget { pc: code_base, target: entry as i128 });
+    }
+    record_forward_join(&mut pending_joins, &mut pending_join_count, entry / 4, &regs, code_base)?;
+
+    // The next loop at or after `idx`, and whether every path from its head to `idx`
+    // has already incremented the induction register.
+    let mut next_loop = next_counted_loop(text, code_base, 0)?;
+    let mut iv_advanced = false;
 
     let mut idx = 0usize;
     while idx < n_insns {
@@ -364,6 +501,8 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
                 fallthrough_live = true;
             }
         } else if !fallthrough_live {
+            // Unreachable/dead basic block after unconditional JAL/ECALL: still verify
+            // conservatively under `top()` so hidden illegal or unguarded memory ops fail closed.
             regs = [RegBounds::top(); 32];
             regs[reg::ZERO as usize] = RegBounds::exact(0);
             fallthrough_live = true;
@@ -371,14 +510,54 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
 
         let off = idx * 4;
         let pc = code_base + (off as u64);
-        let word = u32::from_le_bytes([text[off], text[off + 1], text[off + 2], text[off + 3]]);
+        let word = fetch(text, idx);
         let Ok(insn) = decode(word) else {
             return Err(Stage0VcgError::IllegalOrPrivilegedInsn { pc, word });
         };
 
+        if let Some(lp) = next_loop
+            && idx == lp.head
+        {
+            // Loop head: replace the entry state by one that holds on every iteration.
+            // `bound` keeps its value. `iv` is either the entry value or, after the back
+            // edge, below `limit`. Any other register written in the loop is unknown.
+            let limit = regs[lp.bound as usize].is_exact().unwrap_or(0);
+            if limit == 0
+                || limit > (header.wcet_cycles as u64)
+                || join_pending_within(&pending_joins, pending_join_count, lp.back)
+            {
+                let pc = code_base + (lp.back as u64) * 4;
+                return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
+            }
+            let iv_hi = regs[lp.iv as usize].hi.max(limit - 1);
+            let mut r = 1usize;
+            while r < 32 {
+                if (lp.written & (1u32 << r)) != 0 {
+                    regs[r] = RegBounds::top();
+                }
+                r += 1;
+            }
+            regs[lp.iv as usize] = RegBounds { lo: 0, hi: iv_hi };
+            iv_advanced = false;
+            // `iv` may wrap on the first iteration only; from then on it is below `limit`
+            // at the head and grows by at least 1, so the back edge is taken at most
+            // `limit` times. The sweep already counts one pass over the body.
+            let body_len = (lp.back - lp.head + 1) as u64;
+            extra_loop_cycles = extra_loop_cycles.saturating_add(body_len.saturating_mul(limit));
+        }
+
         terminal_exit = false;
         regs[reg::ZERO as usize] = RegBounds::exact(0);
-        if step_alu_or_mem(insn, word, pc, &mut regs, &ctx, None)? {
+        // An increment of `iv` lies on every path to the back edge unless an earlier
+        // branch of the body jumps over it.
+        if let Some(lp) = next_loop
+            && idx >= lp.head
+            && matches!(insn, Instruction::Addi { rd, .. } if rd == lp.iv)
+            && !join_pending_within(&pending_joins, pending_join_count, lp.back)
+        {
+            iv_advanced = true;
+        }
+        if step_alu_or_mem(insn, word, pc, &mut regs, &ctx)? {
             idx += 1;
             continue;
         }
@@ -404,95 +583,18 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
                     return Err(Stage0VcgError::InvalidControlFlowTarget { pc, target });
                 }
                 let target_idx = (target as usize) / 4;
-                if imm < 0 {
-                    let Instruction::Bltu { rs1, rs2, .. } = insn else {
-                        return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                    };
-                    let Some(limit) = regs[rs2 as usize].is_exact() else {
-                        return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                    };
-                    if rs1 == reg::ZERO || rs2 == reg::ZERO || rs1 == rs2 || limit == 0 || limit > (header.wcet_cycles as u64) {
+                if target_idx <= idx {
+                    // Back edge. `next_counted_loop` has checked its shape and the head has
+                    // opened it; what is left is that `iv` grows on every iteration.
+                    if !iv_advanced || next_loop.is_none_or(|lp| lp.back != idx) {
                         return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
                     }
-                    let body_len = (idx - target_idx + 1) as u64;
-                    extra_loop_cycles = extra_loop_cycles.saturating_add(body_len.saturating_mul(limit));
-
-                    let mut iv_monotonic_steps = 0u32;
-                    let mut written_mask = 0u32;
-                    let mut s_idx = target_idx;
-                    while s_idx < idx {
-                        let soff = s_idx * 4;
-                        let spc = code_base + (soff as u64);
-                        let sw = u32::from_le_bytes([text[soff], text[soff + 1], text[soff + 2], text[soff + 3]]);
-                        let Ok(sinsn) = decode(sw) else {
-                            return Err(Stage0VcgError::IllegalOrPrivilegedInsn { pc: spc, word: sw });
-                        };
-                        match sinsn {
-                            Instruction::Beq { imm: bimm, .. }
-                            | Instruction::Bne { imm: bimm, .. }
-                            | Instruction::Blt { imm: bimm, .. }
-                            | Instruction::Bge { imm: bimm, .. }
-                            | Instruction::Bltu { imm: bimm, .. }
-                            | Instruction::Bgeu { imm: bimm, .. }
-                                if bimm < 0 =>
-                            {
-                                return Err(Stage0VcgError::UnboundedBackwardBranch { pc: spc });
-                            }
-                            Instruction::Addi { rd, rs1: src, imm: step } if rd == rs1 => {
-                                if src != rs1 || step <= 0 {
-                                    return Err(Stage0VcgError::UnboundedBackwardBranch { pc: spc });
-                                }
-                                iv_monotonic_steps += 1;
-                            }
-                            _ => {
-                                let rd = insn_dest_reg(sinsn, sw);
-                                if rd == rs1 || rd == rs2 {
-                                    return Err(Stage0VcgError::UnboundedBackwardBranch { pc: spc });
-                                }
-                                if rd != reg::ZERO { written_mask |= 1u32 << (rd as u32); }
-                            }
-                        }
-                        s_idx += 1;
-                    }
-                    if iv_monotonic_steps == 0 {
-                        return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                    }
-
-                    let mut loop_regs = regs;
-                    loop_regs[rs1 as usize] = RegBounds { lo: 0, hi: limit - 1 };
-                    let mut r = 1usize;
-                    while r < 32 {
-                        if (written_mask & (1u32 << (r as u32))) != 0 {
-                            loop_regs[r] = RegBounds::top();
-                        }
-                        r += 1;
-                    }
-                    let mut b_idx = target_idx;
-                    while b_idx < idx {
-                        let boff = b_idx * 4;
-                        let bpc = code_base + (boff as u64);
-                        let bw = u32::from_le_bytes([text[boff], text[boff + 1], text[boff + 2], text[boff + 3]]);
-                        let Ok(binsn) = decode(bw) else {
-                            return Err(Stage0VcgError::IllegalOrPrivilegedInsn { pc: bpc, word: bw });
-                        };
-                        loop_regs[reg::ZERO as usize] = RegBounds::exact(0);
-                        if !step_alu_or_mem(binsn, bw, bpc, &mut loop_regs, &ctx, Some((rs1, limit)))? {
-                            if let Instruction::Ecall = binsn {
-                                if loop_regs[reg::A7 as usize].is_exact() != Some(PCBM_ECALL_EXIT) {
-                                    return Err(Stage0VcgError::UnauthorizedEcall { pc: bpc });
-                                }
-                            } else {
-                                let rd = insn_dest_reg(binsn, bw);
-                                if rd != reg::ZERO { loop_regs[rd as usize] = RegBounds::top(); }
-                            }
-                        }
-                        b_idx += 1;
-                    }
-                    regs = loop_regs;
+                    next_loop = next_counted_loop(text, code_base, idx + 1)?;
+                    iv_advanced = false;
                 } else {
-                    if target_idx > idx {
-                        record_forward_join(&mut pending_joins, &mut pending_join_count, target_idx, &regs, pc)?;
-                    }
+                    // Forward conditional branch: record un-narrowed state at `target_idx` first
+                    // so every CFG merge joins both paths soundly!
+                    record_forward_join(&mut pending_joins, &mut pending_join_count, target_idx, &regs, pc)?;
                     if let Instruction::Bgeu { rs1, rs2, .. } = insn
                         && let Some(bound) = regs[rs2 as usize].is_exact()
                         && bound > 0

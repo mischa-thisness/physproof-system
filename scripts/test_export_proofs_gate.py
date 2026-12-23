@@ -509,16 +509,19 @@ class ArithmeticGateTests(unittest.TestCase):
     KEYS = ("cmos0_vault_gate", "soc_pmp_lock")
 
     @contextlib.contextmanager
-    def _export(self, *options: str) -> Iterator[pathlib.Path]:
-        """Run `ep.main()` without Lean and nanoda."""
+    def _export(self, *options: str, verify_ms: tuple[float, ...] = (1,)) -> Iterator[pathlib.Path]:
+        """Run `ep.main()` without Lean and nanoda; kernel.wasm reports `verify_ms` in turn, then the last again."""
         import ndjson_signature_gate as nsg  # noqa: E402
 
-        kernel = {"standard_axioms_only": True, "decls_checked": 1, "peak_wasm_ram_bytes": 1, "verify_ms": 1}
+        kernel = {"standard_axioms_only": True, "decls_checked": 1, "peak_wasm_ram_bytes": 1}
+        times = iter(verify_ms)
 
         def run(command: list[str], **_: object) -> subprocess.CompletedProcess:
             closure = b'{"meta":{"format":{"version":"3.1.0"}}}\n'
-            answer = closure if "leanexport" in command else json.dumps({**self.PROVED, **kernel})
-            return subprocess.CompletedProcess(command, 0, answer, b"")
+            report = {**self.PROVED, **kernel}
+            if "--wasm" in command:
+                report["verify_ms"] = next(times, verify_ms[-1])
+            return subprocess.CompletedProcess(command, 0, closure if "leanexport" in command else json.dumps(report), b"")
 
         out, wasm = self.dir / "out", self._gz("kernel.wasm", "")
         argv = ["export_proofs.py", "--skip-build", "--keys", ",".join(self.KEYS), "--out-dir", str(out), "--wasm-path", str(wasm)]
@@ -531,20 +534,21 @@ class ArithmeticGateTests(unittest.TestCase):
             mock.patch.object(ep.subprocess, "run", side_effect=run),
             mock.patch.object(nsg, "run_self_test"),
             mock.patch.object(nsg, "audit_ndjson_bytes", return_value={"ok": True, "target_is_proof": True}),
-            mock.patch.object(ag, "check_build"),
+            mock.patch.object(ag, "check_build") as self.kernel_tests,
             contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
             yield out
 
     def test_export_writes_nothing_after_a_refusal(self) -> None:
-        with self._export() as out, mock.patch.object(ag, "check_build") as build:
+        with self._export() as out:
             miscounts = ag.ArithmeticGateError("miscounts")
             for outcomes in ([miscounts], [None, miscounts]):  # one of the two kernels fails: nothing is exported
-                build.side_effect = outcomes
+                self.kernel_tests.side_effect = outcomes
                 with self.assertRaisesRegex(ag.ArithmeticGateError, "miscounts"):
                     ep.main()
                 self.assertEqual(list(out.iterdir()), [])
-            build.reset_mock(side_effect=True)
+            self.kernel_tests.reset_mock(side_effect=True)
             with mock.patch.object(ag, "check_closures", side_effect=ag.ArithmeticGateError("refused")):
                 with self.assertRaisesRegex(ag.ArithmeticGateError, "refused"):
                     ep.main()
@@ -552,15 +556,75 @@ class ArithmeticGateTests(unittest.TestCase):
             results = {key: {"gz_sha256": f"digest of {key}"} for key in self.KEYS}
             with mock.patch.object(ag, "check_closures", return_value=results) as check:
                 self.assertEqual(ep.main(), 0)
-        runner = SCRIPTS_DIR / "wasm_verify_gate.mjs"
-        tested = [mock.call("nanoda-verify", self.VERIFIER), mock.call("kernel.wasm", "node", runner, "--wasm", (self.dir / "kernel.wasm").resolve())]
-        self.assertEqual(build.call_args_list, tested * 2)
+        runner, wasm = SCRIPTS_DIR / "wasm_verify_gate.mjs", (self.dir / "kernel.wasm").resolve()
+        tested = [mock.call("nanoda-verify", self.VERIFIER), mock.call("kernel.wasm", "node", runner, "--wasm", wasm)]
+        self.assertEqual(self.kernel_tests.call_args_list, tested * 2)
         tasks, verifier = check.call_args.args
         self.assertEqual(verifier, self.VERIFIER)
         self.assertEqual([task[:2] for task in tasks], [(key, out / f"{key}.ndjson.gz") for key in self.KEYS])
         self.assertEqual([task[3] for task in tasks], ["zero_axiom", "kernel_pure"])
         report = json.loads((out / "wasm-gate-report.json").read_text(encoding="utf-8"))
         self.assertEqual({row["key"]: row["arithmetic"] for row in report["proofs"]}, results)
+
+    def test_every_closure_needs_a_signature_pin(self) -> None:
+        pins = self.dir / "pins.json"
+        for present in ([], self.KEYS[:1]):
+            pins.write_text(json.dumps({"proofs": {key: {} for key in present}}), encoding="utf-8")
+            with self.subTest(present), self._export("--signature-pins", str(pins)) as out:
+                with self.assertRaisesRegex(RuntimeError, "No signature pin for .*soc_pmp_lock"):
+                    ep.main()
+                self.assertEqual(list(out.iterdir()), [])
+        with self._export("--signature-pins", str(self.dir / "missing.json")), self.assertRaises(FileNotFoundError):
+            ep.main()
+
+    def test_pins_can_be_skipped_only_without_publishing(self) -> None:
+        pins = self.dir / "pins.json"
+        pins.write_text('{"proofs": {}}', encoding="utf-8")
+        options = ("--signature-pins", str(pins), "--no-pin-check")
+        results = {key: {} for key in self.KEYS}
+        with self._export(*options), mock.patch.object(ag, "check_closures", return_value=results):
+            self.assertEqual(ep.main(), 0)
+        with self._export(*options, "--publish"), self.assertRaisesRegex(SystemExit, "--no-pin-check"):
+            ep.main()
+
+    def test_export_without_pins_or_merge_cannot_be_published_later(self) -> None:
+        def passed(tasks: list[tuple], _: object) -> dict[str, dict]:
+            return {key: {"gz_sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for key, path, *_ in tasks}
+
+        pins = self.dir / "pins.json"
+        pins.write_text('{"proofs": {}}', encoding="utf-8")
+        merged = '{"schema": "ppl-proofs-v1", "proofs": []}'
+        with mock.patch.object(ag, "check_closures", side_effect=passed):
+            with self._export() as out:
+                self.assertEqual(ep.main(), 0)
+            (out / "proofs.json").write_text(merged, encoding="utf-8")
+            ep.verify_export_dir(out, list(self.KEYS))
+
+            with self._export("--signature-pins", str(pins), "--no-pin-check") as out:
+                self.assertEqual(ep.main(), 0)
+            (out / "proofs.json").write_text(merged, encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "signature pins were not checked"):
+                ep.verify_export_dir(out, list(self.KEYS))
+
+            with self._export("--no-merge") as out:
+                self.assertEqual(ep.main(), 0)
+            with self.assertRaisesRegex(RuntimeError, "Missing .*proofs.json"):  # the one of the export before
+                ep.verify_export_dir(out, list(self.KEYS))
+
+    def test_time_over_the_limit_is_measured_again(self) -> None:
+        results = {key: {} for key in self.KEYS}
+        cases = {
+            (100.0, 200.0): (0, [[100.0], [200.0]]),
+            (6000.0, 5500.0, 3000.0, 100.0): (0, [[6000.0, 5500.0, 3000.0], [100.0]]),
+            (100.0, 6000.0): (1, [[100.0], [6000.0] * 3]),
+        }
+        for times, (code, samples) in cases.items():
+            with self.subTest(times), self._export(verify_ms=times) as out:
+                with mock.patch.object(ag, "check_closures", return_value=results):
+                    self.assertEqual(ep.main(), code)
+                rows = json.loads((out / "wasm-gate-report.json").read_text(encoding="utf-8"))["proofs"]
+                self.assertEqual([row["verify_ms_samples"] for row in rows], samples)
+                self.assertEqual([row["verify_ms"] for row in rows], [min(s) for s in samples])
 
     def test_export_stops_without_the_public_list(self) -> None:
         ours = [spec for spec in ep.SYSTEM_PROOFS if spec["key"] in self.KEYS]

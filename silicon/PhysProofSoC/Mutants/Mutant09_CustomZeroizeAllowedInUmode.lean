@@ -41,12 +41,25 @@ def custom0DecoderMutant : RtlModule :=
         ]
   }
 
+/-- Outside M-mode the decoder never enables the Vault zeroizer. -/
+abbrev Spec (m : RtlModule) : Prop :=
+  ∀ env : String → BitVec 128,
+    env "priv_mode" ≠ 3#128 →
+    let out := evalWires env m.wires
+    out "zeroize_en" = 0#128
+
+-- CONTROL: custom0DecoderMutant => custom0DecoderModule
 /-- MUST FAIL: U/S-mode executing `pp.zeroize` drives `zeroize_en = 1` when `is_mmode` is omitted. -/
-theorem mutant09_custom0_zeroize_traps_non_mmode (env : String → BitVec 128)
-    (hNonM : env "priv_mode" ≠ 3#128) :
-    let out := evalWires env custom0DecoderMutant.wires
-    out "zeroize_en" = 0#128 := by
+theorem mutant09_custom0_zeroize_traps_non_mmode : Spec custom0DecoderMutant := by
+  intro env hNonM
   have hNeq : (env "priv_mode" == 3#128) = false := beq_false_of_ne hNonM
   simp [custom0DecoderMutant, evalWires, evalExpr, widthMask, hNeq, BitVec.and_assoc, BitVec.and_self]
+
+/-- Counterexample: U-mode executes `pp.zeroize x0, x0` (`0x0000100B`). -/
+theorem mutant09_counterexample : ¬ Spec custom0DecoderMutant := by
+  intro h
+  have h1 := h (fun k => if k = "insn" then 0x100B#128 else 0#128) (by decide)
+  revert h1
+  decide
 
 end PhysProofSoC.Mutants.Mutant09

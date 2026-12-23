@@ -5,12 +5,18 @@ on:
     branches: [main]
     paths:
       - 'metal/**'
+      - 'scripts/check_metal_crates.py'
+      - 'scripts/test_check_metal_crates.py'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
       - '.github/workflows/ci-metal.yml'
   pull_request:
     paths:
       - 'metal/**'
+      - 'scripts/check_metal_crates.py'
+      - 'scripts/test_check_metal_crates.py'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
       - '.github/workflows/ci-metal.yml'
   workflow_dispatch:
 
@@ -44,6 +50,11 @@ jobs:
         with:
           workspaces: metal
 
+      - name: Verify the crate boundary with Cargo and rustc
+        run: |
+          python3 scripts/test_check_metal_crates.py
+          python3 scripts/check_metal_crates.py
+
       - name: Install LLVM objcopy & QEMU system emulators
         run: |
           sudo apt-get update
@@ -51,39 +62,34 @@ jobs:
 
       - name: Run zero-dep Rust workspace tests (incl. PR-0b VCG adversarial negative controls)
         working-directory: metal
-        run: cargo test --workspace --release
+        run: python3 scripts/record_evidence.py cargo-test -- cargo test --workspace --release
 
       - name: Build Stage-0 bare-metal binaries (RV64GC E1 + experimental E0)
         working-directory: metal
-        run: node scripts/build_stage0.mjs
+        run: python3 scripts/record_evidence.py build-stage0 -- node scripts/build_stage0.mjs
 
       - name: Boot RV64GC Stage-0 Monitor, Flight Controller & Noetheron Self-Verifier on QEMU virt
         working-directory: metal
         run: |
           cargo build --manifest-path integration/vm-stage0-bins/Cargo.toml --bin vm-stage0-flight --bin noetheron-rv64-self-verify --target riscv64gc-unknown-none-elf --release
-          OUT=$(timeout 8s qemu-system-riscv64 -machine virt -bios none -nographic -serial mon:stdio -kernel tcb/vm-stage0/target/riscv64gc-unknown-none-elf/release/vm-stage0 || true)
-          echo "$OUT"
-          for tok in STAGE0_AUTH_OK STAGE0_VCG_OK STAGE0_LRAT_OK STAGE0_VERIFIED_BOOT VM_PCBM_OK PCBM_HALT_OK; do
-            echo "$OUT" | grep -q "$tok" || { echo "Missing RV64 token: $tok"; exit 1; }
-          done
-          FOUT=$(timeout 10s qemu-system-riscv64 -machine virt -bios none -nographic -serial mon:stdio -kernel integration/vm-stage0-bins/target/riscv64gc-unknown-none-elf/release/vm-stage0-flight || true)
-          echo "$FOUT"
-          for tok in STAGE0_TAMPER_REJECT_OK STAGE0_VCG_OK STAGE0_LRAT_OK STAGE0_VERIFIED_BOOT; do
-            echo "$FOUT" | grep -q "$tok" || { echo "Missing RV64 flight token: $tok"; exit 1; }
-          done
-          NOUT=$(timeout 10s qemu-system-riscv64 -machine virt -bios none -nographic -serial mon:stdio -kernel integration/vm-stage0-bins/target/riscv64gc-unknown-none-elf/release/noetheron-rv64-self-verify || true)
-          echo "$NOUT"
-          for tok in NOETHERON_RV64GC_BOOT NOETHERON_BDAG_OK NOETHERON_SPOOF94_REJECTED NOETHERON_EDAG_CLASS_A_OK NOETHERON_EDAG_MUTANT_REJECTED NOETHERON_RV64GC_SELF_VERIFY_PASS; do
-            echo "$NOUT" | grep -q "$tok" || { echo "Missing Noetheron RV64 token: $tok"; exit 1; }
-          done
+          python3 scripts/qemu_boots.py
 
       - name: Run Python self-tests & generate metal-status.json artifact
         working-directory: metal
         run: |
           python3 scripts/verify_pcbm_demo.py --self-test
           python3 tools/vmt-qemu-capture/capture_qemu_trace.py --self-test
+          python3 scripts/test_metal_status.py
           python3 scripts/build_metal_status.py --self-test
+          # The gates come from the result files of the steps above, and only if they are for this commit.
           python3 scripts/build_metal_status.py --out metal-status.json
+          python3 - <<'PY'
+          import json
+          gates = json.load(open("metal-status.json", encoding="utf-8"))["gates"]
+          not_passed = [g for g in ("build", "lrat", "qemu_boot") if gates[g] != "pass"]
+          assert not not_passed, f"gates that this job must pass: {not_passed} in {gates}"
+          assert "fail" not in gates.values(), gates
+          PY
 
       - name: Upload metal-status.json artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

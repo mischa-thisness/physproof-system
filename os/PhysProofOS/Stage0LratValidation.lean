@@ -1,17 +1,21 @@
 import Init
 
 /-!
-# PhysProofOS.Stage0LratValidation — Pure-`CIC_0` RV64GC Translation Validation of `stage0-lrat-check`
+# PhysProofOS.Stage0LratValidation — Pure-`CIC_0` proofs about RV64 routines for an LRAT inner loop
 
 Strictly pure Calculus of Inductive Constructions (`CIC_0`):
 - `import Init` ONLY
 - ZERO `propext`, ZERO `Classical.choice`, ZERO `Quot.sound`, ZERO `Quot.lift`, ZERO `opaque`, ZERO `sorry`
 - ZERO `BitVec`, ZERO `String`, ZERO `ofReduceBool`, ZERO `native_decide`
 
-Mechanically validates the exact RV64GC machine-code words emitted live by
-`rustc 1.100.1 --target riscv64gc-unknown-none-elf` (`-C opt-level=2 -C target-feature=-c,-zca
+This is a design study. The routines below are in no Rust source of this repository, and
+`metal/tcb/stage0-lrat-check` does not use them: its code has a different shape and is not covered.
+
+The proofs are about fixed RV64 machine words. According to the first version of this file they were
+produced by `rustc 1.100.1 --target riscv64gc-unknown-none-elf` (`-C opt-level=2 -C target-feature=-c,-zca
 -C panic=abort -C codegen-units=1`, `0` relocations, `0` conditional branches, `0` memory operations,
-`0` callee-saved register writes) for `stage0-lrat-check`'s binary LRAT RUP inner-loop primitives:
+`0` callee-saved register writes); no script of this repository reproduces them. The routines are
+primitives for the inner loop of a binary LRAT RUP check:
 
 1. **`rv64_lrat_decode_wire_lit`** (`6` insns / `24 B`, `0` branches):
    Universally proved over ALL $2^{128}$ 64-bit `(raw, num_vars)` inputs (`rv64_lrat_decode_wire_lit_valid`).
