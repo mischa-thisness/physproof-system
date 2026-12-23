@@ -57,6 +57,7 @@ UNBUILT_LEAN_FILES: list[tuple[str, str]] = [
     ),
     (r"scripts/epistemic_gate_core\.lean", "elaborated by scripts/run_epistemic_sweep.py"),
     (r"scripts/audit_env\.lean", "run by scripts/proof_gate.py"),
+    (r"os/scripts/stage3_nop_sweep\.lean", "test program without theorems, run by ci-os.yml"),
     (r"silicon/PhysProofSoC/LockstepTrace\.lean", "test program without theorems, built and run by scripts/lockstep/lockstep.py"),
 ]
 
@@ -277,6 +278,7 @@ open Lean import I"""
                 write(root, f"{pkg}/{lib}/Basic.lean", "import Init\n")
             write(root, "silicon/PhysProofSoC/Mutants/Mutant01_X.lean", "import PhysProofSoC.Basic\n")
             write(root, "silicon/PhysProofSoC/LockstepTrace.lean", "import PhysProofSoC.Basic\n")
+            write(root, "os/scripts/stage3_nop_sweep.lean", "import PhysProofOS.Basic\n")
             for script in ("epistemic_gate_core", "audit_env"):
                 write(root, f"scripts/{script}.lean", "import Lean\n")
             write(root, ".lake/packages/x/lakefile.lean", "")
