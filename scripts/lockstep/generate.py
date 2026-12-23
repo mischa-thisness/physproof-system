@@ -511,7 +511,7 @@ def directed_programs() -> list[Program]:
     """Short programs for single rules, and one for every difference that `compare.py` accepts."""
     return [
         *basic_programs(), *partial_access_programs(), *mstatus_programs(), *superpage_programs(), *walk_programs(), *csr_programs(),
-        *privilege_programs(), *address_programs(), *reserved_word_programs(), *multiplication_programs(),
+        *privilege_programs(), *pmp_programs(), *address_programs(), *reserved_word_programs(), *multiplication_programs(),
     ]  # fmt: skip
 
 
@@ -1212,28 +1212,6 @@ def mstatus_programs() -> list[Program]:
     for name, operands in (("pp.zeroize", {"rd": 6, "rs1": 5}), ("pp.mac61", {"rd": 6, "rs1": 5, "rs2": 5, "rs3": 5})):
         programs.append(fill_data(machine_program(f"mprv-{name}", mprv_and((name, operands)))))
 
-    def tables_behind_pmp(b: Builder) -> None:
-        """An entry that is not locked refuses one table after the other. It does not restrict M-mode. Then an entry allows
-        the upper half of the page-table entry that the walk needs, so that no single entry decides about all its bytes."""
-        b.csrw("pmpaddr1", ALLOW_ALL[1])
-        b.csrw("pmpcfg0", ALLOW_ALL[0] << 8 | NAPOT)
-        map_pages(b)
-        b.li(7, 0x1800)
-        b.li(8, MPRV | PRIV_S << 11)
-        b.li(20, pages[2])
-        for i, table in enumerate((L0, L1, L2)):
-            b.li(10 + i, napot(table, 0x1000))
-            b.li(13 + i, table + 8 * (pages[2] >> 12 + 9 * i & 0x1FF) + 4 >> 2)
-        b.li(16, ALLOW_ALL[0] << 8 | NA4 | 7)
-        for i in range(6):
-            if i == 3:
-                b.i("csrrw", rs1=16, csr=CSRS["pmpcfg0"])
-            b.i("csrrw", rs1=10 + i, csr=CSRS["pmpaddr0"])
-            for name in ("ld", "sd"):
-                set_mstatus(b, 7, 8)
-                b.i(name, **access(name, 20)[1])
-
-    programs.append(fill_data(machine_program("mprv-page-tables-behind-pmp", tables_behind_pmp)))
     return programs
 
 
@@ -1241,7 +1219,7 @@ def superpage_programs() -> list[Program]:
     """Pages of 2 MiB and of 1 GiB. The models check the rights of a page at each level of the walk on their own."""
     programs = []
     full = V | A | D
-    leaves = [full | rights | user for user in (0, U) for rights in (R, R | W, X, R | X)] + [V | R | W | X | U | bit for bit in (0, A, D)]
+    leaves = [full | rights | user for user in (0, U) for rights in (R, R | W, X, R | X)] + [V | R | W | X | user | bit for user in (0, U) for bit in (0, A, D)]
     first, sizes = 8, (0x200000, 0x40000000)  # the number of the first of these leaves in its table, and the size of a page
 
     def tables(b: Builder) -> None:
@@ -1295,15 +1273,25 @@ def superpage_programs() -> list[Program]:
 
 def walk_programs() -> list[Program]:
     """Page-table entries and values of `satp` that end a walk early or that no other program has, for a load, a store and a
-    fetch of S-mode."""
+    fetch of U-mode and S-mode."""
+    return [program for mode in (PRIV_U, PRIV_S) for program in walks_in_mode(mode)]
+
+
+def walks_in_mode(mode: int) -> list[Program]:
     outside, high = DRAM + (1 << 28), 1 << 34  # no RAM is there, but there would be if the high bits of an address were lost
-    leaf = V | R | W | X | A | D
+    leaf = V | R | W | X | A | D | (U if mode == PRIV_U else 0)
     first = 16  # the number of the first of these entries in its table
+
+    def bad(address: int, pointer: bool) -> list[int]:
+        """Entries that are right except for one thing: V is 0, W is set without R, or a reserved bit is set."""
+        good = address >> 2 | (V if pointer else leaf)
+        return [good ^ V, address >> 2 | leaf ^ R, good | 1 << 54, good | 1 << 63, *(good | bit for bit in (U, A, D) if pointer)]
+
     entries = {
-        L2: [outside >> 2 | V, L1 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20, 21, 29))],
-        L1: [outside >> 2 | V, L0 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20))],
-        L0: [S_CODE >> 2 | V, S_CODE + high >> 2 | leaf, *(S_CODE >> 2 | bits for bits in (leaf ^ D, leaf ^ A, leaf ^ R ^ W ^ A, leaf ^ W, leaf ^ R ^ W))],
-    }
+        L2: [outside >> 2 | V, L1 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20, 21, 29)), *bad(L1, True)],
+        L1: [outside >> 2 | V, L0 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20)), *bad(L0, True)],
+        L0: [S_CODE >> 2 | V, S_CODE + high >> 2 | leaf, *(S_CODE >> 2 | bits for bits in (leaf ^ D, leaf ^ A, leaf ^ R ^ W ^ A, leaf ^ W, leaf ^ R ^ W, leaf ^ X, leaf ^ U)), *bad(S_CODE, False)],
+    }  # fmt: skip
     sizes = {L2: 1 << 30, L1: 1 << 21, L0: 1 << 12}
     offset = S_CODE - DRAM  # inside each page
     starts = {L2: (first << 30) + offset, L1: DRAM + (first << 21) + offset, L0: DRAM + (first << 12)}
@@ -1319,6 +1307,7 @@ def walk_programs() -> list[Program]:
         b.dword(VAULT, DRAM >> 2 | leaf)
         b.dword(VAULT + 8 * 4, S_CODE >> 2 | leaf)
         b.dword(VAULT + 8 * 2, L1 >> 2 | V)
+        b.dword(L0 + 8 * 4, S_CODE >> 2 | leaf)
         b.at(S_CODE, lambda: b.i("ecall"))
         b.li(5, 0x0102030405060708)
         b.li(7, 0x1800 | MPRV)
@@ -1339,7 +1328,7 @@ def walk_programs() -> list[Program]:
     def every_entry(level: int, fetch: bool):
         def body(b: Builder) -> None:
             tables(b)
-            b.li(8, PRIV_S << 11 | (0 if fetch else MPRV))
+            b.li(8, mode << 11 | (0 if fetch else MPRV))
             b.li(20, starts[level])
             b.li(21, sizes[level])
             b.i("addi", rd=COUNTER, imm=len(entries[level]))
@@ -1356,7 +1345,7 @@ def walk_programs() -> list[Program]:
 
         def body(b: Builder) -> None:
             tables(b)
-            b.li(8, PRIV_S << 11 | (0 if fetch else MPRV))
+            b.li(8, mode << 11 | (0 if fetch else MPRV))
             b.li(20, S_CODE)
             for i, root in enumerate(roots):
                 b.li(9 + i, root)
@@ -1366,10 +1355,33 @@ def walk_programs() -> list[Program]:
 
         return body
 
+    def tables_behind_pmp(fetch: bool):
+        """An entry that is not locked refuses one table after the other. It does not restrict M-mode. Then an entry allows
+        the upper half of the page-table entry that the walk needs, so that no single entry decides about all its bytes."""
+
+        def body(b: Builder) -> None:
+            tables(b)
+            b.csrw("pmpaddr1", ALLOW_ALL[1])
+            b.csrw("pmpcfg0", ALLOW_ALL[0] << 8 | NAPOT)
+            b.li(8, mode << 11 | (0 if fetch else MPRV))
+            b.li(20, S_CODE)
+            for i, table in enumerate((L0, L1, L2)):
+                b.li(10 + i, napot(table, 0x1000))
+                b.li(13 + i, table + 8 * (S_CODE >> 12 + 9 * i & 0x1FF) + 4 >> 2)
+            b.li(16, ALLOW_ALL[0] << 8 | NA4 | 7)
+            for i in range(6):
+                if i == 3:
+                    b.i("csrrw", rs1=16, csr=CSRS["pmpcfg0"])
+                b.i("csrrw", rs1=10 + i, csr=CSRS["pmpaddr0"])
+                use(b, fetch)
+
+        return body
+
     programs = []
     for fetch, name in ((False, "accesses"), (True, "fetches")):
-        programs += [machine_program(f"{name}-with-every-entry-of-level-{2 - i}", every_entry(level, fetch)) for i, level in enumerate(entries)]
-        programs.append(machine_program(f"{name}-with-every-root-table", every_root(fetch)))
+        programs += [machine_program(f"{name}-in-mode-{mode}-with-every-entry-of-level-{2 - i}", every_entry(level, fetch)) for i, level in enumerate(entries)]
+        programs.append(machine_program(f"{name}-in-mode-{mode}-with-every-root-table", every_root(fetch)))
+        programs.append(machine_program(f"{name}-in-mode-{mode}-with-tables-behind-pmp", tables_behind_pmp(fetch)))
     return programs
 
 
@@ -1380,7 +1392,7 @@ def every_csr_form(csr: int, source: int, immediate: int, rd: int = 6) -> list[t
 
 
 def csr_programs() -> list[Program]:
-    """The registers of `Stage3Aux` in the Lean model, the counters, and the registers that are constant 0."""
+    """Every CSR instruction with every register."""
     programs = []
 
     def forms(csr: int, sources: list[int], immediates: list[int], *others: int):
@@ -1392,17 +1404,24 @@ def csr_programs() -> list[Program]:
             for part in (slice(5), slice(5, 7)):  # the last two are illegal in the emulator
                 for i, immediate in enumerate(immediates):
                     for name, operands in every_csr_form(csr, 5 + i % len(sources), immediate, rd=20)[part]:
+                        if name == "csrrs" and operands.get("rs1"):  # another value than the one that `csrrw` has written
+                            operands["rs1"] = 5 + (i + 1) % len(sources)
                         b.i(name, **operands)
                         for other in (csr, *others):
                             b.i("csrrs", rd=21, csr=other)
 
         return body
 
-    wide = [MASK64, 0x5555555555555555, 0x123456789ABCDEF3, 0xFFF]
-    for name in ("mscratch", "menvcfg", "senvcfg", "sstatus", "stvec", "sscratch", "sepc", "stval"):
+    wide = [MASK64, 0x5555555555555555, 0x123456789ABCDEF2, 0xFFF]
+    names = ["mscratch", "menvcfg", "senvcfg", "mstatus", "sstatus", "mtvec", "stvec", "sscratch", "mepc", "sepc", "mtval", "stval", "misa"]
+    for name in [*names, *(f"pmpaddr{i}" for i in range(8))]:
         programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], wide, [31, 1, 21, 10])))
-    # The register holds the number of an exception after every one of these writes, because of DEV-ISA-025.
-    programs.append(machine_program("every-access-to-scause", forms(CSRS["scause"], [13], [5, 2, 7])))
+    # The registers hold the number of an exception after every one of these writes, because of DEV-ISA-025.
+    for name in ("mcause", "scause"):
+        programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], [5, 8], [5, 2, 7])))
+    # No entry is locked, and the mode of `satp` is one that exists.
+    programs.append(machine_program("every-access-to-pmpcfg0", forms(CSRS["pmpcfg0"], [0x1F0F171B1D190F18, 0x7F01020304050607], [31, 1, 21, 10])))
+    programs.append(machine_program("every-access-to-satp", forms(CSRS["satp"], [SATP, 8 << 60 | 0x5555555555555], [31, 1, 21, 10])))
     for name, other in (("mcycle", "minstret"), ("minstret", "mcycle")):
         programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], [1000, MASK64, 0], [9, 31, 0], CSRS[other])))
 
@@ -1513,22 +1532,102 @@ def privilege_programs() -> list[Program]:
             for status in (SPP | 0x22, 0x20 | SUM | MXR | TVM | TW | TSR):
                 in_mode(f"traps-from-mode-{mode}-{name}-{status:x}", mode, *traps, before=other_handler(vectored), status=status)
 
-    def locks(b: Builder) -> None:
-        """Locked entries of every kind, each behind one that is not locked. Only a locked TOR entry also locks the address of
-        the entry before it. No region has RAM."""
-        address = DRAM + (1 << 28) >> 2
-        kinds = (OFF, LOCK | NA4 | 7, OFF, LOCK | NAPOT | 7, OFF, LOCK | OFF | PMP_R, OFF, LOCK | TOR | 7)
-        for i in range(8):
-            b.csrw(f"pmpaddr{i}", address + 0x40 * i)
-        b.csrw("pmpcfg0", sum(kind << 8 * i for i, kind in enumerate(kinds)))
-        for i in range(8):
-            b.csrw(f"pmpaddr{i}", address + 0x1000)
-            b.i("csrrs", rd=5 + i, csr=CSRS[f"pmpaddr{i}"])
-        for value in (0x0F0F0F0F0F0F0F0F, 0, MASK64):
-            b.csrw("pmpcfg0", value)
-            b.i("csrrs", rd=5, csr=CSRS["pmpcfg0"])
+    return programs
 
-    programs.append(machine_program("pmp-locks-of-every-kind", locks))
+
+def pmp_programs() -> list[Program]:
+    """Every kind of PMP entry, locked or not, for each kind of access in each mode, and at each of the eight places."""
+    page, kinds = DATA_PAGES[0], {"tor": TOR, "na4": NA4, "napot": NAPOT}
+    programs = []
+
+    def load_store_and_fetch(mode: int, lock: int):
+        """Two regions of each kind: one for loads and stores and one for fetches. The word in each region returns to x1. The
+        first entry is the lower bound of the second one, and the last one allows everything that is not in a region. A trap
+        goes on at x30 in the same mode."""
+        regions = [kind | rights for kind in kinds.values() for rights in (PMP_R | PMP_W, 4)]
+        ends = [page, page + 16, page + 32, *(page + 16 * i for i in (2, 3)), *(napot(page + 16 * i, 16) << 2 for i in (4, 5))]
+
+        def body(b: Builder) -> None:
+            b.at(HANDLER, lambda: [b.i("csrrw", rs1=RESUME, csr=CSRS["mepc"]), b.i("mret")])
+            for i, end in enumerate(ends):
+                b.csrw(f"pmpaddr{i}", end >> 2)
+            b.csrw("pmpaddr7", ALLOW_ALL[1])
+            b.csrw("pmpcfg0", sum((lock | cfg) << 8 * (i + 1) for i, cfg in enumerate(regions)) | ALLOW_ALL[0] << 56)
+            for i in range(len(regions)):
+                b.at(page + 16 * i, lambda: b.i("jalr", rs1=1))
+            b.li(5, encode("jalr", rs1=1))
+            b.li(20, page)
+
+            def use() -> None:
+                for i in range(len(regions)):
+                    for name, operands in (access("lw", 20, 16 * i), access("sw", 20, 16 * i), ("jalr", {"rd": 1, "rs1": 20, "imm": 16 * i})):
+                        b.i("auipc", rd=RESUME)
+                        b.i("addi", rd=RESUME, rs1=RESUME, imm=12)
+                        b.i(name, **operands)
+                b.i("jal")
+
+            if mode == PRIV_M:
+                return use()
+            b.enter(mode, U_CODE)
+            b.at(U_CODE, use)
+
+        return body
+
+    for mode in (PRIV_U, PRIV_S, PRIV_M):
+        for lock, name in ((0, "open"), (LOCK, "locked")):
+            programs.append(machine_program(f"{name}-pmp-entries-in-mode-{mode}", load_store_and_fetch(mode, lock)))
+            programs[-1].steps = 150
+
+    def address(kind: int, i: int) -> int:
+        """The entry with the number `i` begins at offset 16 * i of the page if a TOR entry has the one before as its bound."""
+        return {OFF: page + 16 * (i + 1) >> 2, TOR: page + 16 * i + 4 >> 2, NA4: page + 16 * i >> 2, NAPOT: napot(page + 16 * i, 8)}[kind]
+
+    def with_every_entry(kind: int):
+        """The rights of the mode in MPP. No entry allows anything else."""
+
+        def body(b: Builder) -> None:
+            for i in range(8):
+                b.csrw(f"pmpaddr{i}", address(OFF if kind == TOR else kind, i))
+            b.li(7, 0x1800)
+            b.li(8, MPRV)
+            b.li(9, MPRV | PRIV_S << 11)
+            b.li(20, page)
+            for reg, rights in ((10, PMP_R | PMP_W), (11, 4)):
+                b.li(reg, sum((kind | rights) << 8 * i for i in range(8)))
+            for reg in (10, 11):
+                b.i("csrrw", rs1=reg, csr=CSRS["pmpcfg0"])
+                for i in range(16):
+                    set_mstatus(b, 7, 8 + i % 2)
+                    b.i("lw", rd=6, rs1=20, imm=16 * (i // 2))
+
+        return body
+
+    def with_locks(kind: int, place: int):
+        """Every second entry is locked and refuses stores. Nothing can change such an entry, and a locked TOR entry also keeps
+        the address of the entry before it. An aligned doubleword of which an entry decides about one half is refused."""
+
+        def body(b: Builder) -> None:
+            for i in range(8):
+                b.csrw(f"pmpaddr{i}", address(kind if i % 2 == place else OFF, i))
+            b.csrw("pmpcfg0", sum((LOCK | kind | PMP_R | 4) << 8 * i for i in range(place, 8, 2)))
+            b.li(20, page)
+            b.li(21, DRAM + (1 << 28) >> 2)  # no RAM is there
+            for i in range(8):
+                b.i("csrrw", rd=5, rs1=21, csr=CSRS[f"pmpaddr{i}"])
+                b.i("csrrs", rd=5, csr=CSRS[f"pmpaddr{i}"])
+            for value in (0x0F0F0F0F0F0F0F0F, 0):
+                b.csrw("pmpcfg0", value)
+                b.i("csrrs", rd=5, csr=CSRS["pmpcfg0"])
+            for i in range(8):
+                for name in ("ld", "sw"):
+                    b.i(name, **access(name, 20, 16 * i)[1])
+
+        return body
+
+    for name, kind in kinds.items():
+        programs.append(fill_data(machine_program(f"eight-pmp-entries-of-kind-{name}", with_every_entry(kind))))
+    for name, kind in {"off": OFF, **kinds}.items():
+        programs += [fill_data(machine_program(f"locked-pmp-entries-of-kind-{name}-from-{place}", with_locks(kind, place))) for place in (0, 1)]
     return programs
 
 
