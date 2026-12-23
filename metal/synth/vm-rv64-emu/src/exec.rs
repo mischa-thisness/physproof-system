@@ -122,13 +122,11 @@ pub struct Rv64Emulator {
 
     // Machine-mode CSRs.
     pub mstatus: u64,
-    pub mie: u64,
     pub mtvec: u64,
     pub mscratch: u64,
     pub mepc: u64,
     pub mcause: u64,
     pub mtval: u64,
-    pub mip: u64,
     pub satp: u64,
 
     // 8-entry RV64 PMP unit.
@@ -191,13 +189,11 @@ impl Rv64Emulator {
             instret_off: 0,
             stopped: None,
             mstatus: 0x2_0000_0000, // UXL = 2: U-mode has 64 bits
-            mie: 0,
             mtvec: 0,
             mscratch: 0,
             mepc: 0,
             mcause: 0,
             mtval: 0,
-            mip: 0,
             satp: 0,
             pmpcfg0: 0,
             pmpaddr: [0; 8],
@@ -684,17 +680,16 @@ impl Rv64Emulator {
         csr_exists(addr) && !(write && read_only) && (self.priv_mode == PrivMode::Machine || min_priv == 0)
     }
 
-    /// Read a CSR (M-mode view).
+    /// Read a CSR (M-mode view). The CSRs that exist and are not listed are constant 0, as in `PhysProofISA.Stage3Isa`. Among
+    /// them are `mie` and `mip`: there are no interrupts, and a bit of `mie` may be read-only 0 if its interrupt cannot occur.
     pub fn read_csr_mmode(&self, addr: u16) -> u64 {
         match addr {
             csr::MSTATUS => self.mstatus,
-            csr::MIE => self.mie,
             csr::MTVEC => self.mtvec,
             csr::MSCRATCH => self.mscratch,
             csr::MEPC => self.mepc,
             csr::MCAUSE => self.mcause,
             csr::MTVAL => self.mtval,
-            csr::MIP => self.mip,
             csr::SATP => self.satp,
             csr::MCYCLE => self.cycles.wrapping_add(self.cycle_off),
             MINSTRET => self.cycles.wrapping_add(self.instret_off),
@@ -708,14 +703,11 @@ impl Rv64Emulator {
     pub fn write_csr_mmode(&mut self, addr: u16, val: u64) {
         match addr {
             csr::MSTATUS => self.mstatus = legal_mstatus(self.mstatus, val),
-            // Without S-mode only the enable bits of the M-mode interrupts exist, and no bit of `mip` can be written.
-            csr::MIE => self.mie = val & 0x888,
             csr::MTVEC => self.mtvec = legal_mtvec(self.mtvec, val),
             csr::MSCRATCH => self.mscratch = val,
             csr::MEPC => self.mepc = val & !0b11,
             csr::MCAUSE => self.mcause = val,
             csr::MTVAL => self.mtval = val,
-            csr::MIP => {}
             // `cycles` includes the step that writes. The next instruction reads `val` from `minstret`, since the write
             // replaces the count of the writing instruction, and `val + 1` from `mcycle`.
             csr::MCYCLE => self.cycle_off = val.wrapping_sub(self.cycles),

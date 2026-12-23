@@ -177,16 +177,22 @@ fn a_stopped_machine_can_be_started_again() {
     assert_eq!((m.step(), m.regs[T1 as usize]), (None, 1));
 }
 
-/// Section 3.1.9: without S-mode only the enable bits of the M-mode interrupts exist, and software
-/// cannot write the pending bits of M-mode.
+/// Section 3.1.9: a bit of `mie` may be read-only 0 if its interrupt can never become pending. The emulator has no interrupts,
+/// so `mie` and `mip` are 0. Their addresses exist: a write is ignored and is no illegal instruction.
 #[test]
-fn mie_and_mip_hold_only_the_bits_of_machine_mode() {
+fn mie_and_mip_are_0_because_there_are_no_interrupts() {
     let mut m = machine(&[]);
     m.write_csr_mmode(csr::MIE, u64::MAX);
     m.write_csr_mmode(csr::MIP, u64::MAX);
     m.write_csr_mmode(csr::MSCRATCH, u64::MAX);
     let read = [csr::MIE, csr::MIP, csr::MSCRATCH].map(|address| m.read_csr_mmode(address));
-    assert_eq!(read, [0x888, 0, u64::MAX]);
+    assert_eq!(read, [0, 0, u64::MAX]);
+
+    let write = |csr| I::Csrrw { rd: ZERO, rs1: S1, csr };
+    let mut m = machine(&[write(csr::MIE), write(csr::MIP), I::Csrrs { rd: A0, rs1: ZERO, csr: csr::MIE }]);
+    (m.regs[S1 as usize], m.regs[A0 as usize]) = (u64::MAX, 1);
+    assert_eq!([m.step(), m.step(), m.step()], [None; 3]);
+    assert_eq!((m.pc, m.regs[A0 as usize]), (CODE + 12, 0));
 }
 
 /// Section 3.1.6.3: with `MPRV = 1` loads and stores of M-mode have the rights of the mode in `MPP`. Fetches keep those
