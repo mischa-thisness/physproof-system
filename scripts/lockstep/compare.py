@@ -208,9 +208,10 @@ class State:
         return None
 
     def pmp_allows(self, pa: int, width: int, kind: int, priv: int) -> bool:
-        """Every byte may be accessed, and an aligned doubleword is not split between two entries."""
+        """Every byte may be accessed, and an aligned access is not split between two entries. For the reference that includes
+        the pieces of 5, 6 and 7 bytes whose address is a multiple of their width."""
         entries = [self.pmp_entry(pa + i) for i in range(width)]
-        if width == 8 and pa % 8 == 0 and entries[0] != entries[4]:
+        if pa % width == 0 and len(set(entries)) > 1:
             return False
         return all(priv == 3 if e is None else priv == 3 and not e[1] & LOCK or bool(e[1] & kind >> 1) for e in entries)
 
@@ -244,7 +245,7 @@ class State:
         if self.pmp_allows(pa, width, kind, priv):
             return None if memory or device else access_fault, pa, va
         # The first byte that PMP refuses. An access that is not completely in memory and an aligned one are refused as a whole.
-        refused = [i for i in range(width) if not self.pmp_allows(pa + i, 1, kind, priv)] if memory and (width, pa % 8) != (8, 0) else [0]
+        refused = [i for i in range(width) if not self.pmp_allows(pa + i, 1, kind, priv)] if memory and pa % width else [0]
         return access_fault, pa, va + refused[0] & MASK64
 
     def load(self, pa: int, width: int) -> int:

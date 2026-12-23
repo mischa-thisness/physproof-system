@@ -557,6 +557,18 @@ class SailRules(unittest.TestCase):
         self.refuses(a, f"{fault} {first} {second}", f"{state} {self.READ_ONLY}")
         self.refuses(f"{a} {first}", f"{fault} {first}", f"{state} {self.READ_ONLY}")  # the models store nothing
 
+    def test_a_piece_that_counts_as_aligned_needs_one_pmp_entry(self) -> None:
+        """Entry 0 decides about 80003ffc to 80003fff, and entry 1 about the rest. Both allow everything."""
+        load = rv64.encode("ld", rd=5, rs1=6)
+        state = f"{self.TWO_PAGES} {self.SCALE} {self.READ_WRITE} pmpaddr0=20000fff pmpaddr1=3fffffffffffff pmpcfg0=1f17"
+        # 80003ffa is a multiple of the 6 bytes that are in the first page. 80003ffb is not a multiple of 5.
+        for address, whole in ((0x1FFA, True), (0x1FFB, False)):
+            a = trap(0x80000008, load, 0, 4, address)
+            done, fault = f"80000008 {load:08x} 0", trap(0x80000008, load, 0, 5, address)
+            with self.subTest(hex(address)):
+                (self.accepts if whole else self.refuses)(a, fault, f"{state} x6={address:x}")
+                (self.refuses if whole else self.accepts)(a, done, f"{state} x6={address:x}")
+
 
 class SailLog(unittest.TestCase):
     """The conversion of a log. `scripts/check.py lockstep-sail` runs the simulator itself."""

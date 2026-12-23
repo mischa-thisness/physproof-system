@@ -1047,6 +1047,19 @@ def partial_access_programs() -> list[Program]:
     end = DRAM + DRAM_SIZE
     programs.append(user_program("accesses-over-the-end-of-ram-behind-pmp", end_of_ram, ((NA4, end - 4 >> 2),), before=registers(end, False)))
 
+    def pages_in_a_row(b: Builder) -> None:
+        """Maps the page after 0x80005000, so that U-mode may use it, to a page whose address is a multiple of 6."""
+        registers(0x80006000, True)(b)
+        b.dword(L0 + 8 * 6, DATA_PAGES[3] >> 2 | V | R | W | U | A | D)
+
+    # An access across a page has two pieces in the Sail model. A piece of 6 bytes at a multiple of 6 counts as aligned there,
+    # so that no two PMP entries may decide about it, also if both allow it.
+    for name in ("ld", "sd"):
+        for piece, imm, word in (("first", -6, page + 0xFFC), ("second", -2, DATA_PAGES[3] + 4)):
+            use = access(name, 20, imm)
+            program = user_program(f"{name}-across-a-page-with-two-entries-for-the-{piece}-piece", lambda b: b.i(use[0], **use[1]), ((NA4 | 7, word >> 2),), before=pages_in_a_row)
+            programs.append(fill_data(program))
+
     def with_mprv(b: Builder) -> None:
         """No PMP entry decides about the word at offset 8, so that M-mode may use it and the other modes may not."""
         for i, bound in enumerate((page + 8 >> 2, page + 12 >> 2, (1 << 54) - 1)):
@@ -1176,7 +1189,7 @@ def csr_programs() -> list[Program]:
     wide = [MASK64, 0x5555555555555555, 0x123456789ABCDEF3, 0xFFF]
     for name in ("mscratch", "menvcfg", "senvcfg", "sstatus", "stvec", "sscratch", "sepc", "stval"):
         programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], wide, [31, 1, 21, 10])))
-    # Only numbers of exceptions are written and result (DEV-ISA-025).
+    # The register holds the number of an exception after every one of these writes, because of DEV-ISA-025.
     programs.append(machine_program("every-access-to-scause", forms(CSRS["scause"], [13], [5, 2, 7])))
     for name, other in (("mcycle", "minstret"), ("minstret", "mcycle")):
         programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], [1000, MASK64], [9, 31], CSRS[other])))
