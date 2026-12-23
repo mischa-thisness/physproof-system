@@ -453,12 +453,26 @@ FAULTS = [
         soc(f"{name} does not change {csr}", CSR_WRITE, f"if !(csr == {number:#x} && f3 == {f3}) {{ {CSR_WRITE} }}")
         for name, f3, csr, number in (("csrrs", 2, "satp", 0x180), ("csrrs", 2, "stvec", 0x105), ("csrrc", 3, "mtvec", 0x305), ("csrrsi", 6, "pmpcfg0", 0x3A0), ("csrrci", 7, "mstatus", 0x300), ("csrrci", 7, "pmpaddr6", 0x3B6))
     ),
+    # Registers that are constant.
+    soc("a write to pmpaddr8 changes pmpaddr0", "CSR_PMPADDR0..=CSR_PMPADDR7 => {\n                let idx = (csr - CSR_PMPADDR0) as usize;", "CSR_PMPADDR0..=0x3B8 => {\n                let idx = ((csr - CSR_PMPADDR0) & 7) as usize;"),
+    soc("a write to pmpcfg2 changes pmpcfg0", "CSR_PMPCFG0 => {\n                let mut merged", "CSR_PMPCFG0 | 0x3A2 => {\n                let mut merged"),
+    *(
+        fault
+        for csr in (0xF11, 0xF12, 0xF13, 0xF15)
+        for fault in (
+            soc(f"csrrw to the read-only register {csr:#x} does not trap", WRITE, WRITE.replace("|| ro ||", f"|| (ro && csr != {csr:#x}) ||")),
+            soc(f"csrrs to the read-only register {csr:#x} does not trap", READ_OR_SET, READ_OR_SET.replace("&& ro)", f"&& ro && csr != {csr:#x})")),
+        )
+    ),
+    *(soc(f"csrrw to the constant register {csr:#x} traps", WRITE, WRITE.replace("|| ro ||", f"|| ro || csr == {csr:#x} ||")) for csr in (0x330, 0x3A2, 0x3B8, 0x3BF, 0xB04)),
+    # The bits of a page-table entry that are for software.
+    *(soc(f"bit {bit} of an entry of level {level} is reserved", RESERVED.format(level), f"pte{level} >> {bit} & 1 != 0 || {RESERVED.format(level)}") for level in range(3) for bit in (8, 9)),
     # Fetches from places without RAM, and from the last word of RAM.
     *(
         soc(f"a fetch from the {name} reads 0", NO_RAM, f"if {where} {{\n (0u32, FETCH_OK, false)\n }} else {NO_RAM}")
         for name, where in (("UART", "pc_pa >> 3 == UART0_BASE >> 3"), ("MAC unit", "pc_pa >> 12 == 0x10001"))
     ),
-    soc("U-mode fetches 0 from the vault", "(self.mem_u32(pc_pa), FETCH_OK, ce)", "(if in_vault(pc_pa) && !ce { 0 } else { self.mem_u32(pc_pa) }, FETCH_OK, ce)"),
+    *(soc(f"{mode}-mode fetches 0 from the vault", "(self.mem_u32(pc_pa), FETCH_OK, ce)", f"(if in_vault(pc_pa) && self.arch.priv_mode == PRIV_{mode} {{ 0 }} else {{ self.mem_u32(pc_pa) }}, FETCH_OK, ce)") for mode in "US"),
     vm("a fetch from the UART reads 0", "self.check_pmp_range(pc, 4, AccessKind::Exec)?;", "self.check_pmp_range(pc, 4, AccessKind::Exec)?;\n        if pc >> 3 == UART0_MMIO_BASE >> 3 { return Ok(0); }"),
     vm("a fetch from the last word of RAM is refused", "if off + 4 > self.ram.len() {", "if off + 4 >= self.ram.len() {"),
     vm("a fetch uses 39 bits of the address", "let off = pc\n", "let off = (pc & 0x7F_FFFF_FFFF)\n"),

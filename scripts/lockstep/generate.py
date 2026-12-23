@@ -1282,15 +1282,16 @@ def walks_in_mode(mode: int) -> list[Program]:
     leaf = V | R | W | X | A | D | (U if mode == PRIV_U else 0)
     first = 16  # the number of the first of these entries in its table
 
-    def bad(address: int, pointer: bool) -> list[int]:
-        """Entries that are right except for one thing: V is 0, W is set without R, or a reserved bit is set."""
+    def variants(address: int, pointer: bool) -> list[int]:
+        """Two entries that are right, with one of the bits that are for software, and entries that are right except for one
+        thing: V is 0, W is set without R, or a reserved bit is set."""
         good = address >> 2 | (V if pointer else leaf)
-        return [good ^ V, address >> 2 | leaf ^ R, good | 1 << 54, good | 1 << 63, *(good | bit for bit in (U, A, D) if pointer)]
+        return [good | 1 << 8, good | 1 << 9, good ^ V, address >> 2 | leaf ^ R, good | 1 << 54, good | 1 << 63, *(good | bit for bit in (U, A, D) if pointer)]
 
     entries = {
-        L2: [outside >> 2 | V, L1 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20, 21, 29)), *bad(L1, True)],
-        L1: [outside >> 2 | V, L0 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20)), *bad(L0, True)],
-        L0: [S_CODE >> 2 | V, S_CODE + high >> 2 | leaf, *(S_CODE >> 2 | bits for bits in (leaf ^ D, leaf ^ A, leaf ^ R ^ W ^ A, leaf ^ W, leaf ^ R ^ W, leaf ^ X, leaf ^ U)), *bad(S_CODE, False)],
+        L2: [outside >> 2 | V, L1 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20, 21, 29)), *variants(L1, True)],
+        L1: [outside >> 2 | V, L0 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20)), *variants(L0, True)],
+        L0: [S_CODE >> 2 | V, S_CODE + high >> 2 | leaf, *(S_CODE >> 2 | bits for bits in (leaf ^ D, leaf ^ A, leaf ^ R ^ W ^ A, leaf ^ W, leaf ^ R ^ W, leaf ^ X, leaf ^ U)), *variants(S_CODE, False)],
     }  # fmt: skip
     sizes = {L2: 1 << 30, L1: 1 << 21, L0: 1 << 12}
     offset = S_CODE - DRAM  # inside each page
@@ -1379,7 +1380,9 @@ def walks_in_mode(mode: int) -> list[Program]:
 
     programs = []
     for fetch, name in ((False, "accesses"), (True, "fetches")):
-        programs += [machine_program(f"{name}-in-mode-{mode}-with-every-entry-of-level-{2 - i}", every_entry(level, fetch)) for i, level in enumerate(entries)]
+        for i, level in enumerate(entries):
+            programs.append(machine_program(f"{name}-in-mode-{mode}-with-every-entry-of-level-{2 - i}", every_entry(level, fetch)))
+            programs[-1].steps = 600
         programs.append(machine_program(f"{name}-in-mode-{mode}-with-every-root-table", every_root(fetch)))
         programs.append(machine_program(f"{name}-in-mode-{mode}-with-tables-behind-pmp", tables_behind_pmp(fetch)))
     return programs
@@ -1392,7 +1395,7 @@ def every_csr_form(csr: int, source: int, immediate: int, rd: int = 6) -> list[t
 
 
 def csr_programs() -> list[Program]:
-    """Every CSR instruction with every register."""
+    """Every CSR instruction with every register that holds a value, and with some of those that are constant."""
     programs = []
 
     def forms(csr: int, sources: list[int], immediates: list[int], *others: int):
@@ -1437,9 +1440,10 @@ def csr_programs() -> list[Program]:
 
     programs.append(machine_program("counters-and-traps", steps_that_trap))
 
-    # sie, sip, `mcountinhibit`, two event counters and two selectors of events have no name in rv64.py.
+    # sie, sip, `mcountinhibit`, three event counters, three selectors of events, and registers of the PMP entries 8 to 63 that
+    # do not exist here. They have no name in rv64.py.
     constant = [CSRS[name] for name in ("mie", "mip", "medeleg", "mideleg", "mcounteren", "scounteren")]
-    constant += [0x104, 0x144, 0x320, 0xB03, 0xB1F, 0x323, 0x33F]
+    constant += [0x104, 0x144, 0x320, 0xB03, 0xB04, 0xB1F, 0x323, 0x330, 0x33F, 0x3A2, 0x3B8, 0x3BF]
 
     def writes_to_constants(b: Builder) -> None:
         for name in ("mscratch", "mcause", "mtval"):  # so that reading one of them instead of a constant shows
@@ -1452,6 +1456,17 @@ def csr_programs() -> list[Program]:
                 b.i("csrrs", rd=7, csr=csr)
 
     programs.append(machine_program("writes-to-registers-that-stay-0", writes_to_constants))
+
+    def writes_to_read_only(b: Builder) -> None:
+        """`mvendorid` to `mconfigptr`. A write traps, and `csrrs` or `csrrc` with x0 is only a read."""
+        short_handler(b)
+        b.li(7, MASK64)
+        for part in (slice(5), slice(5, 7)):
+            for csr in range(0xF11, 0xF16):
+                for name, operands in every_csr_form(csr, 7, 31)[part] + every_csr_form(csr, 0, 0)[part]:
+                    b.i(name, **operands)
+
+    programs.append(machine_program("writes-to-read-only-registers", writes_to_read_only))
     return programs
 
 
@@ -1498,7 +1513,8 @@ def privilege_programs() -> list[Program]:
 
     def stacks(b: Builder) -> None:
         """`mret` from M-mode to M-mode with each value of MIE and MPIE, and `sret` from S-mode to S-mode with each value of SIE
-        and SPIE. The bits of the other instruction are the opposite ones."""
+        and SPIE. `mret` sees SPP, SPIE and SIE set if MPIE is 0. `sret` sees SUM and MXR set if SPIE is 0, and MIE and MPIE
+        are 1 each time."""
 
         def returns(name: str, status: str, ie: int, pie: int, others: int, fixed: int) -> None:
             for bits in (0, ie, pie, ie | pie):
