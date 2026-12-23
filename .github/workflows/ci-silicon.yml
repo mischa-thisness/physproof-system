@@ -11,10 +11,16 @@ on:
       # The trust-surface gate rejects Lean files that no package builds, so it must run for them.
       - '**/*.lean'
       - '**/lakefile.*'
+      # The lockstep test also runs the emulator of metal/.
+      - 'metal/tcb/vm-isa-rv64/**'
+      - 'metal/tcb/vm-pcbm-format/**'
+      - 'scripts/lockstep/**'
+      - 'scripts/test_lockstep.py'
       - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/lean_packages.py'
       - 'scripts/proof_gate.py'
+      - 'scripts/run_bwrap_lake.sh'
       - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-silicon.yml'
@@ -27,10 +33,16 @@ on:
       # The trust-surface gate rejects Lean files that no package builds, so it must run for them.
       - '**/*.lean'
       - '**/lakefile.*'
+      # The lockstep test also runs the emulator of metal/.
+      - 'metal/tcb/vm-isa-rv64/**'
+      - 'metal/tcb/vm-pcbm-format/**'
+      - 'scripts/lockstep/**'
+      - 'scripts/test_lockstep.py'
       - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/lean_packages.py'
       - 'scripts/proof_gate.py'
+      - 'scripts/run_bwrap_lake.sh'
       - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
       - '.github/workflows/ci-silicon.yml'
@@ -66,6 +78,7 @@ jobs:
           python3 scripts/check_trust_surface.py --self-test
           python3 silicon/scripts/test_soc_loop.py
           python3 silicon/scripts/test_extract_sky130_ppls.py
+          python3 scripts/test_lockstep.py
 
       - name: Detect RTL/EDA changes for SKY130A GDSII gating
         id: rtl-filter
@@ -138,6 +151,22 @@ jobs:
             (cd "$pkg" && bash ../scripts/run_bwrap_lake.sh lake build)
           done
           python3 scripts/proof_gate.py --pkg silicon --pkg integration
+
+      # scripts/lockstep/README.md explains the output. A failure names the first step that differs.
+      - name: Run the Lean model, soc-wasm and the metal/ emulator in lockstep
+        working-directory: .
+        run: |
+          (cd silicon && bash ../scripts/run_bwrap_lake.sh lake build lockstep_trace)
+          python3 scripts/lockstep/lockstep.py run
+          python3 scripts/lockstep/lockstep.py faults
+
+      - name: Upload the programs on which the models differ
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lockstep-programs
+          path: build/check/lockstep/*.txt
+          if-no-files-found: ignore
 
       - name: Run Full PhysProof-SoC & Integration Gatekeeper & Sync Live Observatory (R2 + room=soc)
         env:

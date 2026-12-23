@@ -182,6 +182,21 @@ CHECKS: list[Check] = [
         needs=("lake", "cargo", f"Rust target {WASM}"),
         after=("lean-integration",),
     ),
+    # The machine models against each other
+    Check(
+        "lockstep",
+        "the Lean, Rust and emulator models of the machine agree step by step",
+        (py("scripts/lockstep/lockstep.py", "run"),),
+        needs=("lake", "cargo"),
+        after=("lean-silicon",),
+    ),
+    Check(
+        "lockstep-faults",
+        "the lockstep test finds every known fault in a copy of a model",
+        (py("scripts/lockstep/lockstep.py", "faults"),),
+        needs=("lake", "cargo"),
+        after=("lockstep",),
+    ),
     # Simulators and netlists
     Check(
         "eda",
