@@ -22,6 +22,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 | ID / Date | Grade · Conf | Primary Ratio | Document |
 | :--- | :---: | :---: | :--- |
+| `DR-20261223-C00A` (2026-12-22) | `B` · 82% | 99% | [<2,500-SLOC Multi-Kernel PCC Gates & Certified Deterministic Neural Compute](research/DR-20261223-C00A_pcc_deterministic_neural_compute.md) |
 | `DR-20261220-1C48` (2026-12-19) | `A` · 91% | 88% | [Verified Metal & PhysProof: Architecture, Mission, Systems SOTA & Engine Synthesis](research/DR-20261220-1C48_verified_metal_physproof_synthesis.md) |
 | `DR-20261213-D264` (2026-12-13) | `A` · 92% | 91% | [Proof-Carrying Global Compute: Engineering, Citizen-PoVW & Statutory Policy Blueprint](research/DR-20261213-D264_proof_carrying_global_compute_blueprint.md) |
 | `DR-20261209-0407` (2026-12-09) | `B` · 88% | 100% | [AlphaProof Code (Signal) Primary Due Diligence Across the PhysProof Stack](research/DR-20261209-0407_alphaproof_code_physproof.md) |
@@ -33,6 +34,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 ## 3. Companion Blueprints (`docs/blueprints/`)
 
+- [Deterministic Neural Compute & `<2,500`-SLOC PCC Gate — 4-Repo Implementation Plan (2026-12-22)](blueprints/2026-12-22_deterministic_neural_compute_implementation_plan.md)
 - [PhysProof-SoC — Initial Architectural Blueprint (`v0.1` → `v1.0`, 2026-12-05)](blueprints/2026-12-05_physproof_soc_blueprint.md)
 
 ---

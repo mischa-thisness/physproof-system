@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Deep Research Dossier `DR-20261223-C00A` & 4-Repo Deterministic Neural Compute Blueprint (`docs/research/DR-20261223-C00A_pcc_deterministic_neural_compute.md`, `docs/blueprints/2026-12-22_deterministic_neural_compute_implementation_plan.md`, `docs/README.md` — 2026-12-22):**
+  - Published scrubbed Grade-B (`82%` confidence, `99%` primary ratio across `82` deduplicated sources, Gemini + Claude cross-family blind review, `7/7` resolved conflicts, `0` privacy findings) Deep Research dossier auditing `<2,500`-SLOC multi-kernel PCC gates, dynamic-batch FP16/BF16 non-determinism (`34.35%–61.5%` serving overhead vs `0-ULP` `Q4.11` integer MAC), `TOPLOC`/`GPU-CC`/`zkML`/`zk-PCC` separation of `y = f_W(x)` vs `Safe(y)`, 4 certified neural-to-deterministic compute paradigms, and the spec-sealed 4-Tier verification pyramid (`1.5%–3.5%/yr` Merkle proof churn).
+  - Published the companion 5-wave 4-repo implementation blueprint for Vertical Full-Stack Proof Thread #4 (`PP-0260`: `<2,500`-SLOC `metal/tcb/` split, pure-`CIC_0` `Q411MacTile` `SOC-015`, `PccWireGate0`, `Q411PcbmCompiler0`, `SimplexEnvelope0`, and lazy `#engine`/`#control`/`#os`/`#soc` in-browser Wasm demonstrations preserving `wasm_cores == 14` and `+0 B` cold boot).
+
 ### Changed
 - **Constitutional Model Policy — `Gemini Carbon` Research Scope & `Gemini Neon (XHigh)` Default (`scripts/system_sim_ledger.py`, `os/scripts/test_system_sim_ledger.py`, `AGENTS.md` — 2026-12-22):** Upgraded `DEFAULT_SYSTEM_POLICY_MODEL` to `Gemini Neon (XHigh)` for formalization, CEGIS superoptimization, swarms, and audits; added `run_scope="research"` authorizing `Gemini Carbon` strictly for research/reconnaissance while rejecting `Carbon` fail-closed in `standard` and `corpus_module_swarm`; kept `Gemini Helium` restricted to `>= 50`-module `corpus_module_swarm` runs and `Argon`/`Flash`/`Hydrogen`/`7B` hard-banned across all scopes.
 
