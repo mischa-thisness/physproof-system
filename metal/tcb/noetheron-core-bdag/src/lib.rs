@@ -342,7 +342,7 @@ pub fn verify_bdag_with_scratch(
                     }
                 } else if Some(parent) == idx_classical && sbytes == b"choice" {
                     KIND_CHOICE
-                } else if sbytes == b"rec" || sbytes.starts_with(b"rec_") {
+                } else if sbytes == b"rec" || sbytes.strip_prefix(b"rec_").is_some_and(|n| n.iter().all(u8::is_ascii_digit)) {
                     KIND_RECURSOR
                 } else {
                     NAME_STR
