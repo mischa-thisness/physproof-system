@@ -725,7 +725,7 @@ fn rejects_tables_that_do_not_fit_the_scratch_buffers() {
     assert_eq!(small(&bad_proj(2048)), BdagError::LimitExceeded);
 }
 
-/// The fixtures of `vm-stage0/src/bin/noetheron_rv64_self_verify.rs`, with its buffer sizes.
+/// The fixtures of `metal/integration/vm-stage0-bins/src/bin/noetheron_rv64_self_verify.rs`, with its buffer sizes.
 #[test]
 fn shipped_fixtures_give_the_same_verdicts_with_the_rv64_buffer_sizes() {
     const TABLE: usize = 8;
