@@ -8,14 +8,14 @@
 //!    IOMMU `LRAT` verification + rogue-DMA counterexample refutation.
 
 use vm_integration::{MetalSmtRv64Oracle, verify_hcd_iommu_contract};
-use vm_isa_rv64::decode::{Instruction, encode_const};
-use vm_isa_rv64::exec::{HaltReason, Rv64Emulator};
-use vm_isa_rv64::kernel::{
+use vm_rv64_emu::decode::{Instruction, encode_const};
+use vm_rv64_emu::exec::{HaltReason, Rv64Emulator};
+use vm_rv64_emu::kernel::{
     EXPECTED_KERNEL_UART_OUTPUT, PCBM_ECALL_EXIT, STAGE0_MONITOR_BASE,
     verified_uart_packet_kernel_pcbm, verified_uart_packet_kernel_spec,
     verified_uart_packet_kernel_text,
 };
-use vm_isa_rv64::verify::{VerifyConfig, verify_bundle_with_oracle};
+use vm_rv64_emu::verify::{VerifyConfig, verify_bundle_with_oracle};
 use vm_pcbm_format::{PcbmBundle, encode_pcbm};
 use vm_trace_learn::{
     AppleDcpDartOracle, LearnHcdConfig, NvmeQueueOracle, VirtioNetOracle,
@@ -205,7 +205,7 @@ fn stage0_in_tcb_vcg_to_cnf_and_vmp_lrat_admits_kernel_and_rejects_dummy_cnf_and
         VmpError, encode_vmp_into, verify_vmp_container_against_vcg_cnf,
     };
     use vm_isa_rv64::decode::reg;
-    use vm_isa_rv64::kernel::{
+    use vm_rv64_emu::kernel::{
         KERNEL_CLAMP_INSN_IDX, KERNEL_UART_BASE_INSN_IDX, ROGUE_PMIC_MMIO_BASE,
         STAGE0_MONITOR_SIZE, UMODE_CODE_BASE, verified_uart_packet_kernel_vmp_pcbm,
         verified_uart_packet_kernel_words,

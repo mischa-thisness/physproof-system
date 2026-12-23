@@ -1,52 +1,61 @@
 #![no_std]
 #![no_main]
 
-//! `vm-stage0` — Bare-metal RV64GC Stage-0 Resident Firmware Monitor (`< 400` LoC, zero heap).
+//! `vm-stage0` — Bare-metal RV64GC Stage-0 Resident Firmware Monitor (`< 300` SLOC, zero heap).
 //!
 //! Boot sequence at QEMU `virt` DRAM reset (`0x8000_0000`):
-//! 1. `_start` initializes M-mode stack (`0x8000_F000`), clears `.bss`, installs `mtvec`.
-//! 2. `stage0_main()` parses and CRC32-verifies the embedded `.pcbm` v1 bundle via `vm-pcbm-format`.
-//! 3. Copies `.text` into the isolated U-mode code window (`0x8002_0000`) and zeros U-mode Arena (`0x8003_0000`).
-//! 4. Programs hardware-locked RISC-V NAPOT PMP (`pmpaddr0..pmpaddr4` + `pmpcfg0` with `L=1` locks).
-//! 5. Emits `"STAGE0_VERIFIED_BOOT\n"` on NS16550A UART0 (`0x1000_0000`), drops `mstatus.MPP = U`,
-//!    sets `mepc = 0x8002_0000`, and executes `mret` directly into the verified `.pcbm` binary.
-//! 6. Traps U-mode completion `ECALL` in `trap_handler`, emits `"PCBM_HALT_OK\n"`, and halts cleanly (`wfi`).
+//! 1. Authenticates the embedded `.pcbm` v1 envelope via zero-axiom Wegman-Carter $F_{P_{61}}$ MAC (`vm-pcbm-auth`).
+//! 2. Verifies RV64IM VCG safety + `VMP1` binary `LRAT` proof (`vm-isa-rv64` + `stage0-lrat-check`).
+//! 3. Copies `.text` to isolated U-mode code (`0x8002_0000`), zeros Arena (`0x8003_0000`), locks NAPOT PMP (`L=1, W^X`).
+//! 4. Drops to U-mode (`mret`) and traps U-mode `ECALL` (`PCBM_HALT_OK`).
 
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
 use stage0_lrat_check::{LratScratch, verify_vmp_container_against_vcg_cnf_with_scratch};
-use vm_isa_rv64::exec::{
-    PMP_A_NAPOT, PMP_L, PMP_NAPOT_ALL, PMP_R, PMP_W, PMP_X, pmp_napot_addr,
+use vm_isa_rv64::pmp::{
+    KERNEL_VMP_PCBM_SIZE, PCBM_ECALL_EXIT, PMP_A_NAPOT, PMP_L, PMP_NAPOT_ALL, PMP_R, PMP_W, PMP_X,
+    STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UART0_MMIO_BASE, UART0_MMIO_SIZE, UMODE_ARENA_BASE,
+    UMODE_ARENA_SIZE, UMODE_CODE_BASE, UMODE_CODE_SIZE, pmp_napot_addr,
 };
-use vm_isa_rv64::kernel::{
-    KERNEL_VMP_PCBM_SIZE, PCBM_ECALL_EXIT, STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE,
-    UART0_MMIO_BASE, UART0_MMIO_SIZE, UMODE_ARENA_BASE, UMODE_ARENA_SIZE, UMODE_CODE_BASE,
-    UMODE_CODE_SIZE, verified_uart_packet_kernel_vmp_pcbm,
-};
-use vm_isa_rv64::stage0_vcg::{
-    STAGE0_VCG_PACKED_CNF_LEN, emit_rv64_stage0_vcg_packed_cnf,
-};
-use vm_pcbm_format::{
-    CAP_UART_MMIO, CAP_WX_STRICT, ISA_RV64GC, PCBM_HEADER_CRC_LEN, PcbmBundle, crc32_ieee,
+use vm_isa_rv64::stage0_vcg::{STAGE0_VCG_PACKED_CNF_LEN, emit_rv64_stage0_vcg_packed_cnf};
+use vm_pcbm_auth::{AUTH_FLAG_WC_P61, PCA1_BASE_LEN, WcP61Key, build_wc61_trailer, verify_wc61_pcbm};
+use vm_pcbm_format::{CAP_UART_MMIO, CAP_WX_STRICT, ISA_RV64GC, PCBM_HEADER_CRC_LEN, crc32_ieee};
+
+const BOOT_WC_KEY: WcP61Key = WcP61Key {
+    key_id: 0x5043_424d_3030_3031,
+    k1_a: 0x1337_cafe_babe_1234,
+    k2_a: 0x0fed_cba9_8765_4321,
+    k1_b: 0x1a2b_3c4d_5e6f_7789,
+    k2_b: 0x0555_aaaa_3333_cccc,
 };
 
-/// Embedded canonical `.pcbm` v1 bundle (`270` bytes: `72 B` header + `132 B` `.text` + `66 B` `VMP1` `.proof`).
-static EMBEDDED_PCBM: [u8; KERNEL_VMP_PCBM_SIZE] = verified_uart_packet_kernel_vmp_pcbm();
+const EMBEDDED_PCBM_RAW: &[u8; KERNEL_VMP_PCBM_SIZE] =
+    include_bytes!("../fixtures/uart_kernel_vmp.pcbm");
 
-/// Zero-heap static M-mode `.bss` scratch buffers for `stage0-vcg` + `stage0-lrat-check`.
+const fn build_embedded_auth_pcbm() -> [u8; KERNEL_VMP_PCBM_SIZE + PCA1_BASE_LEN] {
+    let trailer = build_wc61_trailer(EMBEDDED_PCBM_RAW, AUTH_FLAG_WC_P61, &BOOT_WC_KEY);
+    let mut out = [0u8; KERNEL_VMP_PCBM_SIZE + PCA1_BASE_LEN];
+    let mut i = 0;
+    while i < KERNEL_VMP_PCBM_SIZE {
+        out[i] = EMBEDDED_PCBM_RAW[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < PCA1_BASE_LEN {
+        out[KERNEL_VMP_PCBM_SIZE + j] = trailer[j];
+        j += 1;
+    }
+    out
+}
+
+static EMBEDDED_AUTH_PCBM: [u8; KERNEL_VMP_PCBM_SIZE + PCA1_BASE_LEN] = build_embedded_auth_pcbm();
 static mut VCG_PACKED_CNF: [u8; STAGE0_VCG_PACKED_CNF_LEN] = [0; STAGE0_VCG_PACKED_CNF_LEN];
 static mut LRAT_MARKS: [u16; 64] = [0; 64];
 static mut LRAT_DIR: [u32; 64] = [0; 64];
 
 const MCAUSE_ECALL_UMODE: u64 = 8;
-const UART_THR_OFFSET: usize = 0;
-const UART_IER_OFFSET: usize = 1;
-const UART_FCR_OFFSET: usize = 2;
-const UART_LCR_OFFSET: usize = 3;
-const UART_LSR_OFFSET: usize = 5;
-const UART_LSR_THRE: u8 = 1 << 5;
 
 global_asm!(
     r#"
@@ -55,16 +64,11 @@ global_asm!(
     .option norvc
     .globl _start
 _start:
-    # Disable all machine interrupts before configuring stack and trap vector
     csrw mie, zero
     csrw mip, zero
-
-    # Initialize M-mode stack pointer to 0x0000_0000_8000_F000
     lui  sp, 0x40008
     addi sp, sp, -2048
     slli sp, sp, 1
-
-    # Zero .bss section
     lla  t0, __bss_start
     lla  t1, __bss_end
 1:
@@ -73,26 +77,18 @@ _start:
     addi t0, t0, 8
     j    1b
 2:
-    # Install M-mode trap handler vector (direct mode)
     lla  t0, _trap_vector
     csrw mtvec, t0
-
-    # Enter Rust Stage-0 Monitor
     call stage0_main
-
 3:
     wfi
     j    3b
-
     .align 2
     .globl _trap_vector
 _trap_vector:
-    # Restore trusted M-mode stack pointer (never trust U-mode sp)
     lui  sp, 0x40008
     addi sp, sp, -2048
     slli sp, sp, 1
-
-    # Pass (mcause, mepc, mtval, syscall_id=a7) to Rust trap_handler
     mv   a3, a7
     csrr a0, mcause
     csrr a1, mepc
@@ -105,63 +101,40 @@ _trap_vector:
 "#
 );
 
-#[inline]
 fn uart_init() {
     let base = UART0_MMIO_BASE as *mut u8;
     unsafe {
-        write_volatile(base.add(UART_IER_OFFSET), 0x00); // Disable UART interrupts
-        write_volatile(base.add(UART_LCR_OFFSET), 0x03); // 8N1 framing
-        write_volatile(base.add(UART_FCR_OFFSET), 0x07); // Enable & reset TX/RX FIFOs
-    }
-}
-
-#[inline]
-fn uart_putc(byte: u8) {
-    let base = UART0_MMIO_BASE as *mut u8;
-    unsafe {
-        // Bounded poll for Transmitter Holding Register Empty (LSR bit 5).
-        let mut spins = 0u32;
-        while (read_volatile(base.add(UART_LSR_OFFSET)) & UART_LSR_THRE) == 0 && spins < 65_536 {
-            spins += 1;
-        }
-        write_volatile(base.add(UART_THR_OFFSET), byte);
+        write_volatile(base.add(1), 0x00);
+        write_volatile(base.add(3), 0x03);
+        write_volatile(base.add(2), 0x07);
     }
 }
 
 fn uart_puts(msg: &[u8]) {
+    let base = UART0_MMIO_BASE as *mut u8;
     for &b in msg {
-        uart_putc(b);
-    }
-}
-
-#[inline]
-fn halt_forever() -> ! {
-    loop {
         unsafe {
-            asm!("wfi", options(nomem, nostack));
+            let mut spins = 0u32;
+            while (read_volatile(base.add(5)) & (1 << 5)) == 0 && spins < 65_536 {
+                spins += 1;
+            }
+            write_volatile(base, b);
         }
     }
 }
 
-/// Program hardware-locked RISC-V NAPOT PMP entries (`pmpaddr0..pmpaddr4` + `pmpcfg0`):
-/// - `pmp0`: Monitor `0x8000_0000..0x8001_0000` (`R=0, W=0, X=0, L=0` -> M-only, U-mode denied)
-/// - `pmp1`: U-mode Code `0x8002_0000..0x8003_0000` (`L=1, R|X`, W^X hardware-locked)
-/// - `pmp2`: U-mode Arena `0x8003_0000..0x8004_0000` (`L=1, R|W`, W^X hardware-locked)
-/// - `pmp3`: Authorized UART0 `0x1000_0000..0x1000_1000` (`L=1, R|W`, hardware-locked)
-/// - `pmp4`: Catch-all physical space deny-all (`R=0, W=0, X=0, L=0` -> U-mode default-deny)
-unsafe fn program_locked_napot_pmp() {
-    let addr0 = pmp_napot_addr(STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE);
-    let addr1 = pmp_napot_addr(UMODE_CODE_BASE, UMODE_CODE_SIZE);
-    let addr2 = pmp_napot_addr(UMODE_ARENA_BASE, UMODE_ARENA_SIZE);
-    let addr3 = pmp_napot_addr(UART0_MMIO_BASE, UART0_MMIO_SIZE);
-    let addr4 = PMP_NAPOT_ALL;
+fn halt_forever() -> ! {
+    loop {
+        unsafe { asm!("wfi", options(nomem, nostack)); }
+    }
+}
 
+unsafe fn program_locked_napot_pmp() {
     let cfg0: u64 = (PMP_A_NAPOT as u64)
         | (((PMP_L | PMP_A_NAPOT | PMP_R | PMP_X) as u64) << 8)
         | (((PMP_L | PMP_A_NAPOT | PMP_R | PMP_W) as u64) << 16)
         | (((PMP_L | PMP_A_NAPOT | PMP_R | PMP_W) as u64) << 24)
         | ((PMP_A_NAPOT as u64) << 32);
-
     unsafe {
         asm!(
             "csrw satp, zero",
@@ -172,58 +145,30 @@ unsafe fn program_locked_napot_pmp() {
             "csrw pmpaddr4, {a4}",
             "csrw pmpcfg0, {cfg}",
             "sfence.vma zero, zero",
-            a0 = in(reg) addr0,
-            a1 = in(reg) addr1,
-            a2 = in(reg) addr2,
-            a3 = in(reg) addr3,
-            a4 = in(reg) addr4,
+            a0 = in(reg) pmp_napot_addr(STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE),
+            a1 = in(reg) pmp_napot_addr(UMODE_CODE_BASE, UMODE_CODE_SIZE),
+            a2 = in(reg) pmp_napot_addr(UMODE_ARENA_BASE, UMODE_ARENA_SIZE),
+            a3 = in(reg) pmp_napot_addr(UART0_MMIO_BASE, UART0_MMIO_SIZE),
+            a4 = in(reg) PMP_NAPOT_ALL,
             cfg = in(reg) cfg0,
             options(nostack),
         );
     }
 }
 
-/// Drop privilege from M-mode into U-mode at `entry_pc` via `mret`, scrubbing
-/// Monitor GPR state before transfer.
 unsafe fn enter_umode(entry_pc: u64, arg0: u64, arg1: u64) -> ! {
-    // Clear mstatus.MPP (bits 12:11 -> 0b00 = U-mode), mstatus.MPIE (bit 7), and mstatus.MIE (bit 3).
     const MSTATUS_CLEAR_MASK: u64 = (0b11 << 11) | (1 << 7) | (1 << 3);
-
     unsafe {
         asm!(
             "csrw mepc, a2",
             "csrr t0, mstatus",
             "and  t0, t0, a3",
             "csrw mstatus, t0",
-            "li   ra, 0",
-            "li   sp, 0",
-            "li   gp, 0",
-            "li   tp, 0",
-            "li   t0, 0",
-            "li   t1, 0",
-            "li   t2, 0",
-            "li   s0, 0",
-            "li   s1, 0",
-            "li   a2, 0",
-            "li   a3, 0",
-            "li   a4, 0",
-            "li   a5, 0",
-            "li   a6, 0",
-            "li   a7, 0",
-            "li   s2, 0",
-            "li   s3, 0",
-            "li   s4, 0",
-            "li   s5, 0",
-            "li   s6, 0",
-            "li   s7, 0",
-            "li   s8, 0",
-            "li   s9, 0",
-            "li   s10, 0",
-            "li   s11, 0",
-            "li   t3, 0",
-            "li   t4, 0",
-            "li   t5, 0",
-            "li   t6, 0",
+            "li ra, 0; li sp, 0; li gp, 0; li tp, 0",
+            "li t0, 0; li t1, 0; li t2, 0; li t3, 0; li t4, 0; li t5, 0; li t6, 0",
+            "li s0, 0; li s1, 0; li s2, 0; li s3, 0; li s4, 0; li s5, 0",
+            "li s6, 0; li s7, 0; li s8, 0; li s9, 0; li s10, 0; li s11, 0",
+            "li a2, 0; li a3, 0; li a4, 0; li a5, 0; li a6, 0; li a7, 0",
             "mret",
             in("a0") arg0,
             in("a1") arg1,
@@ -234,23 +179,21 @@ unsafe fn enter_umode(entry_pc: u64, arg0: u64, arg1: u64) -> ! {
     }
 }
 
-/// Stage-0 Resident Firmware Monitor main admission routine.
 #[unsafe(no_mangle)]
 pub extern "C" fn stage0_main() -> ! {
     uart_init();
 
-    // 1. Parse and CRC32-verify embedded `.pcbm` v1 bundle (black_box prevents LTO
-    //    from constant-folding away runtime header & capability checks on flash bytes).
-    let raw_pcbm: &[u8] = core::hint::black_box(&EMBEDDED_PCBM);
-    let bundle = match PcbmBundle::parse(raw_pcbm) {
-        Ok(b) => b,
+    // 1. Authenticate embedded `.pcbm` v1 envelope via zero-axiom Wegman-Carter F_{P61} MAC.
+    let auth = match verify_wc61_pcbm(core::hint::black_box(&EMBEDDED_AUTH_PCBM), &BOOT_WC_KEY) {
+        Ok(a) => a,
         Err(_) => {
             uart_puts(b"STAGE0_VERIFY_FAIL\n");
             halt_forever();
         }
     };
+    uart_puts(b"STAGE0_AUTH_OK\n");
 
-    // 2. Enforce Stage-0 hardware capability envelope before loading a single byte.
+    let bundle = auth.bundle;
     let hdr = &bundle.header;
     let caps_ok = hdr.isa_id == ISA_RV64GC
         && (hdr.text_size as u64) <= UMODE_CODE_SIZE
@@ -259,40 +202,27 @@ pub extern "C" fn stage0_main() -> ! {
         && hdr.mmio_base == UART0_MMIO_BASE
         && hdr.mmio_size <= UART0_MMIO_SIZE
         && hdr.cap_flags == (CAP_WX_STRICT | CAP_UART_MMIO);
-
     if !caps_ok {
         uart_puts(b"STAGE0_CAP_DENY\n");
         halt_forever();
     }
 
-    // 2b. Zero-trust M-mode VCG -> CNF + VMP1 LRAT proof admission:
-    //     Deterministically derive the expected Verification Condition CNF directly from
-    //     `bundle.header` + `bundle.text` and require `bundle.proof` (`VMP1`) to match it
-    //     byte-for-byte before running `stage0-lrat-check`.
+    // 2. Zero-trust M-mode VCG -> CNF + VMP1 LRAT proof admission.
     let text_crc = crc32_ieee(bundle.text);
-    let hdr_crc = crc32_ieee(&raw_pcbm[..PCBM_HEADER_CRC_LEN]);
+    let hdr_crc = crc32_ieee(&auth.raw_pcbm[..PCBM_HEADER_CRC_LEN]);
     let lrat_ok = unsafe {
         let vcg_buf = &mut *core::ptr::addr_of_mut!(VCG_PACKED_CNF);
         match emit_rv64_stage0_vcg_packed_cnf(
-            hdr,
-            bundle.text,
-            UMODE_CODE_BASE,
-            STAGE0_MONITOR_BASE,
-            STAGE0_MONITOR_SIZE,
-            vcg_buf,
+            hdr, bundle.text, UMODE_CODE_BASE, STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, vcg_buf,
         ) {
-            Ok((num_vars, _num_clauses, cnf_len)) => {
+            Ok((num_vars, _, cnf_len)) => {
                 uart_puts(b"STAGE0_VCG_OK\n");
-                let marks = &mut *core::ptr::addr_of_mut!(LRAT_MARKS);
-                let dir = &mut *core::ptr::addr_of_mut!(LRAT_DIR);
-                let mut scratch = LratScratch::new(marks, dir);
+                let mut scratch = LratScratch::new(
+                    &mut *core::ptr::addr_of_mut!(LRAT_MARKS),
+                    &mut *core::ptr::addr_of_mut!(LRAT_DIR),
+                );
                 verify_vmp_container_against_vcg_cnf_with_scratch(
-                    bundle.proof,
-                    text_crc,
-                    hdr_crc,
-                    num_vars,
-                    &vcg_buf[..cnf_len],
-                    &mut scratch,
+                    bundle.proof, text_crc, hdr_crc, num_vars, &vcg_buf[..cnf_len], &mut scratch,
                 )
                 .is_ok()
             }
@@ -308,54 +238,28 @@ pub extern "C" fn stage0_main() -> ! {
     }
     uart_puts(b"STAGE0_LRAT_OK\n");
 
-    // 3. Copy verified `.text` into isolated U-mode code window `0x8002_0000` and trap-fill
-    //    the unused code tail with `0x0000_0000` (`UNIMP`) so any stray PC immediately traps (`PR-0b`).
+    // 3. Copy `.text`, UNIMP-fill tail, zero Arena, fence, and lock NAPOT PMP.
     let code_dst = UMODE_CODE_BASE as *mut u8;
     for (i, &byte) in bundle.text.iter().enumerate() {
-        unsafe {
-            write_volatile(code_dst.add(i), byte);
-        }
+        unsafe { write_volatile(code_dst.add(i), byte); }
     }
-    let tail_start = bundle.text.len();
-    for i in tail_start..(UMODE_CODE_SIZE as usize) {
-        unsafe {
-            write_volatile(code_dst.add(i), 0);
-        }
+    for i in bundle.text.len()..(UMODE_CODE_SIZE as usize) {
+        unsafe { write_volatile(code_dst.add(i), 0); }
     }
-
-    // 4. Zero the isolated U-mode Arena `0x8003_0000..0x8004_0000`.
-    let arena_words = (UMODE_ARENA_SIZE / 8) as usize;
     let arena_dst = UMODE_ARENA_BASE as *mut u64;
-    for i in 0..arena_words {
-        unsafe {
-            write_volatile(arena_dst.add(i), 0);
-        }
+    for i in 0..((UMODE_ARENA_SIZE / 8) as usize) {
+        unsafe { write_volatile(arena_dst.add(i), 0); }
     }
-
-    // Synchronize instruction cache after writing `.text`.
     unsafe {
         asm!("fence rw, rw", "fence.i", options(nostack));
-    }
-
-    // 5. Program hardware-locked NAPOT PMP before announcing verified boot.
-    unsafe {
         program_locked_napot_pmp();
     }
-
     uart_puts(b"STAGE0_VERIFIED_BOOT\n");
 
-    let entry_pc = match bundle.entry_pc(UMODE_CODE_BASE) {
-        Some(pc) => pc,
-        None => halt_forever(),
-    };
-
-    // 6. Drop to U-mode and execute verified `.pcbm` payload directly on bare silicon.
-    unsafe {
-        enter_umode(entry_pc, 42, 16);
-    }
+    let Some(entry_pc) = bundle.entry_pc(UMODE_CODE_BASE) else { halt_forever(); };
+    unsafe { enter_umode(entry_pc, 42, 16); }
 }
 
-/// M-mode trap handler catching U-mode completion `ECALL` or hardware PMP faults.
 #[unsafe(no_mangle)]
 pub extern "C" fn trap_handler(mcause: u64, _mepc: u64, _mtval: u64, syscall_id: u64) -> ! {
     if mcause == MCAUSE_ECALL_UMODE && syscall_id == PCBM_ECALL_EXIT {

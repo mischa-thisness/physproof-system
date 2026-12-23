@@ -1,0 +1,9 @@
+[package]
+name = "vm-pcbm-auth"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-axiom #![no_std] constant-time Wegman-Carter F_{P61} MAC and detached Ed25519 authentication envelope for .pcbm v1 bundles."
+
+[dependencies]
+vm-pcbm-format = { path = "../vm-pcbm-format" }

@@ -1,12 +1,12 @@
-use vm_isa_rv64::decode::{Instruction, csr, decode, encode, encode_const, reg};
-use vm_isa_rv64::exec::{HaltReason, PMP_L, PMP_R, PMP_W, PMP_X, PrivMode, Rv64Emulator, TrapCause};
-use vm_isa_rv64::kernel::{
+use vm_rv64_emu::decode::{Instruction, csr, decode, encode, encode_const, reg};
+use vm_rv64_emu::exec::{HaltReason, PMP_L, PMP_R, PMP_W, PMP_X, PrivMode, Rv64Emulator, TrapCause};
+use vm_rv64_emu::kernel::{
     EXPECTED_KERNEL_UART_OUTPUT, KERNEL_CLAMP_INSN_IDX, KERNEL_UART_BASE_INSN_IDX,
     PCBM_ECALL_EXIT, ROGUE_PMIC_MMIO_BASE, STAGE0_MONITOR_BASE, UMODE_ARENA_BASE,
     UMODE_CODE_BASE, verified_uart_packet_kernel_pcbm, verified_uart_packet_kernel_spec,
     verified_uart_packet_kernel_text, verified_uart_packet_kernel_words,
 };
-use vm_isa_rv64::verify::{
+use vm_rv64_emu::verify::{
     LoopObligation, MemoryObligation, SmtRefutationOracle, VerifyConfig, VerifyError,
     verify_bundle, verify_bundle_with_oracle,
 };
@@ -606,8 +606,8 @@ fn full_mmode_to_umode_mret_and_mtvec_ecall_trap_roundtrip() {
 
 #[test]
 fn pr0b_stage0_vcg_adversarial_negative_controls_fail_closed() {
-    use vm_isa_rv64::kernel::STAGE0_MONITOR_SIZE;
-    use vm_isa_rv64::stage0_vcg::{
+    use vm_rv64_emu::kernel::STAGE0_MONITOR_SIZE;
+    use vm_rv64_emu::stage0_vcg::{
         STAGE0_VCG_PACKED_CNF_LEN, Stage0VcgError, emit_rv64_stage0_vcg_packed_cnf,
     };
 
@@ -739,4 +739,11 @@ fn pr0b_stage0_vcg_adversarial_negative_controls_fail_closed() {
         run_vcg(&verified_uart_packet_kernel_words()).is_ok(),
         "canonical verified UART kernel MUST still pass PR-0b Stage-0 VCG"
     );
+}
+
+#[test]
+fn embedded_stage0_uart_fixture_matches_const_kernel_bit_for_bit() {
+    let fixture = include_bytes!("../../../tcb/vm-stage0/fixtures/uart_kernel_vmp.pcbm");
+    let expected = vm_rv64_emu::kernel::verified_uart_packet_kernel_vmp_pcbm();
+    assert_eq!(fixture.as_slice(), expected.as_slice());
 }

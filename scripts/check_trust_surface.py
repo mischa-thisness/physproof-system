@@ -275,22 +275,89 @@ def scan_supply_chain(root: Path) -> tuple[int, list[str]]:
     return files_scanned, findings
 
 
-def scan_metal_tcb_boundary(root: Path) -> tuple[int, list[str]]:
-    """Enforce CNL-20261220-BC75 mechanical TCB isolation ratchets across `metal/`.
+STAGE0_TCB_VERIFIER_CRATES = (
+    "vm-pcbm-format",
+    "vm-pcbm-auth",
+    "stage0-lrat-check",
+    "vm-isa-rv64",
+    "vm-stage0",
+)
+STAGE0_TCB_SLOC_CEILING = 2500
+NOETHERON_TCB_CRATES = ("noetheron-core-bdag", "noetheron-ext-edag")
+NOETHERON_TCB_RAW_LOC_CEILING = 2200
+
+
+def count_rust_sloc(src: str) -> int:
+    """Count non-blank, non-comment compiled Rust source lines (nested `/* */` & string aware)."""
+    out: list[str] = []
+    i, n, depth = 0, len(src), 0
+    in_str = False
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if depth > 0:
+            if ch == "/" and nxt == "*":
+                depth += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+            elif ch == '"':
+                in_str = False
+                i += 1
+            else:
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            depth = 1
+            i += 2
+        elif ch == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+        elif ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return sum(1 for ln in "".join(out).splitlines() if ln.strip())
+
+
+def scan_metal_tcb_boundary(root: Path) -> tuple[int, int, list[str]]:
+    """Enforce CNL-20261220-BC75 & PP-0260 mechanical TCB isolation + <2,500-SLOC ratchets across `metal/`.
 
     Guarantees:
       1. Zero external (crates.io / git) dependencies in any `metal/**/Cargo.toml`.
-      2. Zero dependency edges from `metal/tcb/` into `metal/experimental/` or `metal/synth/`.
+      2. Zero dependency edges from `metal/tcb/` into `metal/{experimental,synth,integration}/`.
       3. `#![no_std]` on every `metal/tcb/` crate root (`src/lib.rs` or `src/main.rs`).
-      4. `#![forbid(unsafe_code)]` on every non-MMIO library crate in `metal/tcb/`
-         (`stage0-lrat-check`, `vm-pcbm-format`, `vm-isa-rv64`).
+      4. `#![forbid(unsafe_code)]` on every non-MMIO library crate in `metal/tcb/`.
+      5. Zero `std` feature or `extern crate std` inside `metal/tcb/vm-isa-rv64/` (`std` host
+         emulator/verifier live in `metal/synth/vm-rv64-emu/`).
+      6. Compiled Stage-0 PCC verifier core (`vm-pcbm-format`, `vm-pcbm-auth`, `stage0-lrat-check`,
+         `vm-isa-rv64`, `vm-stage0`) strictly `< 2,500` SLOC; Noetheron pair `<= 2,200` raw LOC;
+         zero uncategorized crates in `metal/tcb/`.
     """
     metal_dir = root / "metal"
     if not metal_dir.is_dir():
-        return 0, []
+        return 0, 0, []
 
     findings: list[str] = []
     crates_checked = 0
+    stage0_sloc = 0
+    noetheron_raw_loc = 0
+    allowed_tcb = set(STAGE0_TCB_VERIFIER_CRATES) | set(NOETHERON_TCB_CRATES)
+
     for group in ("tcb", "experimental", "synth", "integration"):
         grp_dir = metal_dir / group
         if not grp_dir.is_dir():
@@ -318,6 +385,8 @@ def scan_metal_tcb_boundary(root: Path) -> tuple[int, list[str]]:
                         findings.append(f"{rel_m}:{ln}: forbidden metal/tcb/ edge outside tcb/ ({line})")
 
             if group == "tcb":
+                if crate_dir.name not in allowed_tcb:
+                    findings.append(f"{crate_dir.relative_to(root).as_posix()}: uncategorized crate in metal/tcb/ outside SLOC ratchet")
                 entry = crate_dir / "src" / "lib.rs"
                 if not entry.is_file():
                     entry = crate_dir / "src" / "main.rs"
@@ -326,12 +395,33 @@ def scan_metal_tcb_boundary(root: Path) -> tuple[int, list[str]]:
                 else:
                     src = entry.read_text(encoding="utf-8", errors="replace")
                     rel_e = entry.relative_to(root).as_posix()
-                    if "#![no_std]" not in src and "#![cfg_attr(not(feature = \"std\"), no_std)]" not in src:
+                    if "#![no_std]" not in src and '#![cfg_attr(not(feature = "std"), no_std)]' not in src:
                         findings.append(f"{rel_e}: metal/tcb/ crate must declare #![no_std]")
                     if crate_dir.name != "vm-stage0" and "#![forbid(unsafe_code)]" not in src:
                         findings.append(f"{rel_e}: non-MMIO metal/tcb/ crate must enforce #![forbid(unsafe_code)]")
+                if crate_dir.name == "vm-isa-rv64" and re.search(r'^\s*std\s*=', txt, re.MULTILINE):
+                    findings.append(f"{rel_m}: vm-isa-rv64 must remain pure #![no_std] (host std belongs in metal/synth/vm-rv64-emu)")
+                src_dir = crate_dir / "src"
+                if src_dir.is_dir():
+                    for rs in sorted(src_dir.rglob("*.rs")):
+                        rs_txt = rs.read_text(encoding="utf-8", errors="replace")
+                        if crate_dir.name == "vm-isa-rv64" and "extern crate std" in rs_txt:
+                            findings.append(f"{rs.relative_to(root).as_posix()}: forbidden `extern crate std` in metal/tcb/vm-isa-rv64")
+                        if crate_dir.name in STAGE0_TCB_VERIFIER_CRATES:
+                            stage0_sloc += count_rust_sloc(rs_txt)
+                        if crate_dir.name in NOETHERON_TCB_CRATES:
+                            noetheron_raw_loc += len(rs_txt.splitlines())
 
-    return crates_checked, findings
+    if stage0_sloc >= STAGE0_TCB_SLOC_CEILING:
+        findings.append(
+            f"metal/tcb/ Stage-0 PCC verifier core SLOC ratchet FAILED: {stage0_sloc} SLOC >= {STAGE0_TCB_SLOC_CEILING} ceiling"
+        )
+    if noetheron_raw_loc > NOETHERON_TCB_RAW_LOC_CEILING:
+        findings.append(
+            f"metal/tcb/ Noetheron Path C-Zero LOC ratchet FAILED: {noetheron_raw_loc} LOC > {NOETHERON_TCB_RAW_LOC_CEILING} ceiling"
+        )
+
+    return crates_checked, stage0_sloc, findings
 
 
 def run_self_test() -> None:
@@ -391,6 +481,9 @@ def n := (`native_decide, `Lean.ofReduceBool, `mkEmptyEnvironment, `Kernel.Envir
         hits = scan_supply_chain_text("Manifest.toml", snippet)
         assert any(label in h for h in hits), f"Supply-chain self-test missed {label}: {hits}"
 
+    rust_sample = '//! doc\n/* nested /* block */ comment */\nlet s = "// not a comment";\n\nfn ok() -> u32 { 1 } // trailing\n'
+    assert count_rust_sloc(rust_sample) == 2, f"Expected 2 Rust SLOC, got {count_rust_sloc(rust_sample)}"
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Zero-escape-hatch trust-surface ratchet for physproof-system")
@@ -428,7 +521,7 @@ def main() -> int:
     sc_count, sc_findings = scan_supply_chain(root)
     all_findings.extend(sc_findings)
 
-    metal_count, metal_findings = scan_metal_tcb_boundary(root)
+    metal_count, stage0_sloc, metal_findings = scan_metal_tcb_boundary(root)
     all_findings.extend(metal_findings)
 
     if all_findings:
@@ -439,8 +532,8 @@ def main() -> int:
 
     print(
         f"Trust-surface & supply-chain gate PASSED ({len(files)} .lean files + {sc_count} manifests/pkg sources "
-        f"+ {metal_count} metal/ crates across {len(PACKAGES)} packages: 0 escape hatches incl. "
-        f"prelude/mkEmptyEnvironment/Kernel.Environment, 0 NoCompiler/SpecFloat.lean/rustc_private/LGPL/GPL, "
+        f"+ {metal_count} metal/ crates across {len(PACKAGES)} packages; Stage-0 PCC verifier TCB={stage0_sloc}/<{STAGE0_TCB_SLOC_CEILING} SLOC: "
+        f"0 escape hatches incl. prelude/mkEmptyEnvironment/Kernel.Environment, 0 NoCompiler/SpecFloat.lean/rustc_private/LGPL/GPL, "
         f"0 metal/ external deps, 0 tcb->experimental/synth edges)."
     )
     return 0
