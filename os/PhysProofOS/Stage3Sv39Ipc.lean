@@ -1468,7 +1468,8 @@ def probeDomBPayload : List (BitVec 32) :=
   ]
 
 /-- Reset state of the isolation probe. The page-table slot for Domain B's `VA 0x3000` holds a valid
-    entry for Domain A's data page, as DRAM may after a warm reset. The ROM has to clear it. -/
+    entry for Domain A's data page, as DRAM may after a warm reset. The ROM has to clear it. The other
+    slots of the page tables are zero here, so a stale entry in one of them is not tested. -/
 def stage3ProbeState (mRom : List (BitVec 32)) : Stage3State :=
   let st := mkStage3State mRom probeDomAPayload probeDomBPayload
   { st with mem := writeU64 st.mem (DOMB_L0_ADDR + 24#64) PTE_DOMA_DATA }
