@@ -684,7 +684,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Microkernel",
         "name": "two_domain_ipc_isolation",
-        "property": "2-domain capability-gated IPC + full 32-GPR context-switch scrubbing prevents cross-domain leakage without CAP_IPC_SEND",
+        "property": "In an abstract two-domain scheduler, a context switch clears all registers, and Domain A changes nothing of Domain B without CAP_IPC_SEND. This is not about a ROM",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },

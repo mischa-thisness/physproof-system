@@ -966,8 +966,9 @@ theorem two_domain_no_cap_noninterference (ops : List DomainAOp) (ds : DomainSta
     have h2 := ih (stepDomainA op ds) hNoCap'
     exact ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.trans h1.2.2.2.2⟩
 
-/-- Combined Theorem 5 (`two_domain_ipc_isolation`): bundles context-switch 32-GPR scrubbing
-    and capability-gated two-domain noninterference into a single Stage-2 theorem. -/
+/-- Combined Theorem 5 (`two_domain_ipc_isolation`): in the abstract scheduler `DomainState`, a
+    context switch clears all registers, and without `CAP_IPC_SEND` Domain A changes nothing of
+    Domain B. The two memories are separate by definition, so this says nothing about a ROM. -/
 theorem two_domain_ipc_isolation :
     (∀ ds : DomainState, ∀ r : BitVec 5, (ctxSwitchScrub ds).cpuRegs r = 0#64) ∧
     (∀ (ops : List DomainAOp) (ds : DomainState),
