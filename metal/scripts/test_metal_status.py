@@ -228,6 +228,49 @@ class StatusTests(EvidenceDirCase):
         metric = next(s["metric"] for s in doc["subsystems"] if s["id"] == "noetheron-sidecar")
         self.assertEqual(metric.split(" · ")[0], f"{lines:,} LOC")
 
+    def test_every_number_comes_from_the_tree(self) -> None:
+        """A made-up tree in which each number is another one, so a number typed into the script gives itself away."""
+        metal = self.dir / "metal"
+
+        def add(path: str, text: str) -> None:
+            (metal / path).parent.mkdir(parents=True, exist_ok=True)
+            (metal / path).write_text(text, encoding="utf-8")
+
+        add("Cargo.toml", "[workspace]\n")
+        sizes = {}
+        for n, (isa, group, name) in enumerate(
+            (("rv64gc", "tcb", "rv64"), ("aarch64", "experimental", "aarch64"), ("x86_64", "experimental", "x86_64")), start=1
+        ):
+            sizes[isa] = {"rom_bytes": n, "text_bytes": 10 * n, "proof_bytes": 100 * n, "pcbm_bytes": 1000 * n}
+            stage0 = "vm-stage0" if name == "rv64" else f"vm-stage0-{name}"
+            add(f"{group}/{stage0}/build/stage0-{name}.bin", "x" * n)
+            add(f"{group}/vm-isa-{name}/Cargo.toml", '[dependencies]\nserde = "1"\nlibc = "1"\n')
+            add(
+                f"{group}/vm-isa-{name}/src/lib.rs",
+                f"pub const KERNEL_TEXT_SIZE: usize = {10 * n};\n"
+                f"pub const KERNEL_VMP_PROOF_SIZE: usize = {100 * n};\n"
+                f"pub const KERNEL_VMP_PCBM_SIZE: usize = {1000 * n};\n",
+            )
+        add("tcb/stage0-lrat-check/src/lib.rs", "//\n" * 7)
+        add("tcb/noetheron-core-bdag/src/lib.rs", "//\n" * 8)
+
+        doc = bms.build_metal_status(metal_root=metal, evidence_dir=self.dir)
+        self.assertEqual((doc["crate_count"], doc["external_deps"]), (3, 6))
+        self.assertEqual({isa["id"]: {key: isa[key] for key in sizes[isa["id"]]} for isa in doc["isas"]}, sizes)
+        self.assertEqual(
+            doc["metrics"],
+            {"crates": 3, "rv64_pcbm_bytes": 1000, "aarch64_pcbm_bytes": 2000, "x86_64_pcbm_bytes": 3000, "noetheron_tcb_loc": 8},
+        )
+        metrics = {s["id"]: s["metric"] for s in doc["subsystems"]}
+        for ident, start in {
+            "stage0-lrat-check": "0 heap · 7 LOC · ",
+            "noetheron-sidecar": "8 LOC · ",
+            "rv64-stage0": "1 B ROM · 1000 B .pcbm · ",
+            "aarch64-stage0": "2 B ROM · 2000 B UART .pcbm · ",
+            "x86_64-stage0": "3 B ROM · 3000 B .pcbm · ",
+        }.items():
+            self.assertTrue(metrics[ident].startswith(start), metrics[ident])
+
     def test_self_test(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             bms.run_self_test()
