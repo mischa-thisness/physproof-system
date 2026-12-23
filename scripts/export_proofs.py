@@ -197,7 +197,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Stage 3",
         "module": "PhysProofOS.Stage3Sv39Ipc",
         "decl": "PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok",
-        "summary": "193-insn superopt Stage-3 RV64GC ROM: live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP, RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper reject + Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK.",
+        "summary": "214-insn superopt Stage-3 RV64GC ROM: live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP, RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper reject + Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK.",
     },
     {
         "key": "leanos_stage3_vault_pmp",

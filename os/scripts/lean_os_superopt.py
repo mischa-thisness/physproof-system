@@ -205,11 +205,11 @@ def verify_candidate_lean(name: str, words: list[int], mode: str = "boot") -> tu
     probe.parent.mkdir(parents=True, exist_ok=True)
     if mode == "stage3":
         imports = "import PhysProofOS.Stage3Sv39Ipc\nopen PhysProofISA.Rv64 PhysProofISA.Stage3Isa PhysProofOS.Stage3Sv39Ipc"
-        expected_cyc = 328 if safe_name == "stage3_baseline" else 302
+        expected_cyc = 353 if safe_name == "stage3_baseline" else 330
         goal = (
             "set_option maxRecDepth 65536 in\n"
             "set_option maxHeartbeats 2000000 in\n"
-            f"theorem cand_equiv : passesStage3Contract candRom {expected_cyc} = true := by decide\n"
+            f"theorem cand_equiv : passesStage3Contract candRom {expected_cyc} = true := by decide +kernel\n"
         )
     elif mode == "microkernel":
         imports = "import PhysProofOS.Microkernel\nopen PhysProofISA.Rv64 PhysProofOS.BootProof PhysProofOS.Microkernel"
@@ -437,10 +437,10 @@ def build_stage3_mutants() -> tuple[list[int], list[int], list[int]]:
     assert cand10[80] == 0x00000E13
     cand10[80] = nop
 
-    # Mutant 11: Replace RV64M mulhu with nop in F_{2^61-1} Wegman-Carter MAC kernel (index 180).
+    # Mutant 11: Replace RV64M mulhu with nop in F_{2^61-1} Wegman-Carter MAC kernel (index 201).
     cand11 = list(roms.STAGE3_SUPEROPT_WORDS)
-    assert cand11[180] == 0x03EE33B3
-    cand11[180] = nop
+    assert cand11[201] == 0x03EE33B3
+    cand11[201] = nop
 
     return cand9, cand10, cand11
 
@@ -449,7 +449,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Stage3Sv39Ipc",
         "name": "stage3_superopt_boots_ok",
-        "property": "193-insn Stage-3 superopt ROM (-29.8% size, -7.9% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
+        "property": "214-insn Stage-3 superopt ROM (-27.9% size, -6.5% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_stage3_sv39_opt",
@@ -764,7 +764,7 @@ def main() -> int:
             len(roms.STAGE3_SUPEROPT_WORDS),
             len(roms.STAGE3_SUPEROPT_WORDS) * 4,
             list(roms.STAGE3_SUPEROPT_WORDS),
-            "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-29.8% size, -7.9% cycles, 302 vs 328 cyc)",
+            "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-27.9% size, -6.5% cycles, 330 vs 353 cyc)",
         ),
     ]
 
@@ -914,7 +914,7 @@ def main() -> int:
             "stage3_baseline": {
                 "insns": len(roms.STAGE3_BASELINE_WORDS),
                 "bytes": len(roms.STAGE3_BASELINE_WORDS) * 4,
-                "cycles_to_wfi": 328,
+                "cycles_to_wfi": 353,
                 "words": [f"0x{w:08x}" for w in roms.STAGE3_BASELINE_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.DOMA_STAGE3_WORDS],
@@ -931,7 +931,7 @@ def main() -> int:
             "stage3_superopt": {
                 "insns": len(roms.STAGE3_SUPEROPT_WORDS),
                 "bytes": len(roms.STAGE3_SUPEROPT_WORDS) * 4,
-                "cycles_to_wfi": 302,
+                "cycles_to_wfi": 330,
                 "words": [f"0x{w:08x}" for w in roms.STAGE3_SUPEROPT_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.DOMA_STAGE3_WORDS],
@@ -970,7 +970,7 @@ def main() -> int:
                 f"· Stage 1 {len(roms.ISOLATION_SUPEROPT_WORDS)}/{len(roms.ISOLATION_BASELINE_WORDS)} insns "
                 f"· Stage 2 {len(roms.MICROKERNEL_SUPEROPT_WORDS)}/{len(roms.MICROKERNEL_BASELINE_WORDS)} insns "
                 f"· Stage 3 Sv39+IPC {len(roms.STAGE3_SUPEROPT_WORDS)}/{len(roms.STAGE3_BASELINE_WORDS)} insns "
-                f"(302/328 cyc, -29.8% size, -7.9% cyc) · UART \"{qemu_s3_out.strip()}\" · 0 sorry"
+                f"(330/353 cyc, -27.9% size, -6.5% cyc) · UART \"{qemu_s3_out.strip()}\" · 0 sorry"
             ),
             module="PhysProofOS.Stage3Sv39Ipc",
             active=False,

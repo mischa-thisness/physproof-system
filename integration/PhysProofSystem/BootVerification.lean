@@ -162,20 +162,20 @@ private theorem passesRtlStage3Contract_unpack (mRom : List (BitVec 32)) (fuel :
     hPos, hLe⟩
 
 private theorem rtl_stage3_baseline_contract_ok :
-    passesRtlStage3Contract bootStage3BaselineRom 330 = true := by
+    passesRtlStage3Contract bootStage3BaselineRom 355 = true := by
   decide +kernel
 
 private theorem rtl_stage3_superopt_contract_ok :
-    passesRtlStage3Contract bootStage3SuperoptRom 305 = true := by
+    passesRtlStage3Contract bootStage3SuperoptRom 333 = true := by
   decide +kernel
 
 /-- **Stage-3 Baseline RTL Boot (`rtl_stage3_baseline_boots_ok`)**:
     Boots `bootStage3BaselineRom` + `domAPayload` + `domBPayload` on the 4-phase RTL core
-    (`4 * 330 = 1320` cycles) and verifies `"IPC_MAC_REJ_MMU_OK\n"`, 8-entry `STAGE3_PMPCFG0`,
+    (`4 * 355 = 1420` cycles) and verifies `"IPC_MAC_REJ_MMU_OK\n"`, 8-entry `STAGE3_PMPCFG0`,
     `satp = SATP_DOMB`, live Sv39 walks (`mmuWalks = 23`), adversarial Vault PTE PMP Access Fault
     (`mcause = 5`, `mtval = 0x1000`), intact Vault canary `0xA5`, and exact `wcMac61` mailbox tag. -/
 theorem rtl_stage3_baseline_boots_ok :
-    let fin := rtlRun (4 * 330) (mkStage3SocState bootStage3BaselineRom domAPayload domBPayload)
+    let fin := rtlRun (4 * 355) (mkStage3SocState bootStage3BaselineRom domAPayload domBPayload)
     observeStage3 fin.arch = expectedStage3Obs ∧
     fin.arch.uartTx = expectedUartStage3 ∧
     fin.arch.pmpcfg0 = STAGE3_PMPCFG0 ∧
@@ -189,13 +189,13 @@ theorem rtl_stage3_baseline_boots_ok :
     fin.arch.trapped = false ∧
     0 < fin.merasure ∧
     fin.merasure ≤ fin.mtoggle :=
-  passesRtlStage3Contract_unpack bootStage3BaselineRom 330 rtl_stage3_baseline_contract_ok
+  passesRtlStage3Contract_unpack bootStage3BaselineRom 355 rtl_stage3_baseline_contract_ok
 
 /-- **Stage-3 Superoptimized RTL Boot (`rtl_stage3_superopt_boots_ok`)**:
     Boots `bootStage3SuperoptRom` + `domAPayload` + `domBPayload` on the 4-phase RTL core
-    (`4 * 305 = 1220` cycles) with bit-for-bit identical Stage-3 observables to baseline. -/
+    (`4 * 333 = 1332` cycles) with bit-for-bit identical Stage-3 observables to baseline. -/
 theorem rtl_stage3_superopt_boots_ok :
-    let fin := rtlRun (4 * 305) (mkStage3SocState bootStage3SuperoptRom domAPayload domBPayload)
+    let fin := rtlRun (4 * 333) (mkStage3SocState bootStage3SuperoptRom domAPayload domBPayload)
     observeStage3 fin.arch = expectedStage3Obs ∧
     fin.arch.uartTx = expectedUartStage3 ∧
     fin.arch.pmpcfg0 = STAGE3_PMPCFG0 ∧
@@ -209,11 +209,11 @@ theorem rtl_stage3_superopt_boots_ok :
     fin.arch.trapped = false ∧
     0 < fin.merasure ∧
     fin.merasure ≤ fin.mtoggle :=
-  passesRtlStage3Contract_unpack bootStage3SuperoptRom 305 rtl_stage3_superopt_contract_ok
+  passesRtlStage3Contract_unpack bootStage3SuperoptRom 333 rtl_stage3_superopt_contract_ok
 
 theorem rtl_stage3_superopt_equiv_baseline :
-    observeStage3 (rtlRun (4 * 305) (mkStage3SocState bootStage3SuperoptRom domAPayload domBPayload)).arch =
-    observeStage3 (rtlRun (4 * 330) (mkStage3SocState bootStage3BaselineRom domAPayload domBPayload)).arch := by
+    observeStage3 (rtlRun (4 * 333) (mkStage3SocState bootStage3SuperoptRom domAPayload domBPayload)).arch =
+    observeStage3 (rtlRun (4 * 355) (mkStage3SocState bootStage3BaselineRom domAPayload domBPayload)).arch := by
   rw [rtl_stage3_superopt_boots_ok.1, rtl_stage3_baseline_boots_ok.1]
 
 /-! ### Part 5: Native `PhysProof-SoC v0.1` Hardware Tile Integration ROM (`"SOC_OK\n"`) -/
