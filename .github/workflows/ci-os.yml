@@ -383,7 +383,7 @@ jobs:
           #print axioms PhysProofOS.SuperoptRomSplice.superopt_rom_splice_headline_bundle
 
           -- PhysProofOS.SuperoptCryptoCerts (34: offline CEGIS RV64IM crypto/field/CT superoptimizer pure-Lean 4 certificates & 4 kernel-killed mutants)
-          #print axioms PhysProofOS.SuperoptCryptoCerts.fusedWcMac61Bv_exact
+          #print axioms PhysProofOS.SuperoptCryptoCerts.shl3WcMac61Bv_exact
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_valid_frame
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_abi_equiv
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_abi_ct_equiv

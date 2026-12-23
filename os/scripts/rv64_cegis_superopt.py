@@ -5,8 +5,8 @@ Implements a genuine Counterexample-Guided Inductive Synthesis (CEGIS) loop over
 constant-time, LP64 C-ABI frame-preserving RV64IM instruction sequences targeting hot
 cryptographic, Mersenne-61 field-arithmetic, and constant-time bit-manipulation kernels:
 
-  1. `wc_mac_block_p61`  : live `rustc 1.100.0` `rv64_wc_mac_block` (48 -> 18 insns, -62.5%)
-  2. `p61_mul`           : `P61Rv64Mac.p61MulRoutine` + `ret` (17 -> 13 insns, -23.5%; 16 -> 12 ALU via `p61_prime`)
+  1. `wc_mac_block_p61`  : live `rustc 1.100.0` `rv64_wc_mac_block` (48 -> 14 insns, -70.8%)
+  2. `p61_mul`           : `P61Rv64Mac.p61MulRoutine` + `ret` (17 -> 9 insns, -47.1%; canonical via `p61_prime`)
   3. `p61_mod_reduce`    : `rustc` Granlund-Montgomery `gmRed64` (10 -> 9 insns, -10.0%, zero `mulhu`)
   4. `p61_add_mod`       : standalone `P61Rv64Mac` `p61AddRoutine` (8 -> 7 insns, -12.5%, zero `P61` load)
   5. `ct_select64`       : idiomatic `(x & m) | (y & ~m)` (7 -> 6 insns, -14.3%, XOR-blend)
@@ -245,6 +245,74 @@ def ref_ct_is_zero64_words() -> List[int]:
         RET_WORD,                # ret
         enc_addi(10, 0, 1),      # addi a0, zero, 1
         RET_WORD,                # ret
+    ]
+
+
+# ---------------------------------------------------------------------------
+# The two shifted-product kernels, and the older MAC program kept as a wrong candidate
+# ---------------------------------------------------------------------------
+
+def opt_p61_mul_words() -> List[int]:
+    """`(a0 * a1) mod P61` for `a0, a1 < P61` (9 insns with `ret`).
+
+    With `P = a * b`, the 128-bit product of `8 * a` and `b` has high word `P / 2^61` and low word
+    `8 * (P % 2^61)`, so no mask constant is needed and the carry out of the 64-bit addition is the
+    carry of the fold. `rv64_enum_search.cpp` finds the same program by enumeration.
+    """
+    return [
+        enc_slli(10, 10, 3),     # a0 = 8 * a
+        enc_mulhu(12, 10, 11),   # a2 = P / 2^61
+        enc_mul(10, 10, 11),     # a0 = 8 * (P % 2^61)
+        enc_slli(12, 12, 3),     # a2 = 8 * (P / 2^61)
+        enc_add(10, 10, 12),     # a0 = their sum modulo 2^64
+        enc_sltu(12, 10, 12),    # a2 = carry
+        enc_srli(10, 10, 3),
+        enc_add(10, 10, 12),
+        RET_WORD,
+    ]
+
+
+def opt_wc_mac_block_words() -> List[int]:
+    """`(a0 * a2 + a1) mod P61` for `a0, a1, a2 < P61` (14 insns with `ret`)."""
+    return [
+        enc_slli(10, 10, 3),     # a0 = 8 * k1
+        enc_mulhu(13, 10, 12),   # a3 = P / 2^61
+        enc_mul(10, 10, 12),     # a0 = 8 * (P % 2^61)
+        enc_srli(10, 10, 3),     # a0 = P % 2^61
+        enc_add(10, 10, 13),
+        enc_add(10, 10, 11),     # a0 = s = P % 2^61 + P / 2^61 + k2 < 3 * 2^61
+        enc_srli(11, 10, 61),
+        enc_add(11, 11, 10),
+        enc_addi(11, 11, 1),
+        enc_srli(11, 11, 61),    # a1 = s / P61
+        enc_add(10, 10, 11),
+        enc_slli(10, 10, 3),
+        enc_srli(10, 10, 3),     # a0 = (s + s / P61) % 2^61 = s % P61
+        RET_WORD,
+    ]
+
+
+def mut_wc_mac_zero_if_p61_words() -> List[int]:
+    """Wrong MAC used as a negative control: the double fold ends in `t <= 2^61`, and the finalizer
+    turns `t = P61` into 0 but also `t = 2^61`, which should give 1."""
+    return [
+        enc_addi(13, 0, -1),     # a3 = -1
+        enc_srli(13, 13, 3),     # a3 = P61
+        enc_mul(14, 10, 12),     # a4 = lo = k1 * msg
+        enc_mulhu(15, 10, 12),   # a5 = hi = mulhu(k1, msg)
+        enc_and(10, 14, 13),     # a0 = r0 = lo & P61
+        enc_srli(14, 14, 61),    # a4 = lo >>> 61
+        enc_slli(15, 15, 3),     # a5 = hi << 3
+        enc_or(15, 15, 14),      # a5 = r1 = (hi << 3) | (lo >>> 61)
+        enc_add(10, 10, 15),     # a0 = r0 + r1
+        enc_add(10, 10, 11),     # a0 = s = r0 + r1 + k2
+        enc_and(14, 10, 13),     # a4 = s & P61
+        enc_srli(10, 10, 61),    # a0 = s >>> 61
+        enc_add(10, 14, 10),     # a0 = t = (s & P61) + (s >>> 61)
+        enc_sltu(14, 10, 13),
+        enc_sub(14, 0, 14),
+        enc_and(10, 10, 14),
+        RET_WORD,
     ]
 
 
@@ -986,84 +1054,28 @@ def gen_cegis_candidates(spec: CegisTargetSpec) -> Iterable[List[int]]:
 
     elif spec.name == "p61_mul":
         # Length 2: raw 64-bit mul (caught on (2^32, 2^32))
-        if 2 <= max_len:
-            yield [enc_mul(10, 10, 11), RET_WORD]
-        # Length 10: 128-bit split + single fold without second fold (caught on (P61-1, P61-1))
-        if 10 <= max_len:
-            yield [
-                enc_addi(13, 0, -1),
-                enc_srli(13, 13, 3),
-                enc_mul(14, 10, 11),
-                enc_mulhu(15, 10, 11),
-                enc_and(10, 14, 13),
-                enc_srli(14, 14, 61),
-                enc_slli(15, 15, 3),
-                enc_or(15, 15, 14),
-                enc_add(10, 10, 15),
-                RET_WORD,
-            ]
-        # Length 13: 12-ALU double Mersenne fold (ZERO finalizer — uniquely valid because P61 is prime!)
-        if 13 <= max_len:
-            for hi_sh in (2, 3, 4):
-                for lo_sh in (60, 61):
-                    yield [
-                        enc_addi(13, 0, -1),
-                        enc_srli(13, 13, 3),
-                        enc_mul(14, 10, 11),
-                        enc_mulhu(15, 10, 11),
-                        enc_and(10, 14, 13),
-                        enc_srli(14, 14, lo_sh),
-                        enc_slli(15, 15, hi_sh),
-                        enc_or(15, 15, 14),
-                        enc_add(10, 10, 15),
-                        enc_and(14, 10, 13),
-                        enc_srli(10, 10, lo_sh),
-                        enc_add(10, 14, 10),
-                        RET_WORD,
-                    ]
+        yield [enc_mul(10, 10, 11), RET_WORD]
+        # Length 7: fold of the shifted product that drops the end-around carry (caught on (P61-1, P61-1))
+        yield [
+            enc_slli(10, 10, 3),
+            enc_mulhu(12, 10, 11),
+            enc_mul(10, 10, 11),
+            enc_slli(12, 12, 3),
+            enc_add(10, 10, 12),
+            enc_srli(10, 10, 3),
+            RET_WORD,
+        ]
+        # Length 9: the same fold with the carry, taken from the overflow of the 64-bit addition
+        yield opt_p61_mul_words()
 
     elif spec.name == "wc_mac_block_p61":
         # Length 3: raw 64-bit mul+add (caught on (2^32, 0, 2^32))
-        if 3 <= max_len:
-            yield [enc_mul(10, 10, 12), enc_add(10, 10, 11), RET_WORD]
-        # Common 13-insn fused double-fold prefix computing t = (s & P61) + (s >>> 61)
-        # where s = r0 + r1 + k2 < 3 * 2^61 and t <= 2^61 = P61 + 1.
-        fused_prefix = [
-            enc_addi(13, 0, -1),      # a3 = -1
-            enc_srli(13, 13, 3),      # a3 = P61
-            enc_mul(14, 10, 12),      # a4 = lo = k1 * msg
-            enc_mulhu(15, 10, 12),    # a5 = hi = mulhu(k1, msg)
-            enc_and(10, 14, 13),      # a0 = r0 = lo & P61
-            enc_srli(14, 14, 61),     # a4 = lo >>> 61
-            enc_slli(15, 15, 3),      # a5 = hi << 3
-            enc_or(15, 15, 14),       # a5 = r1 = (hi << 3) | (lo >>> 61)
-            enc_add(10, 10, 15),      # a0 = r0 + r1
-            enc_add(10, 10, 11),      # a0 = s = r0 + r1 + k2
-            enc_and(14, 10, 13),      # a4 = s & P61
-            enc_srli(10, 10, 61),     # a0 = s >>> 61
-            enc_add(10, 14, 10),      # a0 = t = (s & P61) + (s >>> 61)
-        ]
-        # Length 14: no finalizer (caught on t = P61: k1=1, k2=P61-1, msg=1)
-        if 14 <= max_len:
-            yield fused_prefix + [RET_WORD]
-        # Length 17: zero-if-P61 finalizer (passes t=P61, caught on t=P61+1=2^61!)
-        if 17 <= max_len:
-            yield fused_prefix + [
-                enc_sltu(14, 10, 13),
-                enc_sub(14, 0, 14),
-                enc_and(10, 10, 14),
-                RET_WORD,
-            ]
-        # Length 18: exact branchless p61CondSub finalizer (48 -> 18 insns, -62.5%!)
-        if 18 <= max_len:
-            for bias in (0, -1):
-                yield fused_prefix + [
-                    enc_sltu(14, 10, 13),
-                    enc_addi(14, 14, bias),
-                    enc_and(14, 14, 13),
-                    enc_sub(10, 10, 14),
-                    RET_WORD,
-                ]
+        yield [enc_mul(10, 10, 12), enc_add(10, 10, 11), RET_WORD]
+        full = opt_wc_mac_block_words()
+        # Length 13: without the `+ 1` in the quotient estimate (caught when k1 * msg + k2 folds to P61)
+        yield full[:8] + full[9:]
+        # Length 14: s = P % 2^61 + P / 2^61 + k2, then s + s / P61 with bits 61.. cleared
+        yield full
 
 
 # ---------------------------------------------------------------------------
@@ -1478,24 +1490,12 @@ def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
     """
     expected = {
         "wc_mac_block_p61": [
-            enc_addi(13, 0, -1), enc_srli(13, 13, 3),
-            enc_mul(14, 10, 12), enc_mulhu(15, 10, 12),
-            enc_and(10, 14, 13), enc_srli(14, 14, 61),
-            enc_slli(15, 15, 3), enc_or(15, 15, 14),
-            enc_add(10, 10, 15), enc_add(10, 10, 11),
-            enc_and(14, 10, 13), enc_srli(10, 10, 61),
-            enc_add(10, 14, 10),
-            enc_sltu(14, 10, 13), enc_addi(14, 14, -1),
-            enc_and(14, 14, 13), enc_sub(10, 10, 14), RET_WORD,
+            0x00351513, 0x02C536B3, 0x02C50533, 0x00355513, 0x00D50533, 0x00B50533, 0x03D55593,
+            0x00A585B3, 0x00158593, 0x03D5D593, 0x00B50533, 0x00351513, 0x00355513, RET_WORD,
         ],
         "p61_mul": [
-            enc_addi(13, 0, -1), enc_srli(13, 13, 3),
-            enc_mul(14, 10, 11), enc_mulhu(15, 10, 11),
-            enc_and(10, 14, 13), enc_srli(14, 14, 61),
-            enc_slli(15, 15, 3), enc_or(15, 15, 14),
-            enc_add(10, 10, 15),
-            enc_and(14, 10, 13), enc_srli(10, 10, 61),
-            enc_add(10, 14, 10), RET_WORD,
+            0x00351513, 0x02B53633, 0x02B50533, 0x00361613, 0x00C50533, 0x00C53633, 0x00355513,
+            0x00C50533, RET_WORD,
         ],
         "p61_mod_reduce": [
             enc_srli(11, 10, 61), enc_slli(10, 10, 3),
@@ -1533,9 +1533,7 @@ def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
     w_eq = results["ct_eq64"].opt_words
     w_zero = results["ct_is_zero64"].opt_words
 
-    mut_mac_zero_p61 = w_mac[:13] + [
-        enc_sltu(14, 10, 13), enc_sub(14, 0, 14), enc_and(10, 10, 14), RET_WORD
-    ]
+    mut_mac_zero_p61 = mut_wc_mac_zero_if_p61_words()
     mut_mod_no_bias = list(w_mod)
     mut_mod_no_bias[2] = enc_addi(11, 11, 0)
     mut_sel_clobber_s0 = [enc_addi(8, 8, 1)] + list(w_sel)
@@ -1583,14 +1581,14 @@ dynamic `collectCtTrace` noninterference, and direct links to `PhysProofISA.ItsC
 
 | Target Kernel | Baseline | Synthesized | Compression | Branches | CT & Frame |
 | :--- | ---: | ---: | ---: | :---: | :---: |
-| `wc_mac_block_p61` (vs live `rustc 1.100.0`) | 48 insns (192 B) | 18 insns (72 B) | -62.5% | 0 -> 0 | Verified |
-| `p61_mul` (vs `P61Rv64Mac.p61MulRoutine` + `ret`) | 17 insns (68 B) | 13 insns (52 B) | -23.5% | 0 -> 0 | Verified (`p61_prime`) |
+| `wc_mac_block_p61` (vs live `rustc 1.100.0`) | 48 insns (192 B) | 14 insns (56 B) | -70.8% | 0 -> 0 | Verified |
+| `p61_mul` (vs `P61Rv64Mac.p61MulRoutine` + `ret`) | 17 insns (68 B) | 9 insns (36 B) | -47.1% | 0 -> 0 | Verified (`p61_prime`) |
 | `p61_mod_reduce` (vs `rustc` `gmRed64` `mulhu 9`) | 10 insns (40 B) | 9 insns (36 B) | -10.0% | 0 -> 0 | Verified (0 `mulhu`) |
 | `p61_add_mod` (vs standalone `P61Rv64Mac` add) | 8 insns (32 B) | 7 insns (28 B) | -12.5% | 0 -> 0 | Verified (0 `P61` load) |
 | `ct_select64` (vs `(x & m) \| (y & ~m)`) | 7 insns (28 B) | 6 insns (24 B) | -14.3% | 0 -> 0 | Verified (XOR-blend) |
 | `ct_eq64` (vs branchy `beq` equality) | 5 insns (20 B) | 3 insns (12 B) | -40.0% | 1 -> 0 | Verified (CT upgrade) |
 | `ct_is_zero64` (vs branchy `beq` zero-test) | 5 insns (20 B) | 2 insns (8 B) | -60.0% | 1 -> 0 | Verified (CT upgrade) |
-| **Combined 7-Kernel Crypto Suite** | **100 insns (400 B)** | **58 insns (232 B)** | **-42.0%** | **2 -> 0** | **100% Kernel-Checked** |
+| **Combined 7-Kernel Crypto Suite** | **100 insns (400 B)** | **50 insns (200 B)** | **-50.0%** | **2 -> 0** | **100% Kernel-Checked** |
 
 Includes **4 kernel-rejected negative-control mutants** (subtle `t = 2^61` carry overflow on
 `wc_mac_block_p61`, missing `+1` bias on `p61_mod_reduce`, callee-saved `s0` clobber on
@@ -2153,198 +2151,138 @@ private theorem bv64_or_shift3_toNatC (hi lo3 : BitVec 64)
           rw [Nat.mul_comm hi.toNat 8, Nat.mul_add_div (by decide), Nat.div_eq_of_lt hlo, Nat.add_zero]
         rw [hdiv1, hdiv2]
 
-/-! ### Target 1: `wc_mac_block_p61` — Live `rustc 1.100.0` `48 → 18` insns (`-62.5%`, fused $\mathbb{{F}}_{{2^{{61}}-1}}$ MAC) -/
+/-! ### Target 1: `wc_mac_block_p61`: live `rustc 1.100.0` `48 → 14` insns (fused MAC modulo `2^61 - 1` on `8 * k1`) -/
 
 def opt_wc_mac_block_words : List (BitVec 32) := [
 {w_mac}
 ]
 
-def opt_wc_mac_block_body : List (BitVec 32) := opt_wc_mac_block_words.take 17
+def opt_wc_mac_block_body : List (BitVec 32) := opt_wc_mac_block_words.take 13
 
 private theorem opt_wc_mac_block_words_eq :
     opt_wc_mac_block_words = opt_wc_mac_block_body ++ [0x00008067#32] := rfl
 
-private theorem dec_mac00 : decodeStage3 0xFFF00693#32 = .base (.addi 13#5 0#5 (-1#12)) := by decide
-private theorem dec_mac01 : decodeStage3 0x0036D693#32 = .base (.srli 13#5 13#5 3#6) := by decide
-private theorem dec_mac02 : decodeStage3 0x02C50733#32 = .mul 14#5 10#5 12#5 := by decide
-private theorem dec_mac03 : decodeStage3 0x02C537B3#32 = .mulhu 15#5 10#5 12#5 := by decide
-private theorem dec_mac04 : decodeStage3 0x00D77533#32 = .base (.and 10#5 14#5 13#5) := by decide
-private theorem dec_mac05 : decodeStage3 0x03D75713#32 = .base (.srli 14#5 14#5 61#6) := by decide
-private theorem dec_mac06 : decodeStage3 0x00379793#32 = .base (.slli 15#5 15#5 3#6) := by decide
-private theorem dec_mac07 : decodeStage3 0x00E7E7B3#32 = .base (.or 15#5 15#5 14#5) := by decide
-private theorem dec_mac08 : decodeStage3 0x00F50533#32 = .base (.add 10#5 10#5 15#5) := by decide
-private theorem dec_mac09 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
-private theorem dec_mac10 : decodeStage3 0x00D57733#32 = .base (.and 14#5 10#5 13#5) := by decide
-private theorem dec_mac11 : decodeStage3 0x03D55513#32 = .base (.srli 10#5 10#5 61#6) := by decide
-private theorem dec_mac12 : decodeStage3 0x00A70533#32 = .base (.add 10#5 14#5 10#5) := by decide
-private theorem dec_mac13 : decodeStage3 0x00D53733#32 = .base (.sltu 14#5 10#5 13#5) := by decide
-private theorem dec_mac14 : decodeStage3 0xFFF70713#32 = .base (.addi 14#5 14#5 (-1#12)) := by decide
-private theorem dec_mac15 : decodeStage3 0x00D77733#32 = .base (.and 14#5 14#5 13#5) := by decide
-private theorem dec_mac16 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := by decide
+private theorem dec_mac00 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := by decide
+private theorem dec_mac01 : decodeStage3 0x02C536B3#32 = .mulhu 13#5 10#5 12#5 := by decide
+private theorem dec_mac02 : decodeStage3 0x02C50533#32 = .mul 10#5 10#5 12#5 := by decide
+private theorem dec_mac03 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := by decide
+private theorem dec_mac04 : decodeStage3 0x00D50533#32 = .base (.add 10#5 10#5 13#5) := by decide
+private theorem dec_mac05 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
+private theorem dec_mac06 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := by decide
+private theorem dec_mac07 : decodeStage3 0x00A585B3#32 = .base (.add 11#5 11#5 10#5) := by decide
+private theorem dec_mac08 : decodeStage3 0x00158593#32 = .base (.addi 11#5 11#5 1#12) := by decide
+private theorem dec_mac09 : decodeStage3 0x03D5D593#32 = .base (.srli 11#5 11#5 61#6) := by decide
 
-private def fusedWcMac61Bv (k1 k2 msg : BitVec 64) : BitVec 64 :=
-  let lo  := k1 * msg
-  let hi  := BitVec.ofNat 64 ((k1.toNat * msg.toNat) >>> 64)
-  let r0  := lo &&& P61_BV
-  let r1  := (hi <<< 3) ||| (lo >>> 61)
-  let s   := (r0 + r1) + k2
-  let t   := (s &&& P61_BV) + (s >>> 61)
-  p61CondSub t
+/-- Dataflow of `opt_wc_mac_block_words`. With `P = k1 * msg`, the high word of `(8 * k1) * msg` is
+    `P / 2^61` and the low word is `8 * (P % 2^61)`, so `s = P % 2^61 + P / 2^61 + k2` needs no mask
+    constant. The quotient `q = s / P61` is then computed from the top bits of `s + s / 2^61 + 1`. -/
+private def shl3WcMac61Bv (k1 k2 msg : BitVec 64) : BitVec 64 :=
+  let hi  := BitVec.ofNat 64 (((k1 <<< 3).toNat * msg.toNat) >>> 64)
+  let lo  := (k1 <<< 3) * msg
+  let s   := (lo >>> 3) + hi + k2
+  let q   := ((s >>> 61) + s + (1#12).signExtend 64) >>> 61
+  ((s + q) <<< 3) >>> 3
 
-/-- Shared Mersenne-61 product decomposition lemma for `fusedWcMac61Bv_exact` and `p61MulNoSubBv_exact`. -/
-private theorem p61_prod_decompC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
-    let P  : Nat := a.toNat * b.toNat
-    let lo : BitVec 64 := a * b
-    let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
-    let r0 : BitVec 64 := lo &&& P61_BV
-    let r1 : BitVec 64 := (hi <<< 3) ||| (lo >>> 61)
-    P = r1.toNat * 2 ^ 61 + r0.toNat ∧ r0.toNat ≤ 2 ^ 61 - 1 ∧ r1.toNat ≤ 2 ^ 61 - 4 := by
-  let P  : Nat := a.toNat * b.toNat
-  let lo : BitVec 64 := a * b
-  let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
-  let r0 : BitVec 64 := lo &&& P61_BV
-  let lo3 : BitVec 64 := lo >>> 61
-  let r1 : BitVec 64 := (hi <<< 3) ||| lo3
-  have hP_le : P ≤ (P61 - 1) * (P61 - 1) := Nat.mul_le_mul (by omega) (by omega)
-  have hsq : (P61 - 1) * (P61 - 1) = (2 ^ 61 - 4) * 2 ^ 61 + 4 := by decide
-  have hP_lt122 : P < 2 ^ 122 := by
-    have hconst : (P61 - 1) * (P61 - 1) < 2 ^ 122 := by decide
-    omega
-  have hlo_toNat : lo.toNat = P % 2 ^ 64 := BitVec.toNat_mul a b
-  have hhi_lt58 : P / 2 ^ 64 < 2 ^ 58 := by
-    have : 2 ^ 122 = 2 ^ 58 * 2 ^ 64 := by decide
-    omega
-  have hhi_toNat : hi.toNat = P / 2 ^ 64 := by
-    show (BitVec.ofNat 64 (P >>> 64)).toNat = P / 2 ^ 64
-    rw [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; exact Nat.mod_eq_of_lt (by omega)
-  have hlo3_toNat : lo3.toNat = lo.toNat / 2 ^ 61 := by
-    show (lo >>> 61).toNat = lo.toNat / 2 ^ 61
-    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-  have hlo3_lt8 : lo3.toNat < 8 := by have := lo.isLt; omega
-  have hr0_toNat : r0.toNat = lo.toNat % 2 ^ 61 := bv64_and_P61_toNatC lo
-  have hr1_toNat : r1.toNat = hi.toNat * 8 + lo3.toNat :=
-    bv64_or_shift3_toNatC hi lo3 (by omega) hlo3_lt8
-  have hP_decomp : P = r1.toNat * 2 ^ 61 + r0.toNat := by
-    have hdiv64 : P = (P / 2 ^ 64) * 2 ^ 64 + P % 2 ^ 64 := by
-      rw [Nat.mul_comm]; exact (Nat.div_add_mod P (2 ^ 64)).symm
-    have hdiv61 : lo.toNat = (lo.toNat / 2 ^ 61) * 2 ^ 61 + lo.toNat % 2 ^ 61 := by
-      rw [Nat.mul_comm]; exact (Nat.div_add_mod lo.toNat (2 ^ 61)).symm
-    have h64 : (2 : Nat) ^ 64 = 8 * 2 ^ 61 := by decide
-    rw [hr1_toNat, hr0_toNat, hhi_toNat, hlo3_toNat, Nat.add_mul, Nat.mul_assoc, ← h64,
-        Nat.add_assoc, ← hdiv61, hlo_toNat, ← hdiv64]
-  have hr0_le : r0.toNat ≤ 2 ^ 61 - 1 := by have : lo.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide); omega
-  have hr1_le : r1.toNat ≤ 2 ^ 61 - 4 := by omega
-  exact ⟨hP_decomp, hr0_le, hr1_le⟩
+/-- Product decomposition shared by `shl3WcMac61Bv_exact` and `shl3P61MulBv_exact`: for `a, b < P61`
+    the two halves of the 128-bit product `(8 * a) * b` are `a * b / 2^61` and `8 * (a * b % 2^61)`. -/
+private theorem p61_shl3_prodC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
+    (BitVec.ofNat 64 (((a <<< 3).toNat * b.toNat) >>> 64)).toNat = a.toNat * b.toNat / 2 ^ 61 ∧
+    ((a <<< 3) * b).toNat = 8 * (a.toNat * b.toNat % 2 ^ 61) ∧
+    a.toNat * b.toNat ≤ (2 ^ 61 - 2) * (2 ^ 61 - 2) := by
+  have hPle : a.toNat * b.toNat ≤ (2 ^ 61 - 2) * (2 ^ 61 - 2) :=
+    Nat.mul_le_mul (by simp only [P61] at *; omega) (by simp only [P61] at *; omega)
+  have ha8 : (a <<< 3).toNat = 8 * a.toNat := by
+    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]; simp only [P61] at *; omega
+  have hprod : (a <<< 3).toNat * b.toNat = 8 * (a.toNat * b.toNat) := by rw [ha8, Nat.mul_assoc]
+  refine ⟨?_, ?_, hPle⟩
+  · rw [hprod, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  · rw [BitVec.toNat_mul, hprod]; omega
 
-/-- Pure kernel arithmetic theorem: single-pass fused `(r0 + r1 + k2)` fold + single `p61CondSub`
-    equals exact `PhysProofISA.ItsCrypto.wcMac61` for ALL `k1, k2, msg < P61`. -/
-theorem fusedWcMac61Bv_exact (k1 k2 msg : BitVec 64)
+/-- For all `k1, k2, msg < P61`, `shl3WcMac61Bv` equals `PhysProofISA.ItsCrypto.wcMac61`. -/
+theorem shl3WcMac61Bv_exact (k1 k2 msg : BitVec 64)
     (hk1 : k1.toNat < P61) (hk2 : k2.toNat < P61) (hmsg : msg.toNat < P61) :
-    fusedWcMac61Bv k1 k2 msg =
+    shl3WcMac61Bv k1 k2 msg =
       BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val := by
-  unfold fusedWcMac61Bv
-  let P : Nat := k1.toNat * msg.toNat
-  let lo : BitVec 64 := k1 * msg
-  let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
-  let r0 : BitVec 64 := lo &&& P61_BV
-  let r1 : BitVec 64 := (hi <<< 3) ||| (lo >>> 61)
-  let s : BitVec 64 := (r0 + r1) + k2
-  let t : BitVec 64 := (s &&& P61_BV) + (s >>> 61)
-  change p61CondSub t = BitVec.ofNat 64 (((k1.toNat * msg.toNat) % P61 + k2.toNat) % P61)
-  have hpd := p61_prod_decompC k1 msg hk1 hmsg
-  have hP_decomp : P = r1.toNat * 2 ^ 61 + r0.toNat := hpd.1
-  have hr0_le : r0.toNat ≤ 2 ^ 61 - 1 := hpd.2.1
-  have hr1_le : r1.toNat ≤ 2 ^ 61 - 4 := hpd.2.2
-  have hP61def : P61 = 2 ^ 61 - 1 := rfl
-  have hr01 : (r0 + r1).toNat = r0.toNat + r1.toNat := by
-    rw [BitVec.toNat_add, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add hr0_le hr1_le) (by decide))]
-  have hs_toNat : s.toNat = r0.toNat + r1.toNat + k2.toNat := by
-    show ((r0 + r1) + k2).toNat = _
-    rw [BitVec.toNat_add, hr01, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.add_le_add hr0_le hr1_le) (Nat.le_sub_one_of_lt hk2)) (by decide))]
-  have hs_le : s.toNat ≤ 3 * 2 ^ 61 - 7 := by
-    rw [hs_toNat]
-    exact Nat.le_trans (Nat.add_le_add (Nat.add_le_add hr0_le hr1_le) (Nat.le_sub_one_of_lt hk2)) (by decide)
-  have hmod_lt : s.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
-  have hdiv_le : s.toNat / 2 ^ 61 ≤ 2 :=
-    Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.lt_of_le_of_lt hs_le (by decide)))
-  have ht_toNat : t.toNat = s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61 := by
-    show ((s &&& P61_BV) + (s >>> 61)).toNat = _
-    rw [BitVec.toNat_add, bv64_and_P61_toNatC, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-    exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_sub_one_of_lt hmod_lt) hdiv_le) (by decide))
-  have ht_lt_2P61 : t.toNat < 2 * P61 := by
-    rw [ht_toNat]
-    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_sub_one_of_lt hmod_lt) hdiv_le) (by decide)
-  have hcong : (P + k2.toNat) % P61 = t.toNat % P61 := by
-    have h261 : 2 ^ 61 = P61 + 1 := rfl
-    have hs_decomp : s.toNat = (s.toNat / 2 ^ 61) * 2 ^ 61 + s.toNat % 2 ^ 61 := by
-      rw [Nat.mul_comm]; exact (Nat.div_add_mod s.toNat (2 ^ 61)).symm
-    have hPk_eq : P + k2.toNat = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
-      have h1 : r1.toNat * 2 ^ 61 = r1.toNat * P61 + r1.toNat := by rw [h261, Nat.mul_add, Nat.mul_one]
-      have h2 : (s.toNat / 2 ^ 61) * 2 ^ 61 = (s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 := by
-        rw [h261, Nat.mul_add, Nat.mul_one]
-      calc P + k2.toNat
-          = (r1.toNat * 2 ^ 61 + r0.toNat) + k2.toNat := by rw [hP_decomp]
-        _ = r1.toNat * P61 + (r0.toNat + r1.toNat + k2.toNat) := by
-              rw [h1, Nat.add_assoc (r1.toNat * P61) r1.toNat r0.toNat, Nat.add_comm r1.toNat r0.toNat, Nat.add_assoc (r1.toNat * P61)]
-        _ = r1.toNat * P61 + s.toNat := by rw [hs_toNat]
-        _ = r1.toNat * P61 + ((s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 + s.toNat % 2 ^ 61) := by
-              conv => lhs; rw [hs_decomp, h2]
-        _ = (s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61) + (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61) := by
-              rw [Nat.add_assoc ((s.toNat / 2 ^ 61) * P61), ← Nat.add_assoc (r1.toNat * P61),
-                  Nat.add_comm (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61), Nat.add_comm (s.toNat / 2 ^ 61) (s.toNat % 2 ^ 61)]
-        _ = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
-              rw [← ht_toNat, ← Nat.add_mul, Nat.mul_comm _ P61]
-    rw [hPk_eq, Nat.add_mul_mod_self_left]
-  rw [p61CondSub_exact t ht_lt_2P61, ← hcong]
-  congr 1
-  rw [Nat.add_mod P k2.toNat, Nat.add_mod (k1.toNat * msg.toNat % P61) k2.toNat, Nat.mod_mod]
+  change _ = BitVec.ofNat 64 (((k1.toNat * msg.toNat) % P61 + k2.toNat) % P61)
+  apply BitVec.eq_of_toNat_eq
+  obtain ⟨hhi, hlo, hPle⟩ := p61_shl3_prodC k1 msg hk1 hmsg
+  simp only [shl3WcMac61Bv]
+  generalize k1.toNat * msg.toNat = P at *
+  generalize BitVec.ofNat 64 (((k1 <<< 3).toNat * msg.toNat) >>> 64) = hi at *
+  generalize (k1 <<< 3) * msg = lo at *
+  have hl3 : (lo >>> 3).toNat = P % 2 ^ 61 := by
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hlo]; omega
+  generalize lo >>> 3 = l3 at *
+  have hone : ((1#12).signExtend 64).toNat = 1 := by decide
+  generalize (1#12).signExtend 64 = one at *
+  have hs : (l3 + hi + k2).toNat = P % 2 ^ 61 + P / 2 ^ 61 + k2.toNat := by
+    rw [BitVec.toNat_add, BitVec.toNat_add, hl3, hhi]; simp only [P61] at *; omega
+  generalize l3 + hi + k2 = s at *
+  have hsle : s.toNat < 3 * 2 ^ 61 := by simp only [P61] at *; omega
+  have hq : ((s >>> 61) + s + one).toNat = s.toNat / 2 ^ 61 + s.toNat + 1 := by
+    rw [BitVec.toNat_add, BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hone]; omega
+  generalize (s >>> 61) + s + one = q3 at *
+  have hr : (s + q3 >>> 61).toNat = s.toNat + (s.toNat / 2 ^ 61 + s.toNat + 1) / 2 ^ 61 := by
+    rw [BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hq]; omega
+  generalize s + q3 >>> 61 = r at *
+  have hcong : (P + k2.toNat) % P61 = s.toNat % P61 := by rw [hs]; simp only [P61] at *; clear hr hq; omega
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_shiftLeft, Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq,
+    BitVec.toNat_ofNat, hr, Nat.mod_add_mod, hcong]
+  generalize s.toNat = n at *
+  simp only [P61] at *
+  clear hs hcong hhi hl3 hlo hr hq
+  -- `q` is the quotient of `n` by `2^61 - 1`, so `n + q` is the remainder plus `q * 2^61`.
+  have key : ∀ q m : Nat, q < 4 → m < 2 ^ 61 - 1 → n = m + (2 ^ 61 - 1) * q → (n / 2 ^ 61 + n + 1) / 2 ^ 61 = q →
+      ((n + (n / 2 ^ 61 + n + 1) / 2 ^ 61) * 2 ^ 3 % 2 ^ 64) / 2 ^ 3 = (n % (2 ^ 61 - 1)) % 2 ^ 64 := by
+    intro q m hq hm hn hdiv
+    have hmod : n % (2 ^ 61 - 1) = m := by rw [hn, Nat.add_mul_mod_self_left]; exact Nat.mod_eq_of_lt hm
+    have hsum : n + q = m + 2 ^ 61 * q := by omega
+    rw [hdiv, hmod, hsum, Nat.mul_comm, show (2 : Nat) ^ 64 = 2 ^ 3 * 2 ^ 61 from rfl, Nat.mul_mod_mul_left,
+      Nat.mul_div_cancel_left _ (by decide), Nat.add_mul_mod_self_left]
+    omega
+  obtain ⟨d, hd⟩ : ∃ d, n / 2 ^ 61 = d := ⟨_, rfl⟩
+  have hd1 : d * 2 ^ 61 ≤ n := hd ▸ Nat.div_mul_le_self n _
+  have hd2 : n < d * 2 ^ 61 + 2 ^ 61 := by omega
+  rw [hd] at key ⊢
+  clear hd
+  obtain ⟨q, hq⟩ : ∃ q, (d + n + 1) / 2 ^ 61 = q := ⟨_, rfl⟩
+  have hq1 : q * 2 ^ 61 ≤ d + n + 1 := hq ▸ Nat.div_mul_le_self _ _
+  have hq2 : d + n + 1 < q * 2 ^ 61 + 2 ^ 61 := by omega
+  exact key q (n - (2 ^ 61 - 1) * q) (by omega) (by omega) (by omega) hq
 
 private theorem runReg8C_opt_wc_mac_block (r0 : Reg8C) :
-    ∃ r', runReg8C opt_wc_mac_block_body r0 = some r' ∧ r'.a0 = fusedWcMac61Bv r0.a0 r0.a1 r0.a2 := by
+    ∃ r', runReg8C opt_wc_mac_block_body r0 = some r' ∧ r'.a0 = shl3WcMac61Bv r0.a0 r0.a1 r0.a2 := by
   let a0 := r0.a0; let a1 := r0.a1; let a2 := r0.a2; let a3 := r0.a3
   let a4 := r0.a4; let a5 := r0.a5; let a6 := r0.a6; let a7 := r0.a7
-  let all1 : BitVec 64 := 0#64 + (-1#12).signExtend 64
-  let lo   : BitVec 64 := a0 * a2
-  let hi   : BitVec 64 := BitVec.ofNat 64 ((a0.toNat * a2.toNat) >>> 64)
-  let x0   : BitVec 64 := lo &&& P61_BV
-  let lo3  : BitVec 64 := lo >>> 61
-  let hi3  : BitVec 64 := hi <<< 3
-  let x1   : BitVec 64 := hi3 ||| lo3
-  let x01  : BitVec 64 := x0 + x1
-  let sv   : BitVec 64 := x01 + a1
-  let s0   : BitVec 64 := sv &&& P61_BV
-  let s1   : BitVec 64 := sv >>> 61
-  let tv   : BitVec 64 := s0 + s1
-  let lt   : BitVec 64 := if BitVec.ult tv P61_BV then 1#64 else 0#64
-  let m0   : BitVec 64 := lt + (-1#12).signExtend 64
-  let mv   : BitVec 64 := m0 &&& P61_BV
-  let res  : BitVec 64 := tv - mv
+  let k8   : BitVec 64 := a0 <<< 3
+  let hi   : BitVec 64 := BitVec.ofNat 64 ((k8.toNat * a2.toNat) >>> 64)
+  let lo   : BitVec 64 := k8 * a2
+  let l3   : BitVec 64 := lo >>> 3
+  let s0   : BitVec 64 := l3 + hi
+  let sv   : BitVec 64 := s0 + a1
+  let q0   : BitVec 64 := sv >>> 61
+  let q1   : BitVec 64 := q0 + sv
+  let q2   : BitVec 64 := q1 + (1#12).signExtend 64
+  let qv   : BitVec 64 := q2 >>> 61
+  let rv   : BitVec 64 := sv + qv
+  let r8   : BitVec 64 := rv <<< 3
   let st0  : Reg8C := ⟨a0, a1, a2, a3, a4, a5, a6, a7⟩
-  let st1  : Reg8C := ⟨a0, a1, a2, all1, a4, a5, a6, a7⟩
-  let st2  : Reg8C := ⟨a0, a1, a2, P61_BV, a4, a5, a6, a7⟩
-  let st3  : Reg8C := ⟨a0, a1, a2, P61_BV, lo, a5, a6, a7⟩
-  let st4  : Reg8C := ⟨a0, a1, a2, P61_BV, lo, hi, a6, a7⟩
-  let st5  : Reg8C := ⟨x0, a1, a2, P61_BV, lo, hi, a6, a7⟩
-  let st6  : Reg8C := ⟨x0, a1, a2, P61_BV, lo3, hi, a6, a7⟩
-  let st7  : Reg8C := ⟨x0, a1, a2, P61_BV, lo3, hi3, a6, a7⟩
-  let st8  : Reg8C := ⟨x0, a1, a2, P61_BV, lo3, x1, a6, a7⟩
-  let st9  : Reg8C := ⟨x01, a1, a2, P61_BV, lo3, x1, a6, a7⟩
-  let st10 : Reg8C := ⟨sv, a1, a2, P61_BV, lo3, x1, a6, a7⟩
-  let st11 : Reg8C := ⟨sv, a1, a2, P61_BV, s0, x1, a6, a7⟩
-  let st12 : Reg8C := ⟨s1, a1, a2, P61_BV, s0, x1, a6, a7⟩
-  let st13 : Reg8C := ⟨tv, a1, a2, P61_BV, s0, x1, a6, a7⟩
-  let st14 : Reg8C := ⟨tv, a1, a2, P61_BV, lt, x1, a6, a7⟩
-  let st15 : Reg8C := ⟨tv, a1, a2, P61_BV, m0, x1, a6, a7⟩
-  let st16 : Reg8C := ⟨tv, a1, a2, P61_BV, mv, x1, a6, a7⟩
-  let st17 : Reg8C := ⟨res, a1, a2, P61_BV, mv, x1, a6, a7⟩
-  have hp61 : all1 >>> 3 = P61_BV := by
-    have h0 : all1 = (-1#12).signExtend 64 := BitVec.zero_add _
-    rw [h0]; exact p61_bv_eq_const
-  have h01 : stepReg8C 0x0036D693#32 st1 = some st2 :=
-    stepReg8C_of_decode dec_mac01 (by change some ⟨a0, a1, a2, all1 >>> 3, a4, a5, a6, a7⟩ = some st2; rw [hp61])
-  refine ⟨st17, ?_, rfl⟩
+  let st1  : Reg8C := ⟨k8, a1, a2, a3, a4, a5, a6, a7⟩
+  let st2  : Reg8C := ⟨k8, a1, a2, hi, a4, a5, a6, a7⟩
+  let st3  : Reg8C := ⟨lo, a1, a2, hi, a4, a5, a6, a7⟩
+  let st4  : Reg8C := ⟨l3, a1, a2, hi, a4, a5, a6, a7⟩
+  let st5  : Reg8C := ⟨s0, a1, a2, hi, a4, a5, a6, a7⟩
+  let st6  : Reg8C := ⟨sv, a1, a2, hi, a4, a5, a6, a7⟩
+  let st7  : Reg8C := ⟨sv, q0, a2, hi, a4, a5, a6, a7⟩
+  let st8  : Reg8C := ⟨sv, q1, a2, hi, a4, a5, a6, a7⟩
+  let st9  : Reg8C := ⟨sv, q2, a2, hi, a4, a5, a6, a7⟩
+  let st10 : Reg8C := ⟨sv, qv, a2, hi, a4, a5, a6, a7⟩
+  let st11 : Reg8C := ⟨rv, qv, a2, hi, a4, a5, a6, a7⟩
+  let st12 : Reg8C := ⟨r8, qv, a2, hi, a4, a5, a6, a7⟩
+  let st13 : Reg8C := ⟨r8 >>> 3, qv, a2, hi, a4, a5, a6, a7⟩
+  refine ⟨st13, ?_, rfl⟩
   exact runReg8C_cons (stepReg8C_of_decode dec_mac00 (rfl : stepDecC _ st0 = some st1)) <|
-    runReg8C_cons h01 <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac01 (rfl : stepDecC _ st1 = some st2)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac02 (rfl : stepDecC _ st2 = some st3)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac03 (rfl : stepDecC _ st3 = some st4)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac04 (rfl : stepDecC _ st4 = some st5)) <|
@@ -2353,13 +2291,9 @@ private theorem runReg8C_opt_wc_mac_block (r0 : Reg8C) :
     runReg8C_cons (stepReg8C_of_decode dec_mac07 (rfl : stepDecC _ st7 = some st8)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac08 (rfl : stepDecC _ st8 = some st9)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac09 (rfl : stepDecC _ st9 = some st10)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac10 (rfl : stepDecC _ st10 = some st11)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac11 (rfl : stepDecC _ st11 = some st12)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac12 (rfl : stepDecC _ st12 = some st13)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac13 (rfl : stepDecC _ st13 = some st14)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac14 (rfl : stepDecC _ st14 = some st15)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac15 (rfl : stepDecC _ st15 = some st16)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac16 (rfl : stepDecC _ st16 = some st17)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ st10 = some st11)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac00 (rfl : stepDecC _ st11 = some st12)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac03 (rfl : stepDecC _ st12 = some st13)) rfl
 
 theorem opt_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 msg : Fin P61)
     (hRa : regs 1#5 = RustcValidation.RET_ADDR)
@@ -2376,15 +2310,15 @@ theorem opt_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 msg 
   let r0 : Reg8C := ⟨regs 10#5, regs 11#5, regs 12#5, regs 13#5, regs 14#5, regs 15#5, regs 16#5, regs 17#5⟩
   rcases runReg8C_opt_wc_mac_block r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_wc_mac_block_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
-  have hEx := execRv64Func_body_retC opt_wc_mac_block_body 0 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
-  have hFuel : opt_wc_mac_block_body.length + 1 + 0 = 18 := rfl
+  have hEx := execRv64Func_body_retC opt_wc_mac_block_body 4 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_wc_mac_block_body.length + 1 + 4 = 18 := rfl
   rw [hFuel] at hEx
   dsimp only at hEx ⊢
   rw [opt_wc_mac_block_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
   · change regGetC (execRv64Func 18 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r'.a0 = _
-    rw [hA0']; change fusedWcMac61Bv (regs 10#5) (regs 11#5) (regs 12#5) = _
+    rw [hA0']; change shl3WcMac61Bv (regs 10#5) (regs 11#5) (regs 12#5) = _
     rw [hA0, hA1, hA2]
     have hk1N : (BitVec.ofNat 64 k1.val).toNat = k1.val := by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans k1.isLt p61_lt_2p64C)]
     have hk2N : (BitVec.ofNat 64 k2.val).toNat = k2.val := by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans k2.isLt p61_lt_2p64C)]
@@ -2392,7 +2326,7 @@ theorem opt_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 msg 
     have hk1lt : (BitVec.ofNat 64 k1.val).toNat < P61 := by rw [hk1N]; exact k1.isLt
     have hk2lt : (BitVec.ofNat 64 k2.val).toNat < P61 := by rw [hk2N]; exact k2.isLt
     have hmlt  : (BitVec.ofNat 64 msg.val).toNat < P61 := by rw [hmN]; exact msg.isLt
-    rw [fusedWcMac61Bv_exact _ _ _ hk1lt hk2lt hmlt]
+    rw [shl3WcMac61Bv_exact _ _ _ hk1lt hk2lt hmlt]
     have f1 : (⟨(BitVec.ofNat 64 k1.val).toNat, hk1lt⟩ : Fin P61) = k1 := Fin.ext hk1N
     have f2 : (⟨(BitVec.ofNat 64 k2.val).toNat, hk2lt⟩ : Fin P61) = k2 := Fin.ext hk2N
     have f3 : (⟨(BitVec.ofNat 64 msg.val).toNat, hmlt⟩ : Fin P61) = msg := Fin.ext hmN
@@ -2402,8 +2336,8 @@ theorem opt_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 msg 
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
 /-- **Universal Equivalence 1 (`opt_wc_mac_block_abi_equiv`):**
-    CEGIS-synthesized 18-insn `opt_wc_mac_block_words` is C-ABI frame-preserving equivalent to live
-    `rustc 1.100.0` `rv64_wc_mac_block_words` (48 insns, **-62.5%**) for ALL `k1, k2, msg : Fin P61`. -/
+    The 14-insn `opt_wc_mac_block_words` is C-ABI frame-preserving equivalent to live
+    `rustc 1.100.0` `rv64_wc_mac_block_words` (48 insns, **-70.8%**) for ALL `k1, k2, msg : Fin P61`. -/
 theorem opt_wc_mac_block_abi_equiv :
     LeafFuncEquiv rv64_wc_mac_block_words opt_wc_mac_block_words 48 18 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR ∧
@@ -2462,22 +2396,22 @@ private theorem checkBlockCt_appendC {{ws1 ws2 : List (BitVec 32)}} {{m0 m1 m2 :
 
 private theorem opt_wc_mac_block_body_alu :
     opt_wc_mac_block_body.all isStraightLineCtAlu = true := by
-  have h1 : (opt_wc_mac_block_body.take 9).all isStraightLineCtAlu = true := by decide
-  have h2 : (opt_wc_mac_block_body.drop 9).all isStraightLineCtAlu = true := by decide
-  have hsp : opt_wc_mac_block_body = opt_wc_mac_block_body.take 9 ++ opt_wc_mac_block_body.drop 9 := rfl
+  have h1 : (opt_wc_mac_block_body.take 7).all isStraightLineCtAlu = true := by decide
+  have h2 : (opt_wc_mac_block_body.drop 7).all isStraightLineCtAlu = true := by decide
+  have hsp : opt_wc_mac_block_body = opt_wc_mac_block_body.take 7 ++ opt_wc_mac_block_body.drop 7 := rfl
   rw [hsp, List.all_append, h1, h2]; rfl
 
 private theorem opt_wc_mac_block_words_ct :
     checkBlockCt (opt_wc_mac_block_body ++ [0x00008067#32]) (taintMaskOf [10#5, 11#5, 12#5]) =
-      some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by
-  have hAlu1 : (opt_wc_mac_block_body.take 9).all isStraightLineCtAlu = true := by decide
-  have h1 : checkBlockCt (opt_wc_mac_block_body.take 9) (taintMaskOf [10#5, 11#5, 12#5]) =
-      some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by decide
-  have h2 : checkBlockCt (opt_wc_mac_block_body.drop 9 ++ [0x00008067#32])
-      (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) =
-      some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by decide
+      some (taintMaskOf [10#5, 11#5, 12#5, 13#5]) := by
+  have hAlu1 : (opt_wc_mac_block_body.take 7).all isStraightLineCtAlu = true := by decide
+  have h1 : checkBlockCt (opt_wc_mac_block_body.take 7) (taintMaskOf [10#5, 11#5, 12#5]) =
+      some (taintMaskOf [10#5, 11#5, 12#5, 13#5]) := by decide
+  have h2 : checkBlockCt (opt_wc_mac_block_body.drop 7 ++ [0x00008067#32])
+      (taintMaskOf [10#5, 11#5, 12#5, 13#5]) =
+      some (taintMaskOf [10#5, 11#5, 12#5, 13#5]) := by decide
   have hsp : opt_wc_mac_block_body ++ [0x00008067#32] =
-      opt_wc_mac_block_body.take 9 ++ (opt_wc_mac_block_body.drop 9 ++ [0x00008067#32]) := rfl
+      opt_wc_mac_block_body.take 7 ++ (opt_wc_mac_block_body.drop 7 ++ [0x00008067#32]) := rfl
   rw [hsp]; exact checkBlockCt_appendC hAlu1 h1 h2
 
 private theorem opt_wc_mac_block_ct_ok :
@@ -2490,18 +2424,18 @@ theorem opt_wc_mac_block_abi_ct_equiv :
       (taintMaskOf [10#5, 11#5, 12#5])
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR ∧
         (regs 10#5).toNat < P61 ∧ (regs 11#5).toNat < P61 ∧ (regs 12#5).toNat < P61) ∧
-    opt_wc_mac_block_words.length = 18 ∧
+    opt_wc_mac_block_words.length = 14 ∧
     rv64_wc_mac_block_words.length = 48 ∧
     opt_wc_mac_block_words.length < rv64_wc_mac_block_words.length := by
   refine ⟨⟨opt_wc_mac_block_abi_equiv, opt_wc_mac_block_ct_ok, ?_⟩, rfl, rfl, by decide⟩
   intro st1 st2 hLow hPriv hH hT hLo hHi hP1 hP2 hC1 hC2
   rw [opt_wc_mac_block_words_eq] at hHi hC1 hC2 ⊢
   exact (checkLeafCt_trace_sound opt_wc_mac_block_body 0x00008067#32 0#5 1#5 0#12
-    (taintMaskOf [10#5, 11#5, 12#5]) (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5])
+    (taintMaskOf [10#5, 11#5, 12#5]) (taintMaskOf [10#5, 11#5, 12#5, 13#5])
     st1 st2 hLow hPriv hH hT hLo hHi hP1 hP2 hC1 hC2
     opt_wc_mac_block_body_alu (by decide) opt_wc_mac_block_words_ct).1
 
-/-! ### Target 2: `p61_mul` — Number-Theoretic Superopt `16 → 12` ALU (`17 → 13` leaf, via `p61_prime`!) -/
+/-! ### Target 2: `p61_mul`: `17 → 9` insns with `ret` (`16 → 8` ALU, canonical by `p61_prime`) -/
 
 def ref_p61_mul_words : List (BitVec 32) :=
   p61MulRoutine ++ [0x00008067#32]
@@ -2517,9 +2451,13 @@ def opt_p61_mul_body : List (BitVec 32) := [
 private theorem opt_p61_mul_words_eq :
     opt_p61_mul_words = opt_p61_mul_body ++ [0x00008067#32] := rfl
 
-private theorem dec_mul02 : decodeStage3 0x02B50733#32 = .mul 14#5 10#5 11#5 := by decide
-private theorem dec_mul03 : decodeStage3 0x02B537B3#32 = .mulhu 15#5 10#5 11#5 := by decide
+private theorem dec_mul01 : decodeStage3 0x02B53633#32 = .mulhu 12#5 10#5 11#5 := by decide
+private theorem dec_mul02 : decodeStage3 0x02B50533#32 = .mul 10#5 10#5 11#5 := by decide
+private theorem dec_mul03 : decodeStage3 0x00361613#32 = .base (.slli 12#5 12#5 3#6) := by decide
+private theorem dec_mul04 : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := by decide
+private theorem dec_mul05 : decodeStage3 0x00C53633#32 = .base (.sltu 12#5 10#5 12#5) := by decide
 
+/-- The arithmetic of `P61Rv64Mac.p61MulRoutine` without its final conditional subtraction. -/
 private def p61MulNoSubBv (a b : BitVec 64) : BitVec 64 :=
   let lo := a * b
   let hi := BitVec.ofNat 64 ((a.toNat * b.toNat) >>> 64)
@@ -2528,12 +2466,56 @@ private def p61MulNoSubBv (a b : BitVec 64) : BitVec 64 :=
   let s  := r0 + r1
   (s &&& P61_BV) + (s >>> 61)
 
-/-- **Number-Theoretic Superoptimization Lemma (`p61MulNoSubBv_exact`):**
-    Because `P61 = 2^61 - 1` is **PRIME** (`PhysProofISA.ItsCrypto.p61_prime`), for ALL canonical
-    field elements `a, b < P61`, the double-folded sum `t = (s & P61) + (s >>> 61)` can NEVER hit
-    `P61` (as `t = P61` would force `P61 ∣ a * b`, hence `a = 0 ∨ b = 0`, contradicting `t = 0`)!
-    Therefore the 4-instruction `p61CondSub` finalizer in `P61Rv64Mac.p61MulRoutine` is provably
-    redundant, compressing `p61MulRoutine` from `16 → 12` ALU instructions (`-25.0%`)! -/
+/-- Mersenne-61 product decomposition used by `p61MulNoSubBv_exact`. -/
+private theorem p61_prod_decompC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
+    let P  : Nat := a.toNat * b.toNat
+    let lo : BitVec 64 := a * b
+    let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
+    let r0 : BitVec 64 := lo &&& P61_BV
+    let r1 : BitVec 64 := (hi <<< 3) ||| (lo >>> 61)
+    P = r1.toNat * 2 ^ 61 + r0.toNat ∧ r0.toNat ≤ 2 ^ 61 - 1 ∧ r1.toNat ≤ 2 ^ 61 - 4 := by
+  let P  : Nat := a.toNat * b.toNat
+  let lo : BitVec 64 := a * b
+  let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
+  let r0 : BitVec 64 := lo &&& P61_BV
+  let lo3 : BitVec 64 := lo >>> 61
+  let r1 : BitVec 64 := (hi <<< 3) ||| lo3
+  have hP_le : P ≤ (P61 - 1) * (P61 - 1) := Nat.mul_le_mul (by omega) (by omega)
+  have hsq : (P61 - 1) * (P61 - 1) = (2 ^ 61 - 4) * 2 ^ 61 + 4 := by decide
+  have hP_lt122 : P < 2 ^ 122 := by
+    have hconst : (P61 - 1) * (P61 - 1) < 2 ^ 122 := by decide
+    omega
+  have hlo_toNat : lo.toNat = P % 2 ^ 64 := BitVec.toNat_mul a b
+  have hhi_lt58 : P / 2 ^ 64 < 2 ^ 58 := by
+    have : 2 ^ 122 = 2 ^ 58 * 2 ^ 64 := by decide
+    omega
+  have hhi_toNat : hi.toNat = P / 2 ^ 64 := by
+    show (BitVec.ofNat 64 (P >>> 64)).toNat = P / 2 ^ 64
+    rw [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; exact Nat.mod_eq_of_lt (by omega)
+  have hlo3_toNat : lo3.toNat = lo.toNat / 2 ^ 61 := by
+    show (lo >>> 61).toNat = lo.toNat / 2 ^ 61
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+  have hlo3_lt8 : lo3.toNat < 8 := by have := lo.isLt; omega
+  have hr0_toNat : r0.toNat = lo.toNat % 2 ^ 61 := bv64_and_P61_toNatC lo
+  have hr1_toNat : r1.toNat = hi.toNat * 8 + lo3.toNat :=
+    bv64_or_shift3_toNatC hi lo3 (by omega) hlo3_lt8
+  have hP_decomp : P = r1.toNat * 2 ^ 61 + r0.toNat := by
+    have hdiv64 : P = (P / 2 ^ 64) * 2 ^ 64 + P % 2 ^ 64 := by
+      rw [Nat.mul_comm]; exact (Nat.div_add_mod P (2 ^ 64)).symm
+    have hdiv61 : lo.toNat = (lo.toNat / 2 ^ 61) * 2 ^ 61 + lo.toNat % 2 ^ 61 := by
+      rw [Nat.mul_comm]; exact (Nat.div_add_mod lo.toNat (2 ^ 61)).symm
+    have h64 : (2 : Nat) ^ 64 = 8 * 2 ^ 61 := by decide
+    rw [hr1_toNat, hr0_toNat, hhi_toNat, hlo3_toNat, Nat.add_mul, Nat.mul_assoc, ← h64,
+        Nat.add_assoc, ← hdiv61, hlo_toNat, ← hdiv64]
+  have hr0_le : r0.toNat ≤ 2 ^ 61 - 1 := by have : lo.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide); omega
+  have hr1_le : r1.toNat ≤ 2 ^ 61 - 4 := by omega
+  exact ⟨hP_decomp, hr0_le, hr1_le⟩
+
+/-- Because `P61 = 2^61 - 1` is prime (`PhysProofISA.ItsCrypto.p61_prime`), for all canonical field
+    elements `a, b < P61` the double-folded sum `t = (s & P61) + (s >>> 61)` is never `P61`: `t = P61`
+    would force `P61 ∣ a * b`, hence `a = 0 ∨ b = 0`, contradicting `t ≠ 0`. So the conditional
+    subtraction at the end of `P61Rv64Mac.p61MulRoutine` is redundant. The lemma is used for the
+    reference routine (`p61MulBv_exactC`) and for `opt_p61_mul_words` (`shl3P61MulBv_exact`). -/
 theorem p61MulNoSubBv_exact (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
     p61MulNoSubBv a b = BitVec.ofNat 64 (PhysProofISA.ItsCrypto.fpMul P61 ⟨a.toNat, ha⟩ ⟨b.toNat, hb⟩).val := by
   unfold p61MulNoSubBv
@@ -2615,52 +2597,96 @@ theorem p61MulNoSubBv_exact (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat
   apply BitVec.eq_of_toNat_eq
   rw [BitVec.toNat_ofNat, hP_mod, Nat.mod_eq_of_lt ht_lt, Nat.mod_eq_of_lt (Nat.lt_trans ht_lt p61_lt_2p64C)]
 
+/-- Dataflow of `opt_p61_mul_words`. The product of `8 * a` and `b` has high word `a * b / 2^61`, and
+    in the sum of the low word and `8 * hi` the carry out of bit 63 is the end-around carry of the
+    addition modulo `2^61 - 1`. -/
+private def shl3P61MulBv (a b : BitVec 64) : BitVec 64 :=
+  let hi := BitVec.ofNat 64 (((a <<< 3).toNat * b.toNat) >>> 64)
+  let lo := (a <<< 3) * b
+  let h3 := hi <<< 3
+  let s  := lo + h3
+  let c  : BitVec 64 := if BitVec.ult s h3 then 1#64 else 0#64
+  (s >>> 3) + c
+
+private theorem shl3P61MulBv_toNat (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
+    (shl3P61MulBv a b).toNat =
+      (let s := a.toNat * b.toNat % 2 ^ 61 + a.toNat * b.toNat / 2 ^ 61; s % 2 ^ 61 + s / 2 ^ 61) := by
+  obtain ⟨hhi, hlo, hPle⟩ := p61_shl3_prodC a b ha hb
+  simp only [shl3P61MulBv]
+  generalize a.toNat * b.toNat = P at *
+  generalize BitVec.ofNat 64 (((a <<< 3).toNat * b.toNat) >>> 64) = hi at *
+  generalize (a <<< 3) * b = lo at *
+  have hh3 : (hi <<< 3).toNat = 8 * (P / 2 ^ 61) := by
+    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, hhi]; omega
+  generalize hi <<< 3 = h3 at *
+  have hs : (lo + h3).toNat = (8 * (P % 2 ^ 61) + 8 * (P / 2 ^ 61)) % 2 ^ 64 := by
+    rw [BitVec.toNat_add, hlo, hh3]
+  generalize lo + h3 = s at *
+  have hc : (if BitVec.ult s h3 then 1#64 else 0#64 : BitVec 64).toNat = if s.toNat < h3.toNat then 1 else 0 := by
+    simp only [BitVec.ult, decide_eq_true_eq]; split <;> rfl
+  have hu : P % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
+  have hv : P / 2 ^ 61 < 2 ^ 61 := by omega
+  have h8 : ∀ t : Nat, 8 * t % 2 ^ 64 = 8 * (t % 2 ^ 61) := fun t => Nat.mul_mod_mul_left 8 t (2 ^ 61)
+  rw [BitVec.toNat_add, hc, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hs, hh3, ← Nat.mul_add, h8]
+  clear hhi hlo hPle hh3 hs hc h8
+  generalize P % 2 ^ 61 = u at *
+  generalize P / 2 ^ 61 = v at *
+  rcases Nat.lt_or_ge (u + v) (2 ^ 61) with h | h
+  · rw [Nat.mod_eq_of_lt h, ite_eq_right (by omega)]; omega
+  · rw [Nat.mod_eq_sub_mod h, Nat.mod_eq_of_lt (by omega : u + v - 2 ^ 61 < 2 ^ 61), ite_eq_left (by omega)]; omega
+
+private theorem p61MulNoSubBv_toNat (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
+    (p61MulNoSubBv a b).toNat =
+      (let s := a.toNat * b.toNat % 2 ^ 61 + a.toNat * b.toNat / 2 ^ 61; s % 2 ^ 61 + s / 2 ^ 61) := by
+  have hpd := p61_prod_decompC a b ha hb
+  dsimp only at hpd
+  simp only [p61MulNoSubBv]
+  generalize a.toNat * b.toNat = P at *
+  generalize (a * b) &&& P61_BV = r0 at *
+  generalize (BitVec.ofNat 64 (P >>> 64)) <<< 3 ||| (a * b) >>> 61 = r1 at *
+  have hs : (r0 + r1).toNat = r0.toNat + r1.toNat := by rw [BitVec.toNat_add]; omega
+  have h0 : r0.toNat = P % 2 ^ 61 := by omega
+  have h1 : r1.toNat = P / 2 ^ 61 := by omega
+  rw [BitVec.toNat_add, bv64_and_P61_toNatC, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hs, h0, h1]
+  omega
+
+/-- For all `a, b < P61`, `shl3P61MulBv` is the canonical product in the field with `2^61 - 1`
+    elements. It equals the double fold of `p61MulNoSubBv`, so primality of `P61` again rules out the
+    non-canonical result `P61`. -/
+theorem shl3P61MulBv_exact (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
+    shl3P61MulBv a b = BitVec.ofNat 64 (PhysProofISA.ItsCrypto.fpMul P61 ⟨a.toNat, ha⟩ ⟨b.toNat, hb⟩).val := by
+  rw [← p61MulNoSubBv_exact a b ha hb]
+  exact BitVec.eq_of_toNat_eq ((shl3P61MulBv_toNat a b ha hb).trans (p61MulNoSubBv_toNat a b ha hb).symm)
+
 private theorem runReg8C_opt_p61_mul (r0 : Reg8C) :
-    ∃ r', runReg8C opt_p61_mul_body r0 = some r' ∧ r'.a0 = p61MulNoSubBv r0.a0 r0.a1 := by
+    ∃ r', runReg8C opt_p61_mul_body r0 = some r' ∧ r'.a0 = shl3P61MulBv r0.a0 r0.a1 := by
   let a0 := r0.a0; let a1 := r0.a1; let a2 := r0.a2; let a3 := r0.a3
   let a4 := r0.a4; let a5 := r0.a5; let a6 := r0.a6; let a7 := r0.a7
-  let all1 : BitVec 64 := 0#64 + (-1#12).signExtend 64
-  let lo   : BitVec 64 := a0 * a1
-  let hi   : BitVec 64 := BitVec.ofNat 64 ((a0.toNat * a1.toNat) >>> 64)
-  let x0   : BitVec 64 := lo &&& P61_BV
-  let lo3  : BitVec 64 := lo >>> 61
-  let hi3  : BitVec 64 := hi <<< 3
-  let x1   : BitVec 64 := hi3 ||| lo3
-  let sv   : BitVec 64 := x0 + x1
-  let s0   : BitVec 64 := sv &&& P61_BV
-  let s1   : BitVec 64 := sv >>> 61
-  let tv   : BitVec 64 := s0 + s1
+  let a8   : BitVec 64 := a0 <<< 3
+  let hi   : BitVec 64 := BitVec.ofNat 64 ((a8.toNat * a1.toNat) >>> 64)
+  let lo   : BitVec 64 := a8 * a1
+  let h3   : BitVec 64 := hi <<< 3
+  let sv   : BitVec 64 := lo + h3
+  let cv   : BitVec 64 := if BitVec.ult sv h3 then 1#64 else 0#64
+  let s3   : BitVec 64 := sv >>> 3
   let st0  : Reg8C := ⟨a0, a1, a2, a3, a4, a5, a6, a7⟩
-  let st1  : Reg8C := ⟨a0, a1, a2, all1, a4, a5, a6, a7⟩
-  let st2  : Reg8C := ⟨a0, a1, a2, P61_BV, a4, a5, a6, a7⟩
-  let st3  : Reg8C := ⟨a0, a1, a2, P61_BV, lo, a5, a6, a7⟩
-  let st4  : Reg8C := ⟨a0, a1, a2, P61_BV, lo, hi, a6, a7⟩
-  let st5  : Reg8C := ⟨x0, a1, a2, P61_BV, lo, hi, a6, a7⟩
-  let st6  : Reg8C := ⟨x0, a1, a2, P61_BV, lo3, hi, a6, a7⟩
-  let st7  : Reg8C := ⟨x0, a1, a2, P61_BV, lo3, hi3, a6, a7⟩
-  let st8  : Reg8C := ⟨x0, a1, a2, P61_BV, lo3, x1, a6, a7⟩
-  let st9  : Reg8C := ⟨sv, a1, a2, P61_BV, lo3, x1, a6, a7⟩
-  let st10 : Reg8C := ⟨sv, a1, a2, P61_BV, s0, x1, a6, a7⟩
-  let st11 : Reg8C := ⟨s1, a1, a2, P61_BV, s0, x1, a6, a7⟩
-  let st12 : Reg8C := ⟨tv, a1, a2, P61_BV, s0, x1, a6, a7⟩
-  have hp61 : all1 >>> 3 = P61_BV := by
-    have h0 : all1 = (-1#12).signExtend 64 := BitVec.zero_add _
-    rw [h0]; exact p61_bv_eq_const
-  have h01 : stepReg8C 0x0036D693#32 st1 = some st2 :=
-    stepReg8C_of_decode dec_mac01 (by change some ⟨a0, a1, a2, all1 >>> 3, a4, a5, a6, a7⟩ = some st2; rw [hp61])
-  refine ⟨st12, ?_, rfl⟩
+  let st1  : Reg8C := ⟨a8, a1, a2, a3, a4, a5, a6, a7⟩
+  let st2  : Reg8C := ⟨a8, a1, hi, a3, a4, a5, a6, a7⟩
+  let st3  : Reg8C := ⟨lo, a1, hi, a3, a4, a5, a6, a7⟩
+  let st4  : Reg8C := ⟨lo, a1, h3, a3, a4, a5, a6, a7⟩
+  let st5  : Reg8C := ⟨sv, a1, h3, a3, a4, a5, a6, a7⟩
+  let st6  : Reg8C := ⟨sv, a1, cv, a3, a4, a5, a6, a7⟩
+  let st7  : Reg8C := ⟨s3, a1, cv, a3, a4, a5, a6, a7⟩
+  let st8  : Reg8C := ⟨s3 + cv, a1, cv, a3, a4, a5, a6, a7⟩
+  refine ⟨st8, ?_, rfl⟩
   exact runReg8C_cons (stepReg8C_of_decode dec_mac00 (rfl : stepDecC _ st0 = some st1)) <|
-    runReg8C_cons h01 <|
+    runReg8C_cons (stepReg8C_of_decode dec_mul01 (rfl : stepDecC _ st1 = some st2)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mul02 (rfl : stepDecC _ st2 = some st3)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mul03 (rfl : stepDecC _ st3 = some st4)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac04 (rfl : stepDecC _ st4 = some st5)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ st5 = some st6)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac06 (rfl : stepDecC _ st6 = some st7)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac07 (rfl : stepDecC _ st7 = some st8)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac08 (rfl : stepDecC _ st8 = some st9)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac10 (rfl : stepDecC _ st9 = some st10)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac11 (rfl : stepDecC _ st10 = some st11)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac12 (rfl : stepDecC _ st11 = some st12)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_mul04 (rfl : stepDecC _ st4 = some st5)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mul05 (rfl : stepDecC _ st5 = some st6)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac03 (rfl : stepDecC _ st6 = some st7)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mul04 (rfl : stepDecC _ st7 = some st8)) rfl
 
 theorem opt_p61_mul_body_valid_frame (st : Stage3State) (a b : BitVec 64)
     (ha : a.toNat < P61) (hb : b.toNat < P61)
@@ -2680,8 +2706,8 @@ theorem opt_p61_mul_body_valid_frame (st : Stage3State) (a b : BitVec 64)
   dsimp only; rw [hEx]
   refine ⟨hT, hH, ?_, rfl, ?_, rfl, rfl, rfl, rfl, rfl⟩
   · change regGetC regs' 10#5 = _; rw [← hAg' 10#5 (by decide)]; change r'.a0 = _
-    rw [hA0']; change p61MulNoSubBv (readReg3 st 10#5) (readReg3 st 11#5) = _
-    rw [hA0, hA1]; exact p61MulNoSubBv_exact a b ha hb
+    rw [hA0']; change shl3P61MulBv (readReg3 st 10#5) (readReg3 st 11#5) = _
+    rw [hA0, hA1]; exact shl3P61MulBv_exact a b ha hb
   · intro r hr; change regGetC regs' r = regGetC st.regs r; exact hFr r (calleeSaved_not_aregC r hr)
 
 private theorem calleeSaved_not_p61_scratchC (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
@@ -2851,19 +2877,19 @@ theorem opt_p61_mul_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P61)
   let r0 : Reg8C := ⟨regs 10#5, regs 11#5, regs 12#5, regs 13#5, regs 14#5, regs 15#5, regs 16#5, regs 17#5⟩
   rcases runReg8C_opt_p61_mul r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_p61_mul_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
-  have hEx := execRv64Func_body_retC opt_p61_mul_body 3 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
-  have hFuel : opt_p61_mul_body.length + 1 + 3 = 16 := rfl
+  have hEx := execRv64Func_body_retC opt_p61_mul_body 7 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_p61_mul_body.length + 1 + 7 = 16 := rfl
   rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_p61_mul_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
   · change regGetC (execRv64Func 16 _).regs 10#5 = _
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r'.a0 = _
-    rw [hA0']; change p61MulNoSubBv (regs 10#5) (regs 11#5) = _; rw [hA0, hA1]
+    rw [hA0']; change shl3P61MulBv (regs 10#5) (regs 11#5) = _; rw [hA0, hA1]
     have haN : (BitVec.ofNat 64 a.val).toNat = a.val := by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans a.isLt p61_lt_2p64C)]
     have hbN : (BitVec.ofNat 64 b.val).toNat = b.val := by rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans b.isLt p61_lt_2p64C)]
     have halt : (BitVec.ofNat 64 a.val).toNat < P61 := by rw [haN]; exact a.isLt
     have hblt : (BitVec.ofNat 64 b.val).toNat < P61 := by rw [hbN]; exact b.isLt
-    rw [p61MulNoSubBv_exact _ _ halt hblt]
+    rw [shl3P61MulBv_exact _ _ halt hblt]
     have fa : (⟨(BitVec.ofNat 64 a.val).toNat, halt⟩ : Fin P61) = a := Fin.ext haN
     have fb : (⟨(BitVec.ofNat 64 b.val).toNat, hblt⟩ : Fin P61) = b := Fin.ext hbN
     rw [fa, fb]
@@ -2872,7 +2898,7 @@ theorem opt_p61_mul_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P61)
 
 /-- **Universal Straight-Line Equivalence 2a (`opt_p61_mul_body_equiv_p61MulRoutine`):**
     Directly certifies `runStage3` equivalence between Phase 1 `P61Rv64Mac.p61MulRoutine` (16 insns)
-    and CEGIS-synthesized `opt_p61_mul_body` (12 insns, **-25.0%**, justified by `ItsCrypto.p61_prime`),
+    and `opt_p61_mul_body` (8 insns, **-50.0%**, justified by `ItsCrypto.p61_prime`),
     including tight `uartTx` and privileged CSR invariance (`UartAndPrivCsrPreserved`). -/
 theorem opt_p61_mul_body_equiv_p61MulRoutine (stA stB : Stage3State)
     (ha : (readReg3 stA 10#5).toNat < P61) (hb : (readReg3 stA 11#5).toNat < P61)
@@ -2887,7 +2913,7 @@ theorem opt_p61_mul_body_equiv_p61MulRoutine (stA stB : Stage3State)
       readReg3 endA r = readReg3 stA r ∧ readReg3 endB r = readReg3 stB r) ∧
     endA.mem = stA.mem ∧ endB.mem = stB.mem ∧
     UartAndPrivCsrPreserved stB endB ∧
-    opt_p61_mul_body.length = 12 ∧ p61MulRoutine.length = 16 := by
+    opt_p61_mul_body.length = 8 ∧ p61MulRoutine.length = 16 := by
   have hA := p61MulRoutine_exec_exact stA (readReg3 stA 10#5) (readReg3 stA 11#5) ha hb hRA rfl rfl
   have hB := opt_p61_mul_body_valid_frame stB (readReg3 stA 10#5) (readReg3 stA 11#5) ha hb hRB
     (hRegs 10#5).symm (hRegs 11#5).symm
@@ -2915,8 +2941,8 @@ private theorem p61MulBv_exactC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.t
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans hv p61_lt_2p64C), Nat.mod_eq_of_lt hv]
 
 /-- **Universal Leaf Equivalence 2b (`opt_p61_mul_abi_equiv`):**
-    CEGIS-synthesized 13-insn `opt_p61_mul_words` is C-ABI frame-preserving equivalent to
-    `ref_p61_mul_words = p61MulRoutine ++ [ret]` (`17 → 13` insns, **-23.5%**) for ALL `a, b < P61`. -/
+    The 9-insn `opt_p61_mul_words` is C-ABI frame-preserving equivalent to
+    `ref_p61_mul_words = p61MulRoutine ++ [ret]` (`17 → 9` insns, **-47.1%**) for ALL `a, b < P61`. -/
 theorem opt_p61_mul_abi_equiv :
     LeafFuncEquiv ref_p61_mul_words opt_p61_mul_words 20 16 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR ∧ (regs 10#5).toNat < P61 ∧ (regs 11#5).toNat < P61) := by
@@ -2950,14 +2976,14 @@ theorem opt_p61_mul_abi_ct_equiv :
     LeafFuncAbiCtEquiv ref_p61_mul_words opt_p61_mul_words 20 16 10#5
       (taintMaskOf [10#5, 11#5])
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR ∧ (regs 10#5).toNat < P61 ∧ (regs 11#5).toNat < P61) ∧
-    opt_p61_mul_words.length = 13 ∧
+    opt_p61_mul_words.length = 9 ∧
     ref_p61_mul_words.length = 17 ∧
     opt_p61_mul_words.length < ref_p61_mul_words.length := by
   refine ⟨⟨opt_p61_mul_abi_equiv, by decide, ?_⟩, rfl, rfl, by decide⟩
   intro st1 st2 hLow hPriv hH hT hLo hHi hP1 hP2 hC1 hC2
   rw [opt_p61_mul_words_eq] at hHi hC1 hC2 ⊢
   exact (checkLeafCt_trace_sound opt_p61_mul_body 0x00008067#32 0#5 1#5 0#12
-    (taintMaskOf [10#5, 11#5]) (taintMaskOf [10#5, 11#5, 14#5, 15#5])
+    (taintMaskOf [10#5, 11#5]) (taintMaskOf [10#5, 11#5, 12#5])
     st1 st2 hLow hPriv hH hT hLo hHi hP1 hP2 hC1 hC2 (by decide) (by decide) (by decide)).1
 
 /-! ### Target 3: `p61_mod_reduce` — Pure-RV64I Shifted Carry-Fold `10 → 9` insns (`-10.0%`, ZERO `mulhu`!) -/
@@ -3407,7 +3433,7 @@ private theorem runReg8C_ref_p61_add (r0 : Reg8C) :
   refine ⟨s7, ?_, rfl⟩
   exact runReg8C_cons (stepReg8C_of_decode dec_add_r0 (rfl : stepDecC _ s0 = some s1)) <|
     runReg8C_cons h1 <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac09 (rfl : stepDecC _ s2 = some s3)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s2 = some s3)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_r3 (rfl : stepDecC _ s3 = some s4)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_r4 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_r5 (rfl : stepDecC _ s5 = some s6)) <|
@@ -3427,10 +3453,10 @@ private theorem runReg8C_opt_p61_add (r0 : Reg8C) :
   let s5 : Reg8C := ⟨sh, q, a2, a3, a4, a5, a6, a7⟩
   let s6 : Reg8C := ⟨res, q, a2, a3, a4, a5, a6, a7⟩
   refine ⟨s6, ?_, rfl⟩
-  exact runReg8C_cons (stepReg8C_of_decode dec_mac09 (rfl : stepDecC _ s0 = some s1)) <|
+  exact runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s0 = some s1)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_o1 (rfl : stepDecC _ s1 = some s2)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_o2 (rfl : stepDecC _ s2 = some s3)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mac09 (rfl : stepDecC _ s3 = some s4)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s3 = some s4)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod1 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_o5 (rfl : stepDecC _ s5 = some s6)) rfl
 
@@ -3963,8 +3989,8 @@ theorem opt_ct_is_zero64_abi_ct_equiv :
 
 /-! ### Section 2: 4 Kernel-Rejected Negative-Control Mutants -/
 
-/-- Mutant 1 (Subtle Carry-Overflow Bug): applies the 3-insn zero-if-P61 finalizer (`sltu; sub zero; and`)
-    to `wc_mac_block_p61`. Passes `(0,0,0)`, `(1,1,1)`, `(1, P61-1, 1)`, and `(P61-1, P61-1, P61-1)`,
+/-- Mutant 1 (Subtle Carry-Overflow Bug): a `wc_mac_block_p61` that folds the masked product twice and
+    ends in the 3-insn zero-if-P61 finalizer (`sltu; sub zero; and`). Passes `(0,0,0)`, `(1,1,1)`, `(1, P61-1, 1)`, and `(P61-1, P61-1, P61-1)`,
     but FAILS on CEGIS counterexample `(k1 = 2^32 + 2, k2 = P61 - 1, msg = 2^31 - 1)` where `t = 2^61`! -/
 def mut_wc_mac_zero_if_p61_words : List (BitVec 32) := [
 {mut_mac_zero_p61}
@@ -4009,7 +4035,7 @@ theorem mutant_wc_mac_zero_if_p61_rejected :
   rw [hA, hB] at hOut
   exact absurd hOut (by decide)
 
-/-- Browser-Wasm-friendly variant of Mutant 1 rejection directly against the verified 18-insn
+/-- Browser-Wasm-friendly variant of Mutant 1 rejection directly against the verified 14-insn
     `opt_wc_mac_block_words` (avoiding redundant re-export of `RustcCryptoValidation`). -/
 theorem mutant_wc_mac_zero_if_p61_opt_rejected :
     ¬ LeafFuncEquiv opt_wc_mac_block_words mut_wc_mac_zero_if_p61_words 18 18 10#5
@@ -4116,7 +4142,7 @@ theorem mutant_ct_eq_secret_branch_rejected :
 
 /-- **Headline Bundle (`superopt_crypto_certs_headline_bundle`):**
     Combines all 7 CEGIS-synthesized constant-time, C-ABI frame-preserving cryptographic,
-    Mersenne-61 field-arithmetic, and bit-manipulation certificates (`100 → 58` insns, `-42.0%`,
+    Mersenne-61 field-arithmetic, and bit-manipulation certificates (`100 → 50` insns, `-50.0%`,
     `2 → 0` secret branches) together with static `ConstTime.checkBlockCtOk` proofs and all
     4 kernel-rejected negative-control mutants. Engineered for single-threaded browser
     `nanoda_lib 0.4.33` Wasm verification (`<= 22 MiB` raw / `<= 256 MB` RAM / `<= 5,000 ms`):
@@ -4138,7 +4164,7 @@ theorem superopt_crypto_certs_headline_bundle :
       st'.mem = init.mem ∧
       (∀ r : BitVec 5, isCalleeSavedReg r = true → readReg3 st' r = readReg3 init r) ∧
       UartAndPrivCsrPreserved init st') ∧
-    opt_wc_mac_block_words.length = 18 ∧
+    opt_wc_mac_block_words.length = 14 ∧
     rv64_wc_mac_block_words.length = 48 ∧
     LeafFuncEquiv ref_p61_mul_words opt_p61_mul_words 20 16 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR ∧ (regs 10#5).toNat < P61 ∧ (regs 11#5).toNat < P61) ∧
@@ -4199,11 +4225,12 @@ def verify_lean_crypto_certs() -> None:
     env = sanitized_subprocess_env()
     subprocess.run(["lake", "build", "PhysProofOS.SuperoptCryptoCerts"], cwd=OS_DIR, env=env, check=True)
     theorems = [
-        "fusedWcMac61Bv_exact",
+        "shl3WcMac61Bv_exact",
         "opt_wc_mac_block_valid_frame",
         "opt_wc_mac_block_abi_equiv",
         "opt_wc_mac_block_abi_ct_equiv",
         "p61MulNoSubBv_exact",
+        "shl3P61MulBv_exact",
         "opt_p61_mul_body_valid_frame",
         "opt_p61_mul_body_equiv_p61MulRoutine",
         "opt_p61_mul_valid_frame",

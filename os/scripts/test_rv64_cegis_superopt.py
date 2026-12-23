@@ -128,8 +128,8 @@ class TestRv64CegisSuperopt(unittest.TestCase):
 
     def test_all_seven_targets_compressed_ct_abi_and_genuine_cegis_refinement(self) -> None:
         expected = {
-            "wc_mac_block_p61": (48, 18, 4),
-            "p61_mul": (17, 13, 3),
+            "wc_mac_block_p61": (48, 14, 3),
+            "p61_mul": (17, 9, 3),
             "p61_mod_reduce": (10, 9, 2),
             "p61_add_mod": (8, 7, 3),
             "ct_select64": (7, 6, 2),
@@ -157,22 +157,34 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertGreater(res.verified_vectors, 1000)
 
         self.assertEqual(tot_b, 100)
-        self.assertEqual(tot_o, 58)
+        self.assertEqual(tot_o, 50)
 
-    def test_cegis_discovers_subtle_wc_mac_t_eq_2_pow_61_counterexample(self) -> None:
+    def test_near_misses_of_the_shifted_product_kernels_are_rejected(self) -> None:
+        # wc_mac_block_p61 without the `+ 1` in the quotient estimate leaves a sum of P61 unreduced.
         res = self.results["wc_mac_block_p61"]
-        # Iteration 3 tries the 17-insn zero-if-P61 finalizer and MUST be killed by t = 2^61!
-        self.assertEqual(res.cegis_trace[0].candidate_len, 3)
-        self.assertEqual(res.cegis_trace[1].candidate_len, 14)
-        self.assertEqual(res.cegis_trace[2].candidate_len, 17)
-        cex3 = res.cegis_trace[2].counterexample
-        self.assertIsNotNone(cex3)
-        assert cex3 is not None
-        self.assertEqual(cex3[10], (1 << 32) + 2)
-        self.assertEqual(cex3[11], cegis.P61 - 1)
-        self.assertEqual(cex3[12], (1 << 31) - 1)
-        self.assertEqual(res.cegis_trace[3].candidate_len, 18)
-        self.assertTrue(res.cegis_trace[3].verified)
+        self.assertEqual([it.candidate_len for it in res.cegis_trace], [3, 13, 14])
+        cex = res.cegis_trace[1].counterexample
+        assert cex is not None
+        self.assertEqual((cex[10] * cex[12] + cex[11]) % cegis.P61, 0)
+        self.assertNotEqual(cex[11], 0)
+        # p61_mul without the carry of the fold is wrong by one when the two halves overflow 2^61.
+        res = self.results["p61_mul"]
+        self.assertEqual([it.candidate_len for it in res.cegis_trace], [2, 7, 9])
+        cex = res.cegis_trace[1].counterexample
+        assert cex is not None
+        prod = cex[10] * cex[11]
+        self.assertGreaterEqual((prod & cegis.P61) + (prod >> 61), 1 << 61)
+
+    def test_shifted_product_kernels_need_canonical_inputs(self) -> None:
+        """The proved precondition is `< P61` for every operand, and `p61_mul` needs it: it returns P61
+        itself for P61 * 1, and from 2^61 on the first shift loses bits. (The 13-instruction program it
+        replaced agrees with it on all operands up to P61.)"""
+        run = lambda words, regs: sopt.emulate_leaf(words, regs)[1][10]
+        mul = self.results["p61_mul"].opt_words
+        self.assertEqual(run(mul, {10: cegis.P61, 11: 1}), cegis.P61)
+        self.assertNotEqual(run(mul, {10: 1 << 61, 11: 1}), 1)
+        # The reference routine ends in a conditional subtraction and gives 0 there.
+        self.assertEqual(run(cegis.ref_p61_mul_words(), {10: cegis.P61, 11: 1}), 0)
 
     def test_cegis_ct_upgrades_on_branchy_baselines(self) -> None:
         self.assertFalse(self.results["ct_eq64"].baseline_ct_ok)
@@ -215,13 +227,11 @@ class TestRv64CegisSuperopt(unittest.TestCase):
 
     def test_verifier_rejects_all_four_negative_control_mutants(self) -> None:
         # 1. wc_mac_block zero-if-P61 mutant (17 insns) -> boundary counterexample
-        w_mac = self.results["wc_mac_block_p61"].opt_words
-        mut_mac = w_mac[:13] + [
-            sopt.enc_sltu(14, 10, 13), sopt.enc_sub(14, 0, 14), sopt.enc_and(10, 10, 14), sopt.RET_WORD
-        ]
+        mut_mac = cegis.mut_wc_mac_zero_if_p61_words()
         vr1 = cegis.verify_candidate_python(self.specs["wc_mac_block_p61"], mut_mac)
         self.assertFalse(vr1.ok)
-        self.assertIsNotNone(vr1.counterexample)
+        # t = (s & P61) + (s >>> 61) = 2^61, which should give 1
+        self.assertEqual(vr1.counterexample, {10: (1 << 32) + 2, 11: cegis.P61 - 1, 12: (1 << 31) - 1})
 
         # 2. p61_mod_reduce dropped +1 bias -> boundary counterexample at P61
         mut_mod = list(self.results["p61_mod_reduce"].opt_words)
@@ -268,10 +278,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
 
         # Inject subtle wc_mac_block t=2^61 mutant -> harness MUST print CEGIS_FAIL\n
         broken = dict(self.results)
-        w_mac = self.results["wc_mac_block_p61"].opt_words
-        bad_mac = w_mac[:13] + [
-            sopt.enc_sltu(14, 10, 13), sopt.enc_sub(14, 0, 14), sopt.enc_and(10, 10, 14), sopt.RET_WORD
-        ]
+        bad_mac = cegis.mut_wc_mac_zero_if_p61_words()
         broken["wc_mac_block_p61"] = cegis.CegisResult(
             **{**self.results["wc_mac_block_p61"].__dict__, "opt_words": bad_mac}
         )
