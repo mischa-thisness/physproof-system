@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before every export, both kernels have to refuse a small forged proof of this kind and accept its honest twin. **A `target` folder from before this change fails that test.** Delete it, and the next export builds a new kernel.
   - All `41` closures pass with the new kernels, within the same limits for time and memory.
 
+### Fixed
+- **The export stops if it cannot load the public list of proofs (`scripts/export_proofs.py`, `scripts/test_export_proofs_gate.py` — 2026-12-22):** Publishing replaces the list on the site with a new one: the `PhysProof` entries of the old list plus the `41` closures of this repository. If the old list could not be loaded, the export only printed a warning, or nothing at all, and went on with three built-in `PhysProof` entries. The site would then have listed `44` proofs instead of `127`, and the next export would have started from this short list. The last `25` runs were not affected.
+  - The built-in entries are gone. Without the list, the export ends with an error and leaves no `proofs.json` behind, not even one from an earlier export. `--publish-only` then uploads nothing.
+  - Closures, checksums and the Wasm report are written before that, as usual. To export without network access, pass a copy of the list with `--merge-manifest`.
+
 ### Changed
 - **Constitutional Model Policy — `Gemini Carbon` Research Scope & `Gemini Neon (XHigh)` Default (`scripts/system_sim_ledger.py`, `os/scripts/test_system_sim_ledger.py`, `AGENTS.md` — 2026-12-22):** Upgraded `DEFAULT_SYSTEM_POLICY_MODEL` to `Gemini Neon (XHigh)` for formalization, CEGIS superoptimization, swarms, and audits; added `run_scope="research"` authorizing `Gemini Carbon` strictly for research/reconnaissance while rejecting `Carbon` fail-closed in `standard` and `corpus_module_swarm`; kept `Gemini Helium` restricted to `>= 50`-module `corpus_module_swarm` runs and `Argon`/`Flash`/`Hydrogen`/`7B` hard-banned across all scopes.
 

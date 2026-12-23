@@ -602,6 +602,7 @@ python3 scripts/check_trust_surface.py --self-test
 python3 metal/scripts/verify_pcbm_demo.py --self-test
 
 # 7. Reproducibly export & independently typecheck ISA/OS/SoC/Integration closures
+#    (loads the public list of proofs at the end; without network access, add --merge-manifest <copy of the list>)
 python3 scripts/export_proofs.py --out-dir build/proofs
 ```
 

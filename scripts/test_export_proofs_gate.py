@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+from collections.abc import Iterator
 from unittest import mock
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
@@ -504,7 +506,11 @@ class ArithmeticGateTests(unittest.TestCase):
             with self.subTest(refusals), self.assertRaisesRegex(ag.ArithmeticGateError, f"self-test: kernel.wasm {alarm}"):
                 check(**refusals)
 
-    def test_export_writes_nothing_after_a_refusal(self) -> None:
+    KEYS = ("cmos0_vault_gate", "soc_pmp_lock")
+
+    @contextlib.contextmanager
+    def _export(self, *options: str) -> Iterator[pathlib.Path]:
+        """Run `ep.main()` without Lean and nanoda."""
         import ndjson_signature_gate as nsg  # noqa: E402
 
         kernel = {"standard_axioms_only": True, "decls_checked": 1, "peak_wasm_ram_bytes": 1, "verify_ms": 1}
@@ -514,11 +520,10 @@ class ArithmeticGateTests(unittest.TestCase):
             answer = closure if "leanexport" in command else json.dumps({**self.PROVED, **kernel})
             return subprocess.CompletedProcess(command, 0, answer, b"")
 
-        keys = ["cmos0_vault_gate", "soc_pmp_lock"]
         out, wasm = self.dir / "out", self._gz("kernel.wasm", "")
-        argv = ["export_proofs.py", "--skip-build", "--keys", ",".join(keys), "--out-dir", str(out), "--wasm-path", str(wasm)]
+        argv = ["export_proofs.py", "--skip-build", "--keys", ",".join(self.KEYS), "--out-dir", str(out), "--wasm-path", str(wasm)]
         with (
-            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(sys, "argv", [*argv, *options]),
             mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}),
             mock.patch.object(ep, "find_bin", side_effect=lambda name, *_: name),
             mock.patch.object(ep, "ensure_nanoda_verify", return_value=self.VERIFIER),
@@ -526,9 +531,13 @@ class ArithmeticGateTests(unittest.TestCase):
             mock.patch.object(ep.subprocess, "run", side_effect=run),
             mock.patch.object(nsg, "run_self_test"),
             mock.patch.object(nsg, "audit_ndjson_bytes", return_value={"ok": True, "target_is_proof": True}),
-            mock.patch.object(ag, "check_build") as build,
+            mock.patch.object(ag, "check_build"),
             contextlib.redirect_stdout(io.StringIO()),
         ):
+            yield out
+
+    def test_export_writes_nothing_after_a_refusal(self) -> None:
+        with self._export() as out, mock.patch.object(ag, "check_build") as build:
             miscounts = ag.ArithmeticGateError("miscounts")
             for outcomes in ([miscounts], [None, miscounts]):  # one of the two kernels fails: nothing is exported
                 build.side_effect = outcomes
@@ -539,19 +548,47 @@ class ArithmeticGateTests(unittest.TestCase):
             with mock.patch.object(ag, "check_closures", side_effect=ag.ArithmeticGateError("refused")):
                 with self.assertRaisesRegex(ag.ArithmeticGateError, "refused"):
                     ep.main()
-            self.assertEqual(sorted(path.name for path in out.iterdir()), [f"{key}.ndjson.gz" for key in keys])
-            results = {key: {"gz_sha256": f"digest of {key}"} for key in keys}
+            self.assertEqual(sorted(path.name for path in out.iterdir()), [f"{key}.ndjson.gz" for key in self.KEYS])
+            results = {key: {"gz_sha256": f"digest of {key}"} for key in self.KEYS}
             with mock.patch.object(ag, "check_closures", return_value=results) as check:
                 self.assertEqual(ep.main(), 0)
         runner = SCRIPTS_DIR / "wasm_verify_gate.mjs"
-        tested = [mock.call("nanoda-verify", self.VERIFIER), mock.call("kernel.wasm", "node", runner, "--wasm", wasm.resolve())]
+        tested = [mock.call("nanoda-verify", self.VERIFIER), mock.call("kernel.wasm", "node", runner, "--wasm", (self.dir / "kernel.wasm").resolve())]
         self.assertEqual(build.call_args_list, tested * 2)
         tasks, verifier = check.call_args.args
         self.assertEqual(verifier, self.VERIFIER)
-        self.assertEqual([task[:2] for task in tasks], [(key, out / f"{key}.ndjson.gz") for key in keys])
+        self.assertEqual([task[:2] for task in tasks], [(key, out / f"{key}.ndjson.gz") for key in self.KEYS])
         self.assertEqual([task[3] for task in tasks], ["zero_axiom", "kernel_pure"])
         report = json.loads((out / "wasm-gate-report.json").read_text(encoding="utf-8"))
         self.assertEqual({row["key"]: row["arithmetic"] for row in report["proofs"]}, results)
+
+    def test_export_stops_without_the_public_list(self) -> None:
+        ours = [spec for spec in ep.SYSTEM_PROOFS if spec["key"] in self.KEYS]
+        theirs = [{"key": "grid_exists_flip"}, {"key": "it_from_bit_gap"}]
+        useless = {
+            "unreachable": urllib.error.URLError("refused"),
+            "not JSON": io.BytesIO(b"<html>"),
+            "not a list": io.BytesIO(b"[]"),
+            "empty": io.BytesIO(b'{"proofs": []}'),
+            "only our own": io.BytesIO(json.dumps({"proofs": ours}).encode("utf-8")),
+        }
+        complete = io.BytesIO(json.dumps({"proofs": theirs + ours}).encode("utf-8"))
+        with (
+            self._export("--endpoint", "https://example.invalid/") as out,
+            mock.patch.object(ep, "SYSTEM_PROOFS", ours),
+            mock.patch.object(ag, "check_closures", return_value={key: {} for key in self.KEYS}),
+            mock.patch.object(ep.urllib.request, "urlopen", side_effect=[*useless.values(), complete]),
+        ):
+            out.mkdir()
+            for case in useless:
+                (out / "proofs.json").write_text("the list of an earlier export", encoding="utf-8")
+                with self.subTest(case):
+                    with self.assertRaisesRegex(SystemExit, "example.invalid/proofs.json.*--merge-manifest"):
+                        ep.main()
+                    self.assertFalse((out / "proofs.json").exists())
+            self.assertEqual(ep.main(), 0)
+        merged = json.loads((out / "proofs.json").read_text(encoding="utf-8"))["proofs"]
+        self.assertEqual([entry["key"] for entry in merged], ["grid_exists_flip", "it_from_bit_gap", *self.KEYS])
 
     def test_publish_needs_a_result_for_the_same_bytes(self) -> None:
         digest = hashlib.sha256(self._gz("k1.ndjson.gz", "closure").read_bytes()).hexdigest()
