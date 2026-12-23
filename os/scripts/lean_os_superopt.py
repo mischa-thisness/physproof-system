@@ -593,15 +593,15 @@ def build_stage2_mutants() -> tuple[list[int], list[int], list[int]]:
     """Construct realistic defective Stage-2 microkernel superopt mutants for real Lean 4 kernel rejection."""
     nop = roms.enc_addi(roms.X0, roms.X0, 0)
 
-    # Mutant 6: Skip t1 scratch scrub after SYS_OTP_SEAL (index 55 @ PC 0xDC).
+    # Mutant 6: Skip t1 scratch scrub after SYS_OTP_SEAL (index 58 @ PC 0xE8).
     # Prints "SYS_OK\n" and traps mcause=5, yet leaks Vault OTP key 0x5A back into U-mode register t1!
     cand6 = list(roms.MICROKERNEL_SUPEROPT_WORDS)
-    cand6[55] = nop
+    cand6[58] = nop
 
-    # Mutant 7: Skip Vault OTP key zeroization on SYS_OTP_SEAL (index 52 @ PC 0xD0).
+    # Mutant 7: Skip Vault OTP key zeroization on SYS_OTP_SEAL (index 55 @ PC 0xDC).
     # Prints "SYS_OK\n" with clean regs, yet leaves consumed OTP key 0x5A unzeroized in Vault DRAM!
     cand7 = list(roms.MICROKERNEL_SUPEROPT_WORDS)
-    cand7[52] = nop
+    cand7[55] = nop
 
     # Mutant 8: Drop hardware L=1 lock bits on Stage-2 PMP2/PMP3 (index 21 @ PC 0x54: 0x1B1D_1818).
     cand8 = list(roms.MICROKERNEL_SUPEROPT_WORDS)
@@ -668,7 +668,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Microkernel",
         "name": "roundtrip_ecall_noninterference",
-        "property": "Stage-2 P=NP-invariant round-trip U -> ecall -> M -> mret -> U noninterference across arbitrary U-mode programs and step counts",
+        "property": "Stage-2 round-trip U -> ecall -> M -> mret -> U noninterference of the ECALL model for arbitrary U-mode programs and step counts: user mode learns only the capability mask and, if it calls SYS_OTP_SEAL, the pad byte",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_roundtrip_ni",
@@ -676,7 +676,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Microkernel",
         "name": "microkernel_superopt_boots_ok",
-        "property": "72-insn Stage-2 superopt microkernel (-25.0% size, -17.4% cyc): SYS_OTP_SEAL zeroizes Vault key, 3x SYS_UART_PUTC, 5/5 M->U scrubs, traps Vault read (mcause=5), emits SYS_OK",
+        "property": "75-insn Stage-2 superopt microkernel (-23.5% size, -16.6% cyc): SYS_OTP_SEAL zeroizes Vault key, 3x SYS_UART_PUTC, 5/5 M->U scrubs, traps Vault read (mcause=5), emits SYS_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_microkernel_opt",
@@ -887,7 +887,7 @@ def build_candidates() -> list[Candidate]:
             "microkernel",
             list(roms.MICROKERNEL_SUPEROPT_WORDS),
             PROVED,
-            "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-25.0% size, -17.4% cycles)",
+            "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-23.5% size, -16.6% cycles)",
         ),
         Candidate(
             "stage3_baseline",
@@ -1101,7 +1101,7 @@ def main(argv: list[str] | None = None) -> int:
             "microkernel": {
                 "insns": len(roms.MICROKERNEL_BASELINE_WORDS),
                 "bytes": len(roms.MICROKERNEL_BASELINE_WORDS) * 4,
-                "cycles_to_wfi": 155,
+                "cycles_to_wfi": 157,
                 "words": [f"0x{w:08x}" for w in roms.MICROKERNEL_BASELINE_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.UMODE_MICROKERNEL_WORDS],
@@ -1114,7 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
             "microkernel_superopt": {
                 "insns": len(roms.MICROKERNEL_SUPEROPT_WORDS),
                 "bytes": len(roms.MICROKERNEL_SUPEROPT_WORDS) * 4,
-                "cycles_to_wfi": 128,
+                "cycles_to_wfi": 131,
                 "words": [f"0x{w:08x}" for w in roms.MICROKERNEL_SUPEROPT_WORDS],
                 "umode_offset": hex(roms.UMODE_OFFSET),
                 "umode_words": [f"0x{w:08x}" for w in roms.UMODE_MICROKERNEL_WORDS],

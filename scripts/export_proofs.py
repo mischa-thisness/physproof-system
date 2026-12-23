@@ -298,7 +298,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Stage 2",
         "module": "PhysProofOS.Microkernel",
         "decl": "PhysProofOS.Microkernel.microkernel_superopt_boots_ok",
-        "summary": "72-insn superopt RV64GC ECALL microkernel ROM: SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap -> SYS_OK.",
+        "summary": "75-insn superopt RV64GC ECALL microkernel ROM: SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap -> SYS_OK.",
     },
     {
         "key": "leanos_roundtrip_ni",
@@ -306,7 +306,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Stage 2",
         "module": "PhysProofOS.Microkernel",
         "decl": "PhysProofOS.Microkernel.roundtrip_ecall_noninterference",
-        "summary": "P=NP-invariant round-trip U -> ecall -> M -> mret -> U information-theoretic noninterference over arbitrary U-mode programs.",
+        "summary": "Round-trip U -> ecall -> M -> mret -> U noninterference of the Stage-2 ECALL model for arbitrary U-mode programs: user mode learns only the capability mask and, if it calls SYS_OTP_SEAL, the pad byte.",
     },
     {
         "key": "leanos_sv39_pmp",
