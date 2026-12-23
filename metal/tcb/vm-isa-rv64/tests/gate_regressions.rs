@@ -553,6 +553,26 @@ fn host_rejects_mmio_window_over_monitor_ram_and_mmio_without_capability() {
 }
 
 #[test]
+fn host_skips_paths_that_no_value_can_take() {
+    // t0 is 0 or 8, so it is never in 1..8 and the code behind both branches is dead. Its
+    // empty interval used to underflow in `addi t3, t3, -1` when built with overflow checks.
+    let p = program!(
+        [
+            I::Andi { rd: T0, rs1: A0, imm: 8 },
+            li(T1, 1),
+            li(T2, 8),
+            I::Bltu { rs1: T0, rs2: T1, imm: 16 },
+            I::Bgeu { rs1: T0, rs2: T2, imm: 12 },
+            I::Slli { rd: T3, rs1: T0, shamt: 0 },
+            addi(T3, T3, -1),
+        ],
+        EXIT,
+    );
+    assert_exits(&p, 0);
+    assert!(host(&p, spec(256)).is_ok());
+}
+
+#[test]
 fn host_verifies_the_largest_text_without_recursion() {
     let n = vm_pcbm_format::MAX_TEXT_SIZE as usize / 4;
     let mut p = vec![addi(ZERO, ZERO, 0); n - 2];

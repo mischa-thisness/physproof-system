@@ -1153,7 +1153,8 @@ fn prove_bounded_loop(
     })
 }
 
-/// Successors of one instruction with the state that flows along each edge.
+/// Successors of one instruction with the state that flows along each edge. An edge is left
+/// out if some register has no possible value there, because no run can take it.
 #[cfg(any(feature = "std", test))]
 fn flow(
     st: &AbsState,
@@ -1162,7 +1163,7 @@ fn flow(
     succs: [Option<usize>; 2],
     layout: &RegionLayout,
 ) -> [Option<(usize, AbsState)>; 2] {
-    match inst {
+    let edges = match inst {
         Instruction::Beq { rs1, rs2, .. }
         | Instruction::Bne { rs1, rs2, .. }
         | Instruction::Blt { rs1, rs2, .. }
@@ -1174,7 +1175,9 @@ fn flow(
         }
         // `succs` is empty for JALR and ECALL: both leave the payload.
         _ => [succs[0].map(|dst| (dst, step_abstract(st, pc, inst, layout))), None],
-    }
+    };
+    let possible = |s: &AbsState| s.regs.iter().all(|v| v.min <= v.max.min(!v.known_zero));
+    edges.map(|edge| edge.filter(|(_, next)| possible(next)))
 }
 
 #[cfg(any(feature = "std", test))]
