@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added & Changed
+- **Subprocess Environment Sanitization Tests & Trust-Surface / Charter Parity (`silicon/scripts/test_soc_loop.py`, `TRUST.md`, `AGENTS.md`, `CITATION.cff` — 2026-12-23):**
+  - Added `SubprocessEnvSanitizationTests` in `silicon/scripts/test_soc_loop.py` verifying that `sanitized_subprocess_env` and `run_cmd` strip `PHYSPROOF_*` and sensitive token/secret/key/password variables before spawning child processes.
+  - Updated the descriptive `Enforcing Gate` note on `verified_closures` in `TRUST.md` (`135` merged live closures: `89` `PhysProof` + `46` `system`, keeping the Tier-A `>= 85` ratchet unchanged), refreshed `pinned_sha`, reconciled `CITATION.cff` CFF `1.2.0` metadata with the `2026-12-22` audit scope wording and `2,433`-SLOC Stage-0 verifier count, and synced `AGENTS.md` to `46` system / `135` merged live closures, `21` hardware mutants (`15` RTL + `6` CMOS), and `SOC-001..SOC-015`.
+
 ### Fixed (audit of 2026-12-22)
 - **Stage-3 kernel images leaked registers (`os/PhysProofOS/Stage3Sv39Ipc.lean`):** Domain B could read registers that Domain A had left, for example its stack pointer. Both images now clear all 31 registers before they enter Domain B. They also check the caller: `SYS_IPC_SEND_MAC` is accepted only from Domain A and `SYS_IPC_VERIFY_MAC` only from Domain B; any other call returns `-1`. Before, Domain B could put a message with a valid tag into the mailbox itself.
 - **Second `SYS_OTP_SEAL` call (`os/PhysProofOS/Microkernel.lean`):** it returned the caller's byte unencrypted, because the pad is zero after the first call. Both Stage-2 images now remove `CAP_OTP_SEAL` with the first call, and later calls return `-1` (`otp_seal_only_once`, `second_otp_seal_denied`).

@@ -19,7 +19,7 @@ Automation (`scripts/extract_physproof.py --stamp-trust` in `physproof-live`) **
 | `silicon_scope_entries` | `>=` | `15` | `SiliconScopeLedger.ledger_count_exact` (`SOC-001..SOC-015`) |
 | `hardware_mutants_killed` | `>=` | `21` | `silicon/scripts/soc_loop.py` (`15/15` RTL) + `CmosMutants0.all_six_cmos_mutants_killed` (`6/6` CMOS) |
 | `system_closures` | `>=` | `44` | `scripts/export_proofs.py` (`6` `cmos0_*` + `3` `PP-0260` pure-`CIC_0` + `35` ISA/OS/SoC/Integration) + `scripts/headline_signature_pins.json` |
-| `verified_closures` | `>=` | `85` | Merged `physproof-live/public/data/proofs.json` (`46+` `PhysProof` + `44+` `system`) |
+| `verified_closures` | `>=` | `85` | Merged `physproof-live/public/data/proofs.json` (`135` merged live closures: `89` `PhysProof` + `46` `system`) |
 | `metal_tcb_verifier_sloc` | `<` | `2500` | `scripts/check_trust_surface.py --self-test` across compiled `#![no_std]` Stage-0 PCC verifier crates (`vm-pcbm-format`, `vm-pcbm-auth`, `stage0-lrat-check`, `vm-isa-rv64`, `vm-stage0`) |
 | `zero_mathlib_core` | `==` | `true` | Strict 4-package diamond (`isa/`, `os/`, `silicon/`, `integration/`) — `CNL-20261207-D1C5` |
 <!-- END TRUST-RATCHETS -->
@@ -33,7 +33,7 @@ The table is written by that script and describes the commit in `pinned_sha`, no
 <!-- BEGIN TRUST-PINS -->
 | Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
-| `pinned_sha` | `bb0bbf47b504f2b8defd928b2c7ac508d7c89d10` | `physproof-system` `HEAD` |
+| `pinned_sha` | `687cbd4fad11a6fc150630eeca0f548406d3a4dc` | `physproof-system` `HEAD` |
 | `toolchain` | `leanprover/lean4:v4.37.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
 | `lean_files` | `59` | `scripts/check_trust_surface.py` |
 | `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
