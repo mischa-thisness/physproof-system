@@ -26,7 +26,7 @@ and **NIST FIPS 202 `Keccak-f[1600]` (SHA-3 / SHAKE)** — strictly zero solver 
 | **Combined 7-Kernel PQC Suite** | **157 insns (628 B)** | **117 insns (468 B)** | **-25.5%** | **0 -> 0** | **100% Kernel-Checked** |
 
 Includes **5 constructive kernel-rejected adversarial PQC mutants**:
-1. `mlkem_wrong_qinv_3328` (1-bit LSB flip `QINV: 3327 -> 3328`, refuted at `a = 20`: `51 ≠ 52`);
+1. `mlkem_wrong_qinv_3328` (`QINV` off by one: `3327 -> 3328`, refuted at `a = 20`: `51 ≠ 52`);
 2. `mlkem_secret_branch_blt` (`blt a0, zero, +8` timing leak rejected by `checkBlockCtOk = false`);
 3. `x25519_wrong_fold_const_17` (fold constant `19 -> 17`, refuted at `H = 2^255 - 19`);
 4. `x25519_secret_cswap_branch` (`beq a2, zero, +8` scalar-bit leak rejected by `checkBlockCtOk = false`);
