@@ -291,6 +291,7 @@ impl Rv64Emulator {
         };
 
         let mut next_pc = pc.wrapping_add(4);
+        let mut link = 0;
 
         match inst {
             Instruction::Lui { rd, imm } => self.set_reg(rd, (imm as i64) as u64),
@@ -298,13 +299,12 @@ impl Rv64Emulator {
                 self.set_reg(rd, pc.wrapping_add((imm as i64) as u64));
             }
             Instruction::Jal { rd, imm } => {
-                self.set_reg(rd, next_pc);
+                link = rd;
                 next_pc = pc.wrapping_add((imm as i64) as u64);
             }
             Instruction::Jalr { rd, rs1, imm } => {
-                let target = self.reg(rs1).wrapping_add((imm as i64) as u64) & !1;
-                self.set_reg(rd, next_pc);
-                next_pc = target;
+                link = rd;
+                next_pc = self.reg(rs1).wrapping_add((imm as i64) as u64) & !1;
             }
             Instruction::Beq { rs1, rs2, imm } => {
                 if self.reg(rs1) == self.reg(rs2) {
@@ -569,6 +569,11 @@ impl Rv64Emulator {
             }
         }
 
+        // The jump or branch itself traps, before it writes the link register.
+        if (next_pc & 3) != 0 {
+            return self.raise_trap(TrapCause::InstructionAddressMisaligned, next_pc);
+        }
+        self.set_reg(link, pc.wrapping_add(4));
         self.pc = next_pc;
         self.regs[0] = 0;
         None

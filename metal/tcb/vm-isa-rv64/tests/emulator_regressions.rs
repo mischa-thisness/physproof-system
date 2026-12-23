@@ -104,6 +104,24 @@ fn a_write_to_a_read_only_csr_is_illegal() {
 }
 
 /// Unprivileged ISA, sections 2.5.1 and 2.5.2: a jump or taken branch to an address that is not a
+/// multiple of 4 raises the exception itself, and does not write the link register.
+#[test]
+fn a_misaligned_jump_traps_at_the_jump() {
+    for (insn, target) in [
+        (I::Jal { rd: RA, imm: 6 }, CODE + 6),
+        (I::Jalr { rd: RA, rs1: S0, imm: 3 }, DATA + 2),
+        (I::Beq { rs1: ZERO, rs2: ZERO, imm: -2 }, CODE - 2),
+    ] {
+        let mut m = machine(&[insn]);
+        m.step();
+        assert_eq!(trap(&m, CODE), Some((TrapCause::InstructionAddressMisaligned as u64, target)), "{insn:?}");
+        assert_eq!(m.regs[RA as usize], 0, "{insn:?}");
+    }
+    let mut m = machine(&[I::Bne { rs1: ZERO, rs2: ZERO, imm: 6 }]);
+    m.step();
+    assert_eq!(m.pc, CODE + 4, "a branch that is not taken has no target");
+}
+
 /// Section 3.1.14: without compressed instructions the low two bits of `mepc` are zero.
 #[test]
 fn mepc_is_a_multiple_of_4() {
