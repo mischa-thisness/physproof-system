@@ -34,11 +34,11 @@ def core(name: str, old: str, new: str) -> Fault:
 
 
 def stage3(name: str, old: str, new: str) -> Fault:
-    return Fault(name, "soc-wasm", SOC_WASM, old, new, ("lean-isa", "vm-isa-rv64"), "lean-isa")
+    return Fault(name, "soc-wasm", SOC_WASM, old, new, ("lean-isa", "vm-rv64-emu"), "lean-isa")
 
 
 def vm(name: str, old: str, new: str) -> Fault:
-    return Fault(name, "vm-isa-rv64", "metal/tcb/vm-isa-rv64/src/exec.rs", old, new, ("lean-isa", "vm-isa-rv64"), "vm-isa-rv64")
+    return Fault(name, "vm-rv64-emu", "metal/synth/vm-rv64-emu/src/exec.rs", old, new, ("lean-isa", "vm-rv64-emu"), "vm-rv64-emu")
 
 
 READ_OR_SET = "if next.priv_mode < min_priv || (rs1 != 0 && ro) || !csr_exists(csr) {"

@@ -21,8 +21,7 @@ use vm_isa_aarch64::stage0_vcg::{
     emit_aarch64_stage0_vcg_packed_cnf,
 };
 use vm_isa_rv64::decode::reg as rv_reg;
-use vm_isa_rv64::exec::{HaltReason as Rv64Halt, PrivMode, Rv64Emulator};
-use vm_isa_rv64::kernel::{
+use vm_isa_rv64::pmp::{
     PCBM_ECALL_EXIT, STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UMODE_ARENA_BASE, UMODE_ARENA_SIZE,
     UMODE_CODE_BASE, UMODE_CODE_SIZE,
 };
@@ -30,6 +29,7 @@ use vm_isa_rv64::stage0_vcg::{
     STAGE0_VCG_PACKED_CNF_LEN as RV64_VCG_CNF_LEN, Stage0VcgError as Rv64VcgError,
     emit_rv64_stage0_vcg_packed_cnf,
 };
+use vm_rv64_emu::exec::{HaltReason as Rv64Halt, PrivMode, Rv64Emulator};
 use vm_pcbm_format::{
     CAP_WX_STRICT, ISA_AARCH64, ISA_RV64GC, PCBM_HEADER_CRC_LEN, PcbmBundle, PcbmError, crc32_ieee,
 };

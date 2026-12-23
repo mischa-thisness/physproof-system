@@ -14,9 +14,11 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import build_metal_status as bms  # noqa: E402
+import check_trust_surface  # noqa: E402
 import qemu_boots  # noqa: E402
 import record_evidence as rec  # noqa: E402
 
@@ -117,7 +119,7 @@ class SourceStateTests(unittest.TestCase):
 
 class StatusTests(EvidenceDirCase):
     CARGO_TARGETS = (
-        "pcbm_rv64_vertical_slice", "stage0_lrat_check", "lrat_checker", "bdag_suite", "edag_suite",
+        "pcbm_auth", "pcbm_rv64_vertical_slice", "stage0_lrat_check", "lrat_checker", "bdag_suite", "edag_suite",
         "noetheron_mutant_kill_40", "smt_suite", "vm_trace_learn", "lstar_suite", "vmt_format",
     )
 
@@ -157,7 +159,7 @@ class StatusTests(EvidenceDirCase):
         self.assertEqual(doc["isas"][0]["status"], "pass")
         self.assertEqual(self.subsystem(doc, "metal-smt"), "pass")
         self.assertEqual(doc["metrics"]["noetheron_mutants_killed"], 40)
-        self.assertEqual(doc["metrics"]["cargo_tests_passed"], 20)
+        self.assertEqual(doc["metrics"]["cargo_tests_passed"], 22)
         for gate in ("build", "lean_nanoda", "attest"):  # no result of build-stage0, no Lean, no signature
             self.assertEqual(doc["gates"][gate], "not_run", gate)
 
@@ -251,7 +253,7 @@ class StatusTests(EvidenceDirCase):
                 f"pub const KERNEL_VMP_PROOF_SIZE: usize = {100 * n};\n"
                 f"pub const KERNEL_VMP_PCBM_SIZE: usize = {1000 * n};\n",
             )
-        add("tcb/stage0-lrat-check/src/lib.rs", "//\n" * 7)
+        add("tcb/stage0-lrat-check/src/lib.rs", "//\n" * 5 + "mod a;\nmod b;\n")
         add("tcb/noetheron-core-bdag/src/lib.rs", "//\n" * 8)
 
         doc = bms.build_metal_status(metal_root=metal, evidence_dir=self.dir)
@@ -259,13 +261,22 @@ class StatusTests(EvidenceDirCase):
         self.assertEqual({isa["id"]: {key: isa[key] for key in sizes[isa["id"]]} for isa in doc["isas"]}, sizes)
         self.assertEqual(
             doc["metrics"],
-            {"crates": 3, "rv64_pcbm_bytes": 1000, "aarch64_pcbm_bytes": 2000, "x86_64_pcbm_bytes": 3000, "noetheron_tcb_loc": 8},
+            {
+                "crates": 3,
+                "stage0_tcb_verifier_sloc": 5,
+                "stage0_tcb_sloc_ceiling": check_trust_surface.STAGE0_TCB_SLOC_CEILING,
+                "stage0_tcb_by_crate": {"vm-pcbm-format": 0, "vm-pcbm-auth": 0, "stage0-lrat-check": 2, "vm-isa-rv64": 3, "vm-stage0": 0},
+                "rv64_pcbm_bytes": 1000,
+                "aarch64_pcbm_bytes": 2000,
+                "x86_64_pcbm_bytes": 3000,
+                "noetheron_tcb_loc": 8,
+            },
         )
         metrics = {s["id"]: s["metric"] for s in doc["subsystems"]}
         for ident, start in {
             "stage0-lrat-check": "0 heap · 7 LOC · ",
             "noetheron-sidecar": "8 LOC · ",
-            "rv64-stage0": "1 B ROM · 1000 B .pcbm · ",
+            "rv64-stage0": "5/2,500 SLOC TCB · 1 B ROM · 1000 B .pcbm · ",
             "aarch64-stage0": "2 B ROM · 2000 B UART .pcbm · ",
             "x86_64-stage0": "3 B ROM · 3000 B .pcbm · ",
         }.items():
@@ -292,7 +303,7 @@ class QemuBootTests(EvidenceDirCase):
         path = f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin" if install else str(bin_dir)
         with mock.patch.dict(os.environ, {"PATH": path}), contextlib.redirect_stdout(io.StringIO()):
             with contextlib.redirect_stderr(io.StringIO()):
-                rc = qemu_boots.main(images, self.dir, timeout_s=0.5)
+                rc = qemu_boots.main({name: images / name for name in qemu_boots.RV64_BOOTS}, self.dir, timeout_s=0.5)
         evidence = self.dir / f"{qemu_boots.EVIDENCE_NAME}.json"
         return rc, json.loads(evidence.read_text(encoding="utf-8")) if evidence.exists() else None
 

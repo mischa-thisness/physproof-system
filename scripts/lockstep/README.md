@@ -8,7 +8,7 @@ same programs and compares every step.
 | `lean-isa` | `PhysProofISA.Stage3Isa.stepStage3` | |
 | `lean-soc` | `PhysProofSoC.SocCore.rtlStep`, four clock cycles per step | `lean-isa` |
 | `soc-wasm` | `silicon/crates/soc-wasm`, which the public site runs | `lean-soc` |
-| `vm-isa-rv64` | `metal/tcb/vm-isa-rv64`, the emulator that the fuzz test of the program gates uses | `lean-isa` |
+| `vm-rv64-emu` | `metal/synth/vm-rv64-emu`, the emulator that the fuzz test of the program gates uses | `lean-isa` |
 | `sail` | the simulator of the official Sail model, only if it is given ([below](#comparing-with-the-official-sail-model)) | `lean-isa`, `lean-soc` |
 
 ```text

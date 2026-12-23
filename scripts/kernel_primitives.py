@@ -8,7 +8,9 @@ prove ``False`` with zero axioms (compare the "bad prelude" tests of the Lean Ke
 
 This guard removes the assumption instead of trusting a hash:
 
-1. ``Nat`` and ``Bool`` must have exactly their canonical constructors.
+1. ``Nat`` and ``Bool`` must have exactly their canonical constructors. A file without ``Nat`` may
+   not use the names of its constructors and functions for anything else, and the same holds for
+   ``Bool``: ``nanoda_lib`` takes ``Nat.succ Nat.zero`` for 1 because of the names alone.
 2. For functions with simple defining equations (``LAWS``) it writes a small *audit closure*:
    the file's own definitions with every accelerated name renamed, so that nothing is computed
    natively, plus one theorem per equation, stated for free variables. If the kernel accepts
@@ -29,9 +31,15 @@ Renaming a constant does not change what a file proves. The other names ``nanoda
 harmless: it reduces ``Quot.lift`` only if a ``quot`` record declares it, and ``eagerReduce`` only
 changes the order of evaluation.
 
-The price: an honest proof that needs fast ``Nat.gcd`` or bit operations may be rejected. Standard
-library only, ``KERNEL_AUTHORITY == 0``: this module gives no verdict of its own. A kernel has to
-judge both texts, and ``python -m forge.nanoda_fastpath`` does the whole check.
+The price: an honest proof that needs fast ``Nat.gcd`` or bit operations may be rejected.
+
+One assumption no file can be checked for. ``nanoda_lib`` numbers open variables with 16 bits and
+relies on a build that stops at an overflow. In any other build the numbers start again at 0, two
+variables look the same, and ``False`` has a proof. A few definitions unfold to as many variables
+as one likes, so the build itself has to be tested: ``counting_probe`` writes the texts for that.
+
+Standard library only, ``KERNEL_AUTHORITY == 0``: this module gives no verdict of its own. A kernel
+has to judge all these texts, and ``python -m forge.nanoda_fastpath`` does the whole check.
 """
 from __future__ import annotations
 
@@ -524,6 +532,10 @@ def _prepare(text: str, audit: PrimitiveAudit) -> None:
 
     if audit.nat_literals and not has("Nat"):
         audit.violations.append("number literals are used but Nat is not declared")
+    for name in ("Nat.zero", "Nat.succ", "Bool.false", "Bool.true", *LAWS, *UNVERIFIED):
+        owner = name.partition(".")[0]
+        if has(name) and not has(owner):
+            audit.violations.append(f"{name} is declared but {owner} is not")
     if has("Nat"):
         audit.violations += filter(None, [_enum_problem(c, "Nat", (("zero", False), ("succ", True)))])
     if has("Bool"):
@@ -566,3 +578,35 @@ def prepare_primitive_audit(text: str) -> PrimitiveAudit:
     except (LookupError, TypeError, ValueError, AttributeError, StopIteration, RecursionError) as exc:
         audit.violations.append(f"unreadable export: {exc!r}"[:300])
     return audit
+
+
+def counting_probe(honest: bool, bits: int = 16) -> Tuple[str, str]:
+    """A closure to test a kernel build with, and the name of its only theorem.
+
+    The theorem: if ``a -> a`` holds for all a, b, so does ``a -> b``, where 2^bits - 1 unused variables lie between a and
+    b. A kernel that counts them with that many bits and starts again at 0 mixes up a and b and agrees. The ``honest``
+    text ends in ``a -> a`` both times. A sound build has to accept that one, or its refusal of the other means nothing.
+    """
+    c = _Closure([{"meta": {
+        "exporter": {"name": "physproof-forge/counting-probe", "version": "1"},
+        "format": {"version": "3.1.0"},
+        "lean": {"githash": "", "version": "none"},
+    }}])
+
+    def define(name: str, body: str) -> str:  # a proposition about the proposition p
+        me, ty, val = c.name((name,)), c.term("(all p Prop Prop)", {}), c.term(f"(fun p Prop {body})", {})
+        c.read({"def": {"all": [me], "hints": "abbrev", "levelParams": [], "name": me, "safety": "safe", "type": ty, "value": val}})
+        return name
+
+    def far(side: str) -> str:  # p behind 2^bits - 1 variables; each definition doubles their number
+        first = 2 ** (bits // 2) - 1
+        last = define(f"{side}0", "(all x Prop " * first + "p" + ")" * first)
+        for k in range(1, bits - bits // 2 + 1):
+            last = define(f"{side}{k}", f"(all x Prop ({last} ({last} p)))")
+        return last
+
+    same, other = define("Same", "(all x Prop (all _ p p))"), define("Other", "(all x Prop (all _ p x))")
+    given = f"(all x Prop ({far('Left')} ({same} x)))"
+    claim = f"(all x Prop ({far('Right')} ({same if honest else other} x)))"
+    c.theorem("claim", f"(all _ {given} {claim})", f"(fun h {given} h)", {})
+    return c.text(), "claim"

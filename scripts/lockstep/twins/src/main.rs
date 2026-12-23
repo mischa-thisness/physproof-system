@@ -2,13 +2,13 @@
 //! models and prints one line per step. `scripts/lockstep/README.md` describes both formats.
 //!
 //! - `soc-wasm` is the SoC core that the public site runs.
-//! - `vm-isa-rv64` is the emulator that the fuzz test of the program gates uses.
+//! - `vm-rv64-emu` is the emulator that the fuzz test of the program gates uses.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 
 use physproof_soc_wasm::SocMachine;
-use vm_isa_rv64::exec::{HaltReason, PrivMode, Rv64Emulator};
+use vm_rv64_emu::exec::{HaltReason, PrivMode, Rv64Emulator};
 
 const DRAM_BASE: u64 = 0x8000_0000;
 const DRAM_SIZE: usize = 0x1_0000;
@@ -282,11 +282,11 @@ fn parse(text: &str) -> Result<Vec<Program>, String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [model, path] = args.as_slice() else {
-        return Err("usage: lockstep-twins soc-wasm|vm-isa-rv64 <programs>".into());
+        return Err("usage: lockstep-twins soc-wasm|vm-rv64-emu <programs>".into());
     };
     let run = match model.as_str() {
         "soc-wasm" => run::<Soc>,
-        "vm-isa-rv64" => run::<Rv64Emulator>,
+        "vm-rv64-emu" => run::<Rv64Emulator>,
         _ => return Err(format!("unknown model {model}").into()),
     };
     let mut stdout = std::io::stdout().lock();

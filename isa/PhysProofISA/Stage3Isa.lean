@@ -1459,11 +1459,14 @@ The specification gives every WARL field a set of legal values. `CsrLegal` says 
 hold such values. It is true after reset, and no step makes it false. -/
 
 /-- Values that the registers of a machine with M, S and U-mode, Sv39 and without the C extension can hold. -/
-structure CsrValuesLegal (priv : BitVec 2) (mstatus mtvec mepc satp pmpcfg0 : BitVec 64) : Prop where
+structure CsrValuesLegal (priv : BitVec 2) (mstatus mtvec mepc satp pmpcfg0 : BitVec 64)
+    (pmpaddrs : List (BitVec 64)) : Prop where
   /-- The privilege mode is U, S or M. -/
   priv : priv ≠ 2#2
   /-- So is the mode to which `mret` returns. -/
   mpp : mstatus.extractLsb' 11 2 ≠ 2#2
+  /-- The other bits of `mstatus` are constant: 64-bit S-mode and U-mode, little-endian, no F and no V. -/
+  mstatus : mstatus &&& ~~~MSTATUS_FIELDS = 0xA00000000#64
   /-- `mtvec` has the mode Direct or Vectored. -/
   mtvec : mtvec.getLsbD 1 = false
   /-- `mepc` is a multiple of 4. -/
@@ -1472,16 +1475,20 @@ structure CsrValuesLegal (priv : BitVec 2) (mstatus mtvec mepc satp pmpcfg0 : Bi
   satp : satpMode satp = SATP_MODE_BARE ∨ satpMode satp = SATP_MODE_SV39
   /-- No byte of `pmpcfg0` has a reserved bit set, or `W` without `R`. -/
   pmpcfg : ∀ i : Fin 8, legalPmpCfg (pmpCfgByte8 pmpcfg0 i) = pmpCfgByte8 pmpcfg0 i
+  /-- The bits `[63:54]` of every `pmpaddr` register are 0. -/
+  pmpaddr : ∀ a ∈ pmpaddrs, a.extractLsb' 54 10 = 0#10
 
 /-- The CSRs and the privilege mode of `st` have legal values. -/
 def CsrLegal (st : Stage3State) : Prop :=
   CsrValuesLegal st.privMode st.mstatus st.mtvec st.mepc st.satp st.pmpcfg0
+    [st.pmpaddr0, st.pmpaddr1, st.pmpaddr2, st.pmpaddr3, st.pmpaddr4, st.pmpaddr5, st.pmpaddr6, st.pmpaddr7]
 
 /-- The machine starts with legal values. -/
 theorem csrLegal_reset (mRom domACode domBCode : List (BitVec 32)) :
     CsrLegal (mkStage3State mRom domACode domBCode) :=
-  show CsrValuesLegal PRIV_M 0x0000000A00001800#64 0#64 0#64 0#64 0#64 from
-    ⟨by decide, by decide, by decide, by decide, Or.inl (by decide), by decide⟩
+  show CsrValuesLegal PRIV_M 0x0000000A00001800#64 0#64 0#64 0#64 0#64 (List.replicate 8 0#64) from
+    ⟨by decide, by decide, by decide, by decide, by decide, Or.inl (by decide), by decide,
+      fun _ ha => List.eq_of_mem_replicate ha ▸ rfl⟩
 
 private theorem legalPmpCfg_idem (b : BitVec 8) : legalPmpCfg (legalPmpCfg b) = legalPmpCfg b := by
   revert b; decide
@@ -1557,6 +1564,55 @@ private theorem mstatusMret_mpp (m : BitVec 64) : (mstatusMret m).extractLsb' 11
     split <;> apply mpp_ext <;> simp
   rw [h0]; decide
 
+private theorem and_mask_of_subset (m : BitVec 64) {a b : BitVec 64} (h : a &&& b = b) : m &&& a &&& b = m &&& b := by
+  rw [BitVec.and_assoc, h]
+
+private theorem legalMstatus_fixed (old v : BitVec 64) :
+    legalMstatus old v &&& ~~~MSTATUS_FIELDS = old &&& ~~~MSTATUS_FIELDS := by
+  have h : ((old &&& ~~~MSTATUS_FIELDS) ||| (v &&& MSTATUS_FIELDS)) &&& ~~~MSTATUS_FIELDS = old &&& ~~~MSTATUS_FIELDS := by
+    rw [BitVec.and_or_distrib_right, and_mask_of_subset old (by decide), BitVec.and_assoc v,
+      show MSTATUS_FIELDS &&& ~~~MSTATUS_FIELDS = 0#64 by decide, BitVec.and_zero, BitVec.or_zero]
+  unfold legalMstatus
+  dsimp only
+  split
+  · rw [and_mask_of_subset _ (by decide), h]
+  · exact h
+
+private theorem mstatusTrap_fixed (m : BitVec 64) (priv : BitVec 2) :
+    mstatusTrap m priv &&& ~~~MSTATUS_FIELDS = m &&& ~~~MSTATUS_FIELDS := by
+  have hp : ∀ p : BitVec 2, (p.zeroExtend 64 <<< 11) &&& ~~~MSTATUS_FIELDS = 0#64 := by decide
+  unfold mstatusTrap
+  rw [BitVec.and_or_distrib_right, BitVec.and_or_distrib_right, and_mask_of_subset m (by decide), hp,
+    BitVec.shiftLeft_and_distrib, BitVec.and_assoc (m <<< 4),
+    show 8#64 <<< 4 &&& ~~~MSTATUS_FIELDS = 0#64 by decide, BitVec.and_zero, BitVec.or_zero, BitVec.or_zero]
+
+private theorem mstatusMret_fixed (m : BitVec 64) : mstatusMret m &&& ~~~MSTATUS_FIELDS = m &&& ~~~MSTATUS_FIELDS := by
+  have h : ((m &&& ~~~0x1888#64) ||| 0x80#64 ||| ((m &&& 0x80#64) >>> 4)) &&& ~~~MSTATUS_FIELDS =
+      m &&& ~~~MSTATUS_FIELDS := by
+    rw [BitVec.and_or_distrib_right, BitVec.and_or_distrib_right, and_mask_of_subset m (by decide),
+      BitVec.ushiftRight_and_distrib, BitVec.and_assoc (m >>> 4),
+      show 0x80#64 >>> 4 &&& ~~~MSTATUS_FIELDS = 0#64 by decide,
+      show 0x80#64 &&& ~~~MSTATUS_FIELDS = 0#64 by decide, BitVec.and_zero, BitVec.or_zero, BitVec.or_zero]
+  unfold mstatusMret
+  dsimp only
+  split
+  · exact h
+  · rw [and_mask_of_subset _ (by decide), h]
+
+/-- `mret` to a mode below M clears `MPRV`. -/
+theorem mstatusMret_mprv (m : BitVec 64) (h : m.extractLsb' 11 2 ≠ 3#2) : (mstatusMret m).getLsbD 17 = false := by
+  unfold mstatusMret
+  dsimp only
+  rw [ite_eq_right (fun hc => h (beq_iff_eq.mp hc)), BitVec.getLsbD_and,
+    show (~~~0x20000#64).getLsbD 17 = false by decide, Bool.and_false]
+
+private theorem mem_set_legal {P : BitVec 64 → Prop} {l : List (BitVec 64)} (k : Nat) {v : BitVec 64}
+    (h : ∀ a ∈ l, P a) (hv : P v) : ∀ a ∈ l.set k v, P a :=
+  fun a ha => (List.mem_or_eq_of_mem_set ha).elim (h a) (fun he => he ▸ hv)
+
+private theorem pmpaddr_mask (v : BitVec 64) : (v &&& 0x003FFFFFFFFFFFFF#64).extractLsb' 54 10 = 0#10 := by
+  rw [BitVec.extractLsb'_and, show (0x003FFFFFFFFFFFFF#64).extractLsb' 54 10 = 0#10 by decide, BitVec.and_zero]
+
 private theorem legalTvec_mode {old : BitVec 64} (v : BitVec 64) (h : old.getLsbD 1 = false) :
     (legalTvec old v).getLsbD 1 = false := by
   unfold legalTvec
@@ -1585,21 +1641,29 @@ private theorem writeReg3_csrLegal {st : Stage3State} (r : BitVec 5) (v : BitVec
 
 private theorem writeCsr3_csrLegal {st : Stage3State} (csr : BitVec 12) (v : BitVec 64) (h : CsrLegal st) :
     CsrLegal (writeCsr3 st csr v) := by
+  have ha := fun k => mem_set_legal k h.pmpaddr (pmpaddr_mask v)
   unfold writeCsr3
-  refine ite_pred ⟨h.priv, legalMstatus_mpp _ _, h.mtvec, h.mepc, h.satp, h.pmpcfg⟩ ?_
-  refine ite_pred ⟨h.priv, h.mpp, legalTvec_mode _ h.mtvec, h.mepc, h.satp, h.pmpcfg⟩ ?_
-  refine ite_pred ⟨h.priv, h.mpp, h.mtvec, jumpMisaligned_mask _, h.satp, h.pmpcfg⟩ ?_
+  refine ite_pred ⟨h.priv, legalMstatus_mpp _ _, (legalMstatus_fixed _ _).trans h.mstatus, h.mtvec, h.mepc, h.satp,
+    h.pmpcfg, h.pmpaddr⟩ ?_
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, legalTvec_mode _ h.mtvec, h.mepc, h.satp, h.pmpcfg, h.pmpaddr⟩ ?_
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, jumpMisaligned_mask _, h.satp, h.pmpcfg, h.pmpaddr⟩ ?_
   refine ite_pred h (ite_pred h ?_)
-  refine ite_pred ⟨h.priv, h.mpp, h.mtvec, h.mepc, h.satp, writePmpCfg0Locked_legal _ h.pmpcfg⟩ ?_
-  refine ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) ?_)))
-  refine ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) ?_)))
-  exact ite_pred ⟨h.priv, h.mpp, h.mtvec, h.mepc, legalSatp_mode _ h.satp, h.pmpcfg⟩ h
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, writePmpCfg0Locked_legal _ h.pmpcfg, h.pmpaddr⟩ ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 0⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 1⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 2⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 3⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 4⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 5⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 6⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 7⟩) ?_
+  exact ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, legalSatp_mode _ h.satp, h.pmpcfg, h.pmpaddr⟩ h
 
 private theorem trap3_csrLegal {st : Stage3State} (cause tval : BitVec 64) (h : CsrLegal st)
     (hpc : jumpMisaligned st.pc = false) : CsrLegal (trap3 st cause tval) := by
   unfold trap3
-  refine ite_pred ⟨(by decide : PRIV_M ≠ 2#2), ?_, h.mtvec, hpc, h.satp, h.pmpcfg⟩
-    ⟨h.priv, h.mpp, h.mtvec, hpc, h.satp, h.pmpcfg⟩
+  refine ite_pred ⟨(by decide : PRIV_M ≠ 2#2), ?_, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp,
+    h.pmpcfg, h.pmpaddr⟩ ⟨h.priv, h.mpp, h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr⟩
   rw [mstatusTrap_mpp]; exact h.priv
 
 private theorem bumpWalk_csrLegal {st : Stage3State} (h : CsrLegal st) : CsrLegal (bumpWalk st) :=
@@ -1671,7 +1735,8 @@ theorem stepStage3_csrLegal (st : Stage3State) (h : CsrLegal st) (hpc : jumpMisa
           | wfi => exact ite_pred (ht _ _) hc
           | ecall | ebreak | illegal _ => exact ht _ _
           | mret =>
-            exact ite_pred (ht _ _) ⟨hc.mpp, mstatusMret_mpp _, hc.mtvec, hc.mepc, hc.satp, hc.pmpcfg⟩
+            exact ite_pred (ht _ _) ⟨hc.mpp, mstatusMret_mpp _, (mstatusMret_fixed _).trans hc.mstatus, hc.mtvec, hc.mepc,
+              hc.satp, hc.pmpcfg, hc.pmpaddr⟩
           | _ => exact writeReg3_csrLegal _ _ hc
         | _ => exact writeReg3_csrLegal _ _ hc
 
@@ -1687,18 +1752,73 @@ theorem runStage3_csrLegal (n : Nat) (st : Stage3State) (h : CsrLegal st) (hpc :
 theorem csrExists_not_umode : ∀ csr : BitVec 12, csrExists csr = true → PRIV_U < csrMinPriv csr := by
   decide +kernel
 
-/-- An access to a CSR that does not exist is an illegal instruction in every mode. -/
-theorem stepStage3_absent_csr (st : Stage3State) (pcPa : BitVec 64) (rd rs1 : BitVec 5) (csr : BitVec 12)
+/-- The CSR that an instruction accesses. -/
+def csrAccessed : Instr → Option (BitVec 12)
+  | .csrrw _ _ csr | .csrrs _ _ csr | .csrrc _ _ csr | .csrrwi _ _ csr | .csrrsi _ _ csr | .csrrci _ _ csr => some csr
+  | _ => none
+
+/-- An access to a CSR that does not exist is an illegal instruction in every mode, with each of the six CSR
+    instructions. -/
+theorem stepStage3_absent_csr (st : Stage3State) (pcPa : BitVec 64) (insn : Instr) (csr : BitVec 12)
     (hRun : (st.halted || st.trapped) = false)
     (hTr : translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa)
     (hDram : inDramRange pcPa 4 = true)
-    (hDec : decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa) = .base (.csrrs rd rs1 csr))
-    (hCsr : csrExists csr = false) :
+    (hDec : decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa) = .base insn)
+    (hInsn : csrAccessed insn = some csr) (hCsr : csrExists csr = false) :
     stepStage3 st =
       trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_ILLEGAL_INSN
         ((readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa).zeroExtend 64) := by
   unfold stepStage3
-  simp only [hRun, Bool.false_eq_true, ↓reduceIte, hTr, hDram, Bool.not_true, hDec, hCsr, Bool.not_false, Bool.or_true]
+  simp only [hRun, Bool.false_eq_true, ↓reduceIte, hTr, hDram, Bool.not_true, hDec]
+  cases insn with
+  | csrrw _ _ _ | csrrs _ _ _ | csrrc _ _ _ | csrrwi _ _ _ | csrrsi _ _ _ | csrrci _ _ _ =>
+    cases hInsn
+    simp only [hCsr, Bool.not_false, Bool.or_true, ↓reduceIte]
+  | _ => cases hInsn
+
+/-- The target of a jump or of a branch that is taken. -/
+def jumpTarget (st : Stage3State) : Instr → Option (BitVec 64)
+  | .jal _ off => some (st.pc + off.signExtend 64)
+  | .jalr _ rs1 imm12 => some ((readReg3 st rs1 + imm12.signExtend 64) &&& ~~~1#64)
+  | .beq rs1 rs2 off => if readReg3 st rs1 == readReg3 st rs2 then some (st.pc + off.signExtend 64) else none
+  | .bne rs1 rs2 off => if readReg3 st rs1 != readReg3 st rs2 then some (st.pc + off.signExtend 64) else none
+  | .blt rs1 rs2 off => if BitVec.slt (readReg3 st rs1) (readReg3 st rs2) then some (st.pc + off.signExtend 64) else none
+  | .bge rs1 rs2 off => if !BitVec.slt (readReg3 st rs1) (readReg3 st rs2) then some (st.pc + off.signExtend 64) else none
+  | .bltu rs1 rs2 off => if BitVec.ult (readReg3 st rs1) (readReg3 st rs2) then some (st.pc + off.signExtend 64) else none
+  | .bgeu rs1 rs2 off => if !BitVec.ult (readReg3 st rs1) (readReg3 st rs2) then some (st.pc + off.signExtend 64) else none
+  | _ => none
+
+/-- A jump or taken branch to an address that is not a multiple of 4 traps with cause 0 and the target in `mtval`.
+    The step is the trap and nothing else: `mepc` holds the address of the jump, and no register changes. -/
+theorem stepStage3_misaligned_jump (st : Stage3State) (pcPa target : BitVec 64) (insn : Instr)
+    (hRun : (st.halted || st.trapped) = false)
+    (hTr : translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa)
+    (hDram : inDramRange pcPa 4 = true)
+    (hDec : decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa) = .base insn)
+    (hJump : jumpTarget (bumpWalk { st with mcycle := st.mcycle + 1 }) insn = some target)
+    (hMis : jumpMisaligned target = true) :
+    stepStage3 st = trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_FETCH_MISALIGNED target := by
+  have hpc : (bumpWalk { st with mcycle := st.mcycle + 1 }).pc = st.pc := bumpWalk_pc _
+  unfold stepStage3
+  simp only [hRun, Bool.false_eq_true, ↓reduceIte, hTr, hDram, Bool.not_true, hDec]
+  generalize bumpWalk { st with mcycle := st.mcycle + 1 } = stf at hJump hpc
+  cases insn with
+  | jal _ _ =>
+    cases hJump
+    rw [hpc] at hMis ⊢
+    exact ite_eq_left hMis
+  | jalr _ _ _ =>
+    cases hJump
+    exact ite_eq_left hMis
+  | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+    simp only [jumpTarget] at hJump
+    split at hJump
+    · next hTake =>
+      cases hJump
+      rw [hpc] at hMis ⊢
+      simp only [hTake, hMis, Bool.and_self, ↓reduceIte]
+    · cases hJump
+  | _ => cases hJump
 
 /-- A word with the opcode of `fence` and a `funct3` other than 0 (`fence`) and 1 (`fence.i`) is illegal. -/
 theorem decodeStage3_reserved_fence (w : BitVec 32) (hOp : w.extractLsb' 0 7 = 0b0001111#7)

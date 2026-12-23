@@ -25,8 +25,8 @@ use vm_isa_x86_64::verify::{
     MemoryObligation as X86MemoryObligation, SmtRefutationOracle as X86SmtRefutationOracle,
     VerifyError as X86VerifyError,
 };
-use vm_isa_rv64::kernel::{STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE};
-use vm_isa_rv64::verify::{
+use vm_rv64_emu::kernel::{STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE};
+use vm_rv64_emu::verify::{
     AuthorizedRegion, LoopObligation, MemoryObligation, SmtRefutationOracle, VerifyError,
 };
 use vm_pcbm_format::PcbmBundle;

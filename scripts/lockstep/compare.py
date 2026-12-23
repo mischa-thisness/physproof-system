@@ -79,7 +79,7 @@ class State:
 
     def __init__(self, program: Program, emulator: bool = False) -> None:
         self.program = program
-        self.emulator = emulator  # the machine is `vm-isa-rv64`, which has another UART and no address translation
+        self.emulator = emulator  # the machine is `vm-rv64-emu`, which has another UART and no address translation
         self.uart: dict[int, int] = {}  # registers of that UART that were written
         self.values: dict[str, int] = {"mstatus": MSTATUS_RESET}
         # Translations that were used since the last full `sfence.vma`, so that a TLB can still hold them:
@@ -437,7 +437,7 @@ class Rule:
 
 ISA_SOC = ("lean-isa", "lean-soc")
 SOC_TWIN = ("lean-soc", "soc-wasm")
-ISA_VM = ("lean-isa", "vm-isa-rv64")
+ISA_VM = ("lean-isa", "vm-rv64-emu")
 PAIRS = (ISA_SOC, SOC_TWIN, ISA_VM)
 # The rules with these pairs say where a Lean model is known to differ from the specification, so they are needed
 # for a machine that follows it: the simulator of the Sail model, or any other trace, which is compared with lean-isa.
@@ -711,7 +711,7 @@ class Tally:
 def compare(program: Program, pair: tuple[str, str], ta: tuple[list[str], str], tb: tuple[list[str], str], tally: Tally) -> Divergence | None:
     (lines_a, end_a), (lines_b, end_b) = ta, tb
     rules = [r for r in RULES if (pair if pair in PAIRS else SAIL_PAIRS.get(pair, SPEC)) in r.pairs]
-    sa, sb = State(program), State(program, emulator=pair[1] == "vm-isa-rv64")
+    sa, sb = State(program), State(program, emulator=pair[1] == "vm-rv64-emu")
     known = 0  # steps that `sa` and `sb` include
     for n, (a, b) in enumerate(zip(lines_a, lines_b)):
         if a == b:

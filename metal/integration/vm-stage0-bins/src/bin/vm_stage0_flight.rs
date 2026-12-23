@@ -24,12 +24,10 @@ use core::ptr::{read_volatile, write_volatile};
 use stage0_lrat_check::{
     LratScratch, VmpError, verify_vmp_container_against_vcg_cnf_with_scratch,
 };
-use vm_isa_rv64::exec::{
-    PMP_A_NAPOT, PMP_L, PMP_NAPOT_ALL, PMP_R, PMP_W, PMP_X, pmp_napot_addr,
-};
-use vm_isa_rv64::kernel::{
-    PCBM_ECALL_EXIT, STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UART0_MMIO_BASE, UART0_MMIO_SIZE,
-    UMODE_ARENA_BASE, UMODE_ARENA_SIZE, UMODE_CODE_BASE, UMODE_CODE_SIZE,
+use vm_isa_rv64::pmp::{
+    PCBM_ECALL_EXIT, PMP_A_NAPOT, PMP_L, PMP_NAPOT_ALL, PMP_R, PMP_W, PMP_X, STAGE0_MONITOR_BASE,
+    STAGE0_MONITOR_SIZE, UART0_MMIO_BASE, UART0_MMIO_SIZE, UMODE_ARENA_BASE, UMODE_ARENA_SIZE,
+    UMODE_CODE_BASE, UMODE_CODE_SIZE, pmp_napot_addr,
 };
 use vm_isa_rv64::stage0_vcg::{
     STAGE0_VCG_PACKED_CNF_LEN, emit_rv64_stage0_vcg_packed_cnf,
@@ -40,9 +38,9 @@ use vm_pcbm_format::{
 };
 
 static CARTPOLE4D_PCBM: &[u8; 1106] =
-    include_bytes!("../../../../integration/vm-integration/fixtures/cartpole4d_rv64im.pcbm");
+    include_bytes!("../../../vm-integration/fixtures/cartpole4d_rv64im.pcbm");
 static QUADROTOR6D_PCBM: &[u8; 1318] =
-    include_bytes!("../../../../integration/vm-integration/fixtures/quadrotor6d_rv64im.pcbm");
+    include_bytes!("../../../vm-integration/fixtures/quadrotor6d_rv64im.pcbm");
 
 static mut VCG_PACKED_CNF: [u8; STAGE0_VCG_PACKED_CNF_LEN] = [0; STAGE0_VCG_PACKED_CNF_LEN];
 static mut LRAT_MARKS: [u16; 64] = [0; 64];

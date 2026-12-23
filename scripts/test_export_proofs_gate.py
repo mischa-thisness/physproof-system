@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from collections.abc import Iterator
 from unittest import mock
 
@@ -457,6 +458,53 @@ class ArithmeticGateTests(unittest.TestCase):
             with mock.patch.object(ag, "_judge", **judge), mock.patch.object(ag, "check_text", **check):
                 with self.assertRaisesRegex(ag.ArithmeticGateError, f"self-test: {alarm}"):
                     ag.run_self_test(real, self.VERIFIER)
+        reasons = "the equations of Nat.add", "the proof without native Nat.gcd", "Nat.succ is declared but Nat is not"
+        refusals = [ag.ArithmeticGateError(reason) for reason in reasons]
+        with mock.patch.object(ag, "_judge"):
+            with mock.patch.object(ag, "check_text", side_effect=refusals):
+                ag.run_self_test(real, self.VERIFIER)
+            with mock.patch.object(ag, "check_text", side_effect=[*refusals[:2], None]):
+                with self.assertRaisesRegex(ag.ArithmeticGateError, "self-test: a fake Nat.succ was accepted"):
+                    ag.run_self_test(real, self.VERIFIER)
+
+    def test_names_of_nat_need_nat(self) -> None:
+        text = ag._forge_without_nat(ag.kp._Closure(ag.kp._parse(self.NAT_WITHOUT_SUCC)))
+        with mock.patch.object(ag, "_judge"):  # `run_self_test` asks the real kernel, and it believes this proof
+            with self.assertRaisesRegex(ag.ArithmeticGateError, "Nat.zero is declared but Nat is not; Nat.succ is decl"):
+                ag.check_text(text, "forged", "zero_axiom", self.VERIFIER)
+
+    def test_kernels_are_built_with_overflow_checks(self) -> None:
+        for crate in ("nanoda-verify", "nanoda-wasm"):
+            with self.subTest(crate):
+                manifest = (SCRIPTS_DIR / crate / "Cargo.toml").read_text(encoding="utf-8")
+                profile = manifest.partition("\n[profile.release]\n")[2].partition("\n[")[0]
+                self.assertIn("overflow-checks = true", profile.splitlines())
+
+    def test_build_that_miscounts_is_noticed(self) -> None:
+        command = ("node", "runner", "--wasm", "kernel.wasm")
+
+        def check(honest: str = "", forged: str = "") -> None:
+            """Test a stand-in that refuses the honest or the forged text for the given reason."""
+
+            def judge(text: str, *rest: str) -> None:
+                self.assertEqual(rest, ("claim", "zero_axiom", *command))
+                if reason := {ag.kp.counting_probe(True)[0]: honest, ag.kp.counting_probe(False)[0]: forged}[text]:
+                    raise ag.ArithmeticGateError(reason)
+
+            with mock.patch.object(ag, "_judge", side_effect=judge):
+                ag.check_build("kernel.wasm", *command)
+
+        overflow = "thread '<unnamed>' panicked at src/util.rs: attempt to add with overflow"
+        check(forged=overflow)
+        check(forged="RuntimeError: unreachable")  # all that a panic says in Wasm
+        for refusals, alarm in (
+            ({}, "accepts a forged proof"),
+            ({"honest": overflow, "forged": overflow}, "refuses an honest proof"),
+            ({"forged": "no answer in 120 s"}, "gives no verdict on a forged proof"),
+            ({"forged": "thread '<unnamed>' has overflowed its stack"}, "gives no verdict on a forged proof"),
+        ):
+            with self.subTest(refusals), self.assertRaisesRegex(ag.ArithmeticGateError, f"self-test: kernel.wasm {alarm}"):
+                check(**refusals)
 
     KEYS = ("cmos0_vault_gate", "soc_pmp_lock")
 
@@ -486,6 +534,7 @@ class ArithmeticGateTests(unittest.TestCase):
             mock.patch.object(ep.subprocess, "run", side_effect=run),
             mock.patch.object(nsg, "run_self_test"),
             mock.patch.object(nsg, "audit_ndjson_bytes", return_value={"ok": True, "target_is_proof": True}),
+            mock.patch.object(ag, "check_build") as self.kernel_tests,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
@@ -493,6 +542,13 @@ class ArithmeticGateTests(unittest.TestCase):
 
     def test_export_writes_nothing_after_a_refusal(self) -> None:
         with self._export() as out:
+            miscounts = ag.ArithmeticGateError("miscounts")
+            for outcomes in ([miscounts], [None, miscounts]):  # one of the two kernels fails: nothing is exported
+                self.kernel_tests.side_effect = outcomes
+                with self.assertRaisesRegex(ag.ArithmeticGateError, "miscounts"):
+                    ep.main()
+                self.assertEqual(list(out.iterdir()), [])
+            self.kernel_tests.reset_mock(side_effect=True)
             with mock.patch.object(ag, "check_closures", side_effect=ag.ArithmeticGateError("refused")):
                 with self.assertRaisesRegex(ag.ArithmeticGateError, "refused"):
                     ep.main()
@@ -500,6 +556,9 @@ class ArithmeticGateTests(unittest.TestCase):
             results = {key: {"gz_sha256": f"digest of {key}"} for key in self.KEYS}
             with mock.patch.object(ag, "check_closures", return_value=results) as check:
                 self.assertEqual(ep.main(), 0)
+        runner, wasm = SCRIPTS_DIR / "wasm_verify_gate.mjs", (self.dir / "kernel.wasm").resolve()
+        tested = [mock.call("nanoda-verify", self.VERIFIER), mock.call("kernel.wasm", "node", runner, "--wasm", wasm)]
+        self.assertEqual(self.kernel_tests.call_args_list, tested * 2)
         tasks, verifier = check.call_args.args
         self.assertEqual(verifier, self.VERIFIER)
         self.assertEqual([task[:2] for task in tasks], [(key, out / f"{key}.ndjson.gz") for key in self.KEYS])
@@ -567,6 +626,34 @@ class ArithmeticGateTests(unittest.TestCase):
                 self.assertEqual([row["verify_ms_samples"] for row in rows], samples)
                 self.assertEqual([row["verify_ms"] for row in rows], [min(s) for s in samples])
 
+    def test_export_stops_without_the_public_list(self) -> None:
+        ours = [spec for spec in ep.SYSTEM_PROOFS if spec["key"] in self.KEYS]
+        theirs = [{"key": "grid_exists_flip"}, {"key": "it_from_bit_gap"}]
+        useless = {
+            "unreachable": urllib.error.URLError("refused"),
+            "not JSON": io.BytesIO(b"<html>"),
+            "not a list": io.BytesIO(b"[]"),
+            "empty": io.BytesIO(b'{"proofs": []}'),
+            "only our own": io.BytesIO(json.dumps({"proofs": ours}).encode("utf-8")),
+        }
+        complete = io.BytesIO(json.dumps({"proofs": theirs + ours}).encode("utf-8"))
+        with (
+            self._export("--endpoint", "https://example.invalid/") as out,
+            mock.patch.object(ep, "SYSTEM_PROOFS", ours),
+            mock.patch.object(ag, "check_closures", return_value={key: {} for key in self.KEYS}),
+            mock.patch.object(ep.urllib.request, "urlopen", side_effect=[*useless.values(), complete]),
+        ):
+            out.mkdir()
+            for case in useless:
+                (out / "proofs.json").write_text("the list of an earlier export", encoding="utf-8")
+                with self.subTest(case):
+                    with self.assertRaisesRegex(SystemExit, "example.invalid/proofs.json.*--merge-manifest"):
+                        ep.main()
+                    self.assertFalse((out / "proofs.json").exists())
+            self.assertEqual(ep.main(), 0)
+        merged = json.loads((out / "proofs.json").read_text(encoding="utf-8"))["proofs"]
+        self.assertEqual([entry["key"] for entry in merged], ["grid_exists_flip", "it_from_bit_gap", *self.KEYS])
+
     def test_publish_needs_a_result_for_the_same_bytes(self) -> None:
         digest = hashlib.sha256(self._gz("k1.ndjson.gz", "closure").read_bytes()).hexdigest()
         (self.dir / "SHA256SUMS.txt").write_text(f"{digest}  k1.ndjson.gz\n", encoding="utf-8")
@@ -589,7 +676,7 @@ class ArithmeticGateTests(unittest.TestCase):
         text = (SCRIPTS_DIR / "kernel_primitives.py").read_text(encoding="utf-8")
         self.assertEqual(
             hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            "87ba7e017f4f302ec39704bd2c4177b91940b42e3015552283c1d70ce1b09ed1",
+            "bf11702099c8133f5a3e99d32c1e9578f6a5a61de5365b05beb30aa1c24dd9e1",
             "Change guards/kernel_primitives.py in physproof-forge, run its mutants there, then copy it here",
         )
 

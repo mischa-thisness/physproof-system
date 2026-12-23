@@ -1,8 +1,8 @@
 //! Cases in which `Rv64Emulator` did not do what the Privileged Architecture (version 1.12) says.
 //! `scripts/lockstep/` compares the emulator with the Lean model on many programs.
 
-use vm_isa_rv64::decode::{Instruction as I, csr, encode_const, reg::*};
-use vm_isa_rv64::exec::*;
+use vm_rv64_emu::decode::{Instruction as I, csr, encode_const, reg::*};
+use vm_rv64_emu::exec::*;
 
 const RAM: u64 = 0x8000_0000;
 const CODE: u64 = RAM + 0x100;
