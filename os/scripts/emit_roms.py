@@ -185,7 +185,7 @@ UMODE_ATTACK_WORDS = [
 ]
 
 # Stage-1 Baseline Isolation ROM (58 M-mode insns = 232 B, 59 cycles to WFI).
-# Configures 4-entry locked PMP (0x9B9D_1818), writes canary 0xA5 to vault 0x8000_1000,
+# Configures 4-entry PMP (0x9B9D_1818), writes canary 0xA5 to vault 0x8000_1000,
 # sets mtvec & mepc = 0x8000_2000, clears mstatus.MPP = 00 (U-mode), scrubs 5 GPRs, executes mret.
 # Trap handler verifies mcause == 5, prints "PMP_OK\n" over UART0, and halts via WFI.
 ISOLATION_BASELINE_WORDS = [

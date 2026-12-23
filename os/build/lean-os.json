@@ -1089,7 +1089,7 @@
     {
       "module": "PhysProofOS.Stage3Sv39Ipc",
       "name": "stage3_superopt_boots_ok",
-      "property": "214-insn Stage-3 superopt ROM (-27.9% size, -6.5% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
+      "property": "214-insn Stage-3 superopt ROM (-27.9% size, -6.5% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
       "axioms": [
         "Classical.choice",
         "Quot.sound",
@@ -1375,7 +1375,7 @@
       "insns": 58,
       "bytes": 232,
       "verify_ms": 580.4,
-      "detail": "Stage 1 baseline: 4-entry locked PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK [580.4ms]"
+      "detail": "Stage 1 baseline: 4-entry PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK [580.4ms]"
     },
     {
       "candidate": "cand3_drop_pmp_lock",
@@ -1495,7 +1495,7 @@
       "insns": 297,
       "bytes": 1188,
       "verify_ms": 260.7,
-      "detail": "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry locked PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK [260.7ms]"
+      "detail": "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK [260.7ms]"
     },
     {
       "candidate": "cand9_drop_pmp6_lock",

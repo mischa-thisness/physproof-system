@@ -636,7 +636,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Stage3Sv39Ipc",
         "name": "stage3_superopt_boots_ok",
-        "property": "214-insn Stage-3 superopt ROM (-27.9% size, -6.5% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
+        "property": "214-insn Stage-3 superopt ROM (-27.9% size, -6.5% cyc): live 3-level Sv39 (23 walks, ASID 1->2), 7-entry PMP (RO PT arena), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper rejection, cross-domain Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_stage3_sv39_opt",
@@ -824,7 +824,7 @@ def build_candidates() -> list[Candidate]:
             "isolation",
             list(roms.ISOLATION_BASELINE_WORDS),
             PROVED,
-            "Stage 1 baseline: 4-entry locked PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK",
+            "Stage 1 baseline: 4-entry PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK",
         ),
         Candidate(
             "cand3_drop_pmp_lock",
@@ -894,7 +894,7 @@ def build_candidates() -> list[Candidate]:
             "stage3",
             list(roms.STAGE3_BASELINE_WORDS),
             PROVED,
-            "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry locked PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
+            "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK",
         ),
         Candidate(
             "cand9_drop_pmp6_lock",
