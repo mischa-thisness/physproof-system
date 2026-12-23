@@ -34,8 +34,9 @@ live 3-level Sv39 MMU + RV64M/W) and `PhysProofISA.ItsCrypto` (Pocklington-certi
    - Total UART0 stream: `"IPC_MAC_REJ_MMU_OK\n"` (19 bytes).
    - `passesStage3Contract` checks this run and a second one, the isolation probe
      (`passesStage3Isolation`). In the probe Domain A puts a value into every register before it sends,
-     and each domain tries syscalls that are not its own. Both are single runs from reset; they are not
-     a statement about all payloads.
+     and each domain tries syscalls that are not its own. Both are single runs from reset.
+   - `stage3_send_all_states`, `stage3_refused_all_states` and `stage3_verify_all_states` are about every
+     machine state in which the superoptimised ROM starts to handle an `ecall` from U-mode.
 3. **Baseline vs. Superoptimized Stage-3 ROMs & Universal Theorems:**
    - `bootStage3BaselineRom` (297 insns / 1188 B) and `bootStage3SuperoptRom` (214 insns / 856 B, `-27.9%` size).
    - `rv64m_mersenne61_mac_exact`: universal algebraic proof that the RV64M `mul`/`mulhu` Mersenne-61 fold
@@ -1695,6 +1696,12 @@ private structure Stage3Pages where
   pB : Nat → BitVec 8
   pC : Nat → BitVec 8
   pD : Nat → BitVec 8
+  /-- Every byte outside these pages, by address. -/
+  rest : BitVec 64 → BitVec 8 := fun _ => 0#8
+
+/-- A page of the 64 KiB kernel DRAM that has no field of its own. -/
+private def s3RestPage (rest : BitVec 64 → BitVec 8) (pg : Nat) : Nat → BitVec 8 :=
+  fun off => rest (BitVec.ofNat 64 (0x80000000 + 4096 * pg + off))
 
 private def isValidS3Page (pg : Nat) : Bool :=
   pg == 0 || pg == 1 || pg == 2 || pg == 3 || pg == 4 || pg == 5 ||
@@ -1703,17 +1710,17 @@ private def isValidS3Page (pg : Nat) : Bool :=
 private def Stage3Pages.get (ps : Stage3Pages) (pg : Nat) : Nat → BitVec 8 :=
   if pg.blt 8 then
     if pg.blt 4 then
-      if pg.blt 2 then if pg == 0 then ps.p0 else if pg == 1 then ps.p1 else zeroPage
-      else if pg == 2 then ps.p2 else if pg == 3 then ps.p3 else zeroPage
+      if pg.blt 2 then if pg == 0 then ps.p0 else if pg == 1 then ps.p1 else s3RestPage ps.rest pg
+      else if pg == 2 then ps.p2 else if pg == 3 then ps.p3 else s3RestPage ps.rest pg
     else if pg == 4 then ps.p4
     else if pg == 5 then ps.p5
-    else zeroPage
+    else s3RestPage ps.rest pg
   else if pg.blt 12 then
-    if pg.blt 10 then if pg == 8 then ps.p8 else if pg == 9 then ps.p9 else zeroPage
-    else if pg == 10 then ps.pA else if pg == 11 then ps.pB else zeroPage
+    if pg.blt 10 then if pg == 8 then ps.p8 else if pg == 9 then ps.p9 else s3RestPage ps.rest pg
+    else if pg == 10 then ps.pA else if pg == 11 then ps.pB else s3RestPage ps.rest pg
   else if pg == 12 then ps.pC
   else if pg == 13 then ps.pD
-  else zeroPage
+  else s3RestPage ps.rest pg
 
 private def Stage3Pages.set (ps : Stage3Pages) (pg : Nat) (f : Nat → BitVec 8) : Stage3Pages :=
   if pg.blt 8 then
@@ -1761,10 +1768,17 @@ private theorem Stage3Pages.get_set_ne (ps : Stage3Pages) (pg q : Nat) (f : Nat 
     have h13e : (n + 14 == 13) = false := beq_false_of_ne (by omega)
     simp only [Stage3Pages.set, h8, h12, h12e, h13e, Bool.false_eq_true, ↓reduceIte]
 
+private theorem Stage3Pages.set_rest (ps : Stage3Pages) (pg : Nat) (f : Nat → BitVec 8)
+    (h : isValidS3Page pg = true) : (ps.set pg f).rest = ps.rest := by
+  unfold isValidS3Page at h
+  simp only [Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with (((((((((((h | h) | h) | h) | h) | h) | h) | h) | h) | h) | h) | h) <;>
+    (subst h; rfl)
+
 private def mkPageMem (ps : Stage3Pages) (addr : BitVec 64) : BitVec 8 :=
   if (0x80000000#64).ule addr && addr.ult 0x80010000#64 then
     ps.get ((addr.toNat - 0x80000000) / 4096) ((addr.toNat - 0x80000000) % 4096)
-  else 0#8
+  else ps.rest addr
 
 private theorem bv64_toNat_ofNat_small (n : Nat) (h : n < 0x100000000) :
     (BitVec.ofNat 64 n).toNat = n := by
@@ -1869,7 +1883,7 @@ private theorem mkPageMem_writeByte (ps : Stage3Pages) (pa : BitVec 64) (pg off 
             (hq.trans (hPa ▸ s3_pg_div pg off hOff).symm) (hModEq.trans (hPa ▸ s3_pg_mod pg off hOff).symm))
         simp only [hModNe, Bool.false_eq_true, ↓reduceIte]
       · rw [Stage3Pages.get_set_ne ps pg _ _ hq]
-    · rfl
+    · rw [Stage3Pages.set_rest ps pg _ hValid]
 
 private theorem mkPageMem_hit_u64 (ps : Stage3Pages) (pg off i : Nat) (pa addr v : BitVec 64)
     (hValid : isValidS3Page pg = true) (hPg : pg < 16) (hOff : off + 8 ≤ 4096) (hi : i < 8)
@@ -1924,7 +1938,7 @@ private theorem mkPageMem_miss_u64 (ps : Stage3Pages) (pg off : Nat) (pa addr v 
             ((Nat.add_sub_of_le hC.1).symm.trans (hRhs ▸ s3_pg_mod pg (off + i) hOffI).symm)
       simp only [hOut, Bool.false_eq_true, ↓reduceIte]
     · rw [Stage3Pages.get_set_ne ps pg _ _ hq]
-  · rfl
+  · rw [Stage3Pages.set_rest ps pg _ hValid]
 
 private theorem mkPageMem_writeU64 (ps : Stage3Pages) (pa : BitVec 64) (pg off : Nat) (v : BitVec 64)
     (hValid : isValidS3Page pg = true) (hPg : pg < 16) (hOff : off + 8 ≤ 4096)
@@ -2165,7 +2179,7 @@ private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : W
                 (s3_ge_div4_of_le addr.toNat DOMB_CODE_BASE.toNat _ (Nat.le_trans hEndB hGe5))
           rw [hM, hA, hB]
           have hPgZero : (s3Pages0 tA tB).get ((addr.toNat - 0x80000000) / 4096) ((addr.toNat - 0x80000000) % 4096) = 0#8 := by
-            unfold Stage3Pages.get s3Pages0 zeroPage
+            unfold Stage3Pages.get s3RestPage s3Pages0 zeroPage
             simp only [beq_false_of_ne hP0, beq_false_of_ne hP2, beq_false_of_ne hP4, Bool.false_eq_true, ↓reduceIte, ite_self]
           exact hPgZero.symm
   · have hInB : ((0x80000000#64).ule addr && addr.ult 0x80010000#64) = false := by
@@ -2179,6 +2193,7 @@ private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : W
       rw [loadWordListByte_none_of_lt _ _ _ (hM0 ▸ hLtM),
           loadWordListByte_none_of_lt _ _ _ hLtA,
           loadWordListByte_none_of_lt _ _ _ hLtB]
+      rfl
     · have hGeM : 0x80000000 ≤ addr.toNat := Nat.le_of_not_lt hLtM
       have hGeHi : 0x80010000 ≤ addr.toNat := Nat.le_of_not_lt (fun hLt => hIn ⟨hGeM, hLt⟩)
       have hM := loadWordListByte_none_of_ge MROM_BASE addr bootStage3SuperoptRom (hM0 ▸ hGeM)
@@ -2187,7 +2202,7 @@ private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : W
         (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (Nat.le_trans hEndA (Nat.le_trans (by decide) hGeHi)))
       have hB := loadWordListByte_none_of_ge DOMB_CODE_BASE addr pB (Nat.le_trans (by decide) hGeHi)
         (s3_ge_div4_of_le addr.toNat DOMB_CODE_BASE.toNat _ (Nat.le_trans hEndB (Nat.le_trans (by decide) hGeHi)))
-      rw [hM, hA, hB]
+      rw [hM, hA, hB]; rfl
 
 private theorem verifyStage3Trace_add (m n : Nat) (st : Stage3State) (ok : Bool) (c : Nat) :
     verifyStage3Trace (m + n) st ok c =
@@ -4070,17 +4085,14 @@ private structure S3UInv (tA tB : WordTree) (u : S3UState) : Prop where
   p4 : u.pages.p4 = fastRomPage tB
   pt : S3PtOk u.pages.p8 u.pages.p9 u.pages.pA u.pages.pB u.pages.pC u.pages.pD
 
-private theorem s3Fast_mret_step (f : S3FastState) (u : S3UState)
-    (hH : f.halted = false) (hInv : S3FastInv f)
-    (hw : s3RomTree.get f.pcIdx = some encMret)
-    (hMs : f.mstatus = 0x0000000A00000000#64)
-    (hU : { f.toStage3State with pc := f.mepc, privMode := PRIV_U, mcycle := f.mcycle + 1 } = u.toStage3State) :
-    stepStage3 f.toStage3State = u.toStage3State := by
+private theorem s3Fast_mret_general (f : S3FastState) (hH : f.halted = false) (hInv : S3FastInv f)
+    (hw : s3RomTree.get f.pcIdx = some encMret) (hMs : f.mstatus = 0x0000000A00000000#64) :
+    stepStage3 f.toStage3State =
+      { f.toStage3State with pc := f.mepc, privMode := PRIV_U, mcycle := f.mcycle + 1 } := by
   have hCond : (f.toStage3State.halted || f.toStage3State.trapped) = false := by
     simp [S3FastState.toStage3State, hH]
   have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f encMret hH hInv hw
   have hDec : decodeStage3 encMret = .base .mret := rfl
-  rw [← hU]
   rw [stepStage3_eq_execBody _ _ _ encMret hCond hb ht hd hW, hDec]; dsimp only [s3ExecBody]
   change { f.toStage3State with
              mcycle := f.mcycle + 1,
@@ -4089,6 +4101,14 @@ private theorem s3Fast_mret_step (f : S3FastState) (u : S3UState)
              pc := f.mepc } = _
   rw [hMs, show (0x0000000A00000000#64 &&& ~~~0x1800#64) = 0x0000000A00000000#64 by decide,
       show (0x0000000A00000000#64).extractLsb' 11 2 = PRIV_U by decide, ← hMs]; rfl
+
+private theorem s3Fast_mret_step (f : S3FastState) (u : S3UState)
+    (hH : f.halted = false) (hInv : S3FastInv f)
+    (hw : s3RomTree.get f.pcIdx = some encMret)
+    (hMs : f.mstatus = 0x0000000A00000000#64)
+    (hU : { f.toStage3State with pc := f.mepc, privMode := PRIV_U, mcycle := f.mcycle + 1 } = u.toStage3State) :
+    stepStage3 f.toStage3State = u.toStage3State :=
+  (s3Fast_mret_general f hH hInv hw hMs).trans hU
 
 private theorem s3Fast_mret_verifyTrace (f : S3FastState) (u : S3UState) (c : Nat)
     (hH : f.halted = false) (hInv : S3FastInv f)
@@ -5926,5 +5946,1078 @@ theorem stage3_booted_no_page_cross (satp va pa : BitVec 64) (width : Nat) (acc 
       va.toNat % 4096 + width ≤ 4096 :=
   translateStage3_ok_no_page_cross _ va pa width acc (show PRIV_U ≠ PRIV_M by decide)
     (show satpMode satp = SATP_MODE_SV39 by rcases hSatp with rfl | rfl <;> decide)
+
+/-! ### Section 8: Every System Call, for Every Machine State
+
+The runs in the sections above start from reset with fixed payloads. The theorems here are about
+`bootStage3SuperoptRom` at the handler entry (`Stage3EcallEntry`), with arbitrary registers, memory and
+history: what a domain gets back from an `ecall` does not depend on what the other domain left behind,
+beyond what the call is meant to pass on. -/
+
+/-- The register file that holds the values of `g`. -/
+private def RegFile32.ofFun (g : BitVec 5 → BitVec 64) : RegFile32 :=
+  ⟨⟨⟨⟨⟨g 0#5, g 1#5⟩, ⟨g 2#5, g 3#5⟩⟩, ⟨⟨g 4#5, g 5#5⟩, ⟨g 6#5, g 7#5⟩⟩⟩,
+    ⟨⟨⟨g 8#5, g 9#5⟩, ⟨g 10#5, g 11#5⟩⟩, ⟨⟨g 12#5, g 13#5⟩, ⟨g 14#5, g 15#5⟩⟩⟩⟩,
+    ⟨⟨⟨⟨g 16#5, g 17#5⟩, ⟨g 18#5, g 19#5⟩⟩, ⟨⟨g 20#5, g 21#5⟩, ⟨g 22#5, g 23#5⟩⟩⟩,
+    ⟨⟨⟨g 24#5, g 25#5⟩, ⟨g 26#5, g 27#5⟩⟩, ⟨⟨g 28#5, g 29#5⟩, ⟨g 30#5, g 31#5⟩⟩⟩⟩⟩
+
+private theorem RegFile32.get_ofFun (g : BitVec 5 → BitVec 64) (h0 : g 0#5 = 0#64) :
+    (RegFile32.ofFun g).get = g := by
+  funext r
+  have h : ∀ i : Nat, i < 32 → (RegFile32.ofFun g).get (BitVec.ofNat 5 i) = g (BitVec.ofNat 5 i) := by
+    intro i hi
+    match i, hi with
+    | 0, _ => exact h0.symm
+    | 1, _ => rfl
+    | 2, _ => rfl
+    | 3, _ => rfl
+    | 4, _ => rfl
+    | 5, _ => rfl
+    | 6, _ => rfl
+    | 7, _ => rfl
+    | 8, _ => rfl
+    | 9, _ => rfl
+    | 10, _ => rfl
+    | 11, _ => rfl
+    | 12, _ => rfl
+    | 13, _ => rfl
+    | 14, _ => rfl
+    | 15, _ => rfl
+    | 16, _ => rfl
+    | 17, _ => rfl
+    | 18, _ => rfl
+    | 19, _ => rfl
+    | 20, _ => rfl
+    | 21, _ => rfl
+    | 22, _ => rfl
+    | 23, _ => rfl
+    | 24, _ => rfl
+    | 25, _ => rfl
+    | 26, _ => rfl
+    | 27, _ => rfl
+    | 28, _ => rfl
+    | 29, _ => rfl
+    | 30, _ => rfl
+    | 31, _ => rfl
+    | n + 32, h => exact absurd h (by omega)
+  have hr := h r.toNat r.isLt
+  rwa [BitVec.ofNat_toNat, BitVec.setWidth_eq] at hr
+
+/-- The pages of a memory `m` whose ROM page holds the superoptimised ROM. -/
+private def s3PagesOf (m : BitVec 64 → BitVec 8) : Stage3Pages :=
+  { p0 := fastRomPage s3RomTree
+    p1 := s3RestPage m 1
+    p2 := s3RestPage m 2
+    p3 := s3RestPage m 3
+    p4 := s3RestPage m 4
+    p5 := s3RestPage m 5
+    p8 := s3RestPage m 8
+    p9 := s3RestPage m 9
+    pA := s3RestPage m 10
+    pB := s3RestPage m 11
+    pC := s3RestPage m 12
+    pD := s3RestPage m 13
+    rest := m }
+
+/-- The ROM page holds `bootStage3SuperoptRom`, followed by zeros. U-mode cannot change it: the locked
+    PMP denies every access to it. -/
+def stage3RomLoaded (m : BitVec 64 → BitVec 8) : Prop :=
+  ∀ off : Nat, off < 4096 →
+    m (BitVec.ofNat 64 (0x80000000 + off)) =
+      initStage3Mem bootStage3SuperoptRom [] [] (BitVec.ofNat 64 (0x80000000 + off))
+
+private theorem mkPageMem_page0 (ps : Stage3Pages) (off : Nat) (hOff : off < 4096) :
+    mkPageMem ps (BitVec.ofNat 64 (0x80000000 + off)) = ps.p0 off := by
+  have hN : (BitVec.ofNat 64 (0x80000000 + off)).toNat = 0x80000000 + 4096 * 0 + off :=
+    (bv64_toNat_ofNat_small _ (Nat.lt_trans (Nat.add_lt_add_left hOff _) (by decide))).trans
+      (congrArg (· + off) (Nat.add_zero 0x80000000).symm)
+  have hLo : 0x80000000 ≤ (BitVec.ofNat 64 (0x80000000 + off)).toNat := by rw [hN]; exact s3_pg_lo 0 off
+  have hHi : (BitVec.ofNat 64 (0x80000000 + off)).toNat < 0x80010000 := by
+    rw [hN]; exact s3_pg_hi 0 off (by decide) hOff
+  unfold mkPageMem
+  rw [s3_inPageRange_of_bounds _ hLo hHi, ite_true_s3, hN, s3_pg_div 0 off hOff, s3_pg_mod 0 off hOff,
+      Stage3Pages.get_0]
+
+private theorem mkPageMem_s3PagesOf (m : BitVec 64 → BitVec 8) (h : stage3RomLoaded m) :
+    mkPageMem (s3PagesOf m) = m := by
+  have hInit := initStage3Mem_eq_mkPageMem [] [] .empty .empty (fun _ => rfl) (fun _ => rfl) (by decide) (by decide)
+  funext addr
+  unfold mkPageMem
+  split
+  · rename_i hIn
+    have hB := (s3_inPageRange_iff addr).mp hIn
+    have hD := Nat.div_add_mod (addr.toNat - 0x80000000) 4096
+    have hR : (addr.toNat - 0x80000000) % 4096 < 4096 := Nat.mod_lt _ (by decide)
+    have hP : (addr.toNat - 0x80000000) / 4096 < 16 := by omega
+    have hA : addr = BitVec.ofNat 64 (0x80000000 + 4096 * ((addr.toNat - 0x80000000) / 4096) +
+        (addr.toNat - 0x80000000) % 4096) := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]; omega
+    have key : ∀ pg off : Nat, pg < 16 → off < 4096 →
+        (s3PagesOf m).get pg off = m (BitVec.ofNat 64 (0x80000000 + 4096 * pg + off)) := by
+      intro pg off hpg hoff
+      match pg, hpg with
+      | 0, _ =>
+        have h1 := h off hoff
+        rw [hInit, mkPageMem_page0 _ off hoff] at h1
+        exact h1.symm
+      | 1, _ => rfl
+      | 2, _ => rfl
+      | 3, _ => rfl
+      | 4, _ => rfl
+      | 5, _ => rfl
+      | 6, _ => rfl
+      | 7, _ => rfl
+      | 8, _ => rfl
+      | 9, _ => rfl
+      | 10, _ => rfl
+      | 11, _ => rfl
+      | 12, _ => rfl
+      | 13, _ => rfl
+      | 14, _ => rfl
+      | 15, _ => rfl
+      | n + 16, h => exact absurd h (by omega)
+    rw [key _ _ hP hR, ← hA]
+  · rfl
+
+private theorem RegFile32.get_set (rf : RegFile32) (rd r : BitVec 5) (v : BitVec 64) :
+    (rf.set rd v).get r = if (r == rd && rd != 0#5) = true then v else rf.get r := by
+  unfold RegFile32.set
+  by_cases h0 : rd = 0#5
+  · subst h0; simp
+  · have hb : (rd == 0#5) = false := beq_false_of_ne h0
+    have hn : (rd != 0#5) = true := by simp [h0]
+    rw [hb, hn, Bool.and_true]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    unfold RegFile32.get
+    by_cases hr : r = rd
+    · subst hr
+      simp only [hb, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, RegFile32.getRaw_setRaw_self]
+    · have hrb : (r == rd) = false := beq_false_of_ne hr
+      simp only [hrb, Bool.false_eq_true, ↓reduceIte, RegFile32.getRaw_setRaw_ne rf rd r v hr]
+
+/-! #### What the handler does, for every value of the registers
+
+An abstract run of the ROM. It knows a 64-bit value as a constant, as an initial value plus a constant,
+or not at all, and follows both ways of a branch that it cannot decide. `s3AbsRun_sound` ties it to the
+machine, so one closed computation covers all states with a given `mcause`, `satp` and syscall number. -/
+
+/-- What is known about a value. `sym none k` is the initial `mepc` plus `k`, and `sym (some r) k` the
+    initial value of register `r` plus `k`. -/
+private inductive S3AV
+  | top
+  | const (v : BitVec 64)
+  | sym (s : Option (BitVec 5)) (k : BitVec 64)
+  deriving DecidableEq
+
+private def S3AV.den (env : Option (BitVec 5) → BitVec 64) : S3AV → BitVec 64 → Prop
+  | .top, _ => True
+  | .const v, c => c = v
+  | .sym s k, c => c = env s + k
+
+private def S3AV.constD : S3AV → BitVec 64
+  | .const v => v
+  | _ => 0#64
+
+private def S3AV.isConst : S3AV → Bool
+  | .const _ => true
+  | _ => false
+
+private def S3AV.addImm : S3AV → BitVec 64 → S3AV
+  | .top, _ => .top
+  | .const v, i => .const (v + i)
+  | .sym s k, i => .sym s (k + i)
+
+private theorem S3AV.den_addImm {env : Option (BitVec 5) → BitVec 64} {a : S3AV} {c : BitVec 64}
+    (i : BitVec 64) (h : a.den env c) : (a.addImm i).den env (c + i) := by
+  cases a with
+  | top => trivial
+  | const v => exact congrArg (· + i) h
+  | sym s k => exact (congrArg (· + i) h).trans (BitVec.add_assoc _ _ _)
+
+private theorem S3AV.den_const {env : Option (BitVec 5) → BitVec 64} {a : S3AV} {c : BitVec 64}
+    (hC : a.isConst = true) (h : a.den env c) : c = a.constD := by
+  cases a with
+  | const v => exact h
+  | top => cases hC
+  | sym s k => cases hC
+
+/-- The registers that `s3EvalAlu` reads. -/
+private def s3AluSrcs : Stage3Instr → List (BitVec 5)
+  | .mul _ a b | .mulhu _ a b => [a, b]
+  | .base (.addi _ a _) | .base (.ori _ a _) | .base (.andi _ a _)
+  | .base (.slli _ a _) | .base (.srli _ a _) => [a]
+  | .base (.add _ a b) | .base (.sub _ a b) | .base (.xor _ a b)
+  | .base (.or _ a b) | .base (.and _ a b) => [a, b]
+  | _ => []
+
+private theorem s3EvalAlu_congr (pc64 : BitVec 64) (r1 r2 : RegFile32) (ins : Stage3Instr)
+    (h : ∀ r ∈ s3AluSrcs ins, r1.get r = r2.get r) :
+    s3EvalAlu pc64 r1 ins = s3EvalAlu pc64 r2 ins := by
+  cases ins with
+  | base b =>
+    cases b <;>
+      first
+      | rfl
+      | (simp only [s3AluSrcs, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at h
+         simp only [s3EvalAlu, h])
+  | _ =>
+    first
+    | rfl
+    | (simp only [s3AluSrcs, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at h
+       simp only [s3EvalAlu, h])
+
+private theorem s3EvalAlu_shape (pc64 : BitVec 64) (r1 r2 : RegFile32) (ins : Stage3Instr) :
+    (s3EvalAlu pc64 r1 ins).map (·.1) = (s3EvalAlu pc64 r2 ins).map (·.1) := by
+  cases ins with
+  | base b => cases b <;> rfl
+  | _ => rfl
+
+private def s3AbsAlu (pc64 : BitVec 64) (regs : BitVec 5 → S3AV) (ins : Stage3Instr) :
+    Option (BitVec 5 × S3AV) :=
+  match s3EvalAlu pc64 (RegFile32.ofFun fun r => (regs r).constD) ins with
+  | none => none
+  | some (rd, v) =>
+    match ins with
+    | .base (.addi _ rs1 imm) => some (rd, (regs rs1).addImm (imm.signExtend 64))
+    | _ => some (rd, if (s3AluSrcs ins).all fun r => (regs r).isConst then .const v else .top)
+
+private theorem s3AbsAlu_none {pc64 : BitVec 64} {regs : BitVec 5 → S3AV} (rf : RegFile32)
+    {ins : Stage3Instr} (h : s3AbsAlu pc64 regs ins = none) : s3EvalAlu pc64 rf ins = none := by
+  have hShape := s3EvalAlu_shape pc64 (RegFile32.ofFun fun r => (regs r).constD) rf ins
+  unfold s3AbsAlu at h
+  cases hE : s3EvalAlu pc64 (RegFile32.ofFun fun r => (regs r).constD) ins with
+  | none =>
+    rw [hE] at hShape
+    cases hG : s3EvalAlu pc64 rf ins with
+    | none => rfl
+    | some p => rw [hG] at hShape; cases hShape
+  | some p =>
+    rw [hE] at h
+    dsimp only at h
+    split at h <;> cases h
+
+private theorem s3AbsAlu_some {env : Option (BitVec 5) → BitVec 64} {pc64 : BitVec 64}
+    {regs : BitVec 5 → S3AV} {rf : RegFile32} {ins : Stage3Instr} {rd : BitVec 5} {a : S3AV}
+    (h0 : regs 0#5 = .const 0#64) (hR : ∀ r, (regs r).den env (rf.get r))
+    (h : s3AbsAlu pc64 regs ins = some (rd, a)) :
+    ∃ v, s3EvalAlu pc64 rf ins = some (rd, v) ∧ a.den env v := by
+  have hShape := s3EvalAlu_shape pc64 (RegFile32.ofFun fun r => (regs r).constD) rf ins
+  have hRep : (RegFile32.ofFun fun r => (regs r).constD).get = fun r => (regs r).constD :=
+    RegFile32.get_ofFun _ (by rw [h0]; rfl)
+  unfold s3AbsAlu at h
+  cases hE : s3EvalAlu pc64 (RegFile32.ofFun fun r => (regs r).constD) ins with
+  | none => rw [hE] at h; cases h
+  | some p =>
+    obtain ⟨rd', v⟩ := p
+    rw [hE] at h hShape
+    dsimp only at h
+    split at h
+    · rename_i rd'' rs1 imm
+      cases h
+      refine ⟨rf.get rs1 + imm.signExtend 64, ?_, S3AV.den_addImm _ (hR rs1)⟩
+      have : rd'' = rd := by
+        simp only [s3EvalAlu, Option.some.injEq, Prod.mk.injEq] at hE; exact hE.1
+      subst this; rfl
+    · cases h
+      split
+      · rename_i hAll
+        refine ⟨v, ?_, rfl⟩
+        rw [← hE]
+        refine (s3EvalAlu_congr pc64 _ rf ins fun r hr => ?_).symm
+        rw [hRep]
+        exact (S3AV.den_const (List.all_eq_true.mp hAll r hr) (hR r)).symm
+      · cases hG : s3EvalAlu pc64 rf ins with
+        | none => rw [hG] at hShape; cases hShape
+        | some q =>
+          rw [hG] at hShape
+          have hq : rd = q.1 := Option.some.inj hShape
+          exact ⟨q.2, by rw [hq], trivial⟩
+
+/-- The abstract machine state. `stores` lists the 8-byte writes to the Vault page, newest first, as
+    offset and value; `uart` the bytes sent since the start. -/
+private structure S3Abs where
+  pcIdx  : Nat
+  regs   : BitVec 5 → S3AV
+  mepc   : S3AV
+  mcause : BitVec 64
+  satp   : BitVec 64
+  stores : List (Nat × S3AV)
+  uart   : List (BitVec 8)
+
+private def s3AbsSet (regs : BitVec 5 → S3AV) (rd : BitVec 5) (v : S3AV) : BitVec 5 → S3AV :=
+  fun r => if (r == rd && rd != 0#5) = true then v else regs r
+
+/-- The instruction index of a jump target, if it is a word of the ROM page. -/
+private def s3Target (tgt : BitVec 64) : Option Nat :=
+  if 0x80000000 ≤ tgt.toNat && tgt.toNat < 0x80001000 && (tgt.toNat - 0x80000000) % 4 == 0 then
+    some ((tgt.toNat - 0x80000000) / 4)
+  else none
+
+/-- Whether two values differ, if that is known. `ne` lists facts `x_r ≠ v` about initial registers. -/
+private def s3AbsNe (ne : List (BitVec 5 × BitVec 64)) : S3AV → S3AV → Option Bool
+  | .const u, .const v => some (u != v)
+  | .sym (some r) k, .const v => if ne.any fun p => p.1 == r && p.2 + k == v then some true else none
+  | _, _ => none
+
+/-- All possible next states, or `none` if the step is outside what the abstract run covers. -/
+private def s3AbsStep (ne : List (BitVec 5 × BitVec 64)) (a : S3Abs) : Option (List S3Abs) :=
+  match s3RomTree.get a.pcIdx with
+  | none => none
+  | some w =>
+    let pc64 := MROM_BASE + BitVec.ofNat 64 (4 * a.pcIdx)
+    let ins := decodeStage3 w
+    let nx : S3Abs := { a with pcIdx := a.pcIdx + 1 }
+    match s3AbsAlu pc64 a.regs ins with
+    | some (rd, v) => some [{ nx with regs := s3AbsSet a.regs rd v }]
+    | none =>
+      match s3ClassifyMOp ins with
+      | some (.sfenceVma _ _) => some [nx]
+      | some (.bne rs1 rs2 off) =>
+        match s3Target (pc64 + off.signExtend 64) with
+        | none => none
+        | some t =>
+          match s3AbsNe ne (a.regs rs1) (a.regs rs2) with
+          | some true => some [{ a with pcIdx := t }]
+          | some false => some [nx]
+          | none => some [{ a with pcIdx := t }, nx]
+      | some (.bltu _ _ off) =>
+        match s3Target (pc64 + off.signExtend 64) with
+        | none => none
+        | some t => some [{ a with pcIdx := t }, nx]
+      | some (.jal rd off) =>
+        match s3Target (pc64 + off.signExtend 64) with
+        | none => none
+        | some t => some [{ a with pcIdx := t, regs := s3AbsSet a.regs rd (.const (pc64 + 4#64)) }]
+      | some (.jalr rd rs1 imm) =>
+        match (a.regs rs1).isConst with
+        | false => none
+        | true =>
+          match s3Target (((a.regs rs1).constD + imm.signExtend 64) &&& ~~~1#64) with
+          | none => none
+          | some t => some [{ a with pcIdx := t, regs := s3AbsSet a.regs rd (.const (pc64 + 4#64)) }]
+      | some (.ld rd rs1 imm) =>
+        let pa := (a.regs rs1).constD + imm.signExtend 64
+        if (a.regs rs1).isConst && (0x80001000 ≤ pa.toNat && pa.toNat + 8 ≤ 0x80002000) then
+          some [{ nx with regs := s3AbsSet a.regs rd .top }]
+        else none
+      | some (.sd rs1 rs2 imm) =>
+        let pa := (a.regs rs1).constD + imm.signExtend 64
+        if (a.regs rs1).isConst && (0x80001000 ≤ pa.toNat && pa.toNat + 8 ≤ 0x80002000) then
+          some [{ nx with stores := (pa.toNat - 0x80001000, a.regs rs2) :: a.stores }]
+        else none
+      | some (.sb rs1 rs2 imm) =>
+        if (a.regs rs1).isConst && ((a.regs rs1).constD + imm.signExtend 64 == UART0_BASE) &&
+            (a.regs rs2).isConst then
+          some [{ nx with uart := a.uart ++ [(a.regs rs2).constD.extractLsb' 0 8] }]
+        else none
+      | some (.csrrw rd rs1 csr) =>
+        if rd == 0#5 && csr == CSR_MEPC then some [{ nx with mepc := a.regs rs1 }]
+        else if rd == 0#5 && csr == CSR_SATP && (a.regs rs1).isConst then
+          some [{ nx with satp := (a.regs rs1).constD }]
+        else none
+      | some (.csrrs rd rs1 csr) =>
+        if rs1 == 0#5 && csr == CSR_MCAUSE then
+          some [{ nx with regs := s3AbsSet a.regs rd (.const a.mcause) }]
+        else if rs1 == 0#5 && csr == CSR_MEPC then
+          some [{ nx with regs := s3AbsSet a.regs rd a.mepc }]
+        else if rs1 == 0#5 && csr == CSR_SATP then
+          some [{ nx with regs := s3AbsSet a.regs rd (.const a.satp) }]
+        else none
+      | _ => none
+
+/-- Every state in which the abstract run can reach an `mret`. `none` if it leaves what is covered or
+    needs more than the given number of steps. -/
+private def s3AbsRun (ne : List (BitVec 5 × BitVec 64)) : Nat → S3Abs → Option (List S3Abs)
+  | n, a =>
+    if s3RomTree.get a.pcIdx == some encMret then some [a]
+    else
+      match n with
+      | 0 => none
+      | n + 1 =>
+        match s3AbsStep ne a with
+        | some [b] => s3AbsRun ne n b
+        | some [b, c] =>
+          match s3AbsRun ne n b, s3AbsRun ne n c with
+          | some l, some m => some (l ++ m)
+          | _, _ => none
+        | _ => none
+
+/-- `p` is the page `p0` after the abstract `stores`. -/
+private def S3StoresRel (env : Option (BitVec 5) → BitVec 64) (p0 : Nat → BitVec 8) :
+    List (Nat × S3AV) → (Nat → BitVec 8) → Prop
+  | [], p => p = p0
+  | (off, a) :: l, p => ∃ q v, S3StoresRel env p0 l q ∧ a.den env v ∧ p = pageWriteU64 q off v
+
+/-- The kernel state `g` is one that `a` describes, in a run that began with the pages `ps` and the
+    UART history `u0`. -/
+private structure S3Rel (env : Option (BitVec 5) → BitVec 64) (ps : Stage3Pages) (u0 : List (BitVec 8))
+    (a : S3Abs) (g : S3FastState) : Prop where
+  pc     : g.pcIdx = a.pcIdx
+  r0     : a.regs 0#5 = .const 0#64
+  regs   : ∀ r, (a.regs r).den env (g.regs.get r)
+  mepc   : a.mepc.den env g.mepc
+  mcause : g.mcause = a.mcause
+  satp   : g.satp = a.satp
+  stores : S3StoresRel env ps.p1 a.stores g.pages.p1
+  frame  : g.pages = { ps with p1 := g.pages.p1 }
+  uart   : g.uartTx = u0 ++ a.uart
+  halted : g.halted = false
+  mstat  : g.mstatus = 0x0000000A00000000#64
+  pmp    : stage3PmpActive g.toStage3State
+
+private theorem s3AbsSet_den {env : Option (BitVec 5) → BitVec 64} {regs : BitVec 5 → S3AV} {rf : RegFile32}
+    {rd : BitVec 5} {a : S3AV} {v : BitVec 64} (hR : ∀ r, (regs r).den env (rf.get r)) (hv : a.den env v) :
+    ∀ r, (s3AbsSet regs rd a r).den env ((rf.set rd v).get r) := by
+  intro r
+  unfold s3AbsSet
+  rw [RegFile32.get_set]
+  cases (r == rd && rd != 0#5)
+  · exact hR r
+  · exact hv
+
+private theorem s3AbsSet_r0 {regs : BitVec 5 → S3AV} (rd : BitVec 5) (a : S3AV) (h : regs 0#5 = .const 0#64) :
+    s3AbsSet regs rd a 0#5 = .const 0#64 := by
+  unfold s3AbsSet
+  cases hC : ((0#5 : BitVec 5) == rd && rd != 0#5)
+  · exact h
+  · simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hC
+    exact absurd hC.1.symm hC.2
+
+private theorem s3Target_some {tgt : BitVec 64} {t : Nat} (h : s3Target tgt = some t) :
+    (0x80000000 ≤ tgt.toNat && tgt.toNat < 0x80001000 && (tgt.toNat - 0x80000000) % 4 == 0) = true ∧
+      t = (tgt.toNat - 0x80000000) / 4 := by
+  have ⟨h1, h2⟩ := if_none_elim h
+  exact ⟨h1, (Option.some.inj h2).symm⟩
+
+private theorem s3AbsNe_sound {env : Option (BitVec 5) → BitVec 64} {ne : List (BitVec 5 × BitVec 64)}
+    (hne : ∀ p ∈ ne, env (some p.1) ≠ p.2) {x y : S3AV} {u v : BitVec 64} {b : Bool}
+    (hx : x.den env u) (hy : y.den env v) (h : s3AbsNe ne x y = some b) : (u != v) = b := by
+  unfold s3AbsNe at h
+  split at h
+  · cases h; rw [show u = _ from hx, show v = _ from hy]
+  · rename_i r k c
+    split at h
+    · rename_i hAny
+      cases h
+      obtain ⟨p, hp, hpe⟩ := List.any_eq_true.mp hAny
+      simp only [Bool.and_eq_true, beq_iff_eq] at hpe
+      have hu : u = env (some r) + k := hx
+      have hv : v = c := hy
+      rw [bne_iff_ne, hu, hv, ← hpe.1, ← hpe.2]
+      intro hc
+      exact hne p hp (by have := congrArg (· - k) hc; simpa [BitVec.add_sub_cancel] using this)
+    · cases h
+  · cases h
+
+private theorem Stage3Pages.set_1 (ps : Stage3Pages) (f : Nat → BitVec 8) :
+    ps.set 1 f = { ps with p1 := f } := rfl
+
+private theorem Stage3Pages.get_1 (ps : Stage3Pages) : ps.get 1 = ps.p1 := rfl
+
+private theorem Stage3Pages.frame_p1 {q ps : Stage3Pages} (h : q = { ps with p1 := q.p1 })
+    (f : Nat → BitVec 8) : ({ q with p1 := f } : Stage3Pages) = { ps with p1 := f } := by
+  cases q; cases ps
+  simp only [Stage3Pages.mk.injEq] at h ⊢
+  exact ⟨h.1, trivial, h.2.2⟩
+
+private theorem s3AbsStep_sound {env : Option (BitVec 5) → BitVec 64} {ne : List (BitVec 5 × BitVec 64)}
+    (hne : ∀ p ∈ ne, env (some p.1) ≠ p.2) {ps : Stage3Pages} {u0 : List (BitVec 8)} {a : S3Abs}
+    {g : S3FastState} {l : List S3Abs} (hR : S3Rel env ps u0 a g) (h : s3AbsStep ne a = some l) :
+    ∃ b ∈ l, ∃ g', s3FastStep g = some g' ∧ S3Rel env ps u0 b g' := by
+  unfold s3AbsStep at h
+  unfold s3FastStep; rw [hR.halted]; dsimp only
+  unfold s3FastStepActive; rw [hR.pc]
+  cases hw : s3RomTree.get a.pcIdx with
+  | none => rw [hw] at h; cases h
+  | some w =>
+    rw [hw] at h; dsimp only at h ⊢
+    generalize MROM_BASE + BitVec.ofNat 64 (4 * a.pcIdx) = pc64 at h ⊢
+    generalize decodeStage3 w = ins at h ⊢
+    cases hA : s3AbsAlu pc64 a.regs ins with
+    | some p =>
+      obtain ⟨rd, v⟩ := p
+      rw [hA] at h; dsimp only at h
+      obtain ⟨c, hc, hv⟩ := s3AbsAlu_some hR.r0 hR.regs hA
+      rw [hc]; dsimp only
+      cases h
+      refine ⟨_, List.mem_singleton.mpr rfl, _, rfl, ?_⟩
+      exact { hR with pc := rfl, r0 := s3AbsSet_r0 rd v hR.r0, regs := s3AbsSet_den hR.regs hv }
+    | none =>
+      rw [hA] at h; dsimp only at h
+      rw [s3AbsAlu_none g.regs hA]; dsimp only
+      cases hOp : s3ClassifyMOp ins with
+      | none => rw [hOp] at h; cases h
+      | some op =>
+        rw [hOp] at h
+        cases op with
+        | sfenceVma r1 r2 =>
+          cases h
+          exact ⟨_, List.mem_singleton.mpr rfl, _, rfl, { hR with pc := rfl }⟩
+        | bne r1 r2 off =>
+          dsimp only at h ⊢
+          cases hT : s3Target (pc64 + off.signExtend 64) with
+          | none => rw [hT] at h; cases h
+          | some t =>
+            rw [hT] at h; dsimp only at h ⊢
+            obtain ⟨hT1, hT2⟩ := s3Target_some hT
+            rw [hT1, ite_true_s3, ← hT2]
+            cases hB : (g.regs.get r1 != g.regs.get r2) with
+            | true =>
+              refine ⟨{ a with pcIdx := t }, ?_, _, rfl, { hR with pc := rfl }⟩
+              cases hN : s3AbsNe ne (a.regs r1) (a.regs r2) with
+              | none => rw [hN] at h; cases h; exact List.mem_cons_self
+              | some b =>
+                rw [hN] at h
+                cases (s3AbsNe_sound hne (hR.regs r1) (hR.regs r2) hN).symm.trans hB
+                cases h; exact List.mem_cons_self
+            | false =>
+              refine ⟨{ a with pcIdx := a.pcIdx + 1 }, ?_, _, rfl, { hR with pc := rfl }⟩
+              cases hN : s3AbsNe ne (a.regs r1) (a.regs r2) with
+              | none => rw [hN] at h; cases h; exact List.mem_cons_of_mem _ List.mem_cons_self
+              | some b =>
+                rw [hN] at h
+                cases (s3AbsNe_sound hne (hR.regs r1) (hR.regs r2) hN).symm.trans hB
+                cases h; exact List.mem_cons_self
+        | bltu r1 r2 off =>
+          dsimp only at h ⊢
+          cases hT : s3Target (pc64 + off.signExtend 64) with
+          | none => rw [hT] at h; cases h
+          | some t =>
+            rw [hT] at h; dsimp only at h ⊢; cases h
+            obtain ⟨hT1, hT2⟩ := s3Target_some hT
+            rw [hT1, ite_true_s3, ← hT2]
+            cases (g.regs.get r1).ult (g.regs.get r2) with
+            | true =>
+              exact ⟨{ a with pcIdx := t }, List.mem_cons_self, _, rfl, { hR with pc := rfl }⟩
+            | false =>
+              exact ⟨{ a with pcIdx := a.pcIdx + 1 }, List.mem_cons_of_mem _ List.mem_cons_self, _, rfl,
+                { hR with pc := rfl }⟩
+        | jal rd off =>
+          dsimp only at h ⊢
+          cases hT : s3Target (pc64 + off.signExtend 64) with
+          | none => rw [hT] at h; cases h
+          | some t =>
+            rw [hT] at h; dsimp only at h ⊢; cases h
+            obtain ⟨hT1, hT2⟩ := s3Target_some hT
+            rw [hT1, ite_true_s3, ← hT2]
+            exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+              { hR with pc := rfl, r0 := s3AbsSet_r0 rd _ hR.r0, regs := s3AbsSet_den hR.regs rfl }⟩
+        | jalr rd rs1 imm =>
+          dsimp only at h ⊢
+          cases hC : (a.regs rs1).isConst with
+          | false => rw [hC] at h; cases h
+          | true =>
+            rw [hC] at h; dsimp only at h
+            cases hT : s3Target (((a.regs rs1).constD + imm.signExtend 64) &&& ~~~1#64) with
+            | none => rw [hT] at h; cases h
+            | some t =>
+              rw [hT] at h; dsimp only at h ⊢; cases h
+              obtain ⟨hT1, hT2⟩ := s3Target_some hT
+              rw [S3AV.den_const hC (hR.regs rs1), hT1, ite_true_s3, ← hT2]
+              exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+                { hR with pc := rfl, r0 := s3AbsSet_r0 rd _ hR.r0, regs := s3AbsSet_den hR.regs rfl }⟩
+        | ld rd rs1 imm =>
+          dsimp only at h ⊢
+          have ⟨h1, h2⟩ := if_none_elim h
+          cases h2
+          obtain ⟨hC, hB⟩ := (Bool.and_eq_true _ _).mp h1
+          unfold s3StepLd; dsimp only
+          rw [S3AV.den_const hC (hR.regs rs1), hB, ite_true_s3]
+          exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+            { hR with pc := congrArg (· + 1) hR.pc, r0 := s3AbsSet_r0 rd _ hR.r0, regs := s3AbsSet_den hR.regs trivial }⟩
+        | sd rs1 rs2 imm =>
+          dsimp only at h ⊢
+          have ⟨h1, h2⟩ := if_none_elim h
+          cases h2
+          obtain ⟨hC, hB⟩ := (Bool.and_eq_true _ _).mp h1
+          unfold s3StepSd; dsimp only
+          rw [S3AV.den_const hC (hR.regs rs1)]
+          generalize ((a.regs rs1).constD + imm.signExtend 64).toNat = pa at hB ⊢
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hB
+          rw [show (pa - 0x80000000) / 4096 = 1 by omega, show (pa - 0x80000000) % 4096 = pa - 0x80001000 by omega,
+              show (0x80000000 ≤ pa && pa + 8 ≤ 0x80010000 && pa - 0x80001000 + 8 ≤ 4096 && 1 != 0 && isValidS3Page 1 &&
+                (g.pmpcfg0 == 0#64 || 1 == 1)) = true by
+                simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true]
+                exact ⟨⟨⟨⟨⟨by omega, by omega⟩, by omega⟩, rfl⟩, rfl⟩, Or.inr rfl⟩,
+              ite_true_s3, Stage3Pages.set_1, Stage3Pages.get_1]
+          generalize pa - 0x80001000 = off
+          exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+            { hR with pc := congrArg (· + 1) hR.pc, stores := ⟨g.pages.p1, g.regs.get rs2, hR.stores, hR.regs rs2, rfl⟩, frame := Stage3Pages.frame_p1 hR.frame _ }⟩
+        | sb rs1 rs2 imm =>
+          dsimp only at h ⊢
+          have ⟨h1, h2⟩ := if_none_elim h
+          cases h2
+          simp only [Bool.and_eq_true] at h1
+          obtain ⟨⟨hC, hU⟩, hC2⟩ := h1
+          unfold s3StepSb; dsimp only
+          rw [S3AV.den_const hC (hR.regs rs1), S3AV.den_const hC2 (hR.regs rs2), hU]
+          exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+            { hR with pc := congrArg (· + 1) hR.pc, uart := (congrArg (· ++ _) hR.uart).trans (List.append_assoc _ _ _) }⟩
+        | csrrw rd rs1 csr =>
+          dsimp only at h ⊢
+          split at h
+          · rename_i hC
+            obtain ⟨h0, hK⟩ := (Bool.and_eq_true _ _).mp hC
+            cases h; cases eq_of_beq h0; cases eq_of_beq hK
+            exact ⟨_, List.mem_singleton.mpr rfl, _, rfl, { hR with pc := congrArg (· + 1) hR.pc, mepc := hR.regs rs1 }⟩
+          · have ⟨h1, h2⟩ := if_none_elim h
+            cases h2
+            simp only [Bool.and_eq_true] at h1
+            obtain ⟨⟨h0, hK⟩, hC⟩ := h1
+            cases eq_of_beq h0; cases eq_of_beq hK
+            exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+              { hR with pc := congrArg (· + 1) hR.pc, satp := S3AV.den_const hC (hR.regs rs1) }⟩
+        | csrrs rd rs1 csr =>
+          dsimp only at h ⊢
+          split at h
+          · rename_i hC
+            obtain ⟨h0, hK⟩ := (Bool.and_eq_true _ _).mp hC
+            cases h; cases eq_of_beq h0; cases eq_of_beq hK
+            exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+              { hR with pc := rfl, r0 := s3AbsSet_r0 rd _ hR.r0, regs := s3AbsSet_den hR.regs hR.mcause }⟩
+          · split at h
+            · rename_i hC
+              obtain ⟨h0, hK⟩ := (Bool.and_eq_true _ _).mp hC
+              cases h; cases eq_of_beq h0; cases eq_of_beq hK
+              exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+                { hR with pc := rfl, r0 := s3AbsSet_r0 rd _ hR.r0, regs := s3AbsSet_den hR.regs hR.mepc }⟩
+            · have ⟨h1, h2⟩ := if_none_elim h
+              cases h2
+              obtain ⟨h0, hK⟩ := (Bool.and_eq_true _ _).mp h1
+              cases eq_of_beq h0; cases eq_of_beq hK
+              exact ⟨_, List.mem_singleton.mpr rfl, _, rfl,
+                { hR with pc := rfl, r0 := s3AbsSet_r0 rd _ hR.r0, regs := s3AbsSet_den hR.regs hR.satp }⟩
+        | csrrc rd rs1 csr => cases h
+        | wfi => cases h
+
+private theorem s3AbsRun_sound {env : Option (BitVec 5) → BitVec 64} {ne : List (BitVec 5 × BitVec 64)}
+    (hne : ∀ p ∈ ne, env (some p.1) ≠ p.2) {ps : Stage3Pages} {u0 : List (BitVec 8)} :
+    ∀ (n : Nat) (a : S3Abs) (g : S3FastState) (l : List S3Abs), S3Rel env ps u0 a g → s3AbsRun ne n a = some l →
+      ∃ k, k ≤ n ∧ ∃ b ∈ l, ∃ g', s3FastRun k g = some g' ∧ s3RomTree.get g'.pcIdx = some encMret ∧
+        S3Rel env ps u0 b g' := by
+  intro n
+  induction n with
+  | zero =>
+    intro a g l hR h
+    unfold s3AbsRun at h
+    split at h
+    · rename_i hM; cases h
+      exact ⟨0, Nat.le_refl _, a, List.mem_singleton.mpr rfl, g, rfl, hR.pc ▸ eq_of_beq hM, hR⟩
+    · cases h
+  | succ n ih =>
+    intro a g l hR h
+    unfold s3AbsRun at h
+    split at h
+    · rename_i hM; cases h
+      exact ⟨0, Nat.zero_le _, a, List.mem_singleton.mpr rfl, g, rfl, hR.pc ▸ eq_of_beq hM, hR⟩
+    · dsimp only at h
+      split at h
+      · rename_i b hS
+        obtain ⟨b', hb, g', hg, hR'⟩ := s3AbsStep_sound hne hR hS
+        cases List.mem_singleton.mp hb
+        obtain ⟨k, hk, c, hc, g'', hg', hEnd, hR''⟩ := ih b g' l hR' h
+        exact ⟨k + 1, Nat.succ_le_succ hk, c, hc, g'', by unfold s3FastRun; rw [hg]; exact hg', hEnd, hR''⟩
+      · rename_i b c hS
+        obtain ⟨b', hb, g', hg, hR'⟩ := s3AbsStep_sound hne hR hS
+        split at h
+        · rename_i l1 l2 h1 h2
+          cases h
+          have hSub : ∃ l', s3AbsRun ne n b' = some l' ∧ ∀ y ∈ l', y ∈ l1 ++ l2 := by
+            rcases List.mem_cons.mp hb with hb1 | hb2
+            · exact ⟨l1, hb1 ▸ h1, fun y hy => List.mem_append_left _ hy⟩
+            · exact ⟨l2, List.mem_singleton.mp hb2 ▸ h2, fun y hy => List.mem_append_right _ hy⟩
+          obtain ⟨l', hl, hIn⟩ := hSub
+          obtain ⟨k, hk, y, hy, g'', hg', hEnd, hR''⟩ := ih b' g' l' hR' hl
+          exact ⟨k + 1, Nat.succ_le_succ hk, y, hIn y hy, g'', by unfold s3FastRun; rw [hg]; exact hg', hEnd, hR''⟩
+        · cases h
+      · cases h
+
+private theorem runStage3_succ_last (n : Nat) (st : Stage3State) :
+    runStage3 (n + 1) st = stepStage3 (runStage3 n st) := by
+  induction n generalizing st with
+  | zero => rfl
+  | succ k ih => unfold runStage3; exact ih (stepStage3 st)
+
+/-- The machine has just taken an `ecall` from U-mode into the kernel of `bootStage3SuperoptRom`.
+    `mstatus` has the value that the boot code gives it and that traps from U-mode and `mret` keep.
+    Registers, `mepc`, `satp`, page tables, the Vault, the domains' pages, all other memory, UART
+    history and counters are arbitrary. -/
+structure Stage3EcallEntry (st : Stage3State) : Prop where
+  pc      : st.pc = 0x80000148#64
+  priv    : st.privMode = PRIV_M
+  running : st.halted = false ∧ st.trapped = false
+  x0      : st.regs 0#5 = 0#64
+  rom     : stage3RomLoaded st.mem
+  pmp     : stage3PmpActive st
+  mstatus : st.mstatus = 0x0000000A00000000#64
+  mcause  : st.mcause = CAUSE_ECALL_U
+
+private def s3OfState (st : Stage3State) : S3FastState :=
+  { pcIdx := 82, regs := .ofFun st.regs, pages := s3PagesOf st.mem
+    pmpcfg0 := st.pmpcfg0, pmpaddr0 := st.pmpaddr0, pmpaddr1 := st.pmpaddr1, pmpaddr2 := st.pmpaddr2
+    pmpaddr3 := st.pmpaddr3, pmpaddr4 := st.pmpaddr4, pmpaddr5 := st.pmpaddr5, pmpaddr6 := st.pmpaddr6
+    pmpaddr7 := st.pmpaddr7, mstatus := st.mstatus, mtvec := st.mtvec, mepc := st.mepc, mcause := st.mcause
+    mtval := st.mtval, satp := st.satp, mcycle := st.mcycle, mmuWalks := st.mmuWalks, uartTx := st.uartTx
+    halted := st.halted }
+
+private theorem s3OfState_toStage3State (st : Stage3State) (h : Stage3EcallEntry st) :
+    (s3OfState st).toStage3State = st := by
+  have h1 := h.pc
+  have h2 := h.priv
+  have h3 := h.running.2
+  have h4 : (RegFile32.ofFun st.regs).get = st.regs := RegFile32.get_ofFun _ h.x0
+  have h5 := mkPageMem_s3PagesOf st.mem h.rom
+  unfold s3OfState S3FastState.toStage3State
+  dsimp only
+  rw [h4, h5, show MROM_BASE + BitVec.ofNat 64 (4 * 82) = 0x80000148#64 by decide, ← h1, ← h2, ← h3]
+
+/-- `initial mepc` for `none`, the initial value of a register for `some r`. -/
+private def s3Env (st : Stage3State) : Option (BitVec 5) → BitVec 64
+  | none => st.mepc
+  | some r => st.regs r
+
+/-- The abstract state at the handler entry, for a given `satp` and knowledge about `a7`. -/
+private def s3AbsEcall (satp : BitVec 64) (a7 : S3AV) : S3Abs :=
+  { pcIdx := 82
+    regs := fun r => if r == 0#5 then .const 0#64 else if r == 17#5 then a7 else .sym (some r) 0#64
+    mepc := .sym none 0#64, mcause := CAUSE_ECALL_U, satp := satp, stores := [], uart := [] }
+
+private theorem s3Rel_entry (st : Stage3State) (h : Stage3EcallEntry st) (a7 : S3AV)
+    (h7 : a7.den (s3Env st) (st.regs 17#5)) :
+    S3Rel (s3Env st) (s3PagesOf st.mem) st.uartTx (s3AbsEcall st.satp a7) (s3OfState st) where
+  pc := rfl
+  r0 := rfl
+  regs := by
+    intro r
+    change S3AV.den _ (if r == 0#5 then _ else if r == 17#5 then a7 else _) ((RegFile32.ofFun st.regs).get r)
+    rw [RegFile32.get_ofFun _ h.x0]
+    split
+    · rename_i hr; rw [eq_of_beq hr]; exact h.x0
+    · split
+      · rename_i hr; rw [eq_of_beq hr]; exact h7
+      · exact (BitVec.add_zero _).symm
+  mepc := (BitVec.add_zero _).symm
+  mcause := h.mcause
+  satp := rfl
+  stores := rfl
+  frame := rfl
+  uart := (List.append_nil _).symm
+  halted := h.running.1
+  mstat := h.mstatus
+  pmp := h.pmp
+
+private theorem s3FastRun_runStage3 :
+    ∀ (n : Nat) (f f' : S3FastState), S3FastInv f → s3FastRun n f = some f' →
+      runStage3 n f.toStage3State = f'.toStage3State ∧
+      ∀ k, k ≤ n → (runStage3 k f.toStage3State).privMode = PRIV_M
+  | 0, f, f', _, h => by
+    cases h
+    exact ⟨rfl, fun k hk => by cases Nat.le_zero.mp hk; rfl⟩
+  | n + 1, f, f', hInv, h => by
+    unfold s3FastRun at h
+    cases hs : s3FastStep f with
+    | none => rw [hs] at h; cases h
+    | some f1 =>
+      rw [hs] at h
+      have ⟨hSt, hInv1⟩ := s3FastStep_refines f f1 hInv hs
+      have ⟨h1, h2⟩ := s3FastRun_runStage3 n f1 f' hInv1 h
+      refine ⟨?_, fun k hk => ?_⟩
+      · unfold runStage3; rw [hSt]; exact h1
+      · cases k with
+        | zero => rfl
+        | succ k => unfold runStage3; rw [hSt]; exact h2 k (Nat.le_of_succ_le_succ hk)
+
+/-- From the handler entry to U-mode. The kernel stays in M-mode until the `mret`, and one of the
+    abstract end states describes the machine there. -/
+private theorem s3_ecall_run (st : Stage3State) (h : Stage3EcallEntry st) (a7 : S3AV)
+    (h7 : a7.den (s3Env st) (st.regs 17#5)) (ne : List (BitVec 5 × BitVec 64))
+    (hne : ∀ p ∈ ne, st.regs p.1 ≠ p.2) {l : List S3Abs}
+    (hRun : s3AbsRun ne 120 (s3AbsEcall st.satp a7) = some l) :
+    ∃ n, n ≤ 121 ∧ (∀ k, k < n → (runStage3 k st).privMode = PRIV_M) ∧ ∃ b ∈ l, ∃ g : S3FastState,
+      S3Rel (s3Env st) (s3PagesOf st.mem) st.uartTx b g ∧
+      runStage3 n st = { g.toStage3State with pc := g.mepc, privMode := PRIV_U, mcycle := g.mcycle + 1 } := by
+  have hR := s3Rel_entry st h a7 h7
+  obtain ⟨k, hk, b, hb, g, hg, hMret, hRel⟩ :=
+    s3AbsRun_sound (env := s3Env st) (fun p hp => hne p hp) 120 _ _ l hR hRun
+  have hInv0 : S3FastInv (s3OfState st) := ⟨rfl, Or.inr hR.pmp⟩
+  have hInv : S3FastInv g := ⟨by rw [hRel.frame]; rfl, Or.inr hRel.pmp⟩
+  have ⟨h1, h2⟩ := s3FastRun_runStage3 k _ g hInv0 hg
+  rw [s3OfState_toStage3State st h] at h1 h2
+  refine ⟨k + 1, Nat.succ_le_succ hk, fun j hj => h2 j (Nat.le_of_lt_succ hj), b, hb, g, hRel, ?_⟩
+  rw [runStage3_succ_last, h1]
+  exact s3Fast_mret_general g hRel.halted hInv hMret hRel.mstat
+
+/-! ##### The three kinds of call, as closed computations -/
+
+/-- The kernel's scratch registers `ra`, `t0-t6`. -/
+def stage3KernelScratch (r : BitVec 5) : Bool :=
+  r == 1#5 || r == 5#5 || r == 6#5 || r == 7#5 || r == 28#5 || r == 29#5 || r == 30#5 || r == 31#5
+
+/-- At the `mret` back to the caller `a0` holds `ret`, the kernel's scratch registers are zero and every
+    other register has the value it had at the entry. -/
+private def s3AbsRegsBack (a b : S3Abs) (ret : BitVec 64) : Bool :=
+  (List.range 32).all fun i =>
+    let r := BitVec.ofNat 5 i
+    b.regs r == if r == 10#5 then .const ret else if stage3KernelScratch r then .const 0#64 else a.regs r
+
+private def s3AbsReturns (a b : S3Abs) : Bool :=
+  b.mepc == .sym none 4#64 && b.satp == a.satp && b.stores.isEmpty
+
+private def uartIpc : List (BitVec 8) := [0x49#8, 0x50#8, 0x43#8, 0x5F#8]
+private def uartMac : List (BitVec 8) := [0x4D#8, 0x41#8, 0x43#8, 0x5F#8]
+private def uartRej : List (BitVec 8) := [0x52#8, 0x45#8, 0x4A#8, 0x5F#8]
+
+private def s3AbsSendOk (b : S3Abs) : Bool :=
+  b.mepc == .const 0x4000#64 && b.satp == SATP_DOMB && b.uart == uartIpc &&
+  (List.range 32).all (fun i => b.regs (BitVec.ofNat 5 i) == .const 0#64) &&
+  match b.stores with
+  | [(0x48, _), (0x40, .sym (some r) k)] => r == 10#5 && k == 0#64
+  | _ => false
+
+private def s3AbsVerifyOk (a b : S3Abs) : Bool :=
+  s3AbsReturns a b &&
+    ((s3AbsRegsBack a b 1#64 && b.uart == uartMac) || (s3AbsRegsBack a b 0#64 && b.uart == uartRej))
+
+private def s3AbsRefuseOk (a b : S3Abs) : Bool :=
+  s3AbsReturns a b && s3AbsRegsBack a b 0xFFFFFFFFFFFFFFFF#64 && b.uart.isEmpty
+
+private def s3AbsAll (ne : List (BitVec 5 × BitVec 64)) (a : S3Abs) (ok : S3Abs → Bool) : Bool :=
+  match s3AbsRun ne 120 a with
+  | some l => l.all ok
+  | none => false
+
+private theorem s3_abs_send : s3AbsAll [] (s3AbsEcall SATP_DOMA (.const 3#64)) s3AbsSendOk = true := by
+  decide +kernel
+
+private theorem s3_abs_verify :
+    s3AbsAll [] (s3AbsEcall SATP_DOMB (.const 4#64)) (s3AbsVerifyOk (s3AbsEcall SATP_DOMB (.const 4#64))) = true := by
+  decide +kernel
+
+private theorem s3_abs_refuse_A :
+    s3AbsAll [(17#5, 3#64)] (s3AbsEcall SATP_DOMA (.sym (some 17#5) 0#64))
+      (s3AbsRefuseOk (s3AbsEcall SATP_DOMA (.sym (some 17#5) 0#64))) = true := by
+  decide +kernel
+
+private theorem s3_abs_refuse_B :
+    s3AbsAll [(17#5, 4#64)] (s3AbsEcall SATP_DOMB (.sym (some 17#5) 0#64))
+      (s3AbsRefuseOk (s3AbsEcall SATP_DOMB (.sym (some 17#5) 0#64))) = true := by
+  decide +kernel
+
+private theorem s3_all_regs {P : BitVec 5 → Bool} (h : ((List.range 32).all fun i => P (BitVec.ofNat 5 i)) = true)
+    (r : BitVec 5) : P r = true := by
+  have hr := List.all_eq_true.mp h r.toNat (List.mem_range.mpr r.isLt)
+  rwa [BitVec.ofNat_toNat, BitVec.setWidth_eq] at hr
+
+private theorem s3AbsAll_elim {ne : List (BitVec 5 × BitVec 64)} {a : S3Abs} {ok : S3Abs → Bool}
+    (h : s3AbsAll ne a ok = true) : ∃ l, s3AbsRun ne 120 a = some l ∧ ∀ b ∈ l, ok b = true := by
+  unfold s3AbsAll at h
+  split at h
+  · rename_i l hl; exact ⟨l, hl, fun b hb => List.all_eq_true.mp h b hb⟩
+  · cases h
+
+private theorem s3Rel_mem_eq {st : Stage3State} (h : Stage3EcallEntry st) {b : S3Abs} {g : S3FastState}
+    (hR : S3Rel (s3Env st) (s3PagesOf st.mem) st.uartTx b g) (hS : b.stores.isEmpty = true) :
+    mkPageMem g.pages = st.mem := by
+  have h1 := hR.stores
+  rw [List.isEmpty_iff.mp hS] at h1
+  have h2 : g.pages.p1 = (s3PagesOf st.mem).p1 := h1
+  rw [hR.frame, h2]
+  exact mkPageMem_s3PagesOf st.mem h.rom
+
+/-- The end state after a call that goes back to its caller. -/
+private theorem s3_back {st : Stage3State} (h : Stage3EcallEntry st) (a7 : S3AV) (ha : a7 ≠ .top) {b : S3Abs} {g : S3FastState}
+    (h7 : a7.den (s3Env st) (st.regs 17#5)) (hR : S3Rel (s3Env st) (s3PagesOf st.mem) st.uartTx b g)
+    (hRet : s3AbsReturns (s3AbsEcall st.satp a7) b = true) {ret : BitVec 64}
+    (hRegs : s3AbsRegsBack (s3AbsEcall st.satp a7) b ret = true) :
+    g.mepc = st.mepc + 4#64 ∧ g.satp = st.satp ∧ mkPageMem g.pages = st.mem ∧
+    ∀ r, g.regs.get r =
+      if r == 10#5 then ret else if stage3KernelScratch r then 0#64 else st.regs r := by
+  unfold s3AbsReturns at hRet
+  simp only [Bool.and_eq_true, beq_iff_eq] at hRet
+  obtain ⟨⟨hM, hS⟩, hSt⟩ := hRet
+  refine ⟨?_, hR.satp.trans hS, s3Rel_mem_eq h hR hSt, fun r => ?_⟩
+  · have := hR.mepc; rw [hM] at this; exact this
+  · have hr := eq_of_beq (s3_all_regs (P := fun r => b.regs r == if r == 10#5 then .const ret else
+        if stage3KernelScratch r then .const 0#64 else (s3AbsEcall st.satp a7).regs r) hRegs r)
+    have hd := hR.regs r
+    rw [hr] at hd
+    split
+    · rename_i h10; rw [h10, ite_true_s3] at hd; exact hd
+    · rename_i h10
+      rw [Bool.eq_false_iff.mpr h10, ite_false_s3] at hd
+      split
+      · rename_i hK; rw [hK, ite_true_s3] at hd; exact hd
+      · rename_i hK
+        rw [Bool.eq_false_iff.mpr hK, ite_false_s3] at hd
+        have hE := (s3Rel_entry st h a7 h7).regs r
+        have hG : (s3OfState st).regs.get r = st.regs r := congrFun (RegFile32.get_ofFun st.regs h.x0) r
+        rw [hG] at hE
+        have hNe : (s3AbsEcall st.satp a7).regs r ≠ .top := by
+          change (if r == 0#5 then S3AV.const 0#64 else if r == 17#5 then a7 else .sym (some r) 0#64) ≠ .top
+          split
+          · nofun
+          · split
+            · exact ha
+            · nofun
+        cases hX : (s3AbsEcall st.satp a7).regs r with
+        | top => exact absurd hX hNe
+        | const v => rw [hX] at hd hE; exact hd.trans hE.symm
+        | sym s k => rw [hX] at hd hE; exact hd.trans hE.symm
+
+/-- **Domain A sends, for every machine state at the handler entry.** Whatever Domain A left in its
+    registers and in memory, the kernel comes back to U-mode at Domain B's entry point, in Domain B's
+    address space, with every register zero. In memory it has written the message (`a0`) and a tag to
+    the mailbox and nothing else. -/
+theorem stage3_send_all_states (st : Stage3State) (h : Stage3EcallEntry st)
+    (hA : st.satp = SATP_DOMA) (h7 : st.regs 17#5 = SYS_IPC_SEND_MAC) :
+    ∃ n, n ≤ 121 ∧ (∀ k, k < n → (runStage3 k st).privMode = PRIV_M) ∧
+      let st' := runStage3 n st
+      st'.privMode = PRIV_U ∧ st'.pc = DOMB_VA_CODE ∧ st'.satp = SATP_DOMB ∧
+      (∀ r, readReg3 st' r = 0#64) ∧ stage3PmpActive st' ∧
+      st'.uartTx = st.uartTx ++ [0x49#8, 0x50#8, 0x43#8, 0x5F#8] ∧
+      ∃ tag, st'.mem = writeU64 (writeU64 st.mem STAGE3_IPC_MSG_ADDR (st.regs 10#5)) STAGE3_IPC_TAG_ADDR tag := by
+  obtain ⟨l, hl, hOk⟩ := s3AbsAll_elim s3_abs_send
+  rw [← hA] at hl
+  obtain ⟨n, hn, hM, b, hb, g, hR, hEnd⟩ := s3_ecall_run st h (.const 3#64) h7 [] (fun _ hp => nomatch hp) hl
+  have hB := hOk b hb
+  unfold s3AbsSendOk at hB
+  simp only [Bool.and_eq_true] at hB
+  obtain ⟨⟨⟨⟨hPc, hS⟩, hU⟩, hRegs⟩, hSt⟩ := hB
+  refine ⟨n, hn, hM, ?_⟩
+  dsimp only
+  rw [hEnd]
+  refine ⟨rfl, ?_, hR.satp.trans (eq_of_beq hS), fun r => ?_, hR.pmp, ?_, ?_⟩
+  · have := hR.mepc; rw [eq_of_beq hPc] at this; exact this
+  · have hr := hR.regs r
+    rw [eq_of_beq (s3_all_regs (P := fun r => b.regs r == .const 0#64) hRegs r)] at hr
+    exact (readReg3_toStage3State g r).trans hr
+  · rw [← show b.uart = [0x49#8, 0x50#8, 0x43#8, 0x5F#8] from eq_of_beq hU]; exact hR.uart
+  · split at hSt
+    · rename_i x r k hStores
+      simp only [Bool.and_eq_true] at hSt
+      have hP := hR.stores
+      rw [hStores] at hP
+      obtain ⟨q, tag, ⟨q0, msg, hq0, hMsg, hq⟩, _, hp1⟩ := hP
+      have hMsg' : msg = st.regs 10#5 := by
+        rw [eq_of_beq hSt.1, eq_of_beq hSt.2] at hMsg; exact hMsg.trans (BitVec.add_zero _)
+      refine ⟨tag, ?_⟩
+      change mkPageMem g.pages = _
+      have hW1 := mkPageMem_writeU64 (s3PagesOf st.mem) STAGE3_IPC_MSG_ADDR 1 0x40 (st.regs 10#5) rfl (by decide)
+        (by decide) rfl
+      rw [mkPageMem_s3PagesOf st.mem h.rom, Stage3Pages.set_1, Stage3Pages.get_1] at hW1
+      have hW2 := mkPageMem_writeU64 { s3PagesOf st.mem with p1 := pageWriteU64 (s3PagesOf st.mem).p1 0x40 (st.regs 10#5) }
+        STAGE3_IPC_TAG_ADDR 1 0x48 tag rfl (by decide) (by decide) rfl
+      rw [Stage3Pages.set_1, Stage3Pages.get_1] at hW2
+      rw [hW1, hW2, hR.frame, hp1, hq, hq0, hMsg']
+    · cases hSt
+
+/-- **Refused calls, for every machine state at the handler entry.** Any call from Domain A that is not
+    `SYS_IPC_SEND_MAC`, and any call from Domain B that is not `SYS_IPC_VERIFY_MAC`, returns to the
+    instruction after the `ecall` in the same address space with `a0 = -1`. Memory, and with it the
+    mailbox, is unchanged, nothing is sent to the UART, and the registers keep their values except for
+    the kernel's scratch registers, which are zero. -/
+theorem stage3_refused_all_states (st : Stage3State) (h : Stage3EcallEntry st)
+    (hC : (st.satp = SATP_DOMA ∧ st.regs 17#5 ≠ SYS_IPC_SEND_MAC) ∨
+          (st.satp = SATP_DOMB ∧ st.regs 17#5 ≠ SYS_IPC_VERIFY_MAC)) :
+    ∃ n, n ≤ 121 ∧ (∀ k, k < n → (runStage3 k st).privMode = PRIV_M) ∧
+      let st' := runStage3 n st
+      st'.privMode = PRIV_U ∧ st'.pc = st.mepc + 4#64 ∧ st'.satp = st.satp ∧
+      st'.mem = st.mem ∧ st'.uartTx = st.uartTx ∧ stage3PmpActive st' ∧
+      ∀ r, readReg3 st' r = if r == 10#5 then 0xFFFFFFFFFFFFFFFF#64
+        else if stage3KernelScratch r then 0#64 else st.regs r := by
+  have h7 : (S3AV.sym (some 17#5) 0#64).den (s3Env st) (st.regs 17#5) := (BitVec.add_zero _).symm
+  have key : ∀ (s v : BitVec 64), st.satp = s → st.regs 17#5 ≠ v →
+      s3AbsAll [(17#5, v)] (s3AbsEcall s (.sym (some 17#5) 0#64)) (s3AbsRefuseOk (s3AbsEcall s (.sym (some 17#5) 0#64))) = true →
+      ∃ n, n ≤ 121 ∧ (∀ k, k < n → (runStage3 k st).privMode = PRIV_M) ∧
+        let st' := runStage3 n st
+        st'.privMode = PRIV_U ∧ st'.pc = st.mepc + 4#64 ∧ st'.satp = st.satp ∧
+        st'.mem = st.mem ∧ st'.uartTx = st.uartTx ∧ stage3PmpActive st' ∧
+        ∀ r, readReg3 st' r = if r == 10#5 then 0xFFFFFFFFFFFFFFFF#64
+          else if stage3KernelScratch r then 0#64 else st.regs r := by
+    intro s v hs hv hAbs
+    subst hs
+    obtain ⟨l, hl, hOk⟩ := s3AbsAll_elim hAbs
+    obtain ⟨n, hn, hM, b, hb, g, hR, hEnd⟩ := s3_ecall_run st h _ h7 [(17#5, v)]
+      (fun p hp => by cases List.mem_singleton.mp hp; exact hv) hl
+    have hB := hOk b hb
+    unfold s3AbsRefuseOk at hB
+    simp only [Bool.and_eq_true] at hB
+    obtain ⟨h1, h2, h3, h4⟩ := s3_back h _ (by nofun) h7 hR hB.1.1 hB.1.2
+    refine ⟨n, hn, hM, ?_⟩
+    dsimp only
+    rw [hEnd]
+    refine ⟨rfl, h1, h2, h3, ?_, hR.pmp, fun r => (readReg3_toStage3State g r).trans (h4 r)⟩
+    exact hR.uart.trans (by rw [List.isEmpty_iff.mp hB.2, List.append_nil])
+  rcases hC with ⟨hs, hv⟩ | ⟨hs, hv⟩
+  · exact key SATP_DOMA 3#64 hs hv s3_abs_refuse_A
+  · exact key SATP_DOMB 4#64 hs hv s3_abs_refuse_B
+
+/-- **Domain B verifies, for every machine state at the handler entry.** The call returns to the
+    instruction after the `ecall` with `a0 = 1` and `"MAC_"`, or `a0 = 0` and `"REJ_"`, on the UART.
+    Memory is unchanged, and so are the registers, except for the kernel's scratch registers, which are
+    zero. Which of the two happens is not part of this statement; see `rv64m_mersenne61_mac_exact`
+    for the arithmetic of the MAC. -/
+theorem stage3_verify_all_states (st : Stage3State) (h : Stage3EcallEntry st)
+    (hB : st.satp = SATP_DOMB) (h7 : st.regs 17#5 = SYS_IPC_VERIFY_MAC) :
+    ∃ n, n ≤ 121 ∧ (∀ k, k < n → (runStage3 k st).privMode = PRIV_M) ∧
+      let st' := runStage3 n st
+      st'.privMode = PRIV_U ∧ st'.pc = st.mepc + 4#64 ∧ st'.satp = SATP_DOMB ∧
+      st'.mem = st.mem ∧ stage3PmpActive st' ∧
+      ∃ ok : Bool,
+        st'.uartTx = st.uartTx ++ (if ok then [0x4D#8, 0x41#8, 0x43#8, 0x5F#8] else [0x52#8, 0x45#8, 0x4A#8, 0x5F#8]) ∧
+        ∀ r, readReg3 st' r = if r == 10#5 then (if ok then 1#64 else 0#64)
+          else if stage3KernelScratch r then 0#64 else st.regs r := by
+  obtain ⟨l, hl, hOk⟩ := s3AbsAll_elim s3_abs_verify
+  rw [← hB] at hl hOk
+  obtain ⟨n, hn, hM, b, hb, g, hR, hEnd⟩ := s3_ecall_run st h (.const 4#64) h7 [] (fun _ hp => nomatch hp) hl
+  have hV := hOk b hb
+  unfold s3AbsVerifyOk at hV
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at hV
+  refine ⟨n, hn, hM, ?_⟩
+  dsimp only
+  rw [hEnd]
+  rcases hV.2 with ⟨hRegs, hU⟩ | ⟨hRegs, hU⟩
+  · obtain ⟨h1, h2, h3, h4⟩ := s3_back h (.const 4#64) (by nofun) h7 hR hV.1 hRegs
+    exact ⟨rfl, h1, h2.trans hB, h3, hR.pmp, true, hR.uart.trans (congrArg (st.uartTx ++ ·) (eq_of_beq hU)),
+      fun r => (readReg3_toStage3State g r).trans (h4 r)⟩
+  · obtain ⟨h1, h2, h3, h4⟩ := s3_back h (.const 4#64) (by nofun) h7 hR hV.1 hRegs
+    exact ⟨rfl, h1, h2.trans hB, h3, hR.pmp, false, hR.uart.trans (congrArg (st.uartTx ++ ·) (eq_of_beq hU)),
+      fun r => (readReg3_toStage3State g r).trans (h4 r)⟩
+
+private theorem traceStage3Returns_state :
+    ∀ (n : Nat) (st : Stage3State) (seen : List Stage3Return), (traceStage3Returns n st seen).2 = runStage3 n st
+  | 0, _, _ => rfl
+  | n + 1, st, seen => by
+    unfold traceStage3Returns runStage3
+    dsimp only
+    split <;> exact traceStage3Returns_state n _ _
+
+/-- The states of the three theorems exist: after 144 steps the isolation probe is at the handler entry
+    with Domain A's `SYS_IPC_SEND_MAC`, and every register that Domain A could set is not zero. -/
+theorem stage3_ecall_entry_reached :
+    let st := runStage3 144 (stage3ProbeState bootStage3SuperoptRom)
+    Stage3EcallEntry st ∧ st.satp = SATP_DOMA ∧ st.regs 17#5 = SYS_IPC_SEND_MAC ∧
+      ∀ r, r ≠ 0#5 → st.regs r ≠ 0#64 := by
+  have hSt : runStage3 144 (stage3ProbeState bootStage3SuperoptRom) = s3P2T.toStage3State := by
+    have h1 := s3ProbeRun_sound s3ProbeATree s3ProbeBTree 23 (.inl (s3EnterA s3ProbePages)) _ _
+      ⟨⟨rfl, rfl, s3PtOk_boot _ _ _⟩, rfl⟩ s3_probe_1
+    have h2 := s3ProbeRun_sound s3ProbeATree s3ProbeBTree 39 _ _ _ h1.2 s3_probe_2
+    rw [← traceStage3Returns_state 144 _ [], stage3ProbeState_eq, show 144 = 81 + (1 + (23 + 39)) from rfl,
+        traceStage3Returns_add, traceStage3Returns_of_verify 81 _ _ true true 0 [] s3_probe_boot,
+        traceStage3Returns_add, s3_probe_enter, traceStage3Returns_add,
+        show traceStage3Returns 23 (s3EnterA s3ProbePages).toStage3State [⟨0x2000#64, SATP_DOMA, []⟩] = _ from h1.1]
+    exact congrArg Prod.snd h2.1
+  dsimp only
+  rw [hSt]
+  have hRom : stage3RomLoaded s3P2T.toStage3State.mem := by
+    intro off hOff
+    rw [initStage3Mem_eq_mkPageMem [] [] .empty .empty (fun _ => rfl) (fun _ => rfl) (by decide) (by decide),
+        mkPageMem_page0 _ off hOff]
+    exact mkPageMem_page0 s3P2T.pages off hOff
+  refine ⟨⟨by decide, rfl, ⟨rfl, rfl⟩, rfl, hRom, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩,
+    rfl, rfl, ?_⟩
+  change ∀ r, r ≠ 0#5 → s3P2T.regs.get r ≠ 0#64
+  decide
 
 end PhysProofOS.Stage3Sv39Ipc

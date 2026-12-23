@@ -97,7 +97,7 @@ jobs:
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 269-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
+      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 273-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
           (cd ../isa && bash ../scripts/run_bwrap_lake.sh lake build)
           bash ../scripts/run_bwrap_lake.sh lake build
@@ -272,7 +272,7 @@ jobs:
           #print axioms PhysProofOS.RustcValidation.rustc_sv39_pte_is_wx_safe_valid
           #print axioms PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end
 
-          -- PhysProofOS.Stage3Sv39Ipc (13: Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs)
+          -- PhysProofOS.Stage3Sv39Ipc (17: Stage-3 live Sv39 + 2-domain ASID + authenticated IPC ROMs)
           #print axioms PhysProofOS.Stage3Sv39Ipc.rv64m_mersenne61_mac_exact
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_ipc_tag_eq_wcMac61
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_sv39_cross_domain_page_fault
@@ -286,6 +286,10 @@ jobs:
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_page_straddle_traps
           #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_booted_no_page_cross
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_send_all_states
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_refused_all_states
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_verify_all_states
+          #print axioms PhysProofOS.Stage3Sv39Ipc.stage3_ecall_entry_reached
 
           -- PhysProofOS.Stage3Regression (4: the isolation contract rejects the old, leaky Stage-3 ROM)
           #print axioms PhysProofOS.Stage3Sv39Ipc.leakyStage3Rom_passes_boot
@@ -431,13 +435,13 @@ jobs:
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           text = os.environ["CI_AXIOMS_OUT"]
           blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-          assert len(blocks) == 269, f"Expected 269 axiom blocks, got {len(blocks)}"
+          assert len(blocks) == 273, f"Expected 273 axiom blocks, got {len(blocks)}"
           for name, raw in blocks:
               axs = [a.strip() for a in raw.split(",") if a.strip()]
               bad = [a for a in axs if a not in allowed]
               if bad:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
-          print(f"Axiom gate PASSED: {len(blocks)}/269 theorems strictly within {sorted(allowed)}")
+          print(f"Axiom gate PASSED: {len(blocks)}/273 theorems strictly within {sorted(allowed)}")
           PY
           python3 ../scripts/run_epistemic_sweep.py --pkg os --self-test
 
