@@ -21,8 +21,9 @@ Phase-1 / Stage-1 / Stage-2 definitions or proofs:
   separates Sv39 Page Faults (`mcause = 12/13/15`) from hardware PMP Access Faults
   (`mcause = 1/5/7`).
 
-The test in `scripts/lockstep/` compares `stepStage3` step by step with the core `PhysProofSoC.SocCore`, the core with
-its Rust version `soc-wasm`, and both with the simulator of the official Sail model.
+The test in `scripts/lockstep/` compares `stepStage3` step by step with the core `PhysProofSoC.SocCore`, and the core
+with its Rust version `soc-wasm`. With `--sail` it also compares `stepStage3` and `SocCore` with the simulator of the
+official Sail model. CI does not run that part.
 -/
 
 namespace PhysProofISA.Stage3Isa

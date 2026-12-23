@@ -1752,7 +1752,8 @@ private theorem exec_outcome (st : Stage3State) (w : BitVec 32) (ins : Stage3Ins
 
 /-- Every step of a running machine is one of three: a trap, which does what `TrappedWith` says, whether the fetch, the
     instruction or its access to memory fails; a step that leaves `aux` alone; or a CSR instruction that writes. So the
-    counters behave as in `counters_trapped`, as in `counters_next`, or as in `mcycle_write` and `minstret_write`. -/
+    counters behave as in `counters_trapped`, as in `counters_next`, or as in `mcycle_write`, `minstret_write` and
+    `counters_other_csr`. -/
 theorem step_outcome (st : Stage3State) (hRun : st.stopped = false) :
     (∃ cause tval, TrappedWith st (stepStage3 st) cause tval) ∨ (stepStage3 st).aux = st.aux ∨
     ∃ w i rd csr v, Fetches st w ∧ decodeStage3 w = .base i ∧ csrEffect (advance st) i = some (rd, csr, some v) ∧
@@ -1780,6 +1781,46 @@ theorem step_outcome (st : Stage3State) (hRun : st.stopped = false) :
   | misaligned =>
     refine .inl ⟨CAUSE_FETCH_MISALIGNED, st.pc, ?_⟩
     rw [step_shape, hRun, ite_false_view, hT]; exact trapped_advance _ _ _
+
+private structure SameOffsets (a : Stage3Aux) (t : Stage3State) : Prop where
+  cycle : t.aux.cycleOff = a.cycleOff
+  instret : t.aux.instretOff = a.instretOff
+
+private theorem writeAux_offsets (a : Stage3Aux) (count : BitVec 64) {csr : BitVec 12} (v : BitVec 64)
+    (hC : csr ≠ CSR_MCYCLE) (hI : csr ≠ CSR_MINSTRET) :
+    (writeAux a count csr v).cycleOff = a.cycleOff ∧ (writeAux a count csr v).instretOff = a.instretOff := by
+  unfold writeAux
+  repeat' split
+  all_goals first | exact ⟨rfl, rfl⟩ | (rename_i h; exact absurd (beq_iff_eq.mp h) (by assumption))
+
+private theorem writeCsr3_offsets (st : Stage3State) {csr : BitVec 12} (v : BitVec 64)
+    (hC : csr ≠ CSR_MCYCLE) (hI : csr ≠ CSR_MINSTRET) : SameOffsets st.aux (writeCsr3 st csr v) := by
+  have ite : ∀ {c : Prop} [Decidable c] {a b : Stage3State}, SameOffsets st.aux a → SameOffsets st.aux b →
+      SameOffsets st.aux (if c then a else b) := by
+    intro c _ a b ha hb; split <;> assumption
+  unfold writeCsr3
+  extract_lets
+  repeat' (first
+    | exact ⟨rfl, rfl⟩
+    | exact ⟨(writeAux_offsets _ _ _ hC hI).1, (writeAux_offsets _ _ _ hC hI).2⟩
+    | apply ite)
+
+/-- A write to any other CSR leaves both counters alone: they go on by one. The premise `hT` is what `step_outcome` says
+    about a CSR instruction that writes. -/
+theorem counters_other_csr {st : Stage3State} {rd : BitVec 5} {csr : BitVec 12} {v : BitVec 64}
+    (hC : csr ≠ CSR_MCYCLE) (hI : csr ≠ CSR_MINSTRET) (hT : stepStage3 st = csrDone st rd csr (some v)) :
+    seen (stepStage3 st) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 ∧
+    seen (stepStage3 st) CSR_MINSTRET = seen st CSR_MINSTRET + 1#64 := by
+  have hA : ∀ x : Stage3State, SameOffsets x.aux (writeCsr3 x csr v) := fun x => writeCsr3_offsets x v hC hI
+  have h : (stepStage3 st).mcycle = st.mcycle + 1 ∧ (stepStage3 st).aux.cycleOff = st.aux.cycleOff ∧
+      (stepStage3 st).aux.instretOff = st.aux.instretOff := by
+    rw [hT]
+    refine ⟨(writeCsr3_mcycle _ _ _).trans ((writeReg3_mcycle _ _ _).trans (advance_mcycle st)), ?_, ?_⟩
+    · exact (hA _).cycle.trans (by rw [writeReg3_aux_eq, advance_aux])
+    · exact (hA _).instret.trans (by rw [writeReg3_aux_eq, advance_aux])
+  rw [seen_mcycle, seen_minstret, seen_mcycle, seen_minstret, h.1, h.2.1, h.2.2, ofNat_succ (st.mcycle + 1)]
+  generalize BitVec.ofNat 64 (st.mcycle + 1) = m
+  constructor <;> bv_omega
 
 /-- An instruction that ends in a trap does not count in `minstret`: the first instruction of the handler reads the
     value that the trapped instruction would have read. In `mcycle` the step counts. This holds for every trap, since
