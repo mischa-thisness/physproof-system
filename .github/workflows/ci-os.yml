@@ -456,6 +456,7 @@ jobs:
           python3 scripts/test_rv64_superopt_search.py
           python3 scripts/rv64_superopt_search.py --check-lean PhysProofOS/SuperoptCerts.lean --emit-qemu-elf build/boot_superopt_certs.elf
           python3 scripts/test_rv64_cegis_superopt.py
+          python3 scripts/test_rv64_enum_search.py
           python3 scripts/rv64_cegis_superopt.py --check-lean PhysProofOS/SuperoptCryptoCerts.lean --emit-qemu-elf build/boot_superopt_crypto_certs.elf
           python3 scripts/test_boot_roms.py
           python3 scripts/boot_roms.py
