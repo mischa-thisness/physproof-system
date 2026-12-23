@@ -36,8 +36,11 @@ and carries the noninterference theorem over to them.
   (`0x09 ^ 0x5A = 'S'`), prints `"SYS"` with three `SYS_UART_PUTC` calls, and then reads the vault at
   `0x8000_1000`, which the PMP refuses (`mcause = 5`).
 - `bootMicrokernelRom` (96 machine-mode instructions, 155 cycles to `WFI`) and
-  `bootMicrokernelSuperoptRom` (72 instructions, 128 cycles) both pass `passesMicrokernelContract`,
-  a finite set of test runs evaluated by the kernel. That contract is not an equivalence proof.
+  `bootMicrokernelSuperoptRom` (72 instructions, 128 cycles) both pass `passesMicrokernelContract`:
+  the run of this program, and a list of single syscalls that must be refused or served as the model
+  says. These are finitely many test runs evaluated by the kernel, not an equivalence proof.
+- `stripped_rom_rejected`, `backdoor_rom_rejected`: the contract rejects a ROM without capability
+  checks and a ROM that returns a vault byte from a refused call.
 -/
 
 namespace PhysProofOS.Microkernel
@@ -1202,14 +1205,18 @@ theorem verifyMicrokernelTrace_state (n : Nat) (st : SecureState) (ok : Bool) (c
     · exact ih (stepSecure st) _ _
     · exact ih (stepSecure st) _ _
 
-/-- Complete Stage-2 end-to-end microkernel contract verified against any candidate M-mode ROM:
+/-- The boot run with the shipped user program `umodeMicrokernelPayload`:
     (1) First U-mode entry is at `0x8000_2000` with `allRegsZero`, Stage-1 locked 4-entry PMP
         active, and Vault initialized (`0xA5`, `0x5A`, `0x03`);
     (2) EVERY `M → U` transition across all 165 cycles (boot `mret` + 4 syscall `mret` returns = 5)
         has M-mode scratch registers `t0 = t1 = t2 = 0#64`;
     (3) Final halted state equals `expectedMicrokernelObs` (`"SYS_OK\n"`, OTP slot zeroized `0x00`,
-        canary `0xA5` intact, `mcause = 5`, `mtval = 0x8000_1000`). -/
-def passesMicrokernelContract (mRom : List (BitVec 32)) : Bool :=
+        canary `0xA5` intact, `mcause = 5`, `mtval = 0x8000_1000`).
+
+    This program only makes calls that are allowed. A ROM without any capability check passes, and so
+    does a ROM that returns a vault byte instead of -1 (`stripped_rom_rejected`,
+    `backdoor_rom_rejected`). `passesSyscallProbes` tests the refusals. -/
+def passesMicrokernelBootRun (mRom : List (BitVec 32)) : Bool :=
   let init := mkSecureState mRom umodeMicrokernelPayload
   match BootProof.findUmodeEntry 50 init with
   | none => false
@@ -1229,11 +1236,105 @@ def passesMicrokernelContract (mRom : List (BitVec 32)) : Bool :=
     traceRes.2.1 == 5 &&
     observeMicrokernel traceRes.2.2 == expectedMicrokernelObs
 
+/-- Run until the next return to user mode, for at most `n` cycles. -/
+def runToUser : Nat → SecureState → Option SecureState
+  | 0, _ => none
+  | n + 1, st =>
+    let st' := stepSecure st
+    if st'.privMode == PRIV_U then some st' else runToUser n st'
+
+/-- Caller registers of a probe: `a7 = sys`, `a0 = arg`, and a different nonzero value in every other
+    register, so that a register the handler should not change, or should clear, is noticed. -/
+def probeRegs (sys arg : BitVec 64) (r : BitVec 5) : BitVec 64 :=
+  if r == 0#5 then 0#64
+  else if r == 10#5 then arg
+  else if r == 17#5 then sys
+  else 0xD1B7#16 ++ 0x5A5A5A5A5A5#43 ++ r
+
+/-- `got` is the state that `handleEcallModel` prescribes (`want`), as far as user mode, the vault
+    bytes in use and the byte behind the pad, the PMP and `mtvec` are concerned. The cycle counter is
+    not compared. `t2` may also be zero, because the baseline ROM clears it. -/
+def matchesEcallModel (want got : SecureState) : Bool :=
+  got.pc == want.pc && got.uartTx == want.uartTx &&
+  ((List.range 32).all fun i =>
+    let r := BitVec.ofNat 5 i
+    got.regs r == want.regs r || (r == 7#5 && got.regs r == 0#64)) &&
+  got.mem VAULT_CANARY_ADDR == want.mem VAULT_CANARY_ADDR &&
+  got.mem VAULT_OTP_ADDR == want.mem VAULT_OTP_ADDR &&
+  got.mem (VAULT_OTP_ADDR + 1#64) == want.mem (VAULT_OTP_ADDR + 1#64) &&
+  got.mem VAULT_CAP_ADDR == want.mem VAULT_CAP_ADDR &&
+  got.pmpcfg0 == want.pmpcfg0 && got.pmpaddr0 == want.pmpaddr0 && got.pmpaddr1 == want.pmpaddr1 &&
+  got.pmpaddr2 == want.pmpaddr2 && got.pmpaddr3 == want.pmpaddr3 && got.mtvec == want.mtvec &&
+  !got.halted && !got.trapped
+
+/-- Offset in the user program, behind the shipped one, where the probes put their `ecall`. -/
+def PROBE_ECALL_OFFSET : BitVec 64 := 0x34#64
+
+/-- Make the calls `(a7, a0)` one after the other from user state `user`, always with the `ecall` at
+    `PROBE_ECALL_OFFSET`. Each of them must return to user mode within 40 cycles, in the state that
+    `handleEcallModel` prescribes. -/
+def syscallsMatchModel : List (BitVec 64 × BitVec 64) → SecureState → Bool
+  | [], _ => true
+  | (sys, arg) :: rest, user =>
+    let st := { user with pc := UCODE_BASE + PROBE_ECALL_OFFSET, regs := probeRegs sys arg }
+    match runToUser 40 st with
+    | none => false
+    | some got => matchesEcallModel (handleEcallModel (stepSecure st)) got && syscallsMatchModel rest got
+
+/-- The probes: a capability mask, and the calls `(a7, a0)` to make with it.
+    - Neither capability, all other mask bits set: both calls are refused.
+    - One of the two capabilities: the other call is refused.
+    - Both, and numbers that are not syscalls: `0`, `3`, and two that a comparison of the low bits only
+      would take for 1 and 2.
+    - Both, and `SYS_OTP_SEAL` twice, then `SYS_UART_PUTC`. -/
+def syscallProbes : List (BitVec 8 × List (BitVec 64 × BitVec 64)) :=
+  [ (0xFC#8, [(SYS_UART_PUTC, 0x41#64), (SYS_OTP_SEAL, 0x41#64)])
+  , (0xFD#8, [(SYS_OTP_SEAL, 0x42#64)])
+  , (0xFE#8, [(SYS_UART_PUTC, 0x43#64)])
+  , (0x03#8, [(0#64, 0x44#64), (SYS_IPC_SEND, 0x44#64)])
+  , (0x03#8, [(0x100000001#64, 0x45#64), (0x8000000000000002#64, 0x45#64)])
+  , (0x03#8, [(SYS_OTP_SEAL, 0xFFFFFFFFFFFFFFFF#64), (SYS_OTP_SEAL, 0x09#64), (SYS_UART_PUTC, 0x46#64)]) ]
+
+/-- One element of `syscallProbes`, from user state `user`. Memory gets the capability mask, a nonzero
+    byte behind the pad, and an `ecall` instruction (`0x00000073`; the memory there is zero). -/
+def passesProbe (user : SecureState) (probe : BitVec 8 × List (BitVec 64 × BitVec 64)) : Bool :=
+  syscallsMatchModel probe.2
+    { user with
+      mem := writeByte
+        (writeByte
+          (writeByte user.mem VAULT_CAP_ADDR probe.1)
+          (VAULT_OTP_ADDR + 1#64) 0xC3#8)
+        (UCODE_BASE + PROBE_ECALL_OFFSET) 0x73#8 }
+
+/-- An illegal instruction in user mode (a zero word behind the shipped user program) halts the
+    machine without output and without a return to user mode. -/
+def illegalInstrHalts (user : SecureState) : Bool :=
+  let bad := { user with pc := UCODE_BASE + 0x30#64 }
+  let fin := runSecure 40 bad
+  (runToUser 40 bad).isNone && fin.halted && fin.uartTx == user.uartTx
+
+/-- Boot `mRom` and compare its answers to `syscallProbes` with `handleEcallModel`.
+
+    These are finitely many runs. They cannot find a backdoor behind an `a7` value that is not in the
+    list. For `bootMicrokernelSuperoptRom` the general statement is
+    `PhysProofOS.MicrokernelHandler.superopt_handler_refines_model`. -/
+def passesSyscallProbes (mRom : List (BitVec 32)) : Bool :=
+  match BootProof.findUmodeEntry 50 (mkSecureState mRom umodeMicrokernelPayload) with
+  | none => false
+  | some user => illegalInstrHalts user && syscallProbes.all (passesProbe user)
+
+/-- Stage-2 contract for a candidate M-mode ROM: the boot run with the shipped user program, and the
+    syscall probes. Both are finite tests evaluated by the kernel, not a proof about all runs. -/
+def passesMicrokernelContract (mRom : List (BitVec 32)) : Bool :=
+  passesMicrokernelBootRun mRom && passesSyscallProbes mRom
+
 private theorem passesMicrokernelContract_obs (mRom : List (BitVec 32))
     (h : passesMicrokernelContract mRom = true) :
     observeMicrokernel (runSecure 165 (mkSecureState mRom umodeMicrokernelPayload)) =
       expectedMicrokernelObs := by
-  unfold passesMicrokernelContract at h
+  simp only [passesMicrokernelContract, Bool.and_eq_true] at h
+  replace h := h.1
+  unfold passesMicrokernelBootRun at h
   dsimp only at h
   cases hf : BootProof.findUmodeEntry 50 (mkSecureState mRom umodeMicrokernelPayload) with
   | none => simp [hf] at h
@@ -1242,13 +1343,12 @@ private theorem passesMicrokernelContract_obs (mRom : List (BitVec 32))
     rw [← verifyMicrokernelTrace_state 165 (mkSecureState mRom umodeMicrokernelPayload) true 0]
     exact h.2
 
-set_option maxRecDepth 32768 in
 private theorem microkernel_baseline_contract_ok :
     passesMicrokernelContract bootMicrokernelRom = true := by
-  decide
+  decide +kernel
 
 /-- Stage-2 ROM Theorem 1 (`microkernel_baseline_boots_ok`): Baseline microkernel ROM (96 insns /
-    384 B) satisfies the full Stage-2 contract (boot `allRegsZero`, all 5 `M → U` returns scrubbed,
+    384 B) satisfies the Stage-2 contract (syscall probes, boot `allRegsZero`, all 5 `M → U` returns scrubbed,
     OTP seal + zeroization, `"SYS_OK\n"` UART output, PMP fault `mcause = 5`, `mtval = 0x8000_1000`)
     and halts cleanly in 155 cycles. -/
 theorem microkernel_baseline_boots_ok :
@@ -1487,9 +1587,9 @@ private theorem mkSup_trace_165 :
   dsimp only
   exact verifyMicrokernelTrace_halted 37 mkSupS128 true 5 rfl rfl
 
-private theorem microkernel_superopt_contract_ok :
-    passesMicrokernelContract bootMicrokernelSuperoptRom = true := by
-  unfold passesMicrokernelContract
+private theorem microkernel_superopt_boot_run_ok :
+    passesMicrokernelBootRun bootMicrokernelSuperoptRom = true := by
+  unfold passesMicrokernelBootRun
   dsimp only
   have hF : BootProof.findUmodeEntry 50 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) =
       some mkSupS29 := mkSup_findUmode
@@ -1498,8 +1598,31 @@ private theorem microkernel_superopt_contract_ok :
   rw [hF, hT]
   rfl
 
+-- The probes are evaluated one by one from the explicit state `mkSupS29` at user-mode entry. This
+-- keeps the memory use of the kernel low.
+private theorem mkSup_illegal : illegalInstrHalts mkSupS29 = true := by decide +kernel
+private theorem mkSup_probe0 : passesProbe mkSupS29 syscallProbes[0] = true := by decide +kernel
+private theorem mkSup_probe1 : passesProbe mkSupS29 syscallProbes[1] = true := by decide +kernel
+private theorem mkSup_probe2 : passesProbe mkSupS29 syscallProbes[2] = true := by decide +kernel
+private theorem mkSup_probe3 : passesProbe mkSupS29 syscallProbes[3] = true := by decide +kernel
+private theorem mkSup_probe4 : passesProbe mkSupS29 syscallProbes[4] = true := by decide +kernel
+private theorem mkSup_probe5 : passesProbe mkSupS29 syscallProbes[5] = true := by decide +kernel
+
+private theorem microkernel_superopt_contract_ok :
+    passesMicrokernelContract bootMicrokernelSuperoptRom = true := by
+  rw [passesMicrokernelContract, microkernel_superopt_boot_run_ok, Bool.true_and,
+    passesSyscallProbes, show BootProof.findUmodeEntry 50
+      (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) = some mkSupS29
+      from mkSup_findUmode]
+  have hList : syscallProbes = [syscallProbes[0], syscallProbes[1], syscallProbes[2],
+      syscallProbes[3], syscallProbes[4], syscallProbes[5]] := rfl
+  dsimp only
+  rw [mkSup_illegal, hList]
+  simp only [List.all_cons, List.all_nil, mkSup_probe0, mkSup_probe1, mkSup_probe2, mkSup_probe3,
+    mkSup_probe4, mkSup_probe5, Bool.and_self]
+
 /-- Stage-2 ROM Theorem 2 (`microkernel_superopt_boots_ok`): Superoptimized microkernel ROM
-    (72 insns / 288 B) satisfies the exact same full Stage-2 contract in 128 cycles. -/
+    (72 insns / 288 B) satisfies the same Stage-2 contract; its boot run takes 128 cycles. -/
 theorem microkernel_superopt_boots_ok :
     passesMicrokernelContract bootMicrokernelSuperoptRom = true ∧
     observeMicrokernel (runSecure 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload)) =
@@ -1526,7 +1649,32 @@ theorem microkernel_superopt_strictly_faster :
       (runSecure 165 (mkSecureState bootMicrokernelRom umodeMicrokernelPayload)).mcycle := by
   decide
 
-/-! ### Part 2.2: Non-Vacuity Witness for Stage-2 Round-Trip `ECALL` Noninterference -/
+/-! ### Part 2.2: Two bad ROMs that the boot run accepts and the syscall probes reject -/
+
+/-- The superopt ROM without its three refusal branches (`0xA0`: no print capability, `0xBC`: unknown
+    syscall, `0xC8`: no seal capability): every syscall is served to everyone. -/
+def strippedMicrokernelRom : List (BitVec 32) :=
+  let nop := encAddi x0 x0 0#12
+  ((bootMicrokernelSuperoptRom.set (0xA0 / 4) nop).set (0xBC / 4) nop).set (0xC8 / 4) nop
+
+/-- The superopt ROM with one word changed: a refused or unknown syscall returns the canary byte from
+    the vault instead of -1 (`0xE4`, where `t0 = 0x8000108C`). -/
+def backdoorMicrokernelRom : List (BitVec 32) :=
+  bootMicrokernelSuperoptRom.set (0xE4 / 4) (encLbu a0 t0 0xF74#12)
+
+theorem stripped_rom_rejected :
+    passesMicrokernelBootRun strippedMicrokernelRom = true ∧
+    passesMicrokernelContract strippedMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes strippedMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+theorem backdoor_rom_rejected :
+    passesMicrokernelBootRun backdoorMicrokernelRom = true ∧
+    passesMicrokernelContract backdoorMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes backdoorMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+/-! ### Part 2.3: Non-Vacuity Witness for Stage-2 Round-Trip `ECALL` Noninterference -/
 
 /-- Minimal U-mode round-trip `SYS_UART_PUTC` payload for non-vacuity verification:
     emits `'S'` via `ECALL`, then halts at an illegal vault load (`mcause = 5`). -/
@@ -1593,7 +1741,8 @@ theorem nonvacuous_roundtrip_ecall_witness :
    witnessState roundtripWitnessPayload 0x55#8 0x11#8 CAP_UART_PUTC,
    witnessState roundtripWitnessPayload 0xAA#8 0x5A#8 0#8,
    ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, witnessState_lowEquiv _ _ _ _ _ _ _,
-   rfl, by decide, by decide, by decide, by decide, by decide, by decide, by decide, rfl, by decide⟩
+   rfl, by decide +kernel, by decide, by decide, by decide +kernel, by decide +kernel,
+   by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
 
 /-- The hypothesis `hPad` of `roundtrip_ecall_noninterference` cannot be dropped: these two states
     differ only in the pad byte, satisfy everything else, and print different bytes. -/
@@ -1610,7 +1759,7 @@ theorem otp_seal_releases_the_pad :
   refine ⟨witnessState sealAndPrintPayload 0xA5#8 0x5A#8 0x03#8,
           witnessState sealAndPrintPayload 0xA5#8 0x11#8 0x03#8,
           ⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl, rfl⟩, witnessState_lowEquiv _ _ _ _ _ _ _,
-          rfl, ?_, by decide, by decide, by decide⟩
+          rfl, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   intro a hne
   simp only [witnessState, writeByte, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
 
