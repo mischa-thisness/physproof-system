@@ -3,12 +3,14 @@
 
 Standalone pure Python >= 3.10 standard-library implementation (`schema: "physproof-system-sim/v1"`,
 `KERNEL_AUTHORITY == 0`, zero external dependencies, zero PII):
-  - Enforces the PhysProof Constitutional Neon Model Floor (`M#11633`):
-      * `run_scope="standard"`: requires `>= Gemini Neon` (`High` default, `XHigh`, `Medium`, `Low`,
-        `Orchestrator (Neon)`).
+  - Enforces the PhysProof Constitutional Model Floor (`M#11633`, amended):
+      * `run_scope="standard"` (proving, coding, swarms, audits): requires `>= Gemini Neon`
+        (`XHigh` default, `High`, `Medium`, `Low`, `Orchestrator (Neon)`).
+      * `run_scope="research"` (research, `/deep-research`, reconnaissance): allows `Gemini Carbon`
+        (`High` default, `Medium`, `Low`, `Orchestrator (Carbon)`) as well as `Gemini Neon`.
       * `run_scope="corpus_module_swarm"`: allows `Gemini Helium` strictly when `target_module_count >= 50`.
-      * Unconditionally hard-bans `Argon`, `Flash`, `Carbon`, `Hydrogen`, `"inherit"`, and active 7B
-        open-weights models (`0` exceptions).
+      * Unconditionally hard-bans `Argon`, `Flash`, `Hydrogen`, `"inherit"`, and active 7B
+        open-weights models across all scopes (`0` exceptions).
   - Indexes Layer 1–4 & `metal/` attempts under canonical root causes `SYS-P1..SYS-P6`:
       * `SYS-P1`: `CON_RON_WHNFCORE_FUEL`
       * `SYS-P2`: `POST_CODEGEN_CT_VIOLATION`
@@ -33,9 +35,10 @@ from typing import Any, Mapping, Sequence
 
 SCHEMA_SYSTEM_SIM = "physproof-system-sim/v1"
 KERNEL_AUTHORITY = 0
-DEFAULT_SYSTEM_POLICY_MODEL = "Gemini Neon (High)"
+DEFAULT_SYSTEM_POLICY_MODEL = "Gemini Neon (XHigh)"
+DEFAULT_RESEARCH_POLICY_MODEL = "Gemini Carbon (High)"
 MIN_CORPUS_SWARM_MODULES = 50
-ALLOWED_RUN_SCOPES: frozenset[str] = frozenset({"standard", "corpus_module_swarm"})
+ALLOWED_RUN_SCOPES: frozenset[str] = frozenset({"standard", "research", "corpus_module_swarm"})
 
 MAX_REPAIR_CHURN_RATIO = 0.40
 REQUIRED_RTL_MUTANTS = 11
@@ -81,11 +84,15 @@ _AMBIGUOUS_ALIASES: frozenset[str] = frozenset(
 _FLASH_BAN_RE = re.compile(r"\bflash(?:\s+lite)?\b")
 _ARGON_BAN_RE = re.compile(r"\bargon\b")
 _SUB_NEON_BAN_RE = re.compile(
-    r"\b(?:carbon|hydrogen|deepseek\s+prover|kimina\s+prover|goedel\s+prover|qwen2\s*5?\s*coder|qwen|llama|mistral|7b|8b|3b|1\s*5b)\b"
+    r"\b(?:hydrogen|deepseek\s+prover|kimina\s+prover|goedel\s+prover|qwen2\s*5?\s*coder|qwen|llama|mistral|7b|8b|3b|1\s*5b)\b"
 )
 _ORCHESTRATOR_NEON_RE = re.compile(r"^orchestrator\s+neon$")
+_ORCHESTRATOR_CARBON_RE = re.compile(r"^orchestrator\s+carbon$")
 _NEON_SPEC_RE = re.compile(
     r"^(?:gemini\s+(?:4\s+)?)?neon(?:\s+(low|medium|high|xhigh|extra(?:\s+high)?))?$"
+)
+_CARBON_SPEC_RE = re.compile(
+    r"^(?:gemini\s+(?:4\s+)?)?carbon(?:\s+(low|medium|high))?$"
 )
 _HELIUM_SPEC_RE = re.compile(
     r"^(?:gemini\s+(?:4\s+)?)?helium(?:\s+(low|medium|high|xhigh|extra(?:\s+high)?))?$"
@@ -174,7 +181,7 @@ def assert_system_model_allowed(
     run_scope: str = "standard",
     target_module_count: int = 1,
 ) -> str:
-    """Enforce Constitutional Neon floor (`0 Argon`, `0 Flash`, `0 Carbon/Hydrogen/7B`)."""
+    """Enforce Constitutional model policy (`Neon XHigh` default; `Carbon` research-only; `Helium` >=50-mod corpus swarm)."""
     if run_scope not in ALLOWED_RUN_SCOPES:
         raise SystemModelPolicyError(f"Unsupported run_scope={run_scope!r}")
     if isinstance(target_module_count, bool) or not isinstance(target_module_count, int) or target_module_count < 1:
@@ -193,13 +200,25 @@ def assert_system_model_allowed(
         raise SystemModelPolicyError(f"HARD-BANNED model {model_id!r}: Argon is forbidden on PhysProof (0 exceptions).")
     if _SUB_NEON_BAN_RE.search(norm):
         raise SystemModelPolicyError(
-            f"HARD-BANNED sub-Neon model {model_id!r}: Carbon, Hydrogen, and active 7B open-weights models are forbidden."
+            f"HARD-BANNED sub-Neon model {model_id!r}: Hydrogen and active 7B open-weights models are forbidden."
         )
+    m_orch_carbon = _ORCHESTRATOR_CARBON_RE.match(norm)
+    m_carbon = _CARBON_SPEC_RE.match(norm)
+    if m_orch_carbon or m_carbon:
+        if run_scope != "research":
+            raise SystemModelPolicyError(
+                f"Gemini Carbon ({model_id!r}) is authorized strictly for run_scope='research' "
+                f"(got run_scope={run_scope!r}); proving, coding, and swarms require '{DEFAULT_SYSTEM_POLICY_MODEL}'."
+            )
+        if m_orch_carbon:
+            return "Orchestrator (Carbon)"
+        assert m_carbon is not None
+        return f"Gemini Carbon ({_TIER_LABELS[m_carbon.group(1) or 'high']})"
     if _ORCHESTRATOR_NEON_RE.match(norm):
         return "Orchestrator (Neon)"
     m_neon = _NEON_SPEC_RE.match(norm)
     if m_neon:
-        return f"Gemini Neon ({_TIER_LABELS[m_neon.group(1) or 'high']})"
+        return f"Gemini Neon ({_TIER_LABELS[m_neon.group(1) or 'xhigh']})"
     m_helium = _HELIUM_SPEC_RE.match(norm)
     if m_helium:
         if run_scope != "corpus_module_swarm":
@@ -214,7 +233,7 @@ def assert_system_model_allowed(
             )
         return f"Gemini Helium ({_TIER_LABELS[m_helium.group(1) or 'high']})"
     raise SystemModelPolicyError(
-        f"Unrecognized/non-Neon model {model_id!r}; physproof-system requires '{DEFAULT_SYSTEM_POLICY_MODEL}'."
+        f"Unrecognized/disallowed model {model_id!r}; physproof-system requires '{DEFAULT_SYSTEM_POLICY_MODEL}'."
     )
 
 

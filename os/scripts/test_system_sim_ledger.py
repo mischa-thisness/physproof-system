@@ -21,10 +21,31 @@ import system_sim_ledger as sys_sim  # noqa: E402
 
 class TestSystemSimLedger(unittest.TestCase):
     def test_neon_floor_and_bans_enforced_fail_closed(self) -> None:
+        self.assertEqual(sys_sim.DEFAULT_SYSTEM_POLICY_MODEL, "Gemini Neon (XHigh)")
         self.assertEqual(sys_sim.assert_system_model_allowed("Gemini Neon (High)"), "Gemini Neon (High)")
         self.assertEqual(sys_sim.assert_system_model_allowed("Gemini Neon (XHigh)"), "Gemini Neon (XHigh)")
         self.assertEqual(sys_sim.assert_system_model_allowed("Orchestrator (Neon)"), "Orchestrator (Neon)")
         self.assertEqual(sys_sim.assert_system_model_allowed("gemini-4-neon-high"), "Gemini Neon (High)")
+        self.assertEqual(sys_sim.assert_system_model_allowed("gemini-neon"), "Gemini Neon (XHigh)")
+
+        # Research scope allows Carbon + Neon, while still rejecting Helium, Argon, Flash, Hydrogen, 7B
+        self.assertEqual(
+            sys_sim.assert_system_model_allowed("Gemini Carbon (High)", run_scope="research"),
+            "Gemini Carbon (High)",
+        )
+        self.assertEqual(
+            sys_sim.assert_system_model_allowed("Orchestrator (Carbon)", run_scope="research"),
+            "Orchestrator (Carbon)",
+        )
+        for bad_research in (
+            "Gemini Helium (High)",
+            "Gemini 4 Argon",
+            "flash",
+            "Gemini Hydrogen (XHigh)",
+            "deepseek-ai/DeepSeek-Prover-V2-7B",
+        ):
+            with self.assertRaises(sys_sim.SystemModelPolicyError):
+                sys_sim.assert_system_model_allowed(bad_research, run_scope="research")
 
         # Standard scope rejects Helium, Argon, Flash, Carbon, Hydrogen, inherit, and 7B open-weights
         for bad in (
@@ -35,6 +56,7 @@ class TestSystemSimLedger(unittest.TestCase):
             "flash_lite",
             "Gemini 2.5 Flash",
             "Gemini Carbon (High)",
+            "Orchestrator (Carbon)",
             "Gemini Hydrogen (XHigh)",
             "inherit",
             "",
@@ -43,7 +65,7 @@ class TestSystemSimLedger(unittest.TestCase):
             with self.assertRaises(sys_sim.SystemModelPolicyError, msg=f"Must reject {bad!r}"):
                 sys_sim.assert_system_model_allowed(bad, run_scope="standard")
 
-        # Corpus swarm >= 50 allows Helium, < 50 rejects Helium
+        # Corpus swarm >= 50 allows Helium, < 50 rejects Helium, and Carbon still rejected in corpus swarm
         self.assertEqual(
             sys_sim.assert_system_model_allowed(
                 "Gemini Helium (XHigh)", run_scope="corpus_module_swarm", target_module_count=50
@@ -53,6 +75,10 @@ class TestSystemSimLedger(unittest.TestCase):
         with self.assertRaises(sys_sim.SystemModelPolicyError):
             sys_sim.assert_system_model_allowed(
                 "Gemini Helium (XHigh)", run_scope="corpus_module_swarm", target_module_count=49
+            )
+        with self.assertRaises(sys_sim.SystemModelPolicyError):
+            sys_sim.assert_system_model_allowed(
+                "Gemini Carbon (High)", run_scope="corpus_module_swarm", target_module_count=1787
             )
 
     def test_canonical_sys_problems_tcb_firewall_and_zero_pii(self) -> None:
