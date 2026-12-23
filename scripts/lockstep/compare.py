@@ -150,9 +150,18 @@ class Context:
     def csr(self) -> str | None:
         return CSR_NAMES.get(self.insn.csr, "other") if self.name.startswith("csrr") else None
 
-    def illegal(self, side: str) -> bool:
+    def traps(self, side: str, cause: int) -> bool:
+        """The step is this trap, and nothing has changed that a trap does not change."""
         step = self.a if side == "a" else self.b
-        return step.trap is not None and step.trap[0] == 2
+        return step.trap is not None and step.trap[0] == cause and set(step.changes) <= {"pc", "priv", "mstatus", "mepc", "mcause", "mtval"}
+
+    def illegal(self, side: str) -> bool:
+        return self.traps(side, 2)
+
+    def retires(self, side: str, *others: str | None) -> bool:
+        """The instruction retires, the next one follows, and only `rd` and `others` can have changed."""
+        step = self.a if side == "a" else self.b
+        return step.trap is None and set(step.changes) <= {f"x{self.insn.rd}", *others}
 
 
 # A rule gets the step and the names of the differing items and returns the items that it explains.
@@ -194,21 +203,26 @@ def when(condition: bool, diffs: set[str]) -> set[str]:
 @rule("DEV-ISA-009", ISA_SOC)
 def custom_0(c: Context, diffs: set[str]) -> set[str]:
     """`pp.mac61`, `pp.zeroize` and the counters 0xBC0 and 0xBC1."""
-    return when(c.name.startswith("pp.") and c.illegal("a") or c.csr in ("merasure", "mtoggle") and diffs == {f"x{c.insn.rd}"}, diffs)
+    if c.csr in ("merasure", "mtoggle"):
+        return when(diffs == {f"x{c.insn.rd}"}, diffs)
+    cleared = f"[{VAULT + (c.sb.reg(c.insn.rs1) & 0xFF8):x}]" if c.name == "pp.zeroize" else None
+    return when(c.name.startswith("pp.") and c.illegal("a") and c.retires("b", cleared), diffs)
 
 
 @rule("DEV-ISA-013", ISA_SOC, SPEC)
 def rest_of_m(c: Context, diffs: set[str]) -> set[str]:
     """Nine instructions of the M extension are illegal in Stage3Isa."""
     nine = {"mulh", "mulhsu", "div", "rem", "mulw", "divw", "divuw", "remw", "remuw"}
-    return when(c.name in nine and c.illegal("a"), diffs)
+    return when(c.name in nine and c.illegal("a") and c.retires("b"), diffs)
 
 
 @rule("DEV-ISA-014", ISA_SOC, SPEC)
 def supervisor_csrs(c: Context, diffs: set[str]) -> set[str]:
     """The CSRs of S-mode read 0 in Stage3Isa, and `sret` is illegal."""
+    if c.name == "sret":
+        return when(c.illegal("a") and c.b.trap is None and c.b.changes.keys() <= {"pc", "priv", "mstatus"}, diffs)
     csrs = {"sstatus", "stvec", "sscratch", "sepc", "scause", "stval"}
-    return when(c.name == "sret" and c.illegal("a") or c.csr in csrs and c.a.trap is None, diffs)
+    return when(c.csr in csrs and c.retires("a") and c.retires("b", c.csr, "mstatus" if c.csr == "sstatus" else None), diffs)
 
 
 @rule("DEV-ISA-022", ISA_SOC)
@@ -238,7 +252,7 @@ def reserved_pmpcfg(c: Context, diffs: set[str]) -> set[str]:
 def misaligned_jump(c: Context, diffs: set[str]) -> set[str]:
     """In Stage3Isa a jump to an address that is not a multiple of 4 succeeds."""
     target = c.after("a", "pc")
-    return when(c.name in BRANCHES | {"jal", "jalr"} and target % 4 != 0 and c.b.trap == (0, target), diffs)
+    return when(c.name in BRANCHES | {"jal", "jalr"} and target % 4 != 0 and c.traps("b", 0) and c.b.trap[1] == target, diffs)
 
 
 @rule("DEV-ISA-006", ISA_VM, SPEC)
@@ -250,7 +264,14 @@ def reserved_fence(c: Context, diffs: set[str]) -> set[str]:
 @rule("DEV-ISA-007", ISA_VM, SPEC, stop=False)
 def interrupt_enable_stack(c: Context, diffs: set[str]) -> set[str]:
     """Traps and `mret` do not change MIE (bit 3) and MPIE (bit 7) in Stage3Isa."""
-    return when("mstatus" in diffs and (c.after("a", "mstatus") ^ c.after("b", "mstatus")) & ~0x88 == 0, {"mstatus"})
+    before, after = c.sb.get("mstatus"), c.after("b", "mstatus")
+    if c.b.trap:
+        correct = after & 0x88 == (before & 0x08) << 4
+    elif c.name == "mret":
+        correct = after & 0x88 == 0x80 | (before & 0x80) >> 4
+    else:
+        correct = c.csr == "mstatus"
+    return when("mstatus" in diffs and correct and (c.after("a", "mstatus") ^ after) & ~0x88 == 0, {"mstatus"})
 
 
 @rule("DEV-ISA-007", ISA_VM, SPEC)
@@ -263,7 +284,7 @@ def interrupt_enable_read(c: Context, diffs: set[str]) -> set[str]:
 @rule("DEV-ISA-008", ISA_VM, SPEC, stop=False)
 def unmodelled_csr_write(c: Context, diffs: set[str]) -> set[str]:
     """`mscratch`, `mie` and `mip` do not exist in Stage3Isa: a write is ignored."""
-    return diffs & {"mscratch", "mie", "mip"}
+    return diffs & {"mscratch", "mie", "mip"} & {c.csr}
 
 
 @rule("DEV-ISA-008", ISA_VM, SPEC)
@@ -289,7 +310,7 @@ def mret_to_reserved_mode(c: Context, diffs: set[str]) -> set[str]:
 def small_instruction_set(c: Context, diffs: set[str]) -> set[str]:
     """Instructions that the emulator does not have."""
     missing = {"divu", "remu", "slliw", "srliw", "sraiw", "subw", "sllw", "srlw", "sraw", "csrrsi", "csrrci", "sfence.vma"}
-    return when(c.name in missing and c.illegal("b") and not c.illegal("a"), diffs)
+    return when(c.name in missing and c.illegal("b") and c.retires("a", c.csr), diffs)
 
 
 @rule("DEV-VM-002", ISA_VM)

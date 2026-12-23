@@ -146,6 +146,46 @@ class Rules(unittest.TestCase):
         self.assertEqual(compare(cmp.ISA_VM, [a], [b.replace("a00000080", "a00000081")])[0].items, ["mstatus"])
         self.assertEqual(compare(cmp.ISA_VM, [a, f"80000004 {NOP:08x} 3"], [b, f"80000004 {NOP:08x} 3 x7=1"])[0].step, 1)
 
+    def test_the_interrupt_enable_stack_of_the_emulator_is_checked(self) -> None:
+        """Stage3Isa leaves MIE (8) and MPIE (80) alone, so only the rule can say what they must become."""
+        mret, ecall = rv64.WORDS["mret"], rv64.WORDS["ecall"]
+        write = f"80000000 {rv64.encode('csrrw', rs1=5, csr=0x300):08x} 3 mstatus="
+        trap = f"80000004 {ecall:08x} 3 trap=11:0 pc=80000500 mcause=b mepc=80000004"
+        back = f"80000004 {mret:08x} 3 pc=80000500"
+        for start, a, b, accepted in [
+            ("a00001808", trap, f"{trap} mstatus=a00001880", True),
+            ("a00001808", trap, f"{trap} mstatus=a00001888", False),
+            ("a00001888", trap, f"{trap} mstatus=a00001800", False),
+            ("a00001880", back + " mstatus=a00000080", back + " mstatus=a00000088", True),
+            ("a00001888", back + " mstatus=a00000088", back + " mstatus=a00000080", False),
+            ("a00001808", f"80000004 {NOP:08x} 3", f"80000004 {NOP:08x} 3 mstatus=a00001800", False),
+        ]:
+            with self.subTest(b):
+                self.assertEqual(compare(cmp.ISA_VM, [write + start, a], [write + start, b])[0] is None, accepted)
+
+    def test_a_rule_accepts_only_what_the_instruction_does(self) -> None:
+        illegal = f"80000000 {{0:08x}} 3 trap=2:{{0:x}} pc=80000500 mcause=2"
+        for name, fields, pair, other in [
+            ("div", {}, cmp.ISA_SOC, "[80003000]=1"),
+            ("pp.zeroize", {"rs1": 6}, cmp.ISA_SOC, "[80001008]=0"),
+            ("sret", {}, cmp.ISA_SOC, "satp=0"),
+            ("subw", {}, cmp.ISA_VM, "x9=1"),
+            ("csrrsi", {"csr": 0x343}, cmp.ISA_VM, "mepc=1"),
+        ]:
+            word = rv64.encode(name, **fields)
+            traps, retires = illegal.format(word), f"80000000 {word:08x} 3"
+            for line, accepted in ((retires, True), (f"{retires} {other}", False)):
+                with self.subTest(line):
+                    lines = [[traps], [line]] if pair == cmp.ISA_SOC else [[line], [traps]]
+                    self.assertEqual(compare(pair, *lines)[0] is None, accepted)
+
+    def test_a_misaligned_jump_must_not_write_the_link_register(self) -> None:
+        jal = rv64.encode("jal", rd=1, imm=6)
+        jump = f"80000000 {jal:08x} 3 pc=80000006 x1=80000004"
+        trap = f"80000000 {jal:08x} 3 trap=0:80000006 pc=80000500 mepc=80000000 mtval=80000006"
+        self.assertIsNone(compare(cmp.ISA_VM, [jump], [trap])[0])
+        self.assertIsNotNone(compare(cmp.ISA_VM, [jump], [f"{trap} x1=80000004"])[0])
+
     def test_an_outside_reference_uses_the_rules_for_the_specification(self) -> None:
         self.assertIsNone(compare(("lean-isa", "sail"), [f"80000000 {self.DIV:08x} 3 trap=2:{self.DIV:x}"], [f"80000000 {self.DIV:08x} 3 x5=1"])[0])
         subw = rv64.encode("subw", rd=5, rs1=6, rs2=7)
