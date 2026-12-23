@@ -82,7 +82,7 @@ class TestRv64EnumSearch(unittest.TestCase):
         self.assertEqual(self.search("p61_add", "6", "--ops", "add sub sltu", "--imm", "slli 3 srli 3 61"), (0, []))
 
     def test_bad_arguments_are_refused(self) -> None:
-        for args in (("p61_add",), ("nothing", "3"), ("p61_add", "3", "--ops", "div"), ("p61_add", "3", "--imm", "slli 64"), ("p61_add", "0")):
+        for args in (("p61_add",), ("nothing", "3"), ("p61_add", "3", "--ops", "div"), ("p61_add", "3", "--ops", "add add"), ("p61_add", "3", "--imm", "slli 64"), ("p61_add", "0")):
             res = subprocess.run([str(self.exe), *args], capture_output=True, text=True)
             self.assertEqual(res.returncode, 2, args)
 

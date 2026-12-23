@@ -37,7 +37,9 @@
 //      one of a few values or in one of a few intervals that depend on y and the goal (for `add` it is
 //      `goal - y`). `Filter` collects them for all y; only an x that passes is tried with every last
 //      instruction on all test vectors. Cases without such a description let every x pass.
-// Test vectors are only added, never removed, so a length that was excluded stays excluded.
+// Test vectors are only added, never removed, so a length that was excluded stays excluded. A run with
+// --part does not search the shorter lengths. Its `none` counts only if another run has excluded them
+// without adding test vectors (it prints their number for each length).
 //
 // RESULTS, in ALU instructions, with the default instructions of each target:
 //   ct_eq      2    nothing shorter
@@ -511,7 +513,7 @@ private:
                     if (y > g) {
                         p.hasRange = true, p.lo = (u64)((((u128)g << 64) + (y - 1)) / y);
                         p.width = (u64)((((u128)g << 64) + ~0ULL) / y) - p.lo;
-                    }
+                    } else if (!y && !g) p.allByMul = true;
                     break;
                 default: p.all |= g <= 1; break;  // sltu, slt
             }
@@ -676,6 +678,7 @@ InstructionSet parseSet(const std::string& ops, const std::string& imms, int max
         const int op = (int)(std::find(OP_NAMES, OP_NAMES + NUM_OPS, token) - OP_NAMES);
         if (op < NUM_OPS) {
             if (isImm(op) != immediates) fail("`" + token + "` belongs to the other list");
+            if (!immediates && std::count(set.ops.begin(), set.ops.end(), op)) fail("`" + token + "` is listed twice");
             if (immediates) current = (Op)op; else set.ops.push_back((Op)op);
         } else {
             char* end;
@@ -725,6 +728,11 @@ Program randomProgram(Rng& r, const InstructionSet& set, int inputs, int length)
 
 // Takes random programs as the specification. The search has to find a program of that length or a shorter one.
 int selfTest(int rounds, int threads, u64 seed) {
+    // Random programs hardly reach this: the goal and one factor of the last `mulhu` are 0 on the first test vector.
+    const auto product = [](const Input& x) { return mulhu(~x[0], x[1] >> 60); };
+    const auto smallFirst = [](Rng& q, int i) { return Input{q(), i % 2 ? q() : q() >> 8, 0}; };
+    if (Search(makeProblem(2, product, smallFirst), parseSet("mulhu", "srli 60 xori -1", 2), threads, 1, true).upTo(3).length != 3)
+        return puts("self-test FAILED: mulhu by a value that is 0 on the first test vector"), 1;
     Rng r(seed);
     int inconclusive = 0;
     for (int round = 0; round < rounds;) {
@@ -786,7 +794,7 @@ int main(int argc, char** argv) {
     const std::string useOps = hasOps ? ops : t->ops, useImms = hasImms ? imms : t->imms;
     printf("%s: %s\n  ops: %s\n  immediates: %s\n  at most %d multiplications%s\n", t->name, t->summary, useOps.c_str(), useImms.c_str(), maxMul,
            wrong ? "\n  CONTROL: one expected result is wrong" : "");
-    if (parts > 1) printf("  part %d of %d of length %d; shorter lengths are not searched\n", part, parts, maxLength);
+    if (parts > 1) printf("  part %d of %d of length %d; shorter lengths are not searched (see `--part` in the source)\n", part, parts, maxLength);
     const Outcome o = Search(problem, parseSet(useOps, useImms, maxMul), threads, (size_t)show, false).upTo(maxLength, part - 1, parts);
     for (const Program& p : o.programs) print(p, t->inputs);
     if (o.trivial) puts("no instruction is needed: the result is always zero or an input");
