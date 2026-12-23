@@ -14,7 +14,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from rv64 import CSRS, LOADS, MASK64, STORES, encode
+from rv64 import CSRS, LOADS, MASK64, STORES, csr_exists, encode
 
 DRAM = 0x80000000
 DRAM_SIZE = 0x10000
@@ -536,6 +536,9 @@ def directed_programs() -> list[Program]:
         for csr in ("cycle", "mhartid"):
             for name, source in (("csrrw", 0), ("csrrs", 5), ("csrrc", 5), ("csrrwi", 1), ("csrrs", 0), ("csrrc", 0)):
                 b.i(name, rd=6, rs1=source, csr=CSRS[csr])
+        for source in (1, 0):  # the emulator does not have these two instructions, so they come last
+            for name in CSR_OPS["isa"]:
+                b.i(name, rd=6, rs1=source, csr=CSRS["mhartid"])
 
     programs.append(machine_program("read-only-csrs", read_only_csrs))
 
@@ -681,11 +684,13 @@ def directed_programs() -> list[Program]:
     programs.append(machine_program("mprv", mprv))
 
     def return_with_mprv(name: str, mstatus: int):
+        """MPIE and SPIE are set as well."""
+
         def body(b: Builder) -> None:
             b.csrw("pmpaddr0", ALLOW_ALL[1])
             b.csrw("pmpcfg0", ALLOW_ALL[0])
             b.csrw(name[0] + "epc", U_CODE)
-            b.csrw("mstatus", 0xA00000000 | 1 << 17 | mstatus)
+            b.csrw("mstatus", 0xA00000000 | 1 << 17 | 0xA0 | mstatus)
             b.i(name)
             b.at(U_CODE, lambda: b.i("ecall"))
 
@@ -707,21 +712,55 @@ def directed_programs() -> list[Program]:
     programs.append(machine_program("uart-wide-access", lambda b: [uart(b), b.i("sw", rs1=20, rs2=5)]))
     programs.append(machine_program("uart-window", lambda b: [uart(b), b.i("lb", rd=7, rs1=20, imm=8)]))
 
+    def uart_from_user_mode(b: Builder) -> None:
+        pointer(b, 20, UART)
+        b.i("sb", rs1=20, rs2=20, imm=0)
+        b.i("lbu", rd=6, rs1=20, imm=5)
+
+    programs.append(user_program("uart-behind-pmp", uart_from_user_mode, ((NAPOT, napot(UART, 0x1000)),)))
+
+    def many_bytes(b: Builder) -> None:
+        """More bytes than a small buffer holds."""
+        b.li(20, UART)
+        b.i("addi", rd=COUNTER, imm=20)
+        for _ in range(16):
+            b.i("sb", rs1=20, rs2=COUNTER)
+        b.i("addi", rd=COUNTER, rs1=COUNTER, imm=-1)
+        b.i("bne", rs1=COUNTER, imm=-4 * 17)
+
+    programs.append(machine_program("uart-320-bytes", many_bytes))
+
     def one(name: str, *instructions: tuple[str, dict[str, int]]) -> None:
         programs.append(machine_program(name, lambda b: [b.li(5, MASK64), b.li(6, 12345), *(b.i(n, **o) for n, o in instructions)]))
 
     one("unknown-csr", ("csrrw", {"rs1": 5, "csr": CSRS["mscratch"]}), ("csrrs", {"rd": 7, "csr": CSRS["mscratch"]}))
     unmodelled = [CSRS[name] for name in ("mcounteren", "scounteren", "menvcfg", "senvcfg", "medeleg", "mideleg")]
     one("other-unmodelled-csrs", *(("csrrw", {"rs1": 5, "csr": csr}) for csr in unmodelled), ("csrrs", {"rd": 7, "csr": unmodelled[-1]}))
-    one("interrupt-csrs", ("csrrw", {"rs1": 5, "csr": CSRS["mie"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mip"]}))
+    one("interrupt-csrs", *(("csrrw", {"rs1": 5, "csr": CSRS[name]}) for name in ("mie", "mip")), ("csrrs", {"rd": 7, "csr": CSRS["mip"]}), ("csrrs", {"rd": 7, "csr": CSRS["mie"]}))
     one("misa", ("csrrs", {"rd": 7, "csr": CSRS["misa"]}))
     one("minstret", ("csrrs", {"rd": 7, "csr": CSRS["minstret"]}))
     one("mcycle", ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mcycle"]}), ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}))
     one("ebreak", ("ebreak", {}), ("csrrs", {"rd": 7, "csr": CSRS["mtval"]}))
     one("reserved-pmpcfg", ("csrrwi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
+    one("csrrsi-reserved-pmpcfg", ("csrrsi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
+    one("csrrsi-mtvec-mode", ("csrrsi", {"rs1": 2, "csr": CSRS["mtvec"]}))
     one("mstatus-fields", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}))
     one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 3}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
     programs.append(machine_program("reserved-fence", lambda b: [b.word(encode("fence") | funct3 << 12) for funct3 in range(8)]))
+
+    def short_handler(b: Builder) -> None:
+        for name, operands in (("csrrs", {"rd": 5, "csr": CSRS["mepc"]}), ("addi", {"rd": 5, "rs1": 5, "imm": 4}), ("csrrw", {"rs1": 5, "csr": CSRS["mepc"]}), ("mret", {})):
+            b.i(name, **operands)
+
+    # Every CSR instruction has its own check in the Lean models. These addresses are next to a CSR that exists, and
+    # none of them is read-only, so that only the check whether the CSR exists can refuse the access.
+    gaps = [csr for csr in range(0xC00) if not csr_exists(csr) and (csr_exists(csr - 1) or csr_exists(csr + 1))]
+    absent = [*gaps, 0x000, 0x7C0, CSRS["merasure"] - 1, CSRS["mtoggle"] + 1]
+
+    def absent_csrs(name: str):
+        return lambda b: [b.at(HANDLER, lambda: short_handler(b)), *(b.i(name, rd=6, rs1=1, csr=csr) for csr in absent)]
+
+    programs += [machine_program(f"{name}-of-csrs-that-do-not-exist", absent_csrs(name)) for names in CSR_OPS.values() for name in names]
 
     def csr_sweep(first: int) -> Program:
         """Reads 256 CSR addresses, except the few that a rule of `compare.py` is about. Longer programs are slow in Lean."""
@@ -730,7 +769,7 @@ def directed_programs() -> list[Program]:
 
         def body(b: Builder) -> None:
             b.at(start, lambda: [*(b.i("csrrs", rd=6, csr=csr) for csr in range(first, first + 256) if csr not in skip), b.i("wfi")])
-            b.at(HANDLER, lambda: [b.i("csrrs", rd=5, csr=CSRS["mepc"]), b.i("addi", rd=5, rs1=5, imm=4), b.i("csrrw", rs1=5, csr=CSRS["mepc"]), b.i("mret")])
+            b.at(HANDLER, lambda: short_handler(b))
             b.i("jal", imm=start - b.pc)
 
         program = machine_program(f"csr-sweep-from-{first:03x}", body)
@@ -796,6 +835,7 @@ def directed_programs() -> list[Program]:
     for csr in ("sstatus", "stvec", "sscratch", "sepc", "scause", "stval"):
         one(f"csr-{csr}", ("csrrw", {"rs1": 5, "csr": CSRS[csr]}), ("csrrs", {"rd": 7, "csr": CSRS[csr]}))
     one("op-sret", ("sret", {}))
+    one("sret-with-every-bit-of-mstatus", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}), ("sret", {}))
 
     def mac_unit(b: Builder) -> None:
         b.li(20, MMIO)
@@ -806,6 +846,24 @@ def directed_programs() -> list[Program]:
             b.i("ld", rd=6, rs1=20, imm=8 * i)
 
     programs.append(machine_program("mac-unit", mac_unit))
+
+    # The first access to the devices, because the comparison with `Stage3Isa` ends there.
+    program = machine_program("zeroizer", lambda b: [b.li(20, MMIO), b.i("addi", rd=5, imm=0x18), b.i("sd", rs1=20, rs2=5, imm=0x40)])
+    program.words |= {VAULT + 0x18: 0x89ABCDEF, VAULT + 0x1C: 0x01234567}
+    programs.append(program)
+
+    def locked_mac_unit(b: Builder) -> None:
+        """A locked PMP entry forbids M-mode first every access to the devices and then the stores."""
+        for i, permissions in enumerate((0, PMP_R)):
+            b.csrw(f"pmpaddr{i}", napot(MMIO + 0x40 * (1 - i), 0x40))
+            b.csrw("pmpcfg0", (LOCK | NAPOT | permissions) << 8 * i)
+        b.li(20, MMIO)
+        for offset in (0x40, 0, 0x20):
+            b.i("sd", rs1=20, rs2=5, imm=offset)
+        b.i("ld", rd=6, rs1=20, imm=0x40)
+        b.i("ld", rd=6, rs1=20)
+
+    programs.append(machine_program("mac-unit-behind-pmp", locked_mac_unit))
 
     def vault(b: Builder) -> None:
         pointer(b, 20, VAULT)
@@ -829,6 +887,7 @@ def directed_programs() -> list[Program]:
 
     def translated(b: Builder) -> None:
         pointer(b, 20, page)
+        b.i("add", rd=7, rs1=20, rs2=20)
         b.i("ld", rd=6, rs1=20)
         b.i("sd", rs1=20, rs2=20, imm=8)
         pointer(b, 20, page + 0x1000)  # is not mapped

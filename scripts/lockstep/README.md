@@ -51,7 +51,8 @@ A new difference is a bug in one of the models or a new entry in `isa/DEVIATIONS
 - `compare.py`: reading of traces, the rules, the comparison.
 - `sail.py`: runs the simulator of the Sail model and converts its log.
 - `lockstep.py`: runs the models, minimises failing programs, checks the coverage.
-- `faults.py`: the faults for `lockstep.py faults`.
+- `faults.py`: the faults for `lockstep.py faults`. In some of them the changed `soc-wasm` takes the place of a Lean
+  model, to show that the test finds an error that `SocCore` and `soc-wasm` have in common, or one of `Stage3Isa`.
 - `silicon/PhysProofSoC/LockstepTrace.lean` and `twins/`: the programs that print the traces.
 
 `scripts/test_lockstep.py` tests the Python part without Lean and Cargo.

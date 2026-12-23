@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare as cmp  # noqa: E402
 import sail  # noqa: E402
-from faults import FAULTS  # noqa: E402
+from faults import FAULTS, Fault  # noqa: E402
 from generate import DRAM, Program, directed_programs, parse, random_programs  # noqa: E402
 from rv64 import TABLE, WORDS, disassemble  # noqa: E402
 
@@ -67,11 +67,13 @@ Trace = tuple[list[str], str]  # the lines of the steps, and the last line
 
 @dataclass(frozen=True)
 class Models:
-    """The command of each producer. `twins` is a different program when a fault is tested."""
+    """The command of each producer. When a fault is tested, `twins` is a different program, and `soc-wasm` can take
+    the place of a Lean model."""
 
     lean: str = str(REPO / "silicon" / ".lake" / "build" / "bin" / "lockstep_trace")
     twins: str = str(OUT / "target" / "release" / "lockstep-twins")
     sail: str | None = None
+    replaced: str = ""
 
     @property
     def pairs(self) -> tuple[tuple[str, str], ...]:
@@ -80,6 +82,8 @@ class Models:
     def trace(self, model: str, programs: Path) -> dict[str, Trace]:
         if model == "sail":
             return sail.Simulator(self.sail).trace(parse(programs.read_text(encoding="utf-8")), programs.parent)
+        if model == self.replaced:
+            model = "soc-wasm"
         command = [self.lean, model, str(programs), str(SHARD)] if model.startswith("lean-") else [self.twins, model, str(programs)]
         proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if proc.returncode != 0:
@@ -379,16 +383,19 @@ class FaultRunner:
             self.cache[model, number] = Models().trace(model, self.shard(number)[1])
         return self.cache[model, number]
 
-    def find(self, pair: tuple[str, str], models: Models) -> cmp.Divergence | None:
-        """The first program on which the changed model differs and the unchanged one does not."""
+    def find(self, fault: Fault, models: Models) -> cmp.Divergence | None:
+        """The first program on which the changed model differs and the unchanged one, in the same place, does not."""
         for number in shards(self.count):
             programs, path = self.shard(number)
-            expected, changed = self.trace(pair[0], number), models.trace(pair[1], path)
+            changed, unchanged = models.trace(fault.model, path), self.trace(fault.model, number)
+
+            def differ(program: Program, traces: dict[str, Trace]) -> cmp.Divergence | None:
+                ta, tb = ((traces if model == fault.place else self.trace(model, number))[program.name] for model in fault.pair)
+                return cmp.compare(program, fault.pair, ta, tb, cmp.Tally())
+
             for program in programs:
-                if divergence := cmp.compare(program, pair, expected[program.name], changed[program.name], cmp.Tally()):
-                    unchanged = self.trace(pair[1], number)[program.name]
-                    if cmp.compare(program, pair, expected[program.name], unchanged, cmp.Tally()) is None:
-                        return divergence
+                if (divergence := differ(program, changed)) and differ(program, unchanged) is None:
+                    return divergence
         return None
 
 
@@ -410,14 +417,15 @@ def command_faults(args: argparse.Namespace) -> int:
             continue
         source.write_text(original.replace(fault.old, fault.new), encoding="utf-8")
         # A fault can leave a name unused.
-        models = Models(twins=cargo_build(copy / CRATES[0], OUT / "faults-target", RUSTFLAGS="-Awarnings"))
-        divergence = runner.find(next(pair for pair in cmp.PAIRS if pair[1] == fault.model), models)
+        twins = cargo_build(copy / CRATES[0], OUT / "faults-target", RUSTFLAGS="-Awarnings")
+        models = Models(twins=twins, replaced=fault.place if fault.place != fault.model else "")
+        divergence = runner.find(fault, models)
         source.write_text(original, encoding="utf-8")
         if divergence is None:
-            print(f"NOT FOUND  {fault.name} ({fault.model})")
+            print(f"NOT FOUND  {fault.name} ({fault.place})", flush=True)
             missed.append(fault.name)
             continue
-        print(f"found      {fault.name} ({fault.model}): program {divergence.program.name}, step {divergence.step}, {', '.join(divergence.items)}", flush=True)
+        print(f"found      {fault.name} ({fault.place}): program {divergence.program.name}, step {divergence.step}, {', '.join(divergence.items)}", flush=True)
         if args.minimise:
             report(divergence, models)
     shutil.rmtree(copy)

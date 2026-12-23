@@ -1,7 +1,10 @@
 """Faults for `lockstep.py faults`: each replaces one piece of text in a copy of a Rust model.
 
-A fault that is not found means that the programs of the CI run are too weak. If the text has changed
-because the model has changed, adapt the fault.
+A fault that is not found means that the programs of the CI run are too weak, or that a rule in
+`compare.py` accepts too much. If the text has changed because the model has changed, adapt the fault.
+
+The Lean models are not changed here. `core` and `stage3` stand for an error in one of them: the changed
+`soc-wasm` takes its place, so the test has to find the error without the pair of `SocCore` and `soc-wasm`.
 """
 from __future__ import annotations
 
@@ -15,14 +18,35 @@ class Fault:
     file: str
     old: str
     new: str
+    pair: tuple[str, str]
+    place: str  # the machine of the pair that the changed model takes the place of
+
+
+SOC_WASM = "silicon/crates/soc-wasm/src/lib.rs"
 
 
 def soc(name: str, old: str, new: str) -> Fault:
-    return Fault(name, "soc-wasm", "silicon/crates/soc-wasm/src/lib.rs", old, new)
+    return Fault(name, "soc-wasm", SOC_WASM, old, new, ("lean-soc", "soc-wasm"), "soc-wasm")
+
+
+def core(name: str, old: str, new: str) -> Fault:
+    return Fault(name, "soc-wasm", SOC_WASM, old, new, ("lean-isa", "lean-soc"), "lean-soc")
+
+
+def stage3(name: str, old: str, new: str) -> Fault:
+    return Fault(name, "soc-wasm", SOC_WASM, old, new, ("lean-isa", "vm-isa-rv64"), "lean-isa")
 
 
 def vm(name: str, old: str, new: str) -> Fault:
-    return Fault(name, "vm-isa-rv64", "metal/tcb/vm-isa-rv64/src/exec.rs", old, new)
+    return Fault(name, "vm-isa-rv64", "metal/tcb/vm-isa-rv64/src/exec.rs", old, new, ("lean-isa", "vm-isa-rv64"), "vm-isa-rv64")
+
+
+READ_OR_SET = "if next.priv_mode < min_priv || (rs1 != 0 && ro) || !csr_exists(csr) {"
+WRITE = "if next.priv_mode < min_priv || ro || !csr_exists(csr) {"
+MMIO_PMP = "arch.pmp_allow_range_priv(arch.priv_mode, pa, width, acc.pmp_mask())"
+CSR_WRITE = "next.write_csr(csr, nv);"
+OVERFLOW = "let _end = addr.checked_add(width - 1).ok_or(fault)?;"
+UART_PAGE = "(UART0_MMIO_BASE..UART0_MMIO_BASE + UART0_MMIO_SIZE).contains(&addr)"
 
 
 FAULTS = [
@@ -61,7 +85,7 @@ FAULTS = [
     soc("sret does not restore SIE", "| 0x20 | ((next.mstatus & 0x20) >> 4);", "| 0x20;"),
     soc("mret keeps MPRV", "next.mstatus &= !0x2_0000;", ""),
     soc("sret keeps MPRV", "(next.mstatus & !0x2_0122)", "(next.mstatus & !0x0122)"),
-    soc("a CSR that does not exist reads 0", "if next.priv_mode < min_priv || (rs1 != 0 && ro) || !csr_exists(csr) {", "if next.priv_mode < min_priv || (rs1 != 0 && ro) {"),
+    soc("a CSR that does not exist reads 0", READ_OR_SET, "if next.priv_mode < min_priv || (rs1 != 0 && ro) {"),
     soc("one CSR too many exists", "0x3B0..=0x3BF", "0x3B0..=0x3C0"),
     soc("MPP can hold 2", "if (m >> 11) & 3 == 2 { m & !0x1800 } else { m }", "m"),
     soc("mstatus has a field too many", "0x7E_19AA", "0x7E_39AA"),
@@ -94,4 +118,47 @@ FAULTS = [
     vm("mtvec can have a reserved mode", "if val & 0b10 != 0 { (val & !0b11) | (old & 0b11) } else { val }", "{ let _ = old; val }"),
     vm("satp can have an unsupported mode", "if matches!(val >> 60, 0 | 8) { val } else { old }", "{ let _ = old; val }"),
     vm("a store at the end of RAM writes a part of its bytes", "if !(0..width).all(|i| self.is_mapped(addr + i)) {", "if false {"),
+    # Errors that the rules in compare.py or the programs once missed.
+    *(
+        soc(f"{name} accepts a CSR that does not exist", text, text.replace("!csr_exists(csr)", f"(f3 != {funct3} && !csr_exists(csr))"))
+        for name, funct3, text in [("csrrw", 1, WRITE), ("csrrwi", 5, WRITE), ("csrrs", 2, READ_OR_SET), ("csrrc", 3, READ_OR_SET), ("csrrsi", 6, READ_OR_SET), ("csrrci", 7, READ_OR_SET)]
+    ),
+    soc("csrrsi and csrrci can write a read-only CSR", READ_OR_SET, READ_OR_SET.replace("&& ro", "&& ro && f3 < 6")),
+    soc("the log of the UART holds 256 bytes", "UART_BUF_CAP: usize = 0x1_0000;", "UART_BUF_CAP: usize = 256;"),
+    soc("a trap without a handler does not stop the machine", "self.trapped = true;", ""),
+    soc("PMP does not protect the devices from M-mode", MMIO_PMP, f"(arch.priv_mode == PRIV_M && pa >> 12 == 0x10001) || {MMIO_PMP}"),
+    core("PMP does not protect the devices from M-mode", MMIO_PMP, f"(arch.priv_mode == PRIV_M && pa >> 12 == 0x10001) || {MMIO_PMP}"),
+    core("sepc keeps its low bits", "self.sepc = legal_epc(v)", "self.sepc = v"),
+    core("stvec can have a reserved mode", "self.stvec = legal_tvec(self.stvec, v)", "self.stvec = v"),
+    core("sstatus can set every bit", "self.mstatus = legal_mstatus(self.mstatus, merged);", "self.mstatus = merged;"),
+    core("sscratch loses a bit", "self.sscratch = v,", "self.sscratch = v & !1,"),
+    core("sret keeps MPRV", "(next.mstatus & !0x2_0122)", "(next.mstatus & !0x0122)"),
+    core("a store to the zeroizer writes 1", f"{' ' * 52}pwrite = Some((slot, 8, 0));", "pwrite = Some((slot, 8, 1));"),
+    stage3("csrrsi accepts a CSR that does not exist", READ_OR_SET, READ_OR_SET.replace("!csr_exists(csr)", "(f3 != 6 && !csr_exists(csr))")),
+    stage3("csrrci accepts a CSR that does not exist", READ_OR_SET, READ_OR_SET.replace("!csr_exists(csr)", "(f3 != 7 && !csr_exists(csr))")),
+    stage3("csrrsi stores every value in pmpcfg0", CSR_WRITE, f"if f3 == 6 && csr == CSR_PMPCFG0 {{ next.pmpcfg0 = nv }} else {{ {CSR_WRITE} }}"),
+    stage3("csrrsi stores every value in mtvec", CSR_WRITE, f"if f3 == 6 && csr == CSR_MTVEC {{ next.mtvec = nv }} else {{ {CSR_WRITE} }}"),
+    vm("PMP does not protect the UART", OVERFLOW, f"{OVERFLOW} if {UART_PAGE} {{ return Ok(()); }}"),
+    vm("the UART sends another byte", "self.uart_tx.push(byte);", "self.uart_tx.push(byte ^ 1);"),
+    vm("the UART loses the byte", "self.uart_tx.push(byte);", ""),
+    vm("the UART is never ready", "5 => 0x60,", "5 => 0,"),
+    vm("a register of the UART reads back wrongly", "0..=7 => self.uart_regs[reg_off],", "0..=7 => self.uart_regs[reg_off] ^ 1,"),
+    vm("mret to S-mode keeps MPRV", "self.mstatus &= !(1 << 17); // MPRV", "if mpp != 1 { self.mstatus &= !(1 << 17); }"),
+    vm("mret to S-mode clears MIE", "self.mstatus |= (mpie << 3) | (1 << 7);", "self.mstatus |= (if mpp == 1 { 0 } else { mpie } << 3) | (1 << 7);"),
+    vm("mret to S-mode goes to 0", "next_pc = self.mepc & !0b11;", "next_pc = if mpp == 1 { 0 } else { self.mepc & !0b11 };"),
+    vm(
+        "add is wrong in U-mode if satp has a mode",
+        "self.set_reg(rd, self.reg(rs1).wrapping_add(self.reg(rs2)));",
+        "self.set_reg(rd, if self.priv_mode == PrivMode::User && self.satp >> 60 != 0 { 1 } else { self.reg(rs1).wrapping_add(self.reg(rs2)) });",
+    ),
+    vm("mscratch stores another value", "self.mscratch = val", "self.mscratch = val ^ 0xFF00"),
+    vm("mie stores every bit", "self.mie = val & 0x888", "self.mie = val"),
+    vm("mip can be written", "csr::MIP => {}", "csr::MIP => self.mip = val,"),
+    vm(
+        "the trap of subw changes mstatus",
+        "Err(_) => return self.raise_trap(TrapCause::IllegalInstruction, word as u64),",
+        "Err(_) => { if word & 0xFE00_707F == 0x4000_003B { self.mstatus ^= 8; } return self.raise_trap(TrapCause::IllegalInstruction, word as u64); }",
+    ),
+    vm("a trap without a handler does not write mcause", "self.mcause = cause as u64;", "if self.mtvec != 0 { self.mcause = cause as u64; }"),
+    vm("a trap without a handler does not stop the machine", "if self.stopped.is_some() {", "if self.stopped == Some(HaltReason::MmodeWfi) {"),
 ]
