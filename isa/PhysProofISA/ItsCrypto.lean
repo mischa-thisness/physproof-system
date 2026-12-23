@@ -176,10 +176,8 @@ private theorem isPrime_dvd_mul {p a b : Nat} (hp : IsPrime p) (h : p ∣ a * b)
   · exact Or.inr ((isPrime_coprime_of_not_dvd hp ha).dvd_of_dvd_mul_left h)
 
 private theorem isPrime_not_dvd_of_lt {p a : Nat} (hpos : 0 < a) (hlt : a < p) :
-    ¬ (p ∣ a) := by
-  intro hd
-  have hle : p ≤ a := Nat.le_of_dvd hpos hd
-  omega
+    ¬ (p ∣ a) :=
+  fun hd => Nat.not_le_of_lt hlt (Nat.le_of_dvd hpos hd)
 
 /-- Self-contained binomial coefficients for Freshman's Dream / Fermat's Little Theorem. -/
 private def binom : Nat → Nat → Nat
@@ -191,13 +189,13 @@ private theorem binom_gt (n k : Nat) (h : n < k) : binom n k = 0 := by
   induction n generalizing k with
   | zero =>
     cases k with
-    | zero => omega
+    | zero => exact absurd h (Nat.lt_irrefl 0)
     | succ _ => rfl
   | succ m ih =>
     cases k with
-    | zero => omega
+    | zero => exact absurd h (Nat.not_lt_zero _)
     | succ j =>
-      simp only [binom, ih j (by omega), ih (j + 1) (by omega), Nat.add_zero]
+      simp only [binom, ih j (Nat.lt_of_succ_lt_succ h), ih (j + 1) (Nat.lt_of_succ_lt h), Nat.add_zero]
 
 private theorem binom_self (n : Nat) : binom n n = 1 := by
   induction n with
@@ -210,7 +208,7 @@ private theorem binom_one (n : Nat) : binom n 1 = n := by
   | zero => rfl
   | succ m ih =>
     simp only [binom, ih]
-    omega
+    exact Nat.add_comm 1 m
 
 private theorem mul_binom_succ (n k : Nat) :
     (k + 1) * binom (n + 1) (k + 1) = (n + 1) * binom n k := by
@@ -223,7 +221,7 @@ private theorem mul_binom_succ (n k : Nat) :
     cases k with
     | zero =>
       simp only [Nat.zero_add, Nat.one_mul, binom_one, binom, Nat.mul_one]
-      omega
+      rw [Nat.add_comm 1 m, Nat.add_comm 1]
     | succ j =>
       have h1 := ih j
       have h2 := ih (j + 1)
@@ -240,12 +238,12 @@ private theorem mul_binom_succ (n k : Nat) :
                    (m + 1) * binom m j + (m + 1) * binom m (j + 1) := by
         simp only [binom, Nat.mul_add]
       rw [hlhs, hterm1, h1, h2, hrhs, hrhs1]
-      omega
+      exact Nat.add_right_comm _ _ _
 
 private theorem prime_dvd_binom {p k : Nat} (hp : IsPrime p) (hpos : 0 < k) (hlt : k < p) :
     p ∣ binom p k := by
-  obtain ⟨m, rfl⟩ : ∃ m, p = m + 1 := ⟨p - 1, by have := hp.1; omega⟩
-  obtain ⟨j, rfl⟩ : ∃ j, k = j + 1 := ⟨k - 1, by omega⟩
+  obtain ⟨m, rfl⟩ : ∃ m, p = m + 1 := ⟨p - 1, (Nat.sub_add_cancel (Nat.le_of_lt hp.1)).symm⟩
+  obtain ⟨j, rfl⟩ : ∃ j, k = j + 1 := ⟨k - 1, (Nat.sub_add_cancel hpos).symm⟩
   have hmul : (j + 1) * binom (m + 1) (j + 1) = (m + 1) * binom m j := mul_binom_succ m j
   have hdvd : (m + 1) ∣ (j + 1) * binom (m + 1) (j + 1) := ⟨binom m j, hmul⟩
   rcases isPrime_dvd_mul hp hdvd with h1 | h2
@@ -262,7 +260,7 @@ private theorem sumRange_add (f g : Nat → Nat) (n : Nat) :
   | zero => rfl
   | succ m ih =>
     simp only [sumRange, ih]
-    omega
+    exact Nat.add_add_add_comm _ _ _ _
 
 private theorem sumRange_mul_left (c : Nat) (f : Nat → Nat) (n : Nat) :
     c * sumRange f n = sumRange (fun i => c * f i) n := by
@@ -277,7 +275,7 @@ private theorem sumRange_shift (f : Nat → Nat) (n : Nat) :
   | zero => simp [sumRange]
   | succ m ih =>
     simp only [sumRange] at ih ⊢
-    omega
+    rw [ih, Nat.add_assoc]
 
 private theorem dvd_sumRange {p : Nat} {f : Nat → Nat} {n : Nat}
     (h : ∀ i, i < n → p ∣ f i) : p ∣ sumRange f n := by
@@ -319,12 +317,12 @@ private theorem binomial_expansion_one (a n : Nat) :
               sumRange (fun k => binom m (k + 1) * a ^ (k + 1)) m := by
       simp only [sumRange, binom_gt m (m + 1) (Nat.lt_succ_self m), Nat.zero_mul, Nat.add_zero]
     rw [h4, h5]
-    omega
+    exact Nat.add_left_comm _ _ _
 
 private theorem freshmans_dream_one {p : Nat} (hp : IsPrime p) (a : Nat) :
     (a + 1) ^ p % p = (a ^ p + 1) % p := by
   have hp1 : 1 ≤ p := Nat.le_trans (by decide : 1 ≤ 2) hp.1
-  obtain ⟨m, hm⟩ : ∃ m, p = m + 1 := ⟨p - 1, by omega⟩
+  obtain ⟨m, hm⟩ : ∃ m, p = m + 1 := ⟨p - 1, (Nat.sub_add_cancel hp1).symm⟩
   rw [binomial_expansion_one a p]
   have hsplit : sumRange (fun k => binom p k * a ^ k) (p + 1) =
                 (1 + a ^ p) + sumRange (fun k => binom p (k + 1) * a ^ (k + 1)) m := by
@@ -332,12 +330,12 @@ private theorem freshmans_dream_one {p : Nat} (hp : IsPrime p) (a : Nat) :
                  sumRange (fun k => binom p k * a ^ k) p + binom p p * a ^ p := rfl
     rw [hlast, binom_self, Nat.one_mul, hm, sumRange_shift]
     simp only [binom, Nat.pow_zero, Nat.mul_one]
-    omega
+    exact Nat.add_right_comm _ _ _
   rw [hsplit]
   have hdvd : p ∣ sumRange (fun k => binom p (k + 1) * a ^ (k + 1)) m := by
     apply dvd_sumRange
     intro i hi
-    exact Nat.dvd_mul_right_of_dvd (prime_dvd_binom hp (Nat.succ_pos i) (by omega)) _
+    exact Nat.dvd_mul_right_of_dvd (prime_dvd_binom hp (Nat.succ_pos i) (hm ▸ Nat.succ_lt_succ hi)) _
   rcases hdvd with ⟨q, hq⟩
   rw [hq, Nat.add_comm 1 (a ^ p), Nat.add_mul_mod_self_left]
 
@@ -346,19 +344,14 @@ private theorem fermat_pow_mod {p : Nat} (hp : IsPrime p) (a : Nat) :
   induction a with
   | zero =>
     have hpos : 0 < p := isPrime_pos hp
-    obtain ⟨m, rfl⟩ : ∃ m, p = m + 1 := ⟨p - 1, by omega⟩
+    obtain ⟨m, rfl⟩ : ∃ m, p = m + 1 := ⟨p - 1, (Nat.sub_add_cancel hpos).symm⟩
     simp [Nat.zero_pow (Nat.succ_pos m)]
   | succ k ih =>
     rw [freshmans_dream_one hp k]
     rw [Nat.add_mod, ih, ← Nat.add_mod]
 
-private theorem dvd_sub_of_mod_eq {x y p : Nat} (hle : y ≤ x) (hmod : x % p = y % p) :
-    p ∣ (x - y) := by
-  have hx : x = p * (x / p) + x % p := (Nat.div_add_mod x p).symm
-  have hy : y = p * (y / p) + y % p := (Nat.div_add_mod y p).symm
-  refine ⟨x / p - y / p, ?_⟩
-  rw [Nat.mul_sub]
-  omega
+private theorem dvd_sub_of_mod_eq {x y p : Nat} (hmod : x % p = y % p) : p ∣ (x - y) :=
+  Nat.dvd_of_mod_eq_zero (Nat.sub_mod_eq_zero_of_mod_eq hmod)
 
 /-- **Fermat's Little Theorem** (self-contained kernel proof): for any prime `p` and `a` with `¬ (p ∣ a)`,
     `a ^ (p - 1) ≡ 1 (mod p)`. -/
@@ -367,7 +360,7 @@ theorem fermat_little_theorem {p a : Nat} (hp : IsPrime p) (hnd : ¬ (p ∣ a)) 
   have h1 : a ^ p % p = a % p := fermat_pow_mod hp a
   have hpow : a ^ p = a * a ^ (p - 1) := by
     have hp1 : 1 ≤ p := Nat.le_trans (by decide) hp.1
-    conv => lhs; rw [show p = (p - 1) + 1 by omega]
+    conv => lhs; rw [(Nat.sub_add_cancel hp1).symm]
     rw [Nat.pow_succ, Nat.mul_comm]
   rw [hpow] at h1
   have hapos : 0 < a := by
@@ -375,14 +368,13 @@ theorem fermat_little_theorem {p a : Nat} (hp : IsPrime p) (hnd : ¬ (p ∣ a)) 
     | zero => exact absurd (Nat.dvd_zero p) hnd
     | succ _ => exact Nat.succ_pos _
   have hpowpos : 1 ≤ a ^ (p - 1) := Nat.one_le_pow (p - 1) a hapos
-  have hle : a ≤ a * a ^ (p - 1) := Nat.le_mul_of_pos_right a hpowpos
   have hsub : p ∣ a * (a ^ (p - 1) - 1) := by
     rw [Nat.mul_sub, Nat.mul_one]
-    exact dvd_sub_of_mod_eq hle h1
+    exact dvd_sub_of_mod_eq h1
   have hdvd : p ∣ (a ^ (p - 1) - 1) :=
     (isPrime_coprime_of_not_dvd hp hnd).dvd_of_dvd_mul_left hsub
   rcases hdvd with ⟨q, hq⟩
-  have heq : a ^ (p - 1) = 1 + p * q := by omega
+  have heq : a ^ (p - 1) = 1 + p * q := by rw [← hq, Nat.add_sub_cancel' hpowpos]
   rw [heq, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (by decide : 1 < 2) hp.1)]
 
 /-- Structurally recursive base-16 fast modular exponentiation (only 16 steps for 64-bit exponents). -/
@@ -402,7 +394,7 @@ theorem modPow16_eq (fuel a e m : Nat) (hf : e < 16 ^ fuel) :
     modPow16 fuel a e m = a ^ e % m := by
   induction fuel generalizing e with
   | zero =>
-    have he : e = 0 := by simp at hf; omega
+    have he : e = 0 := Nat.lt_one_iff.mp hf
     subst he; rfl
   | succ f ih =>
     unfold modPow16
@@ -410,122 +402,65 @@ theorem modPow16_eq (fuel a e m : Nat) (hf : e < 16 ^ fuel) :
     | zero => simp
     | succ k =>
       simp only [beq_iff_eq, Nat.add_one_ne_zero, ↓reduceIte]
-      have hdiv_lt : (k + 1) / 16 < 16 ^ f := by
-        have : 16 ^ (f + 1) = 16 * 16 ^ f := by rw [Nat.pow_succ, Nat.mul_comm]
-        omega
+      have hdiv_lt : (k + 1) / 16 < 16 ^ f :=
+        (Nat.div_lt_iff_lt_mul (by decide)).mpr (by rwa [Nat.pow_succ] at hf)
       rw [ih ((k + 1) / 16) hdiv_lt]
       have h2 : (a ^ ((k + 1) / 16) % m * (a ^ ((k + 1) / 16) % m)) % m =
                 a ^ (2 * ((k + 1) / 16)) % m := by
         rw [← Nat.mul_mod, ← Nat.pow_add, Nat.two_mul]
       have h4 : (a ^ (2 * ((k + 1) / 16)) % m * (a ^ (2 * ((k + 1) / 16)) % m)) % m =
                 a ^ (4 * ((k + 1) / 16)) % m := by
-        rw [← Nat.mul_mod, ← Nat.pow_add]; congr 2; omega
+        rw [← Nat.mul_mod, ← Nat.pow_add, ← Nat.add_mul]
       have h8 : (a ^ (4 * ((k + 1) / 16)) % m * (a ^ (4 * ((k + 1) / 16)) % m)) % m =
                 a ^ (8 * ((k + 1) / 16)) % m := by
-        rw [← Nat.mul_mod, ← Nat.pow_add]; congr 2; omega
+        rw [← Nat.mul_mod, ← Nat.pow_add, ← Nat.add_mul]
       have h16 : (a ^ (8 * ((k + 1) / 16)) % m * (a ^ (8 * ((k + 1) / 16)) % m)) % m =
                  a ^ (16 * ((k + 1) / 16)) % m := by
-        rw [← Nat.mul_mod, ← Nat.pow_add]; congr 2; omega
-      rw [h2, h4, h8, h16, ← Nat.mul_mod, ← Nat.pow_add]
-      congr 2
-      omega
+        rw [← Nat.mul_mod, ← Nat.pow_add, ← Nat.add_mul]
+      rw [h2, h4, h8, h16, ← Nat.mul_mod, ← Nat.pow_add, Nat.div_add_mod]
 
 /-! #### Pocklington Primality Criterion (4 Distinct Prime Factors of `p - 1`) -/
 
+/-- A predicate that holds at `b` has a least witness. -/
+private theorem exists_least {P : Nat → Prop} (b : Nat) (hb : P b) :
+    ∃ m, P m ∧ m ≤ b ∧ ∀ k, k < m → ¬ P k := by
+  induction b using Nat.strongRecOn with
+  | ind b ih =>
+    by_cases h : ∃ k, k < b ∧ P k
+    · rcases h with ⟨k, hkb, hk⟩
+      rcases ih k hkb hk with ⟨m, hm, hmk, hmin⟩
+      exact ⟨m, hm, Nat.le_trans hmk (Nat.le_of_lt hkb), hmin⟩
+    · exact ⟨b, hb, Nat.le_refl b, fun k hkb hk => h ⟨k, hkb, hk⟩⟩
+
 private theorem exists_prime_factor_le_sqrt {n : Nat} (hn : 2 ≤ n) (hcomp : ¬ IsPrime n) :
     ∃ r, IsPrime r ∧ r ∣ n ∧ r * r ≤ n := by
-  have hEx : ∃ d, 1 < d ∧ d < n ∧ d ∣ n := by
-    unfold IsPrime at hcomp
-    have hnotall : ¬ ∀ d, d ∣ n → d = 1 ∨ d = n := fun hall => hcomp ⟨hn, hall⟩
-    have hdec : ∀ k, (∀ d, 1 < d → d < k → ¬ (d ∣ n)) ∨ (∃ d, 1 < d ∧ d < k ∧ d ∣ n) := by
-      intro k
-      induction k with
-      | zero => exact Or.inl fun _ _ h => by omega
-      | succ j ih =>
-        rcases ih with hno | hex
-        · by_cases h1 : 1 < j ∧ j ∣ n
-          · exact Or.inr ⟨j, h1.1, Nat.lt_succ_self j, h1.2⟩
-          · left
-            intro d hd1 hdj hdvd
-            by_cases heq : d = j
-            · subst heq; exact h1 ⟨hd1, hdvd⟩
-            · exact hno d hd1 (by omega) hdvd
-        · rcases hex with ⟨d, h1, h2, h3⟩
-          exact Or.inr ⟨d, h1, Nat.lt_succ_of_lt h2, h3⟩
-    rcases hdec n with hno | hex
-    · exfalso
-      apply hnotall
-      intro d hdvd
-      have hdpos : 0 < d := Nat.pos_of_dvd_of_pos hdvd (by omega)
-      have hdle : d ≤ n := Nat.le_of_dvd (by omega) hdvd
-      by_cases h1 : d = 1
-      · exact Or.inl h1
-      · by_cases h2 : d = n
-        · exact Or.inr h2
-        · exact absurd hdvd (hno d (by omega) (by omega))
-    · exact hex
-  have hMin : ∀ k, (∃ d, 1 < d ∧ d ≤ k ∧ d ∣ n) →
-      ∃ r, 1 < r ∧ r ≤ k ∧ r ∣ n ∧ ∀ d, 1 < d → d < r → ¬ (d ∣ n) := by
-    intro k
-    induction k with
-    | zero => intro ⟨d, h1, h2, _⟩; omega
-    | succ j ih =>
-      intro hex
-      by_cases hprev : ∃ d, 1 < d ∧ d ≤ j ∧ d ∣ n
-      · rcases ih hprev with ⟨r, hr1, hrj, hrd, hmin⟩
-        exact ⟨r, hr1, Nat.le_succ_of_le hrj, hrd, hmin⟩
-      · rcases hex with ⟨d, hd1, hdle, hdd⟩
-        have hdj : d = j + 1 := Classical.byContradiction fun hne =>
-          hprev ⟨d, hd1, by omega, hdd⟩
-        subst hdj
-        refine ⟨j + 1, hd1, Nat.le_refl _, hdd, ?_⟩
-        intro t ht1 htlt htd
-        exact hprev ⟨t, ht1, by omega, htd⟩
-  rcases hEx with ⟨d0, hd01, hd0lt, hd0d⟩
-  rcases hMin (n - 1) ⟨d0, hd01, by omega, hd0d⟩ with ⟨r, hr1, hrle, hrdvd, hrmin⟩
-  refine ⟨r, ?_, hrdvd, ?_⟩
-  · refine ⟨by omega, ?_⟩
-    intro t htd
-    have htpos : 0 < t := Nat.pos_of_dvd_of_pos htd (by omega)
-    have htle : t ≤ r := Nat.le_of_dvd (by omega) htd
-    by_cases h1 : t = 1
-    · exact Or.inl h1
-    · by_cases h2 : t = r
-      · exact Or.inr h2
-      · exfalso
-        exact hrmin t (by omega) (by omega) (Nat.dvd_trans htd hrdvd)
+  have hn0 : 0 < n := Nat.lt_of_lt_of_le (by decide) hn
+  -- A divisor of `m > 0` other than `1` and `m` lies strictly between them.
+  have hbetween : ∀ {d m : Nat}, 0 < m → d ∣ m → d ≠ 1 → d ≠ m → 1 < d ∧ d < m := fun hm hd h1 h2 =>
+    ⟨Nat.lt_of_le_of_ne (Nat.pos_of_dvd_of_pos hd hm) (Ne.symm h1), Nat.lt_of_le_of_ne (Nat.le_of_dvd hm hd) h2⟩
+  have hEx : ∃ d, 1 < d ∧ d < n ∧ d ∣ n := Classical.byContradiction fun hno =>
+    hcomp ⟨hn, fun d hd => Classical.byContradiction fun hne =>
+      have h := hbetween hn0 hd (fun h1 => hne (Or.inl h1)) (fun h2 => hne (Or.inr h2))
+      hno ⟨d, h.1, h.2, hd⟩⟩
+  rcases hEx with ⟨d, hd1, hdn, hdd⟩
+  rcases exists_least (P := fun k => 1 < k ∧ k ∣ n) d ⟨hd1, hdd⟩ with ⟨r, ⟨hr1, hrdvd⟩, hrd, hmin⟩
+  refine ⟨r, ⟨hr1, fun t ht => Classical.byContradiction fun hne => ?_⟩, hrdvd, ?_⟩
+  · have h := hbetween (Nat.lt_of_succ_lt hr1) ht (fun h1 => hne (Or.inl h1)) (fun h2 => hne (Or.inr h2))
+    exact hmin t h.2 ⟨h.1, Nat.dvd_trans ht hrdvd⟩
   · rcases hrdvd with ⟨s, hs⟩
-    have hs1 : 1 < s := by
-      cases s with
-      | zero => simp at hs; omega
-      | succ s' =>
-        cases s' with
-        | zero => simp at hs; omega
-        | succ _ => omega
-    have hrs : r ≤ s := Classical.byContradiction fun hlt =>
-      hrmin s hs1 (by omega) ⟨r, by rw [Nat.mul_comm]; exact hs⟩
+    have hs1 : 1 < s := Nat.lt_of_not_le fun hle => by
+      have h : n ≤ r := hs ▸ Nat.le_trans (Nat.mul_le_mul_left r hle) (Nat.le_of_eq (Nat.mul_one r))
+      exact Nat.not_le_of_lt (Nat.lt_of_le_of_lt hrd hdn) h
+    have hrs : r ≤ s := Nat.le_of_not_lt fun hlt => hmin s hlt ⟨hs1, r, by rw [Nat.mul_comm]; exact hs⟩
     exact hs ▸ Nat.mul_le_mul_left r hrs
 
 private theorem exists_mult_order {a r N : Nat} (hN : 0 < N) (hpow : a ^ N % r = 1) :
     ∃ m, 0 < m ∧ m ≤ N ∧ a ^ m % r = 1 ∧ ∀ k, 0 < k → k < m → a ^ k % r ≠ 1 := by
-  have hMin : ∀ b, (∃ k, 0 < k ∧ k ≤ b ∧ a ^ k % r = 1) →
-      ∃ m, 0 < m ∧ m ≤ b ∧ a ^ m % r = 1 ∧ ∀ k, 0 < k → k < m → a ^ k % r ≠ 1 := by
-    intro b
-    induction b with
-    | zero => intro ⟨k, h1, h2, _⟩; omega
-    | succ j ih =>
-      intro hex
-      by_cases hprev : ∃ k, 0 < k ∧ k ≤ j ∧ a ^ k % r = 1
-      · rcases ih hprev with ⟨m, hm1, hmj, hmp, hmin⟩
-        exact ⟨m, hm1, Nat.le_succ_of_le hmj, hmp, hmin⟩
-      · rcases hex with ⟨k, hk1, hkle, hkp⟩
-        have hkj : k = j + 1 := Classical.byContradiction fun hne =>
-          hprev ⟨k, hk1, by omega, hkp⟩
-        subst hkj
-        refine ⟨j + 1, hk1, Nat.le_refl _, hkp, ?_⟩
-        intro t ht1 htlt htp
-        exact hprev ⟨t, ht1, by omega, htp⟩
-  exact hMin N ⟨N, hN, Nat.le_refl N, hpow⟩
+  rcases exists_least (P := fun k => 0 < k ∧ a ^ k % r = 1) N ⟨hN, hpow⟩ with ⟨m, ⟨hm0, hm⟩, hmN, hmin⟩
+  exact ⟨m, hm0, hmN, hm, fun k hk0 hkm hk => hmin k hkm ⟨hk0, hk⟩⟩
+
+private theorem pow_mod_eq_one {x r : Nat} (hr : 1 < r) (hx : x % r = 1) (e : Nat) : x ^ e % r = 1 := by
+  rw [Nat.pow_mod, hx, Nat.one_pow, Nat.mod_eq_of_lt hr]
 
 private theorem mult_order_dvd {a r m k : Nat} (hr : 2 ≤ r)
     (hmpos : 0 < m) (hmpow : a ^ m % r = 1)
@@ -537,15 +472,7 @@ private theorem mult_order_dvd {a r m k : Nat} (hr : 2 ≤ r)
       conv => lhs; rw [hdiv, Nat.pow_add]
       rw [Nat.mul_mod]
     have h2 : a ^ (m * (k / m)) % r = 1 := by
-      rw [Nat.pow_mul]
-      have hpow1 : ∀ e, (a ^ m) ^ e % r = 1 := by
-        intro e
-        induction e with
-        | zero => rw [Nat.pow_zero]; exact Nat.mod_eq_of_lt (by omega)
-        | succ e' ihe =>
-          rw [Nat.pow_succ, Nat.mul_mod, ihe, hmpow]
-          simp [Nat.mod_eq_of_lt (by omega : 1 < r)]
-      exact hpow1 (k / m)
+      rw [Nat.pow_mul]; exact pow_mod_eq_one hr hmpow (k / m)
     rw [h2, Nat.one_mul, Nat.mod_mod] at h1
     rw [← h1, hkpow]
   have hlt : k % m < m := Nat.mod_lt k hmpos
@@ -580,23 +507,24 @@ theorem pocklington_prime_4 {p a q1 q2 q3 q4 : Nat}
     IsPrime p := Classical.byContradiction fun hnot => by
   rcases exists_prime_factor_le_sqrt hp2 hnot with ⟨r, hrPrime, hrdvd, hrsq⟩
   have hr2 : 2 ≤ r := hrPrime.1
+  have hp1 : 0 < p - 1 := Nat.sub_pos_of_lt hp2
+  have hr1 : 0 < r - 1 := Nat.sub_pos_of_lt hr2
   have hrpow : a ^ (p - 1) % r = 1 := by
     rcases hrdvd with ⟨k, hk⟩
     have hmod : (a ^ (p - 1) % p) % r = a ^ (p - 1) % r := by
       rw [hk]; exact Nat.mod_mul_right_mod _ r k
-    rw [← hmod, hFermat, Nat.mod_eq_of_lt (by omega)]
+    rw [← hmod, hFermat, Nat.mod_eq_of_lt hr2]
   have hnd : ¬ (r ∣ a) := by
     intro hra
     have hpm : a ^ (p - 1) % r = 0 := by
-      obtain ⟨j, hj⟩ : ∃ j, p - 1 = j + 1 := ⟨p - 2, by omega⟩
-      rw [hj, Nat.pow_succ]
+      rw [← Nat.sub_add_cancel hp1, Nat.pow_succ]
       exact Nat.mod_eq_zero_of_dvd (Nat.dvd_mul_left_of_dvd hra _)
-    omega
+    rw [hpm] at hrpow; exact absurd hrpow (by decide)
   have hrFermat : a ^ (r - 1) % r = 1 := fermat_little_theorem hrPrime hnd
-  rcases exists_mult_order (by omega : 0 < p - 1) hrpow with ⟨m, hmpos, _, hmpow, hmmin⟩
+  rcases exists_mult_order hp1 hrpow with ⟨m, hmpos, _, hmpow, hmmin⟩
   have hmdvd_p : m ∣ p - 1 := mult_order_dvd hr2 hmpos hmpow hmmin hrpow
   have hmdvd_r : m ∣ r - 1 := mult_order_dvd hr2 hmpos hmpow hmmin hrFermat
-  have hmle : m ≤ r - 1 := Nat.le_of_dvd (by omega) hmdvd_r
+  have hmle : m ≤ r - 1 := Nat.le_of_dvd hr1 hmdvd_r
   have hfactor : ∀ q, IsPrime q → q ∣ p - 1 →
       Nat.gcd (a ^ ((p - 1) / q) % p - 1) p = 1 → q ∣ m := by
     intro q hqPrime hqdvd hgcd
@@ -608,31 +536,18 @@ theorem pocklington_prime_4 {p a q1 q2 q3 q4 : Nat}
         exact hcop.symm.dvd_of_dvd_mul_left hmdvd_p
       rcases hmdvd_q with ⟨t, ht⟩
       have hpow_r : a ^ ((p - 1) / q) % r = 1 := by
-        rw [ht, Nat.pow_mul]
-        have h1 : ∀ e, (a ^ m) ^ e % r = 1 := by
-          intro e
-          induction e with
-          | zero => rw [Nat.pow_zero]; exact Nat.mod_eq_of_lt (by omega)
-          | succ e' ihe =>
-            rw [Nat.pow_succ, Nat.mul_mod, ihe, hmpow]
-            simp [Nat.mod_eq_of_lt (by omega : 1 < r)]
-        exact h1 t
+        rw [ht, Nat.pow_mul]; exact pow_mod_eq_one hr2 hmpow t
       have hval_mod_r : (a ^ ((p - 1) / q) % p) % r = 1 := by
         rcases hrdvd with ⟨k, hk⟩
         have : (a ^ ((p - 1) / q) % p) % r = a ^ ((p - 1) / q) % r := by
           rw [hk]; exact Nat.mod_mul_right_mod _ r k
         rw [this, hpow_r]
-      have hge1 : 1 ≤ a ^ ((p - 1) / q) % p := Classical.byContradiction fun h0 => by
-        have hz : a ^ ((p - 1) / q) % p = 0 := by omega
-        rw [hz, Nat.zero_mod] at hval_mod_r
-        omega
       have hrdvd_sub : r ∣ (a ^ ((p - 1) / q) % p - 1) :=
-        dvd_sub_of_mod_eq hge1 (by rw [hval_mod_r, Nat.mod_eq_of_lt (by omega)])
+        dvd_sub_of_mod_eq (by rw [hval_mod_r, Nat.mod_eq_of_lt hr2])
       have hrdvd_gcd : r ∣ Nat.gcd (a ^ ((p - 1) / q) % p - 1) p :=
         Nat.dvd_gcd hrdvd_sub hrdvd
       rw [hgcd] at hrdvd_gcd
-      have := Nat.le_of_dvd (by decide) hrdvd_gcd
-      omega
+      exact Nat.not_le_of_lt hr2 (Nat.le_of_dvd (by decide) hrdvd_gcd)
   have hm1 : q1 ∣ m := hfactor q1 hq1 hd1 hg1
   have hm2 : q2 ∣ m := hfactor q2 hq2 hd2 hg2
   have hm3 : q3 ∣ m := hfactor q3 hq3 hd3 hg3
@@ -644,10 +559,11 @@ theorem pocklington_prime_4 {p a q1 q2 q3 q4 : Nat}
     Nat.Coprime.mul_left (Nat.Coprime.mul_left hc14 hc24) hc34
   have hmF : q1 * q2 * q3 * q4 ∣ m := coprime_mul_dvd hc123_4 hm123 hm4
   have hFle : q1 * q2 * q3 * q4 ≤ m := Nat.le_of_dvd hmpos hmF
-  have hFlt : q1 * q2 * q3 * q4 < r := by omega
+  have hFlt : q1 * q2 * q3 * q4 < r :=
+    Nat.lt_of_le_of_lt (Nat.le_trans hFle hmle) (Nat.sub_lt (Nat.lt_of_succ_lt hr2) (by decide))
   have hFsq_lt : (q1 * q2 * q3 * q4) * (q1 * q2 * q3 * q4) < r * r :=
     Nat.mul_lt_mul_of_lt_of_lt hFlt hFlt
-  omega
+  exact Nat.lt_irrefl p (Nat.lt_of_lt_of_le (Nat.lt_trans hFsq hFsq_lt) hrsq)
 
 /-- Decidable `O(√p)` small-prime checker (certified sound via `exists_prime_factor_le_sqrt`). -/
 private def noDivisorBelow (n : Nat) : Nat → Bool
@@ -659,29 +575,27 @@ private def noDivisorBelow (n : Nat) : Nat → Bool
 private theorem noDivisorBelow_sound (n k : Nat) (h : noDivisorBelow n k = true) :
     ∀ d, 1 < d → d < k → ¬ (d ∣ n) := by
   induction k with
-  | zero => intro _ _ hlt; omega
+  | zero => intro _ _ hlt; exact absurd hlt (Nat.not_lt_zero _)
   | succ j ih =>
     intro d hd1 hdlt hdvd
     cases j with
-    | zero => omega
+    | zero => exact absurd (Nat.lt_trans hd1 hdlt) (by decide)
     | succ j' =>
       cases j' with
-      | zero => omega
+      | zero => exact Nat.not_le_of_lt hd1 (Nat.le_of_lt_succ hdlt)
       | succ j'' =>
         simp only [noDivisorBelow, Bool.and_eq_true, bne_iff_ne] at h
         by_cases heq : d = j'' + 2
         · subst heq
           exact h.1 (Nat.mod_eq_zero_of_dvd hdvd)
-        · exact ih h.2 d hd1 (by omega) hdvd
+        · exact ih h.2 d hd1 (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hdlt) heq) hdvd
 
 private theorem isPrime_of_sqrt_check (p b : Nat) (hp2 : 2 ≤ p) (hb : p < b * b)
     (hchk : noDivisorBelow p b = true) : IsPrime p :=
   Classical.byContradiction fun hnot => by
     rcases exists_prime_factor_le_sqrt hp2 hnot with ⟨r, hrPrime, hrdvd, hrsq⟩
-    have hrlt : r < b := Classical.byContradiction fun hge => by
-      have hle : b ≤ r := by omega
-      have : b * b ≤ r * r := Nat.mul_le_mul hle hle
-      omega
+    have hrlt : r < b := Nat.lt_of_not_le fun hle =>
+      Nat.lt_irrefl p (Nat.lt_of_lt_of_le hb (Nat.le_trans (Nat.mul_le_mul hle hle) hrsq))
     exact noDivisorBelow_sound p b hchk r (Nat.lt_of_lt_of_le (by decide : 1 < 2) hrPrime.1) hrlt hrdvd
 
 private theorem prime_61   : IsPrime 61   := isPrime_of_sqrt_check 61   8  (by decide) (by decide) (by decide)
