@@ -154,9 +154,12 @@ def missing_coverage(tally: cmp.Tally, coverage: Counter) -> list[str]:
 
 
 def minimise(first: cmp.Divergence, check: Callable[[list[Program]], list[cmp.Divergence | None]]) -> cmp.Divergence:
-    """A smaller program that still makes the pair diverge. Words become `nop` or 0 as long as it does."""
+    """A smaller program that differs in the same items or in some of them. Words become `nop` or 0 as long as it does."""
     best = first
     nop = 0x13
+
+    def diverge(programs: list[Program]) -> list[cmp.Divergence | None]:
+        return [d if d and set(d.items) <= set(first.items) else None for d in check(programs)]
 
     def with_words(changed: dict[int, int]) -> Program:
         return Program("minimised", best.step + 1, {a: w for a, w in (best.program.words | changed).items() if w})
@@ -167,7 +170,7 @@ def minimise(first: cmp.Divergence, check: Callable[[list[Program]], list[cmp.Di
         if not changes:
             return
         merged = {a: w for change in changes for a, w in change.items()}
-        found = check([with_words(merged)])[0]
+        found = diverge([with_words(merged)])[0]
         if found:
             best = found
         elif len(changes) > 1:
@@ -175,13 +178,13 @@ def minimise(first: cmp.Divergence, check: Callable[[list[Program]], list[cmp.Di
             accept(changes[:middle])
             accept(changes[middle:])
 
-    best = check([with_words({})])[0] or first
+    best = diverge([with_words({})])[0] or first
     size = max(1, len(best.program.words) // 2)
     while True:
         for value in (nop, 0):
             addresses = [a for a in sorted(best.program.words) if best.program.words[a] not in (nop, value)]
             chunks = [dict.fromkeys(addresses[i : i + size], value) for i in range(0, len(addresses), size)]
-            found = check([with_words(chunk) for chunk in chunks]) if chunks else []
+            found = diverge([with_words(chunk) for chunk in chunks]) if chunks else []
             accept([chunk for chunk, divergence in zip(chunks, found) if divergence])
         if size == 1:
             return best

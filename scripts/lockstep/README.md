@@ -17,7 +17,7 @@ python3 scripts/lockstep/lockstep.py faults                         # does the C
 ```
 
 The random programs depend only on the seed, so a failure can be repeated. For a failure the test
-prints the first step that differs and a smaller program with the same difference, and writes that
+prints the first step that differs and a smaller program that differs in the same items, and writes that
 program to `build/check/lockstep/`. `lockstep.py replay FILE` runs it again.
 
 A pass says that the models agree on these programs, except for the accepted differences. It proves

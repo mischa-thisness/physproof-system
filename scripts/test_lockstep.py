@@ -223,6 +223,18 @@ class Minimising(unittest.TestCase):
         self.assertEqual({a for a, w in small.words.items() if w != NOP}, needed)
         self.assertEqual(small.steps, 6)
 
+    def test_the_difference_stays_the_same(self) -> None:
+        """Without the word at DRAM the pair differs in something else, which must not replace the first difference."""
+        words = {DRAM + 4 * i: 0x1000 + i for i in range(20)}
+
+        def check(programs: list[Program]) -> list[cmp.Divergence | None]:
+            return [cmp.Divergence(p, cmp.SOC_TWIN, 5, ["pc", "x5"] if p.words.get(DRAM) == words[DRAM] else ["walks"], ("", ""), []) for p in programs]
+
+        first = check([Program("p", 400, words)])[0]
+        small = lockstep.minimise(first, check)
+        self.assertEqual(small.items, ["pc", "x5"])
+        self.assertEqual({a for a, w in small.program.words.items() if w != NOP}, {DRAM})
+
 
 class CoverageAndFaults(unittest.TestCase):
     def test_an_empty_run_is_reported(self) -> None:
