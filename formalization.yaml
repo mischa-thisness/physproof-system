@@ -2,7 +2,7 @@
 version: v0.4
 project:
   name: physproof-system
-  description: "Zero-Mathlib Lean 4 (v4.37.0) proofs for PhysProof Layers 1-4, about models and about exact machine words: a hand-written RV64I model with word instructions, four RV64M instructions, 8 PMP entries and Sv39 (isa/, known differences from the specification in isa/DEVIATIONS.md), a constant-time checker, one-time-pad and Wegman-Carter MAC theorems over F_{2^61-1}; hand-assembled RV64 kernel images for three stages and shorter constant-time kernels (os/); 12 Rust firmware helpers, as source with Charon and Aeneas (os-aeneas/) and as rustc 1.100.0 machine code; a cycle-accurate Lean model of a 4-phase SoC core, a typed RTL IR for five Verilog tiles, a switch-level CMOS model and an LRAT checker model (silicon/); runs of the kernel images on the core model (integration/). No Verilog of the core exists. metal/ holds Rust crates for commercial RISC-V that are tested, not proved. Headline proofs are exported and checked again with nanoda_lib."
+  description: "Zero-Mathlib Lean 4 (v4.37.0) proofs for PhysProof Layers 1-4, about models and about exact machine words: a hand-written RV64I model with word instructions, four RV64M instructions, 8 PMP entries and Sv39 (isa/, known differences from the specification in isa/DEVIATIONS.md), a constant-time checker, one-time-pad and Wegman-Carter MAC theorems over F_{2^61-1}; hand-assembled RV64 kernel images for three stages and shorter constant-time kernels (os/); 12 Rust firmware helpers as rustc 1.100.0 machine code, five of them also with a full specification of the source through Charon and Aeneas (os-aeneas/); a cycle-accurate Lean model of a 4-phase SoC core, a typed RTL IR for five Verilog tiles, a switch-level CMOS model and an LRAT checker model (silicon/); runs of the kernel images on the core model (integration/). No Verilog of the core exists. metal/ holds Rust crates for commercial RISC-V that are tested, not proved. Headline proofs are exported and checked again with nanoda_lib."
   authors: [Mischa]
   responsible_maintainers: [Mischa]
   license: MIT
@@ -48,7 +48,7 @@ related_formalizations:
     note: Upstream Layer-6 Lean 4 + Mathlib mathematical physics library directly importing isa/ (PhysProofISA) and silicon/ (PhysProofSoC) via versioned Lake [[require]] for PP-0027 and PP-0028 bridges.
   - id: https://github.com/mischa-thisness/physproof-live
     relationship: other
-    note: Layers 5 & 7 live bare-metal observatory (https://physproof.thisness.us) hosting #os, #soc (incl. consolidated metal/ bare-metal SMT/trace/LRAT workbench), and in-browser nanoda_lib 0.4.33 Wasm proof verification over the 41 system closures exported here (112 total merged with 71 PhysProof closures).
+    note: Layers 5 & 7 live bare-metal observatory (https://physproof.thisness.us) hosting #os, #soc (incl. consolidated metal/ bare-metal SMT/trace/LRAT workbench), and in-browser nanoda_lib 0.4.33 Wasm proof verification over the system closures exported here.
   - id: https://github.com/AeneasVerif/aeneas
     relationship: builds-on
     note: Charon + Aeneas Rust-to-Lean 4 extraction backend isolated in os-aeneas/ so core isa/, os/, silicon/, and integration/ packages remain zero-Mathlib.

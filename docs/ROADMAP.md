@@ -17,8 +17,8 @@ Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.p
 
 `two_domain_ipc_isolation` is about an abstract scheduler with two separate memories. No theorem says that Domain A cannot change or read Domain B on the RV64 model under Sv39.
 
-- **Work:** first let the boot code write every entry of both page tables. It clears one unused entry of Domain B now, so after a reset that keeps the RAM an old entry can still map a page of Domain A. Then prove integrity (no U-mode run of A changes B's pages), then confidentiality. Move the Stage-3 lemmas on low-equivalent states from `silicon/` to `isa/`, and build on `translateStage3_ok_bytewise`.
-- **Done when:** both theorems hold for every U-mode program and any number of steps, and a page table that maps one page of B into A refutes the statement.
+- **Work:** first let the boot code write every entry of both page tables. It clears one unused entry of Domain B now, so after a reset that keeps the RAM an old entry can still map a page of Domain A. Then prove which tag `SYS_IPC_SEND_MAC` writes and which verdict `SYS_IPC_VERIFY_MAC` returns; the present theorems only say that there is one. Then prove integrity (no U-mode run of A changes B's pages), then confidentiality. Move the Stage-3 lemmas on low-equivalent states from `silicon/` to `isa/`, and build on `translateStage3_ok_bytewise`.
+- **Done when:** these theorems hold for every U-mode program and any number of steps, and a page table that maps one page of B into A refutes the statement.
 
 ## 3. One kernel image with compiled Rust
 
@@ -50,7 +50,7 @@ Trained controllers already ship as RV64 payloads, with closed-loop theorems abo
 
 ## 7. Hardware, in this order
 
-1. **Testbench:** generate the vectors from the Lean definitions and add a clocked test of the wrapper. The present testbench misses 224 of 528 single mutations that change behaviour.
+1. **Testbench:** generate the vectors from the Lean definitions and add a clocked test of the wrapper. The present testbench misses 224 of 528 single mutations that change behaviour (measured in the audit of 2026-12-22).
 2. **Multiplier:** make `pp_mac61_unit` multi-cycle. It is the reason for the missed clock target.
 3. **Keys:** load them through pins, only if a tapeout is planned. They are constants now.
 4. **Netlist:** compare the SKY130 netlist with the RTL, not only a generic synthesis.

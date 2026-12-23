@@ -202,7 +202,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Stage 3",
         "module": "PhysProofOS.Stage3Sv39Ipc",
         "decl": "PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok",
-        "summary": "214-insn superopt Stage-3 RV64GC ROM: live 3-level Sv39 (23 walks, ASID 1->2), 7-entry locked PMP, RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper reject + Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK.",
+        "summary": "214-insn superopt Stage-3 RV64GC ROM: live 3-level Sv39 (23 walks, ASID 1->2), 7-entry PMP (5 locked), RV64M F_{2^61-1} Wegman-Carter IPC MAC + 1-bit tamper reject + Page Fault (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK.",
     },
     {
         "key": "leanos_stage3_vault_pmp",
@@ -210,7 +210,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Stage 3",
         "module": "PhysProofOS.Stage3Sv39Ipc",
         "decl": "PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte",
-        "summary": "Stage-3 Defense-in-Depth: even with a live adversarial Domain-B Sv39 PTE mapping VA 0x1000 -> PA 0x8000_1000, hardware-locked PMP1 blocks Vault exfiltration (mcause=5) while cross-domain VA 0x3000 traps Sv39 (mcause=13).",
+        "summary": "Stage-3 Defense-in-Depth: even with a live adversarial Domain-B Sv39 PTE mapping VA 0x1000 -> PA 0x8000_1000, PMP1 blocks Vault reads from S/U-mode (mcause=5) while cross-domain VA 0x3000 traps Sv39 (mcause=13).",
     },
     {
         "key": "leanos_p61_rv64_mac",
@@ -250,7 +250,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Superopt & CT",
         "module": "PhysProofOS.SuperoptEquiv",
         "decl": "PhysProofOS.SuperoptEquiv.superopt_ct_headline_bundle",
-        "summary": "Universal C-ABI frame-preserving RV64GC superopt & CT bundle: 12->6 branchless Sv39 PTE leaf (-50% size, CT upgrade over rustc 1.100.0), callee-saved/memory-invariance proofs, CT certification of OTP/wc_mac_block/Horner loop, and 6/6 kernel-rejected mutants.",
+        "summary": "Universal C-ABI frame-preserving RV64GC superopt & CT bundle: 12->6 branchless Sv39 PTE leaf (-50% size, CT upgrade over rustc 1.100.0), callee-saved/memory-invariance proofs, CT certification of OTP/wc_mac_block/Horner loop, and kernel-rejected mutants.",
     },
     {
         "key": "leanos_superopt_certs",
@@ -258,7 +258,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Superopt & CT",
         "module": "PhysProofOS.SuperoptCerts",
         "decl": "PhysProofOS.SuperoptCerts.superopt_certs_headline_bundle",
-        "summary": "Offline template-guided RV64I superoptimizer pure-Lean 4 certificates: 4 synthesized branchless CT kernels (encode_pmp_napot_4k 6->5, syscall_authorized 12->5, syscall_required_cap 9->7, stage1_pmpcfg0_is_wx_locked 25->12; 64->35 total, -45.3%) under LeafFuncEquiv + static checkBlockCtOk + 3 kernel-killed mutants (full dynamic LeafFuncAbiCtEquiv CI-gated).",
+        "summary": "Offline template-guided RV64I superoptimizer pure-Lean 4 certificates: 4 synthesized branchless CT kernels (encode_pmp_napot_4k 6->5, syscall_authorized 12->5, syscall_required_cap 9->7, stage1_pmpcfg0_is_wx_locked 25->12; 52->29 total, -44.2%) under LeafFuncEquiv + static checkBlockCtOk + 3 kernel-killed mutants (full dynamic LeafFuncAbiCtEquiv CI-gated).",
     },
     {
         "key": "leanos_superopt_rom_splice",
@@ -314,7 +314,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Stage 2B",
         "module": "PhysProofOS.SecurityProof",
         "decl": "PhysProofOS.SecurityProof.sv39_vault_unmapped_pmp_layered",
-        "summary": "Defense-in-depth: hardware-locked PMP blocks Secret Vault & M-ROM even under arbitrary adversarial S-mode Sv39 page tables.",
+        "summary": "Defense-in-depth: the PMP blocks Secret Vault & M-ROM even under arbitrary adversarial S-mode Sv39 page tables.",
     },
     {
         "key": "leanos_wc_poly_bound",
@@ -395,7 +395,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof-SoC · RTL v0.2",
         "module": "PhysProofSoC.RefinementProof",
         "decl": "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference",
-        "summary": "Cycle-accurate wire-level noninterference under live 3-level Sv39 + 8-entry PMP + custom-0: U-mode binaries leak 0 bits of the 4 KB Secret Vault across all cycles, UART, mmuWalks, and Landauer CSRs.",
+        "summary": "Cycle-accurate wire-level noninterference under live 3-level Sv39 + 8-entry PMP + custom-0: in the Lean core model, U-mode code learns nothing about the 4 KB Secret Vault for any number of steps up to the first trap, including UART, mmuWalks, and Landauer CSRs.",
     },
     {
         "key": "soc_inst_refines",
@@ -419,7 +419,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof-SoC · RTL v0.2",
         "module": "PhysProofSoC.RefinementProof",
         "decl": "PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3",
-        "summary": "4-phase synchronous RTL FSM (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 (RV64IMW + Zicsr + S-mode/Sv39 + 8-entry PMP) identically.",
+        "summary": "The Lean model of the 4-phase core (fetch->decode->exec->wb) refines PhysProofISA.Stage3Isa.stepStage3 for the instructions that both have (RV64I with word instructions, four RV64M instructions, Zicsr, S-mode/Sv39, 8-entry PMP).",
     },
     {
         "key": "soc_sv39_vault_sep",

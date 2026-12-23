@@ -2,13 +2,13 @@
 
 > **Schema:** `TRUST-SCHEMA-v1` · **Repo:** `mischa-thisness/physproof-system` · **Layer:** Layers 1–4 (Zero-Mathlib RV64 ISA model, Stage-3 Sv39 Microkernel, Pure-`CIC_0` CMOS0 Spine, 4-Phase SoC core model, Verilog tiles & SKY130A demo tile) · **Status:** `ACTIVE` · **License:** `MIT`
 
-**PhysProof System** enforces a stratified trust boundary across its 4-package zero-Mathlib core (`isa/`, `os/`, `silicon/`, `integration/`) and isolated `os-aeneas/` package. Human-ratified **Tier A** monotonic safety ratchets never weaken under automation; **Tier B** inventory pins mirror `silicon/PhysProofSoC/SiliconScopeLedger.lean` and `scripts/export_proofs.py` and are enforced offline by `Gate 15`.
+**PhysProof System** enforces a stratified trust boundary across its 4-package zero-Mathlib core (`isa/`, `os/`, `silicon/`, `integration/`) and isolated `os-aeneas/` package. Human-ratified **Tier A** monotonic safety ratchets never weaken under automation; **Tier B** inventory pins mirror `silicon/PhysProofSoC/SiliconScopeLedger.lean` and `scripts/export_proofs.py` and are enforced offline by `Gate 15` (`scripts/gate15_trust_parity.py` in `physproof-live`).
 
 ---
 
 ## 1. Tier A — Constitutional Monotonic Safety Ratchets (Human-Ratified)
 
-Automation (`--stamp-trust`) **never** edits or relaxes this block.
+Automation (`scripts/extract_physproof.py --stamp-trust` in `physproof-live`) **never** edits or relaxes this block.
 
 <!-- BEGIN TRUST-RATCHETS -->
 | Ratchet Key | Op | Bound | Enforcing Gate |
@@ -26,6 +26,8 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 ---
 
 ## 2. Tier B — Machine-Stamped Inventory Pins
+
+The table is written by that script and describes the commit in `pinned_sha`, not the current one.
 
 <!-- BEGIN TRUST-PINS -->
 | Pin Key | Value | Primary Source |
@@ -78,18 +80,18 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 
 ## 5. Escape-Hatch, Supply-Chain & Zero-Mathlib Core Gates
 
-- **Escape-Hatch & Dual-Kernel Orthogonality (`scripts/check_trust_surface.py --self-test`):** Enforces strictly `0` `implemented_by`, `csimp`, `@[extern]`, `unsafe`, `enableInitializersExecution`, `debug.skipKernelTC`, `trustedArith`, `native_decide`, `prelude` directives (bare / `module prelude` / BOM), `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv`, direct `Lean.ofReduceBool`/`ofReduceNat`/`trustCompiler`, `addDeclCore`/`doCheck := false`/`setEnv`/`sorryAx`, and fail-closed `CNL-20261209-F1FD` supply-chain/copyleft deny-list (`0` `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, `GPL`). Lean `v4.37.0` closes `#17054` (`leanchecker --from-export` partial-declaration bypass) and `#17051` (`lake comparator --paranoid` `Expr.lit` axiom bypass), CI `lake` runs are wrapped in `bwrap --unshare-net` (`scripts/run_bwrap_lake.sh`, mitigating `InitAttr.lean:241`), and `PRELUDE_HEADER_RE` plus pre-flight-hardened `nanoda_lib 0.4.33` + `con-ron --verified` replay neutralize `lean4#17202` and `nanoda_lib` `#94`–`#96`, `#100`–`#102`.
+- **Escape-Hatch & Dual-Kernel Orthogonality (`scripts/check_trust_surface.py --self-test`):** Enforces strictly `0` `implemented_by`, `csimp`, `@[extern]`, `unsafe`, `enableInitializersExecution`, `debug.skipKernelTC`, `trustedArith`, `native_decide`, `prelude` directives (bare / `module prelude` / BOM), `mkEmptyEnvironment` / `Kernel.Environment` / `toKernelEnv`, direct `Lean.ofReduceBool`/`ofReduceNat`/`trustCompiler`, `addDeclCore`/`doCheck := false`/`setEnv`/`sorryAx`, and fail-closed `CNL-20261209-F1FD` supply-chain/copyleft deny-list (`0` `NoCompiler`, `SpecFloat.lean`, `rustc_private`, `LGPL`, `GPL`). Lean `v4.37.0` closes `#17054` (`leanchecker --from-export` partial-declaration bypass) and `#17051` (`lake comparator --paranoid` `Expr.lit` axiom bypass), CI `lake build` runs of the four core packages are wrapped in `bwrap --unshare-net` (`scripts/run_bwrap_lake.sh`, mitigating `InitAttr.lean:241`), and `PRELUDE_HEADER_RE` plus pre-flight-hardened `nanoda_lib 0.4.33` + `con-ron --verified` replay neutralize `lean4#17202` and `nanoda_lib` `#94`–`#96`, `#100`–`#102`.
 - **Proof Gate (`scripts/proof_gate.py`):** The escape-hatch check above is a text scan and can be evaded. The proof gate checks the compiled modules: it follows the stored terms of every constant in `isa/`, `os/`, `silicon/` and `integration/` to their axioms, rejects `unsafe`, `partial` and `opaque` constants, and has the Lean kernel replay every declaration (`leanchecker`). `scripts/test_proof_gate.py` keeps a set of forged proofs that it must reject. `os-aeneas/` needs Mathlib and is not covered.
 - **Arithmetic Gate (`scripts/arithmetic_gate.py`):** Lean kernels compute `Nat.add`, `Nat.mul` and twelve other functions by name, and never look at how a file defines them. The native verifier and `kernel.wasm` share this shortcut, so for a file from an untrusted source "0 axioms" is not enough: a closure with a fake `Nat.add` proves `0 = 2`. In Lean sources this was already blocked by the ban on `prelude` headers and `mkEmptyEnvironment`. The gate also checks the exported files. For every closure, the native verifier has to accept the defining equations of these functions and the expansion of string literals, and then the proof once more without native `Nat.gcd`, bit operations and right shifts, for which the gate has no equations. Every export first has to refuse two forged closures, and `publish-r2` uploads only files whose SHA-256 appears in the result.
   - *Limits:* The browser verifier of the observatory does not make this check itself. `stage0_lrat_rv64_cic0` and `soc_lrat0_stage0_cic0` are not exported by this script. Their published files passed the gate by hand on 2026-12-22.
 - **Zero-Mathlib Core Diamond (`CNL-20261207-D1C5` Option `2A`):** `isa/`, `os/`, `silicon/`, and `integration/` remain permanently zero-Mathlib (`silicon/` never imports `os/`; `os-aeneas/` stays strictly isolated). Any real-analysis or IEEE-754 hardware bridge belongs in Layer 6 `PhysProof` (`LandauerSiliconBridge` pattern) or an isolated side package.
-- **Canonical 39-Key Export Reconciliation (`scripts/export_proofs.py`):** Excludes `cmos0_` from base PhysProof entries (preventing duplicate merges), preserves `zero_axioms: true` and `wasm_profile: "mobile_instant"` on all pure-`CIC_0` closures, pins every `target_type_sha256` and `target_type_cone_sha256` in `scripts/headline_signature_pins.json`, and orders merged `proofs.json` deterministically as `[PhysProof] + [cmos0_*] + [system]`.
+- **Canonical Export Reconciliation (`scripts/export_proofs.py`):** Excludes `cmos0_` from base PhysProof entries (preventing duplicate merges), preserves `zero_axioms: true` and `wasm_profile: "mobile_instant"` on all pure-`CIC_0` closures, pins every `target_type_sha256` and `target_type_cone_sha256` in `scripts/headline_signature_pins.json`, and orders merged `proofs.json` deterministically as `[PhysProof] + [cmos0_*] + [system]`.
 
 ---
 
 ## 6. Consolidated Bare-Metal Commercial Silicon Subsystem (`metal/`, `CNL-20261220-BC75`)
 
-Per unanimous Executive Council Decision [`CNL-20261220-BC75`](docs/council/CNL-20261220-BC75_verified_metal_consolidation.md) (grounded in [`DR-20261220-1C48`](docs/research/DR-20261220-1C48_verified_metal_physproof_synthesis.md)), the former standalone `verified-metal` crate stack is consolidated directly under `metal/` in a **4-way mechanical TCB topology** enforced on every push by `scripts/check_metal_crates.py`, `scripts/check_trust_surface.py` and path-filtered `.github/workflows/ci-metal.yml` (`0` external crates.io/git dependencies, `0` `metal/tcb/ -> metal/{experimental,synth,integration}/` edges, `#![no_std]` on all `metal/tcb/` crates, `#![forbid(unsafe_code)]` on all non-MMIO `metal/tcb/` library crates):
+Per unanimous Executive Council Decision [`CNL-20261220-BC75`](docs/council/CNL-20261220-BC75_verified_metal_consolidation.md) (grounded in [`DR-20261220-1C48`](docs/research/DR-20261220-1C48_verified_metal_physproof_synthesis.md)), the former standalone `verified-metal` crate stack is consolidated directly under `metal/` in a **4-way mechanical TCB topology** checked on pull requests and pushes to `main` that touch these files by `scripts/check_metal_crates.py`, `scripts/check_trust_surface.py` and path-filtered `.github/workflows/ci-metal.yml` (`0` external crates.io/git dependencies, `0` `metal/tcb/ -> metal/{experimental,synth,integration}/` edges, `#![no_std]` on all `metal/tcb/` crates, `#![forbid(unsafe_code)]` on all non-MMIO `metal/tcb/` library crates):
 
 | Directory | Maturity Stratum | In TCB? | Crates | Honest Scope & Isolation Contract |
 | :--- | :---: | :---: | :--- | :--- |

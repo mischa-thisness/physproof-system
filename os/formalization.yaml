@@ -2,7 +2,7 @@
 version: v0.4
 project:
   name: physproof-os
-  description: "Zero-Mathlib Lean 4 proofs about hand-assembled RV64 kernel images for three stages (PMP isolation, microkernel, Sv39 message passing), on the ISA model of PhysProofISA, plus certificates for shorter constant-time kernels and for the machine code of 12 Rust firmware helpers. Charon and Aeneas refinement of the same helpers is in os-aeneas/."
+  description: "Zero-Mathlib Lean 4 proofs about hand-assembled RV64 kernel images for three stages (PMP isolation, microkernel, Sv39 message passing), on the ISA model of PhysProofISA, plus certificates for shorter constant-time kernels and for the machine code of 12 Rust firmware helpers. Source-level results for eight of these helpers, five of them complete, are in os-aeneas/ (Charon and Aeneas)."
   authors: [Mischa]
   responsible_maintainers: [Mischa]
   license: MIT

@@ -28,24 +28,25 @@ keywords:
   - physproof
 abstract: >-
   Unified zero-Mathlib Lean 4 (v4.37.0) formal verification stack covering
-  PhysProof Layers 1-4: pure RV64IMW + 8-entry PMP + 3-level Sv39 ISA, hoisted
+  PhysProof Layers 1-4: an RV64I model with word and four RV64M
+  instructions, 8-entry PMP and 3-level Sv39, hoisted
   locked-PMP architectural constant-time verifier, and F_{2^61-1}
-  information-theoretic cryptography (PhysProofISA); dual-verified #![no_std]
-  Rust firmware (Charon+Aeneas refinement in isolated os-aeneas/ and live
-  rustc 1.100.0 RV64GC translation validation across 12 helpers / 140 insns),
+  information-theoretic cryptography (PhysProofISA); the rustc 1.100.0
+  machine code of 12 #![no_std] Rust helpers (140 insns), five of them also
+  specified at source level with Charon+Aeneas in isolated os-aeneas/,
   certificates for shortened RV64IM kernels, compositional 5-kernel
   ROM splicing, and Stage-3 Sv39 microkernel (PhysProofOS); stratified
   pure-CIC_0 (0 axioms, 0 Quot, 0 opaque) CMOS static-discipline spine
-  (Cmos0, CmosMutants0, CmosBridge, SOC-014, 150 theorems), non-speculative
-  4-phase Proof-to-Transistor SoC RTL with locked-PMP RTL constant-time
-  noninterference, emitted fixed-4-cycle pp_ct_mul_ctrl, physically CE-gated
-  Secret Vault SRAM, verified custom-0 opcodes, Landauer erasure telemetry
+  (Cmos0, CmosMutants0, CmosBridge, SOC-014, 150 theorems), a
+  cycle-accurate Lean model of a non-speculative 4-phase SoC core with
+  constant-time noninterference, emitted fixed-4-cycle pp_ct_mul_ctrl and
+  Secret Vault gate, verified custom-0 opcodes, Landauer erasure telemetry
   CSRs, 17/17 killed adversarial hardware mutants (11/11 RTL + 6/6 pure-CIC_0
   CMOS), 14-entry SiliconScopeLedger (SOC-001..SOC-014), 18-edge
   Theory-to-Silicon chain, Verilog-2005, Yosys 9/9 formal equivalence, and
   LibreLane 3.0.17 SKY130A GDSII (PhysProofSoC); cross-layer 10-ROM
-  integration and custom-0 lowering (PhysProofSystem); 325 CI axiom-gated +
-  150 SOC-014 CMOS/bridge theorems; and 39 reproducibly exported
-  lean4export 3.1.0 proof closures (6 pure-CIC_0 cmos0_* + 33
+  integration and custom-0 lowering (PhysProofSystem); an axiom audit
+  of every constant; and 41 reproducibly exported
+  lean4export 3.1.0 proof closures (6 pure-CIC_0 cmos0_* + 35
   ISA/OS/SoC/Integration) independently typechecked by nanoda_lib 0.4.33
   (native + 3-axis 1T kernel.wasm, 0 legacy ceilings).
