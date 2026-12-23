@@ -132,3 +132,14 @@ fn mepc_is_a_multiple_of_4() {
     m.step();
     assert_eq!(m.pc, DATA);
 }
+
+/// A store that leaves RAM faults without writing the bytes that are still inside.
+#[test]
+fn a_store_across_the_end_of_ram_writes_nothing() {
+    let end = RAM + 0x2000;
+    let mut m = machine(&[I::Sd { rs1: S1, rs2: T0, imm: 0 }]);
+    m.regs[S1 as usize] = end - 4;
+    m.step();
+    assert_eq!(trap(&m, CODE), Some((TrapCause::StoreAccessFault as u64, end - 4)));
+    assert_eq!((end - 4..end).map(|a| m.peek_ram(a).unwrap()).collect::<Vec<_>>(), [0; 4]);
+}

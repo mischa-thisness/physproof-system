@@ -805,6 +805,11 @@ impl Rv64Emulator {
         self.ram.get(off).copied().ok_or(TrapCause::LoadAccessFault)
     }
 
+    /// UART or RAM answers at `addr`.
+    fn is_mapped(&self, addr: u64) -> bool {
+        (UART0_MMIO_BASE..UART0_MMIO_BASE + UART0_MMIO_SIZE).contains(&addr) || self.peek_ram(addr).is_some()
+    }
+
     fn write_byte_bus(&mut self, addr: u64, byte: u8) -> Result<(), TrapCause> {
         if addr >= UART0_MMIO_BASE && addr < UART0_MMIO_BASE + UART0_MMIO_SIZE {
             let reg_off = (addr - UART0_MMIO_BASE) as usize;
@@ -835,6 +840,10 @@ impl Rv64Emulator {
 
     fn store_bytes(&mut self, addr: u64, width: u64, val: u64) -> Result<(), TrapCause> {
         self.check_pmp_range(addr, width, AccessKind::Write)?;
+        // A store that faults must not leave a part of its bytes behind.
+        if !(0..width).all(|i| self.is_mapped(addr + i)) {
+            return Err(TrapCause::StoreAccessFault);
+        }
         for i in 0..width {
             let b = ((val >> (i * 8)) & 0xFF) as u8;
             self.write_byte_bus(addr + i, b)?;
