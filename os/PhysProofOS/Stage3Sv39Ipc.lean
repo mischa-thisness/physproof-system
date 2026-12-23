@@ -339,11 +339,11 @@ theorem stage3_sv39_cross_domain_page_fault (st : Stage3State) (va : BitVec 64)
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
   rcases hPt with ⟨hl2, hl1, _, hl0⟩
   have hptw2 : (pmpAllow8Range st PRIV_S 0x8000B000#64 8 PMP_R && inDramRange 0x8000B000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw1 : (pmpAllow8Range st PRIV_S 0x8000C000#64 8 PMP_R && inDramRange 0x8000C000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw0 : (pmpAllow8Range st PRIV_S 0x8000D018#64 8 PMP_R && inDramRange 0x8000D018#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hstep :
     (match
       (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
@@ -397,9 +397,13 @@ theorem stage3_sv39_cross_domain_page_fault (st : Stage3State) (va : BitVec 64)
                     let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
                     TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
     with
-    | TransResult.ok pa       => if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
+    | TransResult.ok pa =>
+        if crossesPageSv39 st va width then
+          if pmpAllow8 st st.privMode pa (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+        else if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
     | TransResult.pageFault   => TransResult.pageFault
-    | TransResult.accessFault => TransResult.accessFault) = TransResult.pageFault := by
+    | TransResult.accessFault => TransResult.accessFault
+    | TransResult.misaligned  => TransResult.misaligned) = TransResult.pageFault := by
     simp only [hU, hSatp, hCan, hvpn2, hvpn1, hvpn0]
     have hsatp_m : (PRIV_U == PRIV_M || satpMode SATP_DOMB == SATP_MODE_BARE) = false := by decide
     have hsatp_sv : (satpMode SATP_DOMB != SATP_MODE_SV39) = false := by decide
@@ -469,11 +473,11 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
   rcases hPt with ⟨hl2, hl1, hl0, _⟩
   have hptw2 : (pmpAllow8Range st PRIV_S 0x8000B000#64 8 PMP_R && inDramRange 0x8000B000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw1 : (pmpAllow8Range st PRIV_S 0x8000C000#64 8 PMP_R && inDramRange 0x8000C000#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw0 : (pmpAllow8Range st PRIV_S 0x8000D008#64 8 PMP_R && inDramRange 0x8000D008#64 8) = true := by
-    simp only [pmpAllow8Range, pmpAllow8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
+    simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   let pa : BitVec 64 := (((ptePpn PTE_DOMB_ADV_VAULT).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)
   have hpaInVault : inVault pa = true := by
     have hbase : (((ptePpn PTE_DOMB_ADV_VAULT).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) = 0x80001000#64 := by decide
@@ -529,12 +533,14 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
       rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (Nat.lt_trans (by omega : 0x80001000 + va.toNat % 4096 < 0x100000000) (by decide))
     simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, hV0, hV1, hPaS]
     omega
+  have hPmpDeny0 : ∀ a' : MemAccess, pmpAllow8 st PRIV_U pa (accessToPmpMask a') = false := by
+    intro a'
+    apply stage3_pmp_denies_rom_and_vault st PRIV_U hPmpOrig (by decide) pa (accessToPmpMask a')
+    · cases a' <;> simp [accessToPmpMask]
+    · exact Or.inr hpaInVault
   have hPmpDeny : ∀ a' : MemAccess, pmpAllow8Range st PRIV_U pa width (accessToPmpMask a') = false := by
     intro a'
-    have hb : pmpAllow8 st PRIV_U pa (accessToPmpMask a') = false := by
-      apply stage3_pmp_denies_rom_and_vault st PRIV_U hPmpOrig (by decide) pa (accessToPmpMask a')
-      · cases a' <;> simp [accessToPmpMask]
-      · exact Or.inr hpaInVault
+    have hb := hPmpDeny0 a'
     rcases hWidth with rfl | rfl | rfl | rfl <;> simp [pmpAllow8Range, hb]
   have hstep :
     (match
@@ -589,9 +595,13 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
                     let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
                     TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
     with
-    | TransResult.ok pa'      => if pmpAllow8Range st st.privMode pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
+    | TransResult.ok pa' =>
+        if crossesPageSv39 st va width then
+          if pmpAllow8 st st.privMode pa' (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+        else if pmpAllow8Range st st.privMode pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
     | TransResult.pageFault   => TransResult.pageFault
-    | TransResult.accessFault => TransResult.accessFault) =
+    | TransResult.accessFault => TransResult.accessFault
+    | TransResult.misaligned  => TransResult.misaligned) =
     (match acc with | .exec => TransResult.pageFault | _ => TransResult.accessFault) := by
     simp only [hU, hSatp, hCan, hvpn2, hvpn1, hvpn0]
     have hsatp_m : (PRIV_U == PRIV_M || satpMode SATP_DOMB == SATP_MODE_BARE) = false := by decide
@@ -619,14 +629,20 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
       have hall : pteAllowsHw PRIV_U (st.mstatus.getLsbD 18) PTE_DOMB_ADV_VAULT .read = true := by
         cases st.mstatus.getLsbD 18 <;> decide
       simp only [hall, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      change (if pmpAllow8Range st PRIV_U pa width (accessToPmpMask .read) = true then TransResult.ok pa else TransResult.accessFault) = TransResult.accessFault
-      simp [hPmpDeny]
+      change (if crossesPageSv39 st va width = true then
+          if pmpAllow8 st PRIV_U pa (accessToPmpMask .read) = true then _ else TransResult.accessFault
+        else if pmpAllow8Range st PRIV_U pa width (accessToPmpMask .read) = true then _ else TransResult.accessFault) =
+        TransResult.accessFault
+      simp [hPmpDeny, hPmpDeny0]
     | write =>
       have hall : pteAllowsHw PRIV_U (st.mstatus.getLsbD 18) PTE_DOMB_ADV_VAULT .write = true := by
         cases st.mstatus.getLsbD 18 <;> decide
       simp only [hall, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      change (if pmpAllow8Range st PRIV_U pa width (accessToPmpMask .write) = true then TransResult.ok pa else TransResult.accessFault) = TransResult.accessFault
-      simp [hPmpDeny]
+      change (if crossesPageSv39 st va width = true then
+          if pmpAllow8 st PRIV_U pa (accessToPmpMask .write) = true then _ else TransResult.accessFault
+        else if pmpAllow8Range st PRIV_U pa width (accessToPmpMask .write) = true then _ else TransResult.accessFault) =
+        TransResult.accessFault
+      simp [hPmpDeny, hPmpDeny0]
     | exec =>
       have hall : pteAllowsHw PRIV_U (st.mstatus.getLsbD 18) PTE_DOMB_ADV_VAULT .exec = false := by
         cases st.mstatus.getLsbD 18 <;> decide
@@ -2847,31 +2863,31 @@ private theorem readCsr3_mstatus (st : Stage3State) : readCsr3 st CSR_MSTATUS = 
 
 private theorem writeCsr3_pmp0 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR0 v = { st with pmpaddr0 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨0, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨0, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp1 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR1 v = { st with pmpaddr1 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨1, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨1, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp2 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR2 v = { st with pmpaddr2 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨2, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨2, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp3 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR3 v = { st with pmpaddr3 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨3, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨3, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp4 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR4 v = { st with pmpaddr4 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨4, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨4, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp5 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR5 v = { st with pmpaddr5 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨5, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨5, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmp6 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
     writeCsr3 st CSR_PMPADDR6 v = { st with pmpaddr6 := v &&& 0x003FFFFFFFFFFFFF#64 } := by
-  have hL : pmpEntryLocked8 0#64 ⟨6, by decide⟩ = false := by decide
+  have hL : pmpAddrLocked8 0#64 ⟨6, by decide⟩ = false := by decide
   unfold writeCsr3; dsimp only; rw [h, hL]; rfl
 private theorem writeCsr3_pmpcfg0_lock (st : Stage3State) (h : st.pmpcfg0 = 0#64) :
     writeCsr3 st CSR_PMPCFG0 STAGE3_PMPCFG0 = { st with pmpcfg0 := STAGE3_PMPCFG0 } := by
@@ -2900,6 +2916,7 @@ private def s3DoLoad (st1 : Stage3State) (nextPc : BitVec 64) (rd : BitVec 5)
   match translateStage3 stw va width .read with
   | .pageFault   => trap3 stw CAUSE_LOAD_PAGE_FAULT va
   | .accessFault => trap3 stw CAUSE_LOAD_FAULT va
+  | .misaligned  => trap3 stw CAUSE_LOAD_MISALIGNED va
   | .ok pa =>
     match width with
     | 1 =>
@@ -2932,6 +2949,7 @@ private def s3DoStore (st1 : Stage3State) (nextPc : BitVec 64)
   match translateStage3 stw va width .write with
   | .pageFault   => trap3 stw CAUSE_STORE_PAGE_FAULT va
   | .accessFault => trap3 stw CAUSE_STORE_FAULT va
+  | .misaligned  => trap3 stw CAUSE_STORE_MISALIGNED va
   | .ok pa =>
     match width with
     | 1 =>
@@ -3151,6 +3169,8 @@ private def s3ExecBody (st stf : Stage3State) (word : BitVec 32) (ins : Stage3In
         else if stf.privMode == PRIV_S then CAUSE_ECALL_S
         else CAUSE_ECALL_M
       trap3 stf cause 0#64
+    | .ebreak =>
+      trap3 stf CAUSE_BREAKPOINT 0#64
     | .wfi =>
       if stf.privMode == PRIV_U then
         trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
@@ -3247,11 +3267,15 @@ private theorem pmpAllow8Range8_mmode_of_ok (st : Stage3State) (hOk : S3FastPmpO
         (inVault_of_bounds _
           (hAdd ▸ Nat.le_trans hLo (Nat.le_add_right _ k))
           (hAdd ▸ Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk pa.toNat) hHi)) acc
+  have hNapot : PmpNapotOnly st.pmpcfg0 := by
+    rcases hOk with h | h
+    · rw [h]; unfold PmpNapotOnly; decide
+    · exact stage3Pmp_napotOnly st h
   unfold pmpAllow8Range
   have h0 := hByte 0 (by decide); simp only [BitVec.add_zero] at h0
   simp only [h0, hByte 1 (by decide), hByte 2 (by decide), hByte 3 (by decide),
              hByte 4 (by decide), hByte 5 (by decide), hByte 6 (by decide), hByte 7 (by decide),
-             Bool.and_true]
+             pmpSplitsDword8_of_napotOnly st hNapot, Bool.not_false, Bool.and_true]
 
 private theorem inDramRange8_of_bounds (pa : BitVec 64)
     (hLo : 0x80000000 ≤ pa.toNat) (hHi : pa.toNat + 8 ≤ 0x80010000) :
@@ -3857,9 +3881,13 @@ private theorem translateStage3_sv39_l0_step (st : Stage3State) (va : BitVec 64)
          else if !pteAllowsHw PRIV_U (st.mstatus.getLsbD 18) pte0 acc then TransResult.pageFault
          else TransResult.ok ((((ptePpn pte0).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
       with
-      | TransResult.ok pa' => if pmpAllow8Range st PRIV_U pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
+      | TransResult.ok pa' =>
+        if crossesPageSv39 st va width then
+          if pmpAllow8 st PRIV_U pa' (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+        else if pmpAllow8Range st PRIV_U pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
       | TransResult.pageFault => TransResult.pageFault
-      | TransResult.accessFault => TransResult.accessFault) := by
+      | TransResult.accessFault => TransResult.accessFault
+      | TransResult.misaligned  => TransResult.misaligned) := by
   change (match
     (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
       TransResult.ok va
@@ -3912,9 +3940,13 @@ private theorem translateStage3_sv39_l0_step (st : Stage3State) (va : BitVec 64)
                   let ppn64 : BitVec 64 := (ptePpn pte0').zeroExtend 64 <<< 12
                   TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
   with
-  | TransResult.ok pa' => if pmpAllow8Range st st.privMode pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
+  | TransResult.ok pa' =>
+        if crossesPageSv39 st va width then
+          if pmpAllow8 st st.privMode pa' (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
+        else if pmpAllow8Range st st.privMode pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
   | TransResult.pageFault => TransResult.pageFault
-  | TransResult.accessFault => TransResult.accessFault) = _
+  | TransResult.accessFault => TransResult.accessFault
+  | TransResult.misaligned  => TransResult.misaligned) = _
   rw [hPriv, hSatpMode, hCan]
   have hB1 : (PRIV_U == PRIV_M || SATP_MODE_SV39 == SATP_MODE_BARE) = false := rfl
   have hB2 : (SATP_MODE_SV39 != SATP_MODE_SV39) = false := rfl
@@ -3945,11 +3977,14 @@ private theorem translateStage3_sv39_leaf0 (st : Stage3State) (va : BitVec 64) (
     (h0v : (!pteValid pte0 || pteReservedRW pte0 || !pteIsLeaf pte0) = false)
     (h0all : pteAllowsHw PRIV_U (st.mstatus.getLsbD 18) pte0 acc = true)
     (hPa : (((ptePpn pte0).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64) = pa)
-    (hPmp : pmpAllow8Range st PRIV_U pa width (accessToPmpMask acc) = true) :
+    (hPmp : pmpAllow8Range st PRIV_U pa width (accessToPmpMask acc) = true)
+    (hIn : va.toNat % 4096 + width ≤ 4096) :
     translateStage3 st va width acc = .ok pa := by
+  have hX : crossesPageSv39 st va width = false := by
+    unfold crossesPageSv39; rw [decide_eq_false (by omega), Bool.and_false]
   rw [translateStage3_sv39_l0_step st va width acc pte2 pte1 pte0 hPriv hSatpMode hCan
         hPtw2 hRead2 h2v h2l hPtw1 hRead1 h1v h1l hPtw0 hRead0]
-  rw [h0v, ite_false_s3, h0all, Bool.not_true, ite_false_s3, hPa]; dsimp only; rw [hPmp, ite_true_s3]
+  rw [h0v, ite_false_s3, h0all, Bool.not_true, ite_false_s3, hPa]; dsimp only; rw [hX, ite_false_s3, hPmp, ite_true_s3]
 
 private theorem readU64_mkPageMem_aligned (ps : Stage3Pages) (pg off : Nat) (pa : BitVec 64)
     (hPg : pg < 16) (hOff : off + 8 ≤ 4096) (hPa : pa.toNat = 0x80000000 + 4096 * pg + off) :
@@ -3978,7 +4013,7 @@ private theorem pmpAllow8Range_of_stage3PmpActive (st : Stage3State) (hPmp : sta
                           pmpaddr5 := STAGE3_PMPADDR5, pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7 } priv pa w acc = true) :
     pmpAllow8Range st priv pa w acc = true := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
-  unfold pmpAllow8Range pmpAllow8 at h ⊢
+  unfold pmpAllow8Range pmpAllow8 pmpSplitsDword8 at h ⊢
   rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; exact h
 
 private theorem pmpAllow8Range_false_of_stage3PmpActive (st : Stage3State) (hPmp : stage3PmpActive st)
@@ -3988,7 +4023,7 @@ private theorem pmpAllow8Range_false_of_stage3PmpActive (st : Stage3State) (hPmp
                           pmpaddr5 := STAGE3_PMPADDR5, pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7 } priv pa w acc = false) :
     pmpAllow8Range st priv pa w acc = false := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
-  unfold pmpAllow8Range pmpAllow8 at h ⊢
+  unfold pmpAllow8Range pmpAllow8 pmpSplitsDword8 at h ⊢
   rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; exact h
 
 private theorem s3u_readU64_p8 (ps : Stage3Pages) (h : ps.p8 = s3Pages1.p8) :
@@ -4192,13 +4227,15 @@ private theorem s3u_domA_fetch_ready (u : S3UState) (w : BitVec 32)
     have ha2 : ((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x80008000#64 := by decide
     have ha1 : ((ptePpn PTE_DOMA_L2).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x80009000#64 := by decide
     have ha0 : ((ptePpn PTE_DOMA_L1).zeroExtend 64 <<< 12) + ((2#9).zeroExtend 64 <<< 3) = 0x8000A010#64 := by decide
+    have hInPg : (0x2000#64 + BitVec.ofNat 64 (4 * idx)).toNat % 4096 + 4 ≤ 4096 := by
+      simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
     have hTr : translateStage3 stf (0x2000#64 + BitVec.ofNat 64 (4 * idx)) 4 .exec =
         .ok (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) := by
       refine translateStage3_sv39_leaf0 stf _ 4 .exec PTE_DOMA_L2 PTE_DOMA_L1 PTE_DOMA_CODE _
         rfl (by change satpMode SATP_DOMA = _; decide) hVaF.1 ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by change pteAllowsHw PRIV_U ((0x0000000A00000000#64).getLsbD 18) PTE_DOMA_CODE .exec = true; decide)
-        hVaF.2.2.2.2 hPmp4
+        hVaF.2.2.2.2 hPmp4 hInPg
       · change (pmpAllow8Range stf PRIV_S (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) 8 PMP_R &&
                 inDramRange (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) 8) = true
         rw [hVaF.2.1, ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x80008000#64 8 PMP_R (by decide), by decide⟩
@@ -4264,13 +4301,15 @@ private theorem s3u_domB_fetch_ready (u : S3UState) (w : BitVec 32)
     have ha2 : ((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x8000B000#64 := by decide
     have ha1 : ((ptePpn PTE_DOMB_L2).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x8000C000#64 := by decide
     have ha0 : ((ptePpn PTE_DOMB_L1).zeroExtend 64 <<< 12) + ((4#9).zeroExtend 64 <<< 3) = 0x8000D020#64 := by decide
+    have hInPg : (0x4000#64 + BitVec.ofNat 64 (4 * idx)).toNat % 4096 + 4 ≤ 4096 := by
+      simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
     have hTr : translateStage3 stf (0x4000#64 + BitVec.ofNat 64 (4 * idx)) 4 .exec =
         .ok (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) := by
       refine translateStage3_sv39_leaf0 stf _ 4 .exec PTE_DOMB_L2 PTE_DOMB_L1 PTE_DOMB_CODE _
         rfl (by change satpMode SATP_DOMB = _; decide) hVaF.1 ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by change pteAllowsHw PRIV_U ((0x0000000A00000000#64).getLsbD 18) PTE_DOMB_CODE .exec = true; decide)
-        hVaF.2.2.2.2 hPmp4
+        hVaF.2.2.2.2 hPmp4 hInPg
       · change (pmpAllow8Range stf PRIV_S (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8 PMP_R &&
                 inDramRange (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8) = true
         rw [hVaF.2.1, ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x8000B000#64 8 PMP_R (by decide), by decide⟩
@@ -4304,7 +4343,7 @@ private theorem s3u_translate_domA_data (u : S3UState) (hB : u.isDomB = false) (
     refine translateStage3_sv39_leaf0 st 0x3000#64 8 acc PTE_DOMA_L2 PTE_DOMA_L1 PTE_DOMA_DATA 0x80003000#64
       rfl (by change satpMode SATP_DOMA = _; decide) (by decide) ?_ ?_ (by decide) (by decide)
       ?_ ?_ (by decide) (by decide)
-      ?_ ?_ (by decide) ?_ (by decide) ?_
+      ?_ ?_ (by decide) ?_ (by decide) ?_ (by decide)
     · change (pmpAllow8Range st PRIV_S (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) 8 PMP_R &&
               inDramRange (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) 8) = true
       rw [ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x80008000#64 8 PMP_R (by decide), by decide⟩
@@ -4333,7 +4372,7 @@ private theorem s3u_translate_domB_data_w (u : S3UState) (hB : u.isDomB = true) 
       rfl (by change satpMode SATP_DOMB = _; decide) (by decide) ?_ ?_ (by decide) (by decide)
       ?_ ?_ (by decide) (by decide)
       ?_ ?_ (by decide) (by change pteAllowsHw PRIV_U ((0x0000000A00000000#64).getLsbD 18) PTE_DOMB_DATA .write = true; decide) (by decide)
-      (pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_U 0x80005000#64 8 PMP_W (by decide))
+      (pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_U 0x80005000#64 8 PMP_W (by decide)) (by decide)
     · change (pmpAllow8Range st PRIV_S (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8 PMP_R &&
               inDramRange (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8) = true
       rw [ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000B000#64 8 PMP_R (by decide), by decide⟩
@@ -4400,7 +4439,10 @@ private theorem s3u_translate_domB_vault (u : S3UState) (hB : u.isDomB = true) (
       decide
     rw [hStep, show (!pteValid PTE_DOMB_ADV_VAULT || pteReservedRW PTE_DOMB_ADV_VAULT || !pteIsLeaf PTE_DOMB_ADV_VAULT) = false by decide,
         ite_false_s3, hAll, Bool.not_true, ite_false_s3, hPa]; dsimp only
-    rw [hDeny, ite_false_s3]
+    have hX : crossesPageSv39 st 0x1000#64 8 = false := by
+      unfold crossesPageSv39
+      rw [show decide (4096 < (0x1000#64).toNat % 4096 + 8) = false by decide, Bool.and_false]
+    rw [hX, ite_false_s3, hDeny, ite_false_s3]
 
 private inductive S3UOp
   | lui (rd : BitVec 5) (imm20 : BitVec 20)
@@ -5059,5 +5101,51 @@ theorem stage3_booted_pmp_blocks_adversarial_vault_pte (va : BitVec 64) (width :
     stage3_superopt_boots_ok.2.2.2.2.1
     stage3_superopt_boots_ok.2.2.2.2.2.2.2.2.1
     va width hWidth acc hLo hHi
+
+/-! ### Section 7: Accesses That Cross a Page (Regression) -/
+
+/-- The booted Stage-3 machine with Domain A resumed in U-mode at virtual address `pc`, `a1 = addr`
+    and every other register zero. Domain A can reach such a state by itself: its code page holds
+    `sd a0, 0(a1)` at `0x200C` and `ld a0, 0(a1)` at `0x2010`. -/
+def bootedDomA (pc addr : BitVec 64) : Stage3State :=
+  { runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload) with
+    privMode := PRIV_U, satp := SATP_DOMA, halted := false, pc := pc,
+    regs := fun r => if r == 11#5 then addr else 0#64 }
+
+private theorem stage3_superopt_final_state :
+    runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload) =
+      s3F302.toStage3State := by
+  rw [← verifyStage3Trace_state STAGE3_FUEL _ true 0, s3_trace_330]
+
+set_option maxRecDepth 8192 in
+/-- Domain A cannot reach Domain B's page through an access that starts in its own page. Domain A's
+    data page ends at virtual address `0x3FFF`. Address `0x4000` is not mapped for Domain A, and in
+    physical memory Domain B's code page comes next. An 8-byte load at `0x3FFC` raises load
+    address-misaligned (4) and leaves `a0` alone; an 8-byte store there raises store
+    address-misaligned (6) and leaves memory alone. Without the page-crossing check in
+    `translateStage3` the load succeeds and returns the first four bytes of Domain B's code. -/
+theorem stage3_booted_page_straddle_traps :
+    translateStage3 (bootedDomA 0x2010#64 0x3FFC#64) 0x4000#64 4 .read = .pageFault ∧
+    translateStage3 (bootedDomA 0x2010#64 0x3FFC#64) 0x3FFC#64 4 .read = .ok 0x80003FFC#64 ∧
+    translateStage3 (bootedDomA 0x2010#64 0x3FFC#64) 0x3FFC#64 8 .read = .misaligned ∧
+    (let s := stepStage3 (bootedDomA 0x2010#64 0x3FFC#64)
+     s.mcause = CAUSE_LOAD_MISALIGNED ∧ s.mtval = 0x3FFC#64 ∧ s.mepc = 0x2010#64 ∧
+     s.privMode = PRIV_M ∧ s.regs 10#5 = 0#64) ∧
+    (let s := stepStage3 (bootedDomA 0x200C#64 0x3FFC#64)
+     s.mcause = CAUSE_STORE_MISALIGNED ∧ s.mtval = 0x3FFC#64 ∧ s.mepc = 0x200C#64 ∧
+     s.privMode = PRIV_M ∧ readU64 s.mem 0x80003FFC#64 = readU64 (bootedDomA 0#64 0#64).mem 0x80003FFC#64) := by
+  unfold bootedDomA
+  rw [stage3_superopt_final_state]
+  decide
+
+/-- On the booted machine, in either domain's address space and for every address, width and access
+    kind, a U-mode access that succeeds stays inside one page. -/
+theorem stage3_booted_no_page_cross (satp va pa : BitVec 64) (width : Nat) (acc : MemAccess)
+    (hSatp : satp = SATP_DOMA ∨ satp = SATP_DOMB) :
+    let stBoot := runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload)
+    translateStage3 { stBoot with privMode := PRIV_U, satp := satp } va width acc = .ok pa →
+      va.toNat % 4096 + width ≤ 4096 :=
+  translateStage3_ok_no_page_cross _ va pa width acc (show PRIV_U ≠ PRIV_M by decide)
+    (show satpMode satp = SATP_MODE_SV39 by rcases hSatp with rfl | rfl <;> decide)
 
 end PhysProofOS.Stage3Sv39Ipc

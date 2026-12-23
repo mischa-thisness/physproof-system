@@ -350,7 +350,7 @@ theorem checkInstrCt_event_sound (m m' : TaintMask) (w : BitVec 32)
       dsimp only; rw [hPc]
     | csrrw _ _ _ | csrrs _ _ _ | csrrc _ _ _
     | csrrwi _ _ _ | csrrsi _ _ _ | csrrci _ _ _
-    | ecall | wfi | mret | illegal _ =>
+    | ecall | ebreak | wfi | mret | illegal _ =>
       dsimp only at h; cases h
 
 private theorem readReg3_writeReg3 (st : Stage3State) (rd r : BitVec 5) (v : BitVec 64) :
@@ -435,28 +435,32 @@ theorem stage3PmpActive_of_pmpRegsEq {st1 st2 : Stage3State} (hEq : PmpRegsEq st
     locked Stage-1 PMP (`STAGE1_PMPCFG0`), and live 7-entry locked Stage-3 PMP
     (`stage3PmpActive` with `STAGE3_PMPCFG0 = 0x0099_9B9D_9B9D_1818` and arbitrary `satp` —
     either Bare or active 3-level Sv39!). Requires M-mode execute permission across M-mode ROM
-    (`0x8000_0000..0x8000_0FFF`) and M-mode read permission across DRAM. -/
+    (`0x8000_0000..0x8000_0FFF`), M-mode read permission across DRAM, and that every PMP entry is
+    off or NAPOT, so that no aligned 8-byte read is split between two entries. -/
 def CtMModePmpReady (st : Stage3State) : Prop :=
   (∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true) ∧
-  (∀ a : BitVec 64, inDram a = true → pmpAllow8 st PRIV_M a PMP_R = true)
+  (∀ a : BitVec 64, inDram a = true → pmpAllow8 st PRIV_M a PMP_R = true) ∧
+  PmpNapotOnly st.pmpcfg0
 
 theorem ctMModePmpReady_of_pmpRegsEq {st1 st2 : Stage3State} (hEq : PmpRegsEq st1 st2)
     (h : CtMModePmpReady st2) : CtMModePmpReady st1 :=
   ⟨fun a ha => (pmpAllow8_of_pmpRegsEq hEq PRIV_M a PMP_X).trans (h.1 a ha),
-   fun a ha => (pmpAllow8_of_pmpRegsEq hEq PRIV_M a PMP_R).trans (h.2 a ha)⟩
+   fun a ha => (pmpAllow8_of_pmpRegsEq hEq PRIV_M a PMP_R).trans (h.2.1 a ha),
+   hEq.1 ▸ h.2.2⟩
 
 /-- Unlocked reset PMP (`pmpcfg0 = 0`) satisfies `CtMModePmpReady`. -/
 theorem ctMModePmpReady_of_pmpOff (st : Stage3State) (hOff : st.pmpcfg0 = 0#64) :
     CtMModePmpReady st :=
   ⟨fun a _ => by unfold pmpAllow8 pmpAllow8Raw; simp [hOff, pmpEntryMatch, PRIV_M],
-   fun a _ => by unfold pmpAllow8 pmpAllow8Raw; simp [hOff, pmpEntryMatch, PRIV_M]⟩
+   fun a _ => by unfold pmpAllow8 pmpAllow8Raw; simp [hOff, pmpEntryMatch, PRIV_M],
+   by rw [hOff]; unfold PmpNapotOnly; decide⟩
 
 /-- Locked Stage-1 4-entry PMP (`STAGE1_PMPCFG0 = 0x9B9D_1818`, `STAGE1_PMPADDR0`) satisfies
     `CtMModePmpReady` for ANY `satp` (Bare or active Sv39). -/
 theorem ctMModePmpReady_of_stage1Pmp (st : Stage3State)
     (hCfg : st.pmpcfg0 = STAGE1_PMPCFG0) (hA0 : st.pmpaddr0 = STAGE1_PMPADDR0) :
     CtMModePmpReady st := by
-  constructor
+  refine ⟨?_, ?_, by rw [hCfg]; unfold PmpNapotOnly; decide⟩
   · intro a ha
     unfold pmpAllow8 pmpAllow8Raw
     rw [hCfg, hA0]
@@ -486,7 +490,7 @@ theorem ctMModePmpReady_of_stage1Pmp (st : Stage3State)
 theorem ctMModePmpReady_of_stage3PmpActive (st : Stage3State) (hPmp : stage3PmpActive st) :
     CtMModePmpReady st := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
-  constructor
+  refine ⟨?_, ?_, by rw [hcfg]; unfold PmpNapotOnly; decide⟩
   · intro a ha
     unfold pmpAllow8 pmpAllow8Raw
     rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]
@@ -919,17 +923,18 @@ theorem translateStage3_read_mmode_pmpReady (st : Stage3State) (va : BitVec 64)
     (hPmp : CtMModePmpReady st) :
     translateStage3 st va 8 .read = .ok va := by
   simp only [inDramRange, Bool.and_eq_true] at hDram
-  have h0 : pmpAllow8 st PRIV_M va PMP_R = true := hPmp.2 _ hDram.1.1.1.1.1.1.1
-  have h1 : pmpAllow8 st PRIV_M (va + 1#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.1.1.1.2
-  have h2 : pmpAllow8 st PRIV_M (va + 2#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.1.1.2
-  have h3 : pmpAllow8 st PRIV_M (va + 3#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.1.2
-  have h4 : pmpAllow8 st PRIV_M (va + 4#64) PMP_R = true := hPmp.2 _ hDram.1.1.1.2
-  have h5 : pmpAllow8 st PRIV_M (va + 5#64) PMP_R = true := hPmp.2 _ hDram.1.1.2
-  have h6 : pmpAllow8 st PRIV_M (va + 6#64) PMP_R = true := hPmp.2 _ hDram.1.2
-  have h7 : pmpAllow8 st PRIV_M (va + 7#64) PMP_R = true := hPmp.2 _ hDram.2
+  have h0 : pmpAllow8 st PRIV_M va PMP_R = true := hPmp.2.1 _ hDram.1.1.1.1.1.1.1
+  have h1 : pmpAllow8 st PRIV_M (va + 1#64) PMP_R = true := hPmp.2.1 _ hDram.1.1.1.1.1.1.2
+  have h2 : pmpAllow8 st PRIV_M (va + 2#64) PMP_R = true := hPmp.2.1 _ hDram.1.1.1.1.1.2
+  have h3 : pmpAllow8 st PRIV_M (va + 3#64) PMP_R = true := hPmp.2.1 _ hDram.1.1.1.1.2
+  have h4 : pmpAllow8 st PRIV_M (va + 4#64) PMP_R = true := hPmp.2.1 _ hDram.1.1.1.2
+  have h5 : pmpAllow8 st PRIV_M (va + 5#64) PMP_R = true := hPmp.2.1 _ hDram.1.1.2
+  have h6 : pmpAllow8 st PRIV_M (va + 6#64) PMP_R = true := hPmp.2.1 _ hDram.1.2
+  have h7 : pmpAllow8 st PRIV_M (va + 7#64) PMP_R = true := hPmp.2.1 _ hDram.2
   have hpmp8 : pmpAllow8Range st PRIV_M va 8 PMP_R = true := by
     unfold pmpAllow8Range
-    simp only [h0, h1, h2, h3, h4, h5, h6, h7, Bool.and_self]
+    simp only [h0, h1, h2, h3, h4, h5, h6, h7, pmpSplitsDword8_of_napotOnly st hPmp.2.2,
+      Bool.and_self, Bool.not_false]
   cases st with
   | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
     simp only at hPriv hpmp8
@@ -991,6 +996,7 @@ theorem checkInstrCt_step_load_sound_pmp (m m' : TaintMask) (w : BitVec 32)
       change (match translateStage3 (bumpWalk st1') (readReg3 st1' rs1 + imm12.signExtend 64) 8 .read with
               | .pageFault => _
               | .accessFault => _
+              | .misaligned => _
               | .ok pa => if inDramRange pa 8 then { writeReg3 (bumpWalk st1') rd (readU64 (bumpWalk st1').mem pa) with pc := st.pc + 4#64 } else _) = _
       rw [hBump1, hRegEq, hTrRead]
       simp only [hd, ↓reduceIte]; rfl

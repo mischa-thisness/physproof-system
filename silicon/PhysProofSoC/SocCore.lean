@@ -239,11 +239,13 @@ inductive FsmPhase where
   | wb
   deriving DecidableEq, Repr
 
-/-- Latched instruction-fetch translation status (separates Sv39 Page Fault from PMP Access Fault). -/
+/-- Latched instruction-fetch translation status (separates Sv39 Page Fault, PMP Access Fault and a
+    fetch that crosses a page). -/
 inductive FetchStatus where
   | ok
   | pageFault
   | accessFault
+  | misaligned
   deriving DecidableEq, Repr
 
 /-- Cycle-by-cycle observable hardware wire bundle (streamed to `soc.wasm` Logic Analyzer
@@ -437,6 +439,7 @@ def hwDoLoad (s : SocState) (stf : Stage3State) (nextPc : BitVec 64) (rd : BitVe
   match translateStage3 stw va width .read with
   | .pageFault   => mkOutcome s (trap3 stw CAUSE_LOAD_PAGE_FAULT va)
   | .accessFault => mkOutcome s (trap3 stw CAUSE_LOAD_FAULT va)
+  | .misaligned  => mkOutcome s (trap3 stw CAUSE_LOAD_MISALIGNED va)
   | .ok pa =>
     match width with
     | 1 =>
@@ -487,6 +490,7 @@ def hwDoStore (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   match translateStage3 stw va width .write with
   | .pageFault   => mkOutcome s (trap3 stw CAUSE_STORE_PAGE_FAULT va)
   | .accessFault => mkOutcome s (trap3 stw CAUSE_STORE_FAULT va)
+  | .misaligned  => mkOutcome s (trap3 stw CAUSE_STORE_MISALIGNED va)
   | .ok pa =>
     match width with
     | 1 =>
@@ -693,6 +697,8 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       else if stf.privMode == PRIV_S then CAUSE_ECALL_S
       else CAUSE_ECALL_M
     mkOutcome s (trap3 stf cause 0#64)
+  | .ebreak =>
+    mkOutcome s (trap3 stf CAUSE_BREAKPOINT 0#64)
   | .wfi =>
     if stf.privMode == PRIV_U then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
@@ -780,6 +786,7 @@ def execDatapath (s : SocState) : ExecOutcome :=
   match s.fetchStatus with
   | .pageFault   => mkOutcome s (trap3 stf CAUSE_FETCH_PAGE_FAULT st.pc)
   | .accessFault => mkOutcome s (trap3 stf CAUSE_FETCH_FAULT st.pc)
+  | .misaligned  => mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED st.pc)
   | .ok =>
     let nextPc := st.pc + 4#64
     let word := s.ir
@@ -891,6 +898,13 @@ def rtlStep (s : SocState) : SocState :=
         { s with
             phase := .decode, clkCount := s.clkCount + 1
             ir := 0#32, fetchStatus := .accessFault, lastSignals := sig }
+      | .misaligned =>
+        let sig : RtlSignals :=
+          { phase := .fetch, pc := s.arch.pc, privMode := s.arch.privMode
+          , pmpLockBits := locks, sv39Active := sv39On }
+        { s with
+            phase := .decode, clkCount := s.clkCount + 1
+            ir := 0#32, fetchStatus := .misaligned, lastSignals := sig }
       | .ok pcPa =>
         if !inDramRange pcPa 4 then
           let sig : RtlSignals :=
@@ -1109,6 +1123,7 @@ theorem rtlStep_phase_formula (c : SocState) :
       cases translateStage3 c.arch c.arch.pc 4 .exec with
       | pageFault => rfl
       | accessFault => rfl
+      | misaligned => rfl
       | ok pa => by_cases h : (!inDramRange pa 4) = true <;> simp [h]
     | decode => rfl
     | exec => rfl

@@ -57,6 +57,8 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_inst_refines_stepSecure"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_umode_inst_refines_stepStage3"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_n_umode_insts_refines_runStage3"),
+    ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_umode_code_refines_runStage3"),
+    ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.nonvacuous_rtl_n_umode_insts_refines_runStage3_witness"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.writePmpCfg0Locked_preserves_locked8"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_pmp_lock_wire_immutable"),

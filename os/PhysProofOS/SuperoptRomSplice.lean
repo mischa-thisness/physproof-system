@@ -1956,6 +1956,7 @@ private theorem stepStage3_mmode_sb_uart_dec (st : Stage3State) (w : BitVec 32) 
   change (match translateStage3 (bumpWalk st1) (readReg3 st1 rA0 + (0#12).signExtend 64) 1 .write with
           | .pageFault => trap3 (bumpWalk st1) CAUSE_STORE_PAGE_FAULT (readReg3 st1 rA0 + (0#12).signExtend 64)
           | .accessFault => trap3 (bumpWalk st1) CAUSE_STORE_FAULT (readReg3 st1 rA0 + (0#12).signExtend 64)
+          | .misaligned => trap3 (bumpWalk st1) CAUSE_STORE_MISALIGNED (readReg3 st1 rA0 + (0#12).signExtend 64)
           | .ok pa =>
             match (if pa == UART0_BASE then
                      some { bumpWalk st1 with uartTx := (bumpWalk st1).uartTx ++ [(readReg3 st1 rA1).extractLsb' 0 8] }
@@ -2568,7 +2569,7 @@ private theorem spliced_rom_phase1a_pmp012 (p : KernelPack)
       show (CSR_PMPADDR0 == CSR_MTVEC) = false by decide, show (CSR_PMPADDR0 == CSR_MEPC) = false by decide,
       show (CSR_PMPADDR0 == CSR_MCAUSE) = false by decide, show (CSR_PMPADDR0 == CSR_MTVAL) = false by decide,
       show (CSR_PMPADDR0 == CSR_PMPCFG0) = false by decide, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-      show pmpEntryLocked8 0#64 ⟨0, by decide⟩ = false by decide,
+      show pmpAddrLocked8 0#64 ⟨0, by decide⟩ = false by decide,
       show STAGE1_PMPADDR0 &&& 0x003FFFFFFFFFFFFF#64 = STAGE1_PMPADDR0 by decide]
   have hInv5 : DriverInv p st5 5 (5 + c1) := by
     rw [hSt5Def]
@@ -2614,7 +2615,7 @@ private theorem spliced_rom_phase1a_pmp012 (p : KernelPack)
       show (CSR_PMPADDR1 == CSR_MCAUSE) = false by decide, show (CSR_PMPADDR1 == CSR_MTVAL) = false by decide,
       show (CSR_PMPADDR1 == CSR_PMPCFG0) = false by decide, show (CSR_PMPADDR1 == CSR_PMPADDR0) = false by decide,
       beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-      show pmpEntryLocked8 0#64 ⟨1, by decide⟩ = false by decide,
+      show pmpAddrLocked8 0#64 ⟨1, by decide⟩ = false by decide,
       show STAGE1_PMPADDR1 &&& 0x003FFFFFFFFFFFFF#64 = STAGE1_PMPADDR1 by decide]
   have hInv9 : DriverInv p st9 9 (9 + c1 + c2) := by
     rw [hSt9Def]
@@ -2661,7 +2662,7 @@ private theorem spliced_rom_phase1a_pmp012 (p : KernelPack)
       show (CSR_PMPADDR2 == CSR_MCAUSE) = false by decide, show (CSR_PMPADDR2 == CSR_MTVAL) = false by decide,
       show (CSR_PMPADDR2 == CSR_PMPCFG0) = false by decide, show (CSR_PMPADDR2 == CSR_PMPADDR0) = false by decide,
       show (CSR_PMPADDR2 == CSR_PMPADDR1) = false by decide, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-      show pmpEntryLocked8 0#64 ⟨2, by decide⟩ = false by decide,
+      show pmpAddrLocked8 0#64 ⟨2, by decide⟩ = false by decide,
       show STAGE1_PMPADDR2 &&& 0x003FFFFFFFFFFFFF#64 = STAGE1_PMPADDR2 by decide]
   have hStepRun : ∀ k (s : Stage3State), stepStage3 (runStage3 k s) = runStage3 (k + 1) s := fun k s => by
     rw [runStage3_add]; rfl
@@ -2725,7 +2726,7 @@ private theorem spliced_rom_phase1b_pmp3_lock (p : KernelPack)
       show (CSR_PMPADDR3 == CSR_PMPCFG0) = false by decide, show (CSR_PMPADDR3 == CSR_PMPADDR0) = false by decide,
       show (CSR_PMPADDR3 == CSR_PMPADDR1) = false by decide, show (CSR_PMPADDR3 == CSR_PMPADDR2) = false by decide,
       beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-      show pmpEntryLocked8 0#64 ⟨3, by decide⟩ = false by decide,
+      show pmpAddrLocked8 0#64 ⟨3, by decide⟩ = false by decide,
       show STAGE1_PMPADDR3 &&& 0x003FFFFFFFFFFFFF#64 = STAGE1_PMPADDR3 by decide]
   have hInv17 : DriverInv p st17 17 (cyc13 + 4 + c4) := by
     rw [hSt17Def]
@@ -4067,7 +4068,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                       show (CSR_PMPADDR0 == CSR_MTVEC) = false by decide, show (CSR_PMPADDR0 == CSR_MEPC) = false by decide,
                       show (CSR_PMPADDR0 == CSR_MCAUSE) = false by decide, show (CSR_PMPADDR0 == CSR_MTVAL) = false by decide,
                       show (CSR_PMPADDR0 == CSR_PMPCFG0) = false by decide, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-                      show pmpEntryLocked8 0#64 ⟨0, by decide⟩ = false by decide]
+                      show pmpAddrLocked8 0#64 ⟨0, by decide⟩ = false by decide]
                   rw [hWr]
                   exact
                     { rLen := hRef.rLen, priv := hRef.priv, trap := hRef.trap, halted := hStHf
@@ -4089,7 +4090,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                         show (CSR_PMPADDR1 == CSR_MCAUSE) = false by decide, show (CSR_PMPADDR1 == CSR_MTVAL) = false by decide,
                         show (CSR_PMPADDR1 == CSR_PMPCFG0) = false by decide, show (CSR_PMPADDR1 == CSR_PMPADDR0) = false by decide,
                         beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-                        show pmpEntryLocked8 0#64 ⟨1, by decide⟩ = false by decide]
+                        show pmpAddrLocked8 0#64 ⟨1, by decide⟩ = false by decide]
                     rw [hWr]
                     exact
                       { rLen := hRef.rLen, priv := hRef.priv, trap := hRef.trap, halted := hStHf
@@ -4111,7 +4112,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                           show (CSR_PMPADDR2 == CSR_MCAUSE) = false by decide, show (CSR_PMPADDR2 == CSR_MTVAL) = false by decide,
                           show (CSR_PMPADDR2 == CSR_PMPCFG0) = false by decide, show (CSR_PMPADDR2 == CSR_PMPADDR0) = false by decide,
                           show (CSR_PMPADDR2 == CSR_PMPADDR1) = false by decide, beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-                          show pmpEntryLocked8 0#64 ⟨2, by decide⟩ = false by decide]
+                          show pmpAddrLocked8 0#64 ⟨2, by decide⟩ = false by decide]
                       rw [hWr]
                       exact
                         { rLen := hRef.rLen, priv := hRef.priv, trap := hRef.trap, halted := hStHf
@@ -4134,7 +4135,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                             show (CSR_PMPADDR3 == CSR_PMPCFG0) = false by decide, show (CSR_PMPADDR3 == CSR_PMPADDR0) = false by decide,
                             show (CSR_PMPADDR3 == CSR_PMPADDR1) = false by decide, show (CSR_PMPADDR3 == CSR_PMPADDR2) = false by decide,
                             beq_self_eq_true, ↓reduceIte, Bool.false_eq_true,
-                            show pmpEntryLocked8 0#64 ⟨3, by decide⟩ = false by decide]
+                            show pmpAddrLocked8 0#64 ⟨3, by decide⟩ = false by decide]
                         rw [hWr]
                         exact
                           { rLen := hRef.rLen, priv := hRef.priv, trap := hRef.trap, halted := hStHf
