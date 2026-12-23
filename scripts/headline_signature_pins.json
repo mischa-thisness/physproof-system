@@ -43,80 +43,92 @@
     "leanos_stage3_sv39_opt": {
       "decl": "PhysProofOS.Stage3Sv39Ipc.stage3_superopt_boots_ok",
       "binder_count": 0,
-      "target_type_sha256": "dc83600b4f0dc98bbbbc271ffe881f5f92104c8089b69b5b1d9521c1410c9324",
-      "target_type_cone_sha256": "93efec3dbb13c2b8d9fbf00a055dcfa92205ad093d13070066eb5041d62ce02a"
+      "target_type_sha256": "b738dce01fda1d601b3b113ad5c4279d46c7efde4c305916e9a664300d77dd32",
+      "target_type_cone_sha256": "05a35e06bdf74f8afa7369907d5edb7c91ca008fdb679680803eb4d899275eea"
     },
     "leanos_stage3_vault_pmp": {
       "decl": "PhysProofOS.Stage3Sv39Ipc.stage3_booted_pmp_blocks_adversarial_vault_pte",
       "binder_count": 6,
       "target_type_sha256": "a4f4e88e356ff064bb749c2f38c0da029eef4c1376fec364dc7cfdc0fa290d4f",
-      "target_type_cone_sha256": "94ed7557e44bdd4aba52f0ee859cd18e84d853d5b2bd262e7157664d65605d0e"
+      "target_type_cone_sha256": "c6ffe1baa8e500c41f836aa86eb359ba91edd65d4fb4063cce7e4e4bd16cefdf"
     },
     "leanos_p61_rv64_mac": {
       "decl": "PhysProofOS.P61Rv64Mac.wcMac61Routine_universal_unique_key",
       "binder_count": 5,
       "target_type_sha256": "dfe3f6a696cf38c71e3920e4a7f0969031019e1f80cab92e630201e52e270f87",
-      "target_type_cone_sha256": "5b5affe5ad074f7197006d44d605c53d959e07d3d3f93e2bd64fa2337d57d477"
+      "target_type_cone_sha256": "4906d478a37b09a39f3733b4ff222d3b4cd96add61744cd92a879c61b47e6536"
     },
     "leanos_rustc_validation": {
       "decl": "PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end",
       "binder_count": 2,
       "target_type_sha256": "6cd1626e3733369708c9b7f441c16374d5bdc77f7fb4112792ed3c087ef6e88b",
-      "target_type_cone_sha256": "a5efd90527f52d193f3a89588d98fa06d87d43d70746f472a667090b158a2176"
+      "target_type_cone_sha256": "5f8402be57881fa20cde3f57273d099c39efe456dfb187f345899bfc56f9882e"
     },
     "leanos_rustc_crypto": {
       "decl": "PhysProofOS.RustcCryptoValidation.rustc_crypto_bundle_valid",
       "binder_count": 7,
       "target_type_sha256": "3302660dcd4a9938acbdb2b3e2917bc43767bba38b98490e7ef28ed99269ba80",
-      "target_type_cone_sha256": "e5fa7227ce69f1be518317677b39447843f082cf6973a5bb8fab8f994f0a52fc"
+      "target_type_cone_sha256": "e718a7cfdface424bdb3407ba1590b731c5cdb069c010f1671b32b12f2e30b38"
     },
     "leanos_const_time": {
       "decl": "PhysProofISA.ConstTime.checkBlockCt_trace_sound",
       "binder_count": 17,
       "target_type_sha256": "e9acc6d97ae3dd82cf8d9ba79f42f017eb4417d37841bcc346b3fe05020268fe",
-      "target_type_cone_sha256": "1e2c2b7688b4c838734848295497b477e2873a3cf8bd269c5afd26c3a655ef39"
+      "target_type_cone_sha256": "bb573c6572373097deb164d358a2bf2a3b42b88019609bb74e21ceebd1024f43"
     },
     "leanos_superopt_equiv": {
       "decl": "PhysProofOS.SuperoptEquiv.superopt_ct_headline_bundle",
       "binder_count": 0,
       "target_type_sha256": "c288427bf0a216d67097d5787d7bc574b054cf0b1928234eb459f22a1a7eea42",
-      "target_type_cone_sha256": "b353826324123bf1ef5bb3e4567e935bfb9f1eade697cb298632a1897fc3449d"
+      "target_type_cone_sha256": "bb4ac58bca19c6c122896b88328f5c8a4ad12465dec8989fd882173e107fcb03"
     },
     "leanos_superopt_certs": {
       "decl": "PhysProofOS.SuperoptCerts.superopt_certs_headline_bundle",
       "binder_count": 0,
       "target_type_sha256": "08d0d0dceca3a074e9ae0f4b98941eb3b80e995f2e494c6bc5e99758dd2e2865",
-      "target_type_cone_sha256": "ba7caba234f2d6bfdd5456ec9bb8ce22052ef0115e005763394f9c57c6e31c90"
+      "target_type_cone_sha256": "2e136242d7b2b3e8bc81ab383a52b4e87ced10b4fe638ac84f4fc58d0459e268"
     },
     "leanos_superopt_rom_splice": {
       "decl": "PhysProofOS.SuperoptRomSplice.superopt_rom_splice_headline_bundle",
       "binder_count": 0,
       "target_type_sha256": "01daf63c9303914c41305ff8a8d5299ca4bd46a69d38c2eef8e1491616e57193",
-      "target_type_cone_sha256": "b7713cadc878c2e1af1de4940e268b945686fbfe1d9f933cf642620bd763f737"
+      "target_type_cone_sha256": "b289020f0b0f5f673f83bd82888c2a5ea07faddf248bf8475d04bf5b824ca722"
     },
     "leanos_superopt_crypto_certs": {
       "decl": "PhysProofOS.SuperoptCryptoCerts.superopt_crypto_certs_headline_bundle",
       "binder_count": 0,
-      "target_type_sha256": "c0bd6ff6d2d25483dbbb14605453da48ee0a684a533bfdfd3fb10df95393ec3e",
-      "target_type_cone_sha256": "a0ac41301d4dab6fb4a08aac82cc5a6cff6f19feb32b550c7d582b0ec3320d48"
+      "target_type_sha256": "f5a6d78bd03661008d56bbb8c03dd7e54cae5d8f67cd8381ed94687a0a284a35",
+      "target_type_cone_sha256": "c6520502044e37e0d30f50065037ccf44337979dbcf0516d0dd389e422f70d4f"
+    },
+    "leanos_superopt_chacha20": {
+      "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_chacha20_headline_bundle",
+      "binder_count": 0,
+      "target_type_sha256": "1435d3233d8d1f58970b10cf6ee0253569031132b43ad13e98c390a27b5e0742",
+      "target_type_cone_sha256": "f0087b7582a964fa70466f0e7d46d4df46e28bcaac2822260713fc1aeac3623f"
+    },
+    "leanos_superopt_poly1305": {
+      "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_poly1305_headline_bundle",
+      "binder_count": 0,
+      "target_type_sha256": "9d7ca7e55fcf7de9fd5bf5e84d9396b1cb8b709db0e6f83f868ba81e71d4eb3d",
+      "target_type_cone_sha256": "9dcf01fd9c0df3e2b1f588d3b647e5d7e09635c2516584f455210727dbe2472e"
     },
     "leanos_microkernel_opt": {
       "decl": "PhysProofOS.Microkernel.microkernel_superopt_boots_ok",
       "binder_count": 0,
       "target_type_sha256": "f1cdb634950ba08a6de58d9619f89c9fc7c661afc01a7231da78a753abbdb149",
-      "target_type_cone_sha256": "c22affaadaebefa4a2768f4a8e39c5199a5d923402d319a57068ec63faee62e8"
+      "target_type_cone_sha256": "42be224247963f5ed6287a0418fea6522bd5c583116b09292e519d6c5c8df7eb"
     },
     "leanos_roundtrip_ni": {
       "decl": "PhysProofOS.Microkernel.roundtrip_ecall_noninterference",
-      "binder_count": 7,
-      "target_type_sha256": "a8a2e78bce295b76df2e24633567215031aaeb74dce522f88203a3a9326593b8",
-      "target_type_cone_sha256": "2d8f21661036be9f91337dd2446577cc40be8c970e391112d52e1cd5b5e68822"
+      "binder_count": 8,
+      "target_type_sha256": "2d7df21dcdda958f63b86a4c0713551b660875c551c528f2fc5ea8424ceba3fd",
+      "target_type_cone_sha256": "9cb9542202037c1000e4993675921b451b5fb88dd41d74b67042adbb1d14eceb"
     },
     "leanos_sv39_pmp": {
       "decl": "PhysProofOS.SecurityProof.sv39_vault_unmapped_pmp_layered",
       "binder_count": 8,
       "target_type_sha256": "3777a22208baf60b0e70bacca783b5a4f964a82e090c6c0f627da29c019df362",
-      "target_type_cone_sha256": "0fb3655247c539652523bbaa69e7dafc1140b79d1f822a4ea6a4aeaf45eae4c6"
+      "target_type_cone_sha256": "61c8671c4df517acb9fb51ccc653a640724a6f8ce55a588b6c237cdeac0c3e33"
     },
     "leanos_wc_poly_bound": {
       "decl": "PhysProofISA.ItsCrypto.wcPolyMac61_forgery_keys_le",
@@ -140,13 +152,13 @@
       "decl": "PhysProofOS.SecurityProof.umode_secret_noninterference",
       "binder_count": 5,
       "target_type_sha256": "e7cea6131b57c1bb1ebc070b49f6687418edd3b452bcac0772b6d677193ede7f",
-      "target_type_cone_sha256": "891d94bce0f0b64d988ebb3c722eedcb4c2940fc39bb9420cc83882e5a207f73"
+      "target_type_cone_sha256": "219e53660e15dd960b6e18fa44217a25df12706a17eb5559b20ccd6c82a2abd1"
     },
     "leanos_isolation_opt": {
       "decl": "PhysProofOS.BootProof.isolation_superopt_traps_and_boots_ok",
       "binder_count": 0,
       "target_type_sha256": "6d905199cdd78018d42245af0863ab41933ae475f0b70127b854c31e5441a17a",
-      "target_type_cone_sha256": "46a190a44724c649efa227c5b49ee629e5239ffbd33e9c6d6a9d928c1c280cbd"
+      "target_type_cone_sha256": "fdba1f2e5957970126c39fa757dd36991440543a9a7bf9c602182c32a4352ee8"
     },
     "soc_vault_gate": {
       "decl": "PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode",
@@ -176,13 +188,13 @@
       "decl": "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference",
       "binder_count": 6,
       "target_type_sha256": "62766d3e56e60543000b7280d0d6a1c10fbfe36ab5ff40044fd697f83615cfce",
-      "target_type_cone_sha256": "19197423b4003ca74ca7be0b4ae86f6d347eb3f3aec1e5b05b0f7d2a660864c1"
+      "target_type_cone_sha256": "ad459599570dca18b3de0bc7c72069ba5aebdb08f79ef12989e784aa7802ed30"
     },
     "soc_inst_refines": {
       "decl": "PhysProofSoC.RefinementProof.rtl_inst_refines_stepSecure",
       "binder_count": 3,
       "target_type_sha256": "ab9f0951bf693ffad2bbc2739a47a0ccf0f1ca844573b97bbf6fbbda965c6dba",
-      "target_type_cone_sha256": "67453cb07152f660a03ae8cea23c9be763a01d6847d5d0d122b2c26bea24bdd9"
+      "target_type_cone_sha256": "d338289a7d73dfcba909b7e96fe662c1d0b847a262311a21e19038915163dd1f"
     },
     "soc_custom0_dec": {
       "decl": "PhysProofSoC.RtlIr.ir_custom0_zeroize_traps_non_mmode",
@@ -194,31 +206,31 @@
       "decl": "PhysProofSoC.RefinementProof.rtl_inst_refines_stepStage3",
       "binder_count": 3,
       "target_type_sha256": "a264396f5642568c33b0ab4d6c4b4e7d0e62ed6f8a0c87c168ca436ac45c1381",
-      "target_type_cone_sha256": "f404d30ebe4bc59a450e82a269731318895d2ed4601859a036b4feea2c785e24"
+      "target_type_cone_sha256": "c1f8edff53817c3c7fb955822248fb0da2a4ccd6356918e75ed1592c2b151e2d"
     },
     "soc_sv39_vault_sep": {
       "decl": "PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault",
       "binder_count": 9,
       "target_type_sha256": "6b739cecc00794efde170f18c3e541e9fd4faa91e717e122606dd787fae78b7e",
-      "target_type_cone_sha256": "8782b5d2cb199c116080b7c5f63f77cc52ac8cbe2b834b902ccb05500fbf535a"
+      "target_type_cone_sha256": "3b03b303c0acaa271cb13def186b05d4047863903c31b13a7b658dc107b0ac25"
     },
     "soc_custom0_mac61": {
       "decl": "PhysProofSoC.RefinementProof.rtl_custom0_mac61_eq_wcMac61",
       "binder_count": 18,
       "target_type_sha256": "ceec3617f2ad0e8569af91d505fa4fd085584a89d4f9c489a007fa1dc1f5c3a5",
-      "target_type_cone_sha256": "5990f00ea4236c6f529fdc74c72e331cb9dfc29a837b1478d82f44ada5f31671"
+      "target_type_cone_sha256": "b0c341a2f41afada589ba404aca4b63279de215eab2c4a4e79bff00343f938ab"
     },
     "soc_custom0_zeroize_trap": {
       "decl": "PhysProofSoC.RefinementProof.rtl_custom0_zeroize_traps_non_mmode",
       "binder_count": 10,
       "target_type_sha256": "e6545bb7ea6a9914624a06de50379487a0d4a79104663d3a7a55a2e1b140fb45",
-      "target_type_cone_sha256": "ee3f8e8120e2d483085715877ebda78ecb1bee08356532862c72ebbe8f6ba8a3"
+      "target_type_cone_sha256": "205ac62429080b6eae465079b71e778598d9cf3a5962e39c55e0bf450fc2ca95"
     },
     "soc_rtl_const_time": {
       "decl": "PhysProofSoC.RtlConstTime.rtl_ct_wasm_bundle",
       "binder_count": 0,
       "target_type_sha256": "0419bf80626be0e46167c22df1b501cb9e0112b22aeebb8495fb5db10c75574c",
-      "target_type_cone_sha256": "1635947b9b538826cbd2e57996f80388da16d4bbbe662beb255426e67241c7c0"
+      "target_type_cone_sha256": "7df0abf6e4f76e91af6b0541579afd86eeb294b1351e86876670c49a96d2ea24"
     },
     "soc_rtl_ir_ct_mul": {
       "decl": "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent",
@@ -230,25 +242,13 @@
       "decl": "PhysProofSoC.RtlConstTime.rtl_ct_stage3Pmp_wasm_bundle",
       "binder_count": 0,
       "target_type_sha256": "bde8d67ddb324f7485a00c69941fc94f966cc1e0b290079c12d9f67846840b4a",
-      "target_type_cone_sha256": "b4d6da4db5f928e81f9f8b885aa8f84f86374fd2eaccf8b2e6534de49824aba3"
+      "target_type_cone_sha256": "7b04a5c74f98cc8de6f5de0c652a9e2ccd04e47b2568d2d65fbe0ab0970eefd6"
     },
     "system_custom0_lowering": {
       "decl": "PhysProofSystem.Custom0Lowering.custom0_mac61_lowers_rustc_wc_mac_block",
       "binder_count": 23,
       "target_type_sha256": "94ad5115b8db16158f60d320e045d66df55af82328f25c44b70e97e47da89a42",
-      "target_type_cone_sha256": "478a3d2d976d622920ad50ea5c67e79822786109d1c1537c2e20c5e3224f2e10"
-    },
-    "leanos_superopt_chacha20": {
-      "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_chacha20_headline_bundle",
-      "binder_count": 0,
-      "target_type_sha256": "1435d3233d8d1f58970b10cf6ee0253569031132b43ad13e98c390a27b5e0742",
-      "target_type_cone_sha256": "005452bc4357717e75b5a69c6e63c4dee775dcafc0bd006d3de8b1fa1e7f05f1"
-    },
-    "leanos_superopt_poly1305": {
-      "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_poly1305_headline_bundle",
-      "binder_count": 0,
-      "target_type_sha256": "9d7ca7e55fcf7de9fd5bf5e84d9396b1cb8b709db0e6f83f868ba81e71d4eb3d",
-      "target_type_cone_sha256": "3747a570eeeee8f0823c5c2ca19e1fcfdfb35a1a7497386584aeab3dab5bfb9d"
+      "target_type_cone_sha256": "1d65b5bba4ec154056c2cea2978f8723bc1b7c1d7408ff37ddcb8927a8db5ae4"
     }
   }
 }
