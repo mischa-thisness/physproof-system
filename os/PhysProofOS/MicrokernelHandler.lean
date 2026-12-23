@@ -266,12 +266,12 @@ end Instructions
 
 /-! ### The handler, decoded -/
 
-/-- The handler of the superopt ROM (`0x74..0x118`), as decoded instructions.
+/-- The handler of the superopt ROM (`0x74..0x124`), as decoded instructions.
     `x5 = t0`, `x6 = t1`, `x10 = a0`, `x11 = a1`, `x17 = a7`. -/
 private structure HandlerCode (m : BitVec 64 → BitVec 8) : Prop where
   at74 : Fetches m 0x80000074#64 (.csrrs 5#5 0#5 CSR_MCAUSE)
   at78 : Fetches m 0x80000078#64 (.addi 5#5 5#5 0xFF8#12)       -- mcause - 8
-  at7C : Fetches m 0x8000007C#64 (.bne 5#5 0#5 112#13)          -- not an ECALL: check_fault
+  at7C : Fetches m 0x8000007C#64 (.bne 5#5 0#5 124#13)          -- not an ECALL: check_fault
   at80 : Fetches m 0x80000080#64 (.csrrs 5#5 0#5 CSR_MEPC)
   at84 : Fetches m 0x80000084#64 (.addi 5#5 5#5 4#12)
   at88 : Fetches m 0x80000088#64 (.csrrw 0#5 5#5 CSR_MEPC)
@@ -280,37 +280,40 @@ private structure HandlerCode (m : BitVec 64 → BitVec 8) : Prop where
   at94 : Fetches m 0x80000094#64 (.bne 6#5 0#5 36#13)           -- check_otp
   at98 : Fetches m 0x80000098#64 (.lbu 5#5 5#5 0xF84#12)        -- capability mask
   at9C : Fetches m 0x8000009C#64 (.andi 5#5 5#5 1#12)
-  atA0 : Fetches m 0x800000A0#64 (.beq 5#5 0#5 68#13)           -- eperm
+  atA0 : Fetches m 0x800000A0#64 (.beq 5#5 0#5 80#13)           -- eperm
   atA4 : Fetches m 0x800000A4#64 (.lui 5#5 0x10000#20)
   atA8 : Fetches m 0x800000A8#64 (.sb 5#5 10#5 0#12)            -- UART := a0
   atAC : Fetches m 0x800000AC#64 (.addi 10#5 0#5 0#12)
   atB0 : Fetches m 0x800000B0#64 (.addi 5#5 0#5 0#12)           -- ecall_ret_t0
   atB4 : Fetches m 0x800000B4#64 .mret
   atB8 : Fetches m 0x800000B8#64 (.addi 6#5 6#5 0xFFF#12)       -- check_otp: a7 - SYS_OTP_SEAL
-  atBC : Fetches m 0x800000BC#64 (.bne 6#5 0#5 40#13)           -- eperm
+  atBC : Fetches m 0x800000BC#64 (.bne 6#5 0#5 52#13)           -- eperm
   atC0 : Fetches m 0x800000C0#64 (.lbu 6#5 5#5 0xF84#12)        -- capability mask
   atC4 : Fetches m 0x800000C4#64 (.andi 6#5 6#5 2#12)
-  atC8 : Fetches m 0x800000C8#64 (.beq 6#5 0#5 28#13)           -- eperm
-  atCC : Fetches m 0x800000CC#64 (.lbu 6#5 5#5 0xF7C#12)        -- pad byte
-  atD0 : Fetches m 0x800000D0#64 (.sb 5#5 0#5 0xF7C#12)         -- pad := 0
-  atD4 : Fetches m 0x800000D4#64 (.andi 10#5 10#5 0x0FF#12)
-  atD8 : Fetches m 0x800000D8#64 (.xor 10#5 10#5 6#5)
-  atDC : Fetches m 0x800000DC#64 (.addi 6#5 0#5 0#12)           -- ecall_scrub_t1
-  atE0 : Fetches m 0x800000E0#64 (.jal 0#5 (-48#21))            -- ecall_ret_t0
-  atE4 : Fetches m 0x800000E4#64 (.addi 10#5 0#5 0xFFF#12)      -- eperm
-  atE8 : Fetches m 0x800000E8#64 (.jal 0#5 (-12#21))            -- ecall_scrub_t1
-  atEC : Fetches m 0x800000EC#64 (.addi 5#5 5#5 3#12)           -- check_fault: mcause - 5
-  atF0 : Fetches m 0x800000F0#64 (.bne 5#5 0#5 40#13)           -- not a load fault: halt_loop
-  atF4 : Fetches m 0x800000F4#64 (.lui 10#5 0x10000#20)
-  atF8 : Fetches m 0x800000F8#64 (.addi 11#5 0#5 0x05F#12)      -- '_'
-  atFC : Fetches m 0x800000FC#64 (.sb 10#5 11#5 0#12)
-  at100 : Fetches m 0x80000100#64 (.addi 11#5 0#5 0x04F#12)     -- 'O'
-  at104 : Fetches m 0x80000104#64 (.sb 10#5 11#5 0#12)
-  at108 : Fetches m 0x80000108#64 (.addi 11#5 0#5 0x04B#12)     -- 'K'
-  at10C : Fetches m 0x8000010C#64 (.sb 10#5 11#5 0#12)
-  at110 : Fetches m 0x80000110#64 (.addi 11#5 0#5 0x00A#12)     -- newline
-  at114 : Fetches m 0x80000114#64 (.sb 10#5 11#5 0#12)
-  at118 : Fetches m 0x80000118#64 .wfi                          -- halt_loop
+  atC8 : Fetches m 0x800000C8#64 (.beq 6#5 0#5 40#13)           -- eperm
+  atCC : Fetches m 0x800000CC#64 (.lbu 6#5 5#5 0xF84#12)        -- capability mask
+  atD0 : Fetches m 0x800000D0#64 (.andi 6#5 6#5 0xFFD#12)       -- remove CAP_OTP_SEAL
+  atD4 : Fetches m 0x800000D4#64 (.sb 5#5 6#5 0xF84#12)
+  atD8 : Fetches m 0x800000D8#64 (.lbu 6#5 5#5 0xF7C#12)        -- pad byte
+  atDC : Fetches m 0x800000DC#64 (.sb 5#5 0#5 0xF7C#12)         -- pad := 0
+  atE0 : Fetches m 0x800000E0#64 (.andi 10#5 10#5 0x0FF#12)
+  atE4 : Fetches m 0x800000E4#64 (.xor 10#5 10#5 6#5)
+  atE8 : Fetches m 0x800000E8#64 (.addi 6#5 0#5 0#12)           -- ecall_scrub_t1
+  atEC : Fetches m 0x800000EC#64 (.jal 0#5 (-60#21))            -- ecall_ret_t0
+  atF0 : Fetches m 0x800000F0#64 (.addi 10#5 0#5 0xFFF#12)      -- eperm
+  atF4 : Fetches m 0x800000F4#64 (.jal 0#5 (-12#21))            -- ecall_scrub_t1
+  atF8 : Fetches m 0x800000F8#64 (.addi 5#5 5#5 3#12)           -- check_fault: mcause - 5
+  atFC : Fetches m 0x800000FC#64 (.bne 5#5 0#5 40#13)           -- not a load fault: halt_loop
+  at100 : Fetches m 0x80000100#64 (.lui 10#5 0x10000#20)
+  at104 : Fetches m 0x80000104#64 (.addi 11#5 0#5 0x05F#12)     -- '_'
+  at108 : Fetches m 0x80000108#64 (.sb 10#5 11#5 0#12)
+  at10C : Fetches m 0x8000010C#64 (.addi 11#5 0#5 0x04F#12)     -- 'O'
+  at110 : Fetches m 0x80000110#64 (.sb 10#5 11#5 0#12)
+  at114 : Fetches m 0x80000114#64 (.addi 11#5 0#5 0x04B#12)     -- 'K'
+  at118 : Fetches m 0x80000118#64 (.sb 10#5 11#5 0#12)
+  at11C : Fetches m 0x8000011C#64 (.addi 11#5 0#5 0x00A#12)     -- newline
+  at120 : Fetches m 0x80000120#64 (.sb 10#5 11#5 0#12)
+  at124 : Fetches m 0x80000124#64 .wfi                          -- halt_loop
 
 private theorem handlerCode_of_romLoaded {m : BitVec 64 → BitVec 8} (h : RomLoaded m) :
     HandlerCode m := by
@@ -362,6 +365,9 @@ private theorem handlerCode_of_romLoaded {m : BitVec 64 → BitVec 8} (h : RomLo
   · exact at_ ⟨68, by decide⟩ _ _ (by decide) (by decide +kernel) (by decide +kernel)
   · exact at_ ⟨69, by decide⟩ _ _ (by decide) (by decide +kernel) (by decide +kernel)
   · exact at_ ⟨70, by decide⟩ _ _ (by decide) (by decide +kernel) (by decide +kernel)
+  · exact at_ ⟨71, by decide⟩ _ _ (by decide) (by decide +kernel) (by decide +kernel)
+  · exact at_ ⟨72, by decide⟩ _ _ (by decide) (by decide +kernel) (by decide +kernel)
+  · exact at_ ⟨73, by decide⟩ _ _ (by decide) (by decide +kernel) (by decide +kernel)
 
 /-! ### Running the handler, block by block -/
 
@@ -380,6 +386,10 @@ local macro "step " h:term : tactic =>
 /-- Compute the address of a load or store from the register values. -/
 local macro "address" : tactic =>
   `(tactic| simp [getReg, setReg_apply, VAULT_CAP_ADDR, VAULT_OTP_ADDR, UART0_BASE])
+
+private theorem capByte_without_otp : ∀ caps : BitVec 8,
+    (caps.zeroExtend 64 &&& 0xFFFFFFFFFFFFFFFD#64).extractLsb' 0 8 = caps &&& ~~~CAP_OTP_SEAL := by
+  decide +kernel
 
 section Blocks
 
@@ -411,22 +421,22 @@ private theorem run_return (h : HandlerCode m) (hMpp : ms.extractLsb' 11 2 = PRI
   rw [runSecure_succ (step_mret h.atB4), hMpp]
   rfl
 
-/-- `0xDC..0xE0` (`ecall_scrub_t1`), then `run_return`: clear `t1` and `t0` and return. -/
+/-- `0xE8..0xEC` (`ecall_scrub_t1`), then `run_return`: clear `t1` and `t0` and return. -/
 private theorem run_scrub_return (h : HandlerCode m) (hMpp : ms.extractLsb' 11 2 = PRIV_U) :
-    runSecure 4 (mstate 0x800000DC#64 r m epc ms tvec tval satp cause c u) =
+    runSecure 4 (mstate 0x800000E8#64 r m epc ms tvec tval satp cause c u) =
       { mstate epc (setReg (setReg r 6#5 0#64) 5#5 0#64) m epc (ms &&& ~~~0x1800#64) tvec tval satp cause
           (c + 4) u with privMode := PRIV_U } := by
-  step (step_addi h.atDC)
-  step (step_jump h.atE0)
+  step (step_addi h.atE8)
+  step (step_jump h.atEC)
   exact run_return h hMpp
 
-/-- `0xE4..0xE8` (`eperm`), then `run_scrub_return`: return -1. -/
+/-- `0xF0..0xF4` (`eperm`), then `run_scrub_return`: return -1. -/
 private theorem run_eperm (h : HandlerCode m) (hMpp : ms.extractLsb' 11 2 = PRIV_U) :
-    runSecure 6 (mstate 0x800000E4#64 r m epc ms tvec tval satp cause c u) =
+    runSecure 6 (mstate 0x800000F0#64 r m epc ms tvec tval satp cause c u) =
       { mstate epc (setReg (setReg (setReg r 10#5 (-1#64)) 6#5 0#64) 5#5 0#64) m epc
           (ms &&& ~~~0x1800#64) tvec tval satp cause (c + 6) u with privMode := PRIV_U } := by
-  step (step_addi h.atE4)
-  step (step_jump h.atE8)
+  step (step_addi h.atF0)
+  step (step_jump h.atF4)
   exact run_scrub_return h hMpp
 
 /-- The state after `mret` is `returnToUser` of the state at handler entry. -/
@@ -481,13 +491,17 @@ private theorem run_putc_denied (h : HandlerCode m) (h8 : cause = 8#64)
   rw [run_eperm h hMpp]
   exact returnToUser_mstate rfl rfl rfl (by intro i h5 h6 h10; simp [setReg, h5, h6, h10])
 
-private theorem run_seal (h : HandlerCode m) (h' : HandlerCode (writeByte m VAULT_OTP_ADDR 0#8))
+private theorem run_seal (h : HandlerCode m) (m1 m2 : BitVec 64 → BitVec 8)
+    (hm1 : m1 = writeByte m VAULT_CAP_ADDR (m VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL))
+    (hm2 : m2 = writeByte m1 VAULT_OTP_ADDR 0#8) (h1 : HandlerCode m1) (h2 : HandlerCode m2)
     (h8 : cause = 8#64) (hMpp : ms.extractLsb' 11 2 = PRIV_U) (h7 : r 17#5 = 2#64)
     (hCap : ((m VAULT_CAP_ADDR).zeroExtend 64 &&& 2#64 == 0#64) = false) :
-    runSecure 22 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      returnToUser (mstate 0x80000074#64 r (writeByte m VAULT_OTP_ADDR 0#8) epc ms tvec tval satp cause c u)
-        ((r 10#5 &&& 0xFF#64) ^^^ (m VAULT_OTP_ADDR).zeroExtend 64) 22 := by
-  rw [show (22 : Nat) = 14 + 8 from rfl, run_entry h h8, h7]
+    runSecure 25 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
+      returnToUser (mstate 0x80000074#64 r m2 epc ms tvec tval satp cause c u)
+        ((r 10#5 &&& 0xFF#64) ^^^ (m VAULT_OTP_ADDR).zeroExtend 64) 25 := by
+  have hPad : m1 VAULT_OTP_ADDR = m VAULT_OTP_ADDR := by
+    subst hm1; simp [writeByte, VAULT_CAP_ADDR, VAULT_OTP_ADDR]
+  rw [show (25 : Nat) = 17 + 8 from rfl, run_entry h h8, h7]
   step (step_bne h.at94)
   step (step_addi h.atB8)
   step (step_bne h.atBC)
@@ -495,12 +509,16 @@ private theorem run_seal (h : HandlerCode m) (h' : HandlerCode (writeByte m VAUL
   step (step_andi h.atC4)
   step (step_beq h.atC8)
   simp only [hCap, Bool.false_eq_true, ↓reduceIte]
-  step (step_lbu h.atCC VAULT_OTP_ADDR (by address) (by decide +kernel))
-  step (step_sb h.atD0 VAULT_OTP_ADDR (by address) (by decide +kernel))
-  rw [show (0#64 : BitVec 64).extractLsb' 0 8 = 0#8 from rfl]
-  step (step_andi h'.atD4)
-  step (step_xor h'.atD8)
-  rw [run_scrub_return h' hMpp]
+  step (step_lbu h.atCC VAULT_CAP_ADDR (by address) (by decide +kernel))
+  step (step_andi h.atD0)
+  step (step_sb h.atD4 VAULT_CAP_ADDR (by address) (by decide +kernel))
+  rw [capByte_without_otp, ← hm1]
+  step (step_lbu h1.atD8 VAULT_OTP_ADDR (by address) (by decide +kernel))
+  step (step_sb h1.atDC VAULT_OTP_ADDR (by address) (by decide +kernel))
+  rw [show (0#64 : BitVec 64).extractLsb' 0 8 = 0#8 from rfl, ← hm2, hPad]
+  step (step_andi h2.atE0)
+  step (step_xor h2.atE4)
+  rw [run_scrub_return h2 hMpp]
   exact returnToUser_mstate rfl rfl rfl (by intro i h5 h6 h10; simp [setReg, h5, h6, h10])
 
 private theorem run_seal_denied (h : HandlerCode m) (h8 : cause = 8#64)
@@ -538,10 +556,10 @@ private theorem run_unknown (h : HandlerCode m) (h8 : cause = 8#64)
   rw [run_eperm h hMpp]
   exact returnToUser_mstate rfl rfl rfl (by intro i h5 h6 h10; simp [setReg, h5, h6, h10])
 
-/-- `0x74..0x7C`, then `0xEC..0xF0`: not an `ecall`. -/
+/-- `0x74..0x7C`, then `0xF8..0xFC`: not an `ecall`. -/
 private theorem run_entry_fault (h : HandlerCode m) (h8 : cause ≠ 8#64) (n : Nat) :
     runSecure (n + 5) (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      runSecure n (mstate (if cause + 0xFFFFFFFFFFFFFFFB#64 == 0#64 then 0x800000F4#64 else 0x80000118#64)
+      runSecure n (mstate (if cause + 0xFFFFFFFFFFFFFFFB#64 == 0#64 then 0x80000100#64 else 0x80000124#64)
         (setReg r 5#5 (cause + 0xFFFFFFFFFFFFFFFB#64)) m epc ms tvec tval satp cause (c + 5) u) := by
   have hne : (cause + 0xFFFFFFFFFFFFFFF8#64 == 0#64) = false := beq_false_of_ne fun he =>
     h8 (by have := congrArg (· + 8#64) he; simpa [BitVec.add_assoc] using this)
@@ -549,38 +567,38 @@ private theorem run_entry_fault (h : HandlerCode m) (h8 : cause ≠ 8#64) (n : N
   step (step_addi h.at78)
   step (step_bne h.at7C)
   simp only [hne, Bool.false_eq_true, ↓reduceIte]
-  step (step_addi h.atEC)
+  step (step_addi h.atF8)
   simp only [BitVec.add_assoc, BitVec.reduceAdd]
-  step (step_bne h.atF0)
+  step (step_bne h.atFC)
 
 private theorem run_load_fault (h : HandlerCode m) (h5 : cause = 5#64) :
     ∃ r', runSecure 15 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      { mstate 0x8000011C#64 r' m epc ms tvec tval satp cause (c + 15)
+      { mstate 0x80000128#64 r' m epc ms tvec tval satp cause (c + 15)
           (u ++ [0x5F#8, 0x4F#8, 0x4B#8, 0x0A#8]) with halted := true } := by
   subst h5
   rw [show (15 : Nat) = 10 + 5 from rfl, run_entry_fault h (by decide)]
   simp only [BitVec.reduceAdd, BitVec.reduceBEq, ↓reduceIte]
-  step (step_lui h.atF4)
-  step (step_addi h.atF8)
-  step (step_sb_uart h.atFC (by address))
-  step (step_addi h.at100)
-  step (step_sb_uart h.at104 (by address))
-  step (step_addi h.at108)
-  step (step_sb_uart h.at10C (by address))
-  step (step_addi h.at110)
-  step (step_sb_uart h.at114 (by address))
-  rw [runSecure_succ (step_wfi h.at118)]
+  step (step_lui h.at100)
+  step (step_addi h.at104)
+  step (step_sb_uart h.at108 (by address))
+  step (step_addi h.at10C)
+  step (step_sb_uart h.at110 (by address))
+  step (step_addi h.at114)
+  step (step_sb_uart h.at118 (by address))
+  step (step_addi h.at11C)
+  step (step_sb_uart h.at120 (by address))
+  rw [runSecure_succ (step_wfi h.at124)]
   simp only [List.append_assoc, List.cons_append, List.nil_append]
   exact ⟨_, rfl⟩
 
 private theorem run_other_trap (h : HandlerCode m) (h8 : cause ≠ 8#64) (h5 : cause ≠ 5#64) :
     ∃ r', runSecure 6 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      { mstate 0x8000011C#64 r' m epc ms tvec tval satp cause (c + 6) u with halted := true } := by
+      { mstate 0x80000128#64 r' m epc ms tvec tval satp cause (c + 6) u with halted := true } := by
   have hne : (cause + 0xFFFFFFFFFFFFFFFB#64 == 0#64) = false := beq_false_of_ne fun he =>
     h5 (by have := congrArg (· + 5#64) he; simpa [BitVec.add_assoc] using this)
   rw [show (6 : Nat) = 1 + 5 from rfl, run_entry_fault h h8]
   simp only [hne, Bool.false_eq_true, ↓reduceIte]
-  rw [runSecure_succ (step_wfi h.at118)]
+  rw [runSecure_succ (step_wfi h.at124)]
   exact ⟨_, rfl⟩
 
 end Blocks
@@ -614,7 +632,7 @@ private theorem capBit_otp : ∀ caps : BitVec 8,
 
 /-- **The ROM handler is the model.** From any state in which the superopt ROM has just trapped into
     its handler because of an `ecall` in user mode, the ROM words run for exactly
-    `(ecallOutcome st).cycles` clock cycles (17 to 22) and then the complete machine state, every
+    `(ecallOutcome st).cycles` clock cycles (17 to 25) and then the complete machine state, every
     register, memory byte, CSR, UART byte and the cycle counter included, is `handleEcallModel st`.
 
     `st` is otherwise arbitrary, so this covers every value of `a7` and every capability mask: the
@@ -627,10 +645,13 @@ theorem superopt_handler_refines_model (st : SecureState) (h : HandlerEntry st)
   dsimp only at hPc hPriv hMpp hHalt hTrap hCause hp0 hp1 hp2 hp3 hp4 hRom
   subst hPc hPriv hCause hHalt hTrap hp0 hp1 hp2 hp3 hp4
   have hCode := handlerCode_of_romLoaded hRom
-  have hCode' : HandlerCode (writeByte m VAULT_OTP_ADDR 0#8) :=
-    handlerCode_of_romLoaded (hRom.of_eq_on_rom fun a ha => by
-      have hne : (a == VAULT_OTP_ADDR) = false := beq_false_of_ne (by rintro rfl; revert ha; decide)
-      simp [writeByte, hne])
+  have hRomWrite : ∀ (m' : BitVec 64 → BitVec 8) (a : BitVec 64) (v : BitVec 8), RomLoaded m' →
+      inMModeRom a = false → RomLoaded (writeByte m' a v) := fun m' a v h ha =>
+    h.of_eq_on_rom fun b hb => by
+      have hne : (b == a) = false := beq_false_of_ne (by rintro rfl; rw [ha] at hb; cases hb)
+      simp [writeByte, hne]
+  have hRom1 := hRomWrite m VAULT_CAP_ADDR (m VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL) hRom (by decide)
+  have hRom2 := hRomWrite _ VAULT_OTP_ADDR 0#8 hRom1 (by decide)
   have hUart := capBit_uart (m VAULT_CAP_ADDR)
   have hOtp := capBit_otp (m VAULT_CAP_ADDR)
   -- the model evaluated in each of its five cases, next to the run of the ROM words
@@ -646,7 +667,8 @@ theorem superopt_handler_refines_model (st : SecureState) (h : HandlerEntry st)
     · simp only [h2, ↓reduceIte, BitVec.reduceEq]
       cases hc : (m VAULT_CAP_ADDR &&& CAP_OTP_SEAL) != 0#8 <;> rw [hc] at hOtp
       · exact run_seal_denied hCode rfl hMpp h2 hOtp
-      · exact run_seal hCode hCode' rfl hMpp h2 hOtp
+      · exact run_seal hCode _ _ rfl rfl (handlerCode_of_romLoaded hRom1)
+          (handlerCode_of_romLoaded hRom2) rfl hMpp h2 hOtp
     · simp only [h1, h2, ↓reduceIte]
       exact run_unknown hCode rfl hMpp h1 h2
 
@@ -817,8 +839,9 @@ theorem SuperoptReady.step {st : SecureState} (h : SuperoptReady st) :
       left
       simp at ha ⊢
       omega
-    rcases stepMicrokernel_vault st h.pmp a hD with h' | ⟨h', _⟩
+    rcases stepMicrokernel_vault st h.pmp a hD with h' | ⟨h', _⟩ | ⟨h', _⟩
     · exact h'
+    · subst h'; exact absurd ha (by decide)
     · subst h'; exact absurd ha (by decide)
   rcases h.mode with hU | ⟨hM, hPc, hMpp⟩
   · have hStep : stepMicrokernel st = stepSecure st := by simp [stepMicrokernel, hU]
@@ -929,7 +952,7 @@ theorem superopt_rom_noninterference (n : Nat) (s1 s2 : SecureState)
       show romSteps s2 + _ = romSteps s1 + _
       rw [romSteps_eq_of_lowEquiv hLow hCaps]
       refine congrArg _ (ih _ _ h1.step hNext ?_ ?_ h2.step)
-      · rw [stepMicrokernel_caps s1 h1.pmp, stepMicrokernel_caps s2 h2.pmp, hCaps]
+      · exact stepMicrokernel_caps_eq s1 s2 h1.pmp hLow hCaps
       · intro h
         exact stepMicrokernel_pad_eq s1 s2 h1.pmp hLow hCaps (hPad (by simp [releasesPadWithin, h]))
   refine ⟨hSteps, ?_⟩
