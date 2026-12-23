@@ -631,6 +631,68 @@ def directed_programs() -> list[Program]:
 
     programs.append(machine_program("sret-twice", sret_twice))
 
+    def mstatus_bit(bit: int, *instructions: tuple[str, dict[str, int]]):
+        """The instructions in S-mode with one of the bits MXR, TVM, TW and TSR set. x20 points to their page,
+        which can only be executed."""
+
+        def body(b: Builder) -> None:
+            b.csrw("pmpaddr0", ALLOW_ALL[1])
+            b.csrw("pmpcfg0", ALLOW_ALL[0])
+            b.dword(L2 + 8 * 2, L1 >> 2 | V)
+            b.dword(L1, L0 >> 2 | V)
+            b.dword(L0 + 8 * 4, S_CODE >> 2 | V | X | A)
+            b.csrw("satp", 8 << 60 | L2 >> 12)
+            b.li(20, S_CODE)
+            b.enter(PRIV_S, S_CODE, 1 << bit)
+            b.at(S_CODE, lambda: [b.i(name, **operands) for name, operands in instructions])
+
+        return body
+
+    programs.append(machine_program("mxr", mstatus_bit(19, ("lw", {"rd": 6, "rs1": 20}))))
+    programs.append(machine_program("tvm-satp", mstatus_bit(20, ("csrrs", {"rd": 6, "csr": CSRS["satp"]}))))
+    programs.append(machine_program("tvm-sfence.vma", mstatus_bit(20, ("sfence.vma", {}))))
+    programs.append(machine_program("tw", mstatus_bit(21, ("wfi", {}))))
+    programs.append(machine_program("tsr", mstatus_bit(22, ("sret", {}))))
+
+    def tables_without_pmp(b: Builder) -> None:
+        """PMP refuses the page tables after a translation has used them, and no `sfence.vma` follows."""
+        b.csrw("pmpaddr0", napot(L2, 0x1000))
+        b.csrw("pmpaddr1", ALLOW_ALL[1])
+        b.csrw("pmpcfg0", ALLOW_ALL[0] << 8)
+        b.dword(L2 + 8 * 2, L1 >> 2 | V)
+        b.dword(L1, L0 >> 2 | V)
+        b.dword(L0 + 8 * 4, S_CODE >> 2 | V | X | A)
+        b.csrw("satp", 8 << 60 | L2 >> 12)
+        b.at(S_CODE, lambda: b.i("ecall"))
+        b.enter(PRIV_S, S_CODE)
+        b.csrw("pmpcfg0", ALLOW_ALL[0] << 8 | NAPOT)
+        b.enter(PRIV_S, S_CODE)
+
+    programs.append(machine_program("pmp-without-sfence.vma", tables_without_pmp))
+
+    def mprv(b: Builder) -> None:
+        """A store in M-mode with the rights of U-mode, which PMP refuses."""
+        b.li(20, page)
+        b.li(5, 0xA00000000 | 1 << 17)
+        b.i("csrrw", rs1=5, csr=CSRS["mstatus"])
+        b.i("sd", rs1=20, rs2=5)
+
+    programs.append(machine_program("mprv", mprv))
+
+    def return_with_mprv(name: str, mstatus: int):
+        def body(b: Builder) -> None:
+            b.csrw("pmpaddr0", ALLOW_ALL[1])
+            b.csrw("pmpcfg0", ALLOW_ALL[0])
+            b.csrw(name[0] + "epc", U_CODE)
+            b.csrw("mstatus", 0xA00000000 | 1 << 17 | mstatus)
+            b.i(name)
+            b.at(U_CODE, lambda: b.i("ecall"))
+
+        return body
+
+    programs.append(machine_program("mret-with-mprv", return_with_mprv("mret", PRIV_S << 11)))
+    programs.append(machine_program("sret-with-mprv", return_with_mprv("sret", 1 << 8)))
+
     def uart(b: Builder) -> None:
         b.li(20, UART)
         b.i("addi", rd=5, imm=0x5A)
@@ -648,6 +710,8 @@ def directed_programs() -> list[Program]:
         programs.append(machine_program(name, lambda b: [b.li(5, MASK64), b.li(6, 12345), *(b.i(n, **o) for n, o in instructions)]))
 
     one("unknown-csr", ("csrrw", {"rs1": 5, "csr": CSRS["mscratch"]}), ("csrrs", {"rd": 7, "csr": CSRS["mscratch"]}))
+    unmodelled = [CSRS[name] for name in ("mcounteren", "scounteren", "menvcfg", "senvcfg", "medeleg", "mideleg")]
+    one("other-unmodelled-csrs", *(("csrrw", {"rs1": 5, "csr": csr}) for csr in unmodelled), ("csrrs", {"rd": 7, "csr": unmodelled[-1]}))
     one("interrupt-csrs", ("csrrw", {"rs1": 5, "csr": CSRS["mie"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mip"]}))
     one("misa", ("csrrs", {"rd": 7, "csr": CSRS["misa"]}))
     one("minstret", ("csrrs", {"rd": 7, "csr": CSRS["minstret"]}))

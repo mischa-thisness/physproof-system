@@ -12,6 +12,7 @@ MASK64 = (1 << 64) - 1
 
 CSRS = {
     "sstatus": 0x100, "stvec": 0x105, "sscratch": 0x140, "sepc": 0x141, "scause": 0x142, "stval": 0x143,
+    "scounteren": 0x106, "senvcfg": 0x10A, "medeleg": 0x302, "mideleg": 0x303, "mcounteren": 0x306, "menvcfg": 0x30A,
     "satp": 0x180, "mstatus": 0x300, "misa": 0x301, "mie": 0x304, "mtvec": 0x305, "mscratch": 0x340,
     "mepc": 0x341, "mcause": 0x342, "mtval": 0x343, "mip": 0x344, "pmpcfg0": 0x3A0,
     **{f"pmpaddr{i}": 0x3B0 + i for i in range(8)},

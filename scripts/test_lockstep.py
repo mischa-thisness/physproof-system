@@ -210,58 +210,146 @@ class Rules(unittest.TestCase):
 
 class SailRules(unittest.TestCase):
     PAIR = ("lean-isa", "sail")
+    # The state before the steps of a test: a handler, and a PMP entry that allows everything.
+    START = f"7ffffffc {NOP:08x} 3 mtvec=80000500 pmpaddr0=3fffffffffffff pmpcfg0=1f"
+    # A page table at 80008000 maps 80000000 to itself with a superpage of 1 GiB.
+    ENTRY = 0x80000 << 10 | 0xDF
+    SV39 = f"satp=8000000000080008 mstatus=a00000000 [80008010]={ENTRY:x}"
+
+    def differ(self, a: str | list[str], b: str | list[str], state: str = "") -> cmp.Divergence | None:
+        a, b = ([f"{self.START} {state}", *([lines] if isinstance(lines, str) else lines)] for lines in (a, b))
+        return compare(self.PAIR, a, b)[0]
+
+    def accepts(self, a: str | list[str], b: str | list[str], state: str = "") -> None:
+        self.assertIsNone(self.differ(a, b, state))
+
+    def refuses(self, a: str | list[str], b: str | list[str], state: str = "") -> None:
+        with self.subTest(a=a, b=b, state=state):
+            self.assertIsNotNone(self.differ(a, b, state))
+
+    @staticmethod
+    def trap(pc: int, word: int | None, priv: int, cause: int, tval: int, mstatus: int = 0xA00000000) -> str:
+        """A step that traps. `mstatus` is the value before it, with MIE = MPIE = 0."""
+        text = "-" if word is None else f"{word:08x}"
+        mstatus = mstatus & ~0x1800 | priv << 11
+        return f"{pc:x} {text} {priv} trap={cause}:{tval:x} pc=80000500 priv=3 mstatus={mstatus:x} mepc={pc:x} mcause={cause:x} mtval={tval:x}"
 
     def test_no_rule_accepts_what_the_instruction_cannot_change(self) -> None:
-        cycle = rv64.encode("csrrs", rd=5, csr=0xC00)
-        a, b = f"80000000 {cycle:08x} 3", f"80000000 {cycle:08x} 3 trap=2:{cycle:x} pc=80000500 mcause=2 mtval={cycle:x} mepc=80000000"
-        self.assertIsNone(compare(self.PAIR, [a], [b])[0])
-        for other in ("x3=1", "[80003000]=1", "satp=1", "uart=0"):
-            with self.subTest(other):
-                self.assertIsNotNone(compare(self.PAIR, [a], [f"{b} {other}"])[0])
-        self.assertIsNotNone(compare(self.PAIR, [a], [b.replace("mcause", "priv=2 mcause")])[0])
+        cycle, jump, fence = rv64.encode("csrrs", rd=5, csr=0xC00), rv64.encode("jal", rd=1, imm=6), rv64.encode("fence") | 7 << 12
+        for a, b in [
+            (f"80000000 {cycle:08x} 3", self.trap(0x80000000, cycle, 3, 2, cycle)),
+            (f"80000000 {jump:08x} 3 pc=80000006 x1=80000004", self.trap(0x80000000, jump, 3, 0, 0x80000006)),
+            (f"80000000 {fence:08x} 3", self.trap(0x80000000, fence, 3, 2, fence)),
+            (self.trap(0x80000000, Rules.DIV, 3, 2, Rules.DIV), f"80000000 {Rules.DIV:08x} 3 x5=1"),
+        ]:
+            self.accepts(a, b)
+            for other in ("x3=1", "[80003000]=1", "satp=1", "uart=0", "pmpcfg0=0", "priv=0"):
+                self.refuses(a, f"{b} {other}")
+                self.refuses(f"{a} {other}", b)
+            for effect in (" pc=", " priv=", " mstatus=", " mepc=", " mcause=", " mtval="):  # of the trap, in either trace
+                self.refuses(a.replace(effect, effect + "1"), b.replace(effect, effect + "1"))
+
+    def test_an_absent_csr_reads_0_with_enough_privilege(self) -> None:
+        for csr, priv, value, accepted in [
+            (0x7C0, 3, "", True), (0x7C0, 3, "x5=1", False), (0x7C0, 1, "", False), (0x5C0, 1, "", True), (0x5C0, 0, "", False), (0xBC0, 3, "x5=1", False),
+        ]:  # fmt: skip
+            read = rv64.encode("csrrs", rd=5, csr=csr)
+            with self.subTest(hex(csr), priv=priv, value=value):
+                a = f"80000000 {read:08x} {priv} {value}"
+                self.assertEqual(self.differ(a, self.trap(0x80000000, read, priv, 2, read)) is None, accepted)
+        write = rv64.encode("csrrw", csr=0xC00)
+        self.refuses(f"80000000 {write:08x} 3", self.trap(0x80000000, write, 3, 2, write))
+
+    def test_a_csr_that_is_too_large_has_to_be_the_value_that_was_written(self) -> None:
+        for name, value, stored in (("satp", 1 << 60 | 5, ""), ("mtvec", 0x80000703, "mtvec=80000700"), ("mepc", 0x80000703, "mepc=80000700"), ("mcause", 10, ""), ("pmpcfg0", 0x3A, "pmpcfg0=18")):
+            word = rv64.encode("csrrw", rs1=6, csr=rv64.CSRS[name])
+            a, b = f"80000000 {word:08x} 3 {name}={value:x}", f"80000000 {word:08x} 3 {stored}"
+            self.accepts(a, b, f"x6={value:x}")
+            self.refuses(a, b, f"x6={value ^ 1 << 40:x}")
+        word = rv64.encode("csrrw", rs1=6, csr=0x342)
+        for cause in (2, 15):
+            self.refuses(f"80000000 {word:08x} 3 mcause={cause:x}", f"80000000 {word:08x} 3", f"x6={cause:x}")
+
+    def test_mstatus(self) -> None:
+        write, read, mret = rv64.encode("csrrw", rs1=6, csr=0x300), rv64.encode("csrrs", rd=5, csr=0x300), rv64.WORDS["mret"]
+        a = b = f"80000000 {write:08x} 3 mstatus="
+        self.accepts(a + "a00007000", b + "a00000000", "x6=a00007000")  # FS and MPP = 2
+        self.refuses(a + "a00007000", b + "a00001000", "x6=a00007000")
+        self.refuses(a + "a00027000", b + "a00020000", "x6=a00007000")  # MPRV was not written
+        self.refuses(a + "a00000008", b + "a00000000", "x6=a00000008")  # MIE has to be stored
+        self.accepts(f"80000000 {read:08x} 3 x5=a00001800", f"80000000 {read:08x} 3 x5=a00001880")
+        self.refuses(f"80000000 {read:08x} 3 x5=a00001800", f"80000000 {read:08x} 3 x5=a00001880", "mstatus=a00001880")
+        # MPRV stays set in the Lean models when `mret` enters a lower mode.
+        a, b = f"80000000 {mret:08x} 3 pc=0 priv=0 mstatus=a00020000", f"80000000 {mret:08x} 3 pc=0 priv=0 mstatus=a00000080"
+        self.accepts(a, b, "mstatus=a00020000")
+        self.refuses(a, b.replace("a00000080", "a00100080"), "mstatus=a00020000")
+        self.refuses(a, b, "mstatus=a00000000")
+
+    def test_status_bits_without_effect(self) -> None:
+        for name, fields, bit in (("sfence.vma", {}, 20), ("csrrs", {"rd": 0, "csr": 0x180}, 20), ("wfi", {}, 21)):
+            word = rv64.encode(name, **fields)
+            for mstatus, accepted in ((0xA00000000 | 1 << bit, True), (0xA00000000, False)):
+                with self.subTest(name, mstatus=hex(mstatus)):
+                    found = self.differ(f"80000000 {word:08x} 1", self.trap(0x80000000, word, 1, 2, word, mstatus), f"mstatus={mstatus:x}")
+                    self.assertEqual(found is None, accepted)
+        sret, state = rv64.WORDS["sret"], "sepc=80002000 mstatus=a00400100"
+        a, b = f"80000000 {sret:08x} 1 pc=80002000 mstatus=a00400000", self.trap(0x80000000, sret, 1, 2, sret, 0xA00400100)
+        self.accepts(a, b, state)
+        self.refuses(a.replace("pc=80002000", "pc=80003000"), b, state)
+        self.refuses(f"{a} priv=3", b, state)
+
+    def test_the_steps_of_a_counter_are_counted(self) -> None:
+        word = rv64.encode("csrrs", rd=5, csr=0xB02)
+        self.accepts(f"80000000 {word:08x} 3 x5=2", f"80000000 {word:08x} 3 x5=28")
+        self.refuses(f"80000000 {word:08x} 3 x5=3", f"80000000 {word:08x} 3 x5=28")
 
     def test_the_uart_can_send_a_zero(self) -> None:
         sb = rv64.encode("sb", rs1=20, rs2=0)
         self.assertEqual(compare(cmp.SOC_TWIN, [f"80000000 {sb:08x} 3 uart=0"], [f"80000000 {sb:08x} 3"])[0].items, ["uart"])
 
-    # A page table at 80008000 maps 80000000 to itself with a superpage of 1 GiB.
-    ENTRY = 0x80000 << 10 | 0xDF
-    TABLES = {0x80008010: ENTRY & 0xFFFFFFFF, 0x80008014: ENTRY >> 32}
-    CSRRW = rv64.encode("csrrw", rs1=5, csr=0x180)
-    ENTER = [f"80000000 {CSRRW:08x} 3 satp=8000000000080008", f"80000004 {rv64.WORDS['mret']:08x} 3 priv=0"]
+    def test_the_uart_of_the_lean_models_is_checked(self) -> None:
+        load, state = rv64.encode("lbu", rd=5, rs1=6), "x6=10000005"
+        self.accepts(f"80000000 {load:08x} 3 x5=60", f"80000000 {load:08x} 3", state)
+        self.refuses(f"80000000 {load:08x} 3 x5=61", f"80000000 {load:08x} 3", state)
+        self.refuses(self.trap(0x80000000, load, 3, 5, 0x10000005), f"80000000 {load:08x} 3", state)
+
     STORE = f"80000008 {rv64.encode('sd', rs1=6, rs2=7):08x} 0 [80008010]=0"
-    SFENCE = f"8000000c {rv64.encode('sfence.vma'):08x} 1"
 
-    def under_sv39(self, a: list[str], b: list[str]) -> cmp.Divergence | None:
-        program = Program("p", 10, self.TABLES)
-        return cmp.compare(program, self.PAIR, ([*self.ENTER, *a], "end limit"), ([*self.ENTER, *b], "end limit"), cmp.Tally())
-
-    def test_an_old_translation_needs_a_changed_page_table(self) -> None:
-        fault, fetch = "8000000c - 0 trap=12:8000000c pc=80000500 priv=3 mcause=c", f"8000000c {NOP:08x} 0"
-        self.assertIsNone(self.under_sv39([self.STORE, fault], [self.STORE, fetch]))
-        self.assertIsNotNone(self.under_sv39([fault], [fetch]), "nothing has changed")
-        self.assertIsNotNone(self.under_sv39([self.STORE, self.SFENCE, fault], [self.STORE, self.SFENCE, fetch]), "the TLB is empty")
+    def test_an_old_translation_needs_a_change(self) -> None:
+        fault, fetch = self.trap(0x8000000C, None, 0, 12, 0x8000000C), self.trap(0x8000000C, 0, 0, 2, 0)
+        sfence = f"8000000c {rv64.encode('sfence.vma'):08x} 1"
+        self.accepts([self.STORE, fault], [self.STORE, fetch], self.SV39)
+        self.refuses([fault], [fetch], self.SV39)
+        self.refuses([self.STORE, sfence, fault], [self.STORE, sfence, fetch], self.SV39)
+        self.refuses([self.STORE, fetch], [self.STORE, fault], self.SV39)  # the Lean models have no TLB
+        # PMP now refuses the page tables, and the reference does not read them again.
+        pmp = f"80000008 {NOP:08x} 0 pmpaddr0=20002000 pmpcfg0=f"
+        self.accepts([pmp, self.trap(0x8000000C, None, 0, 1, 0x8000000C)], [pmp, fetch], self.SV39)
+        self.refuses([pmp, fault], [pmp, fetch], self.SV39)
 
     def test_an_old_translation_explains_only_memory_accesses(self) -> None:
         addi = rv64.encode("addi", rd=5, imm=1)
         a, b = (f"8000000c {addi:08x} 0 x5={value}" for value in (1, 2))
-        self.assertIsNotNone(self.under_sv39([self.STORE, a], [self.STORE, b]))
+        self.refuses([self.STORE, a], [self.STORE, b], self.SV39)
 
     def test_a_refused_page_table_entry_has_to_be_wrong(self) -> None:
-        fetch, fault = f"80000008 {NOP:08x} 0", "80000008 - 0 trap=12:80000008 pc=80000500 priv=3 mcause=c"
-        self.assertIsNotNone(self.under_sv39([fetch], [fault]))
-        for bits, accepted in ((1 << 61, True), (1 << 54, True), (1 << 53, False)):
-            entry = self.ENTRY | bits
-            program = Program("p", 10, {0x80008010: entry & 0xFFFFFFFF, 0x80008014: entry >> 32})
-            found = cmp.compare(program, self.PAIR, ([*self.ENTER, fetch], "end limit"), ([*self.ENTER, fault], "end limit"), cmp.Tally())
+        load = rv64.encode("ld", rd=5, rs1=6)
+        good, fault = f"80000008 {load:08x} 0 x5={self.ENTRY:x}", self.trap(0x80000008, load, 0, 13, 0x80008010)
+        for bits, accepted in ((0, False), (1 << 61, True), (1 << 54, True), (1 << 53, False)):
+            state = self.SV39.replace(f"={self.ENTRY:x}", f"={self.ENTRY | bits:x}") + " x6=80008010"
+            a = good.replace(f"x5={self.ENTRY:x}", f"x5={self.ENTRY | bits:x}")
             with self.subTest(hex(bits)):
-                self.assertEqual(found is None, accepted)
+                self.assertEqual(self.differ(a, fault, state) is None, accepted)
+            self.refuses(a + "1", fault, state)  # another value
+            # The entry also has no U bit, so the Lean model must refuse it in U-mode as well.
+            self.refuses(a, fault, state.replace(f"={self.ENTRY | bits:x}", f"={(self.ENTRY | bits) & ~16:x}"))
 
-    def test_only_an_unsupported_cause_is_ignored(self) -> None:
-        word = rv64.encode("csrrw", rs1=5, csr=0x342)
-        for cause, accepted in ((10, True), (14, True), (0x80002000, True), (2, False), (15, False)):
-            with self.subTest(cause):
-                self.assertEqual(compare(self.PAIR, [f"80000000 {word:08x} 3 mcause={cause:x}"], [f"80000000 {word:08x} 3"])[0] is None, accepted)
+    def test_a_misaligned_access_across_a_page_may_be_refused_only_there(self) -> None:
+        load = rv64.encode("ld", rd=5, rs1=6)
+        for address, accepted in ((0x80002FFC, True), (0x80002FF8, False), (0x80002FF1, False)):
+            a, b = self.trap(0x80000008, load, 0, 4, address), f"80000008 {load:08x} 0"
+            with self.subTest(hex(address)):
+                self.assertEqual(self.differ(a, b, f"{self.SV39} x6={address:x}") is None, accepted)
 
 
 class SailLog(unittest.TestCase):

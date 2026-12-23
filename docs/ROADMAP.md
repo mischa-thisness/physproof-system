@@ -8,7 +8,7 @@ The weakest point is not a proof but what the proofs are about: a hand-written I
 
 Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.py run --sail PATH` now compares `stepStage3` and `SocCore` with the simulator of the official Sail model, as the council decision `CNL-20261209-2612` asked. Every difference it finds is listed in [`isa/DEVIATIONS.md`](../isa/DEVIATIONS.md), but many of them are still open.
 
-- **Work:** fix the open entries, first those that a guest program can use: jumps to addresses that are not a multiple of 4 (005b), CSRs that do not exist (008), and the reserved bits of page-table entries (002 to 004). Then extend the test programs to `MPRV`, `MXR`, `TVM`, `TW` and `TSR`.
+- **Work:** fix the open entries, first those that a guest program can use: jumps to addresses that are not a multiple of 4 (005b), CSRs that do not exist (008), and the reserved bits of page-table entries (002 to 004). Each fix also makes the comparison reach further: a program is compared only up to the first difference that changes the state, which leaves out about 40% of the steps now. Then add interrupts, delegated traps and the `mhpm` registers.
 - **CI:** the comparison runs only where the simulator is installed. A CI job would download a pinned binary of 3.2 MB from the releases of `riscv/sail-riscv`. That is the owner's decision.
 - **Done when:** no open entry is left that U-mode code can reach, the rule of each fixed entry is deleted from `compare.py`, and the comparison still passes.
 - **Cost:** local CPU, about a minute per run. Each fix changes `stepStage3`, so the kernel proofs have to be rebuilt.
