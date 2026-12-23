@@ -6,12 +6,13 @@ The weakest point is not a proof but what the proofs are about: a hand-written I
 
 ## 1. Close the differences to the official ISA model
 
-Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.py run --sail PATH` now compares `stepStage3` and `SocCore` with the simulator of the official Sail model, as the council decision `CNL-20261209-2612` asked. Every difference it finds is listed in [`isa/DEVIATIONS.md`](../isa/DEVIATIONS.md), but many of them are still open.
+Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.py run --sail PATH` compares `stepStage3` and `SocCore` with the simulator of the official Sail model, as the council decision `CNL-20261209-2612` asked. Every difference it finds is listed in [`isa/DEVIATIONS.md`](../isa/DEVIATIONS.md).
 
-- **Work:** fix the open entries, first those that a guest program can use: jumps to addresses that are not a multiple of 4 (005b), CSRs that do not exist (008), and the reserved bits of page-table entries (002 to 004). Each fix also makes the comparison reach further: a program is compared only up to the first difference that changes the state, which leaves out about 40% of the steps now. Then add interrupts, delegated traps and the `mhpm` registers.
+- **Done so far:** jumps to addresses that are not a multiple of 4 (005b), CSRs that do not exist (part of 008), reserved bits of page-table entries and of `pmpcfg` (002 to 004), reserved `fence` words (006), illegal values in CSRs (017), and the interrupt bits and `MPRV` in traps and returns (026 and part of 007).
+- **Next:** two open entries are left that U-mode code can cause: the nine instructions of the M extension that `Stage3Isa` refuses (013), and `mtval` for a misaligned access whose second part faults (024). After that the entries that only a kernel can reach: `mscratch`, `mie` and `mip` (008), `MPRV`, `MXR`, `TVM`, `TW` and `TSR` (007), S-mode traps (014), a trap with `mtvec = 0` (016), the counters (018) and `A` and `D` in the older walker (023). Then add interrupts, delegated traps and the `mhpm` registers to the comparison.
 - **CI:** the comparison runs only where the simulator is installed. A CI job would download a pinned binary of 3.2 MB from the releases of `riscv/sail-riscv`. That is the owner's decision.
 - **Done when:** no open entry is left that U-mode code can reach, the rule of each fixed entry is deleted from `compare.py`, and the comparison still passes.
-- **Cost:** local CPU, about a minute per run. Each fix changes `stepStage3`, so the kernel proofs have to be rebuilt.
+- **Cost:** local CPU, about a minute per run. Each fix changes `stepStage3`, so the kernel proofs have to be rebuilt. For 013 the constant-time checker also has to decide which of the new instructions take the same time for all operands.
 
 ## 2. Isolation of the two domains on the machine
 

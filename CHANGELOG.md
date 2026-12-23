@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ISA model follows the specification — 2026-12-22)
+- **Differences from the official Sail model (`isa/`, `silicon/PhysProofSoC/SocCore.lean`, `silicon/crates/soc-wasm`, `metal/tcb/vm-isa-rv64/src/exec.rs`):** `stepSecure`, `stepStage3`, `SocCore`, the Rust version and the emulator now follow the specification in these points. They were open entries of `isa/DEVIATIONS.md`, and a user program could cause most of them.
+  - A jump or taken branch to an address that is not a multiple of 4 traps with cause 0 at the jump. Before, the machine executed the word at that address (DEV-ISA-005b).
+  - A page-table entry with a reserved encoding ends in a page fault (DEV-ISA-003 and DEV-ISA-004).
+  - An access to a CSR that does not exist is an illegal instruction. This includes `cycle`, `time` and `instret`, so U-mode has no clock (part of DEV-ISA-008).
+  - Words with the opcode of `fence` and a reserved `funct3` are illegal (DEV-ISA-006).
+  - A write to `pmpcfg`, `mstatus`, `mtvec`, `mepc` or `satp` stores a legal value, the same one as in the Sail model (DEV-ISA-002 and DEV-ISA-017).
+  - Traps and returns move the interrupt enable bits, and a return to a mode below M clears `MPRV` (DEV-ISA-026 and part of DEV-ISA-007).
+- **New theorems (`isa/PhysProofISA/Stage3Isa.lean`, `isa/PhysProofISA/Rv64Isa.lean`):** `pc` stays a multiple of 4 (`runStage3_pc_aligned`, `stepSecure_pc_aligned`), the CSRs hold legal values in every state that a program reaches (`runStage3_csrLegal`), a successful translation has read no reserved page-table entry (`translateStage3_ok_not_reserved`), and no CSR can be reached from U-mode (`csrExists_not_umode`).
+- **Theorems with a new assumption:** code at an arbitrary address, or with an arbitrary return address, now has to be at a multiple of 4, since other jumps trap. This concerns the general constant-time theorems for leaf functions and loops (`isa/PhysProofISA/ConstTime.lean`, `silicon/PhysProofSoC/RtlConstTime.lean`), the splicing theorems (`splice_leaf_call_equiv` and those built on it) and the theorems on the Horner loop (`hornerMac61LoopBody_eq_wcPolyHash`). No exported theorem has a new assumption.
+- **Lockstep test:** the rules for the fixed differences are deleted from `scripts/lockstep/compare.py`, so the test fails if one of them comes back. New programs try every CSR address, every `funct3` of `fence`, every reserved bit of a page-table entry and misaligned jumps, and 25 more planted faults check that the programs notice.
+
 ### Fixed (audit of 2026-12-22)
 - **Stage-3 kernel images leaked registers (`os/PhysProofOS/Stage3Sv39Ipc.lean`):** Domain B could read registers that Domain A had left, for example its stack pointer. Both images now clear all 31 registers before they enter Domain B. They also check the caller: `SYS_IPC_SEND_MAC` is accepted only from Domain A and `SYS_IPC_VERIFY_MAC` only from Domain B; any other call returns `-1`. Before, Domain B could put a message with a valid tag into the mailbox itself.
 - **Second `SYS_OTP_SEAL` call (`os/PhysProofOS/Microkernel.lean`):** it returned the caller's byte unencrypted, because the pad is zero after the first call. Both Stage-2 images now remove `CAP_OTP_SEAL` with the first call, and later calls return `-1` (`otp_seal_only_once`, `second_otp_seal_denied`).

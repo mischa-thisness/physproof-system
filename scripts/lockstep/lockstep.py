@@ -49,12 +49,12 @@ CI_PROGRAMS = 1500
 SHARD = 124
 
 # What the CI run must have executed, so that a change of the generator cannot make the test empty.
-MIN_STEPS = {cmp.ISA_SOC: 100_000, cmp.SOC_TWIN: 150_000, cmp.ISA_VM: 80_000, **dict.fromkeys(cmp.SAIL_PAIRS, 80_000)}
+MIN_STEPS = {cmp.ISA_SOC: 150_000, cmp.SOC_TWIN: 200_000, cmp.ISA_VM: 100_000, **dict.fromkeys(cmp.SAIL_PAIRS, 140_000)}
 MIN_RETIRED = 10
 MIN_TRAPS = 2
 TRAPS = [
     *((cause, mode) for cause in (2, 3, 5, 7) for mode in (0, 1, 3)), (8, 0), (9, 1), (11, 3), (1, 0), (1, 1), (1, 3),
-    *((cause, mode) for cause in (4, 6, 12, 13, 15) for mode in (0, 1)), (0, 0),
+    *((cause, mode) for cause in (4, 6, 12, 13, 15) for mode in (0, 1)), (0, 0), (0, 1), (0, 3),
 ]  # fmt: skip
 
 Trace = tuple[list[str], str]  # the lines of the steps, and the last line
