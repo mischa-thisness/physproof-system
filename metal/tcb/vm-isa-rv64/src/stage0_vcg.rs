@@ -389,6 +389,7 @@ fn step_alu_or_mem(
                 };
             }
         }
+        // PR-0b soundness fix: unsigned Lbu stays in [0, 0xFF]; sign-extended Lb widens to top().
         Instruction::Lbu { rd, rs1, imm } => {
             check_mem_access(pc, regs[rs1 as usize], imm, 1, false, ctx)?;
             if rd != reg::ZERO { regs[rd as usize] = RegBounds { lo: 0, hi: 0xFF }; }

@@ -15,3 +15,5 @@ import PhysProofOS.SuperoptPQC
 import PhysProofOS.Stage3Sv39Ipc
 import PhysProofOS.Stage3Regression
 import PhysProofOS.Stage0LratValidation
+import PhysProofOS.PccWireGate0
+import PhysProofOS.Q411PcbmCompiler0

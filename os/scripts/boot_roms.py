@@ -33,6 +33,7 @@ ROMS = {
     "boot_superopt_certs": "SOPT_OK",
     "boot_superopt_rom_splice": "SPLICE_OK",
     "boot_superopt_crypto_certs": "CEGIS_OK",
+    "boot_pcc_wire_gate": "PCC_REJ_GATE_OK",
 }
 
 

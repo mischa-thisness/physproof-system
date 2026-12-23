@@ -125,8 +125,8 @@ LEGACY_WASM_CEILINGS: dict[str, dict[str, Any]] = {}
 
 WASM_ISA_FEATURES = "+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext"
 
-# Canonical 41 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json
-# in deterministic canonical order: [6 pure-CIC_0 cmos0_*] + [35 kernel_pure ISA/OS/SoC/Integration].
+# Canonical 44 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json
+# in deterministic canonical order: [6 pure-CIC_0 cmos0_*] + [3 pure-CIC_0 PP-0260 neural/wire] + [35 kernel_pure ISA/OS/SoC/Integration].
 SYSTEM_PROOFS: list[dict[str, Any]] = [
     # --- Layers 1-2: Tier-0 Pure CIC_0 CMOS Silicon Spine (6 proofs, 0 axioms / 0 Quot / 0 opaque) ---
     {
@@ -194,6 +194,40 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "module": "PhysProofSoC.Cmos0",
         "decl": "PhysProofSoC.Cmos0.cmos0_landauer_slice_sky130_300k",
         "summary": "Tier-0 Pure CIC_0 (0/0/0) thermodynamic switching-floor coupling of SOC-004 LandauerTile to SKY130 1.8 V 1 fF CMOS toggles: every erased bit dissipates > 500,000 x k_B T ln 2 at 300 K (174 decls, 44.2 KiB gz, 43.2 ms Wasm).",
+    },
+    # --- PP-0260: Tier-0 Pure CIC_0 Deterministic Neural Compute & PCC Wire Spine (3 proofs, 0/0/0) ---
+    {
+        "key": "soc_q411_mac_tile_cic0",
+        "pkg": "silicon",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofSoC.Q411MacTile",
+        "decl": "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) SOC-015 widened saturating Q4.11->Int64 systolic MAC tile: 0-ULP split-K=8 == split-K=1 & arbitrary tree associativity, universal saturation, 4,096-term Int64 headroom, SOC-012 constant-time data-oblivious 4-cycle schedule, and 4/4 hardware mutants refuted.",
+    },
+    {
+        "key": "leanos_pcc_wire_gate_cic0",
+        "pkg": "os",
+        "tier": "PhysProof OS · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofOS.PccWireGate0",
+        "decl": "PhysProofOS.PccWireGate0.pcc_wire_gate0_headline_bundle",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) Two-Speed Canonical Binary Wire Reference Monitor (PP-0260, Verified ROM #9): bijective little-endian wire codec, zero-authority CoT/weights invariance, pre-actuation actus reus safety, and 4/4 JSON wire differentials (duplicate-key, 2^53+1, NUL, trailing bytes) constructively killed.",
+    },
+    {
+        "key": "leanos_q411_pcbm_compiler_cic0",
+        "pkg": "os",
+        "tier": "PhysProof OS · Tier-0 CIC₀ (<70ms)",
+        "audit_tier": "zero_axiom",
+        "zero_axioms": True,
+        "wasm_profile": "mobile_instant",
+        "module": "PhysProofOS.Q411PcbmCompiler0",
+        "decl": "PhysProofOS.Q411PcbmCompiler0.q411_pcbm_compiler0_headline_bundle",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) zero-trust Q4.11 ReLU MLP + Simplex RV64IM .pcbm translation validator: universal branchless lowering refinement (0% Python codegen TCB), authorized ECALL exit (a7=93), and 3/3 compiler mutants (1-LSB weight tamper, dropped ReLU, bypassed Simplex fallback) killed.",
     },
     # --- Layer 4: PhysProofOS (16 proofs) + Layer 3: PhysProofISA (4 proofs) ---
     {

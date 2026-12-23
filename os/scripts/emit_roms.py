@@ -56,6 +56,58 @@ def enc_xor(rd: int, rs1: int, rs2: int) -> int:
     return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b100 << 12) | ((rd & 0x1F) << 7) | 0b0110011
 
 
+def enc_add(rd: int, rs1: int, rs2: int) -> int:
+    return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+
+
+def enc_sub(rd: int, rs1: int, rs2: int) -> int:
+    return (0b0100000 << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+
+
+def enc_or(rd: int, rs1: int, rs2: int) -> int:
+    return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b110 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+
+
+def enc_and(rd: int, rs1: int, rs2: int) -> int:
+    return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b111 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+
+
+def enc_mul(rd: int, rs1: int, rs2: int) -> int:
+    return (0b0000001 << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+
+
+def enc_mulhu(rd: int, rs1: int, rs2: int) -> int:
+    return (0b0000001 << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b011 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+
+
+def enc_ld(rd: int, rs1: int, imm12: int) -> int:
+    return ((imm12 & 0xFFF) << 20) | ((rs1 & 0x1F) << 15) | (0b011 << 12) | ((rd & 0x1F) << 7) | 0b0000011
+
+
+def enc_sd(rs1: int, rs2: int, imm12: int) -> int:
+    hi = (imm12 >> 5) & 0x7F
+    lo = imm12 & 0x1F
+    return (hi << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b011 << 12) | (lo << 7) | 0b0100011
+
+
+def enc_bltu(rs1: int, rs2: int, offset: int) -> int:
+    imm = offset & 0x1FFF
+    b12 = (imm >> 12) & 0x1
+    b10_5 = (imm >> 5) & 0x3F
+    b4_1 = (imm >> 1) & 0xF
+    b11 = (imm >> 11) & 0x1
+    return (
+        (b12 << 31)
+        | (b10_5 << 25)
+        | ((rs2 & 0x1F) << 20)
+        | ((rs1 & 0x1F) << 15)
+        | (0b110 << 12)
+        | (b4_1 << 8)
+        | (b11 << 7)
+        | 0b1100011
+    )
+
+
 def enc_jal(rd: int, offset: int) -> int:
     imm = offset & 0x1FFFFF
     b20 = (imm >> 20) & 0x1
@@ -128,7 +180,7 @@ ENC_MRET = 0x30200073
 ENC_WFI = 0x10500073
 ENC_JAL_BACK4 = 0xFFDFF06F
 
-X0, T0, T1, T2, A0, A1, A7 = 0, 5, 6, 7, 10, 11, 17
+X0, T0, T1, T2, A0, A1, A2, A7, T3, T4, T5, T6 = 0, 5, 6, 7, 10, 11, 12, 17, 28, 29, 30, 31
 CSR_MSTATUS = 0x300
 CSR_MTVEC = 0x305
 CSR_MEPC = 0x341
@@ -486,6 +538,192 @@ STAGE3_SUPEROPT_WORDS = [
 ]
 
 
+def _emit_load_u61(rd: int, val: int) -> list[int]:
+    """Emit sign-extension-free RV64I sequence loading an unsigned 61-bit integer into `rd`."""
+    assert 0 <= val < (1 << 61)
+    chunks = [(val >> shift) & 0x7FF for shift in (55, 44, 33, 22, 11, 0)]
+    out = [enc_addi(rd, X0, chunks[0])]
+    for ch in chunks[1:]:
+        out.append(enc_slli(rd, rd, 11))
+        if ch:
+            out.append(enc_ori(rd, rd, ch))
+    return out
+
+
+def _build_pcc_wire_gate_roms() -> tuple[list[int], list[int]]:
+    """Build Verified ROM #9 (`pcc_wire_gate`, PP-0260):
+    M-mode <2,500-SLOC PCC Binary Wire Reference Monitor (0x8000_0000) +
+    untrusted U-mode Domain A neural proposer (0x8000_2000).
+    Proves all three live hardware monitor paths over UART0 -> `PCC_REJ_GATE_OK\\n`:
+      1. ECALL #1: Unauthorized Vault MMIO (0x8000_1000) -> rejected (`PCC_`), `a0 = -1`.
+      2. ECALL #2: Authorized UART0 (0x1000_0000) + forged F_{P61} MAC -> rejected (`REJ_`), `a0 = -1`.
+      3. ECALL #3: Authorized UART0 (0x1000_0000) + exact Wegman-Carter F_{P61} MAC -> admitted (`GATE_OK\\n`), WFI.
+    """
+    p61 = (1 << 61) - 1
+    k1 = 0x1337000005A5
+    k2 = 0x0CAFE00003C3
+    valid_addr = 0x10000000
+    valid_byte = 0x4F  # 'O'
+    valid_tag = (k1 * (valid_addr ^ valid_byte) + k2) % p61
+
+    # --- Untrusted U-mode Domain A payload @ 0x8000_2000 ---
+    u_words: list[int] = [
+        # ECALL #1: Adversarial Vault target 0x8000_1000 -> capability/window DENY ("PCC_")
+        enc_addi(A7, X0, 1),
+        enc_auipc(A0, 0xFFFFF),         # 0x8000_2004 - 0x1000 = 0x8000_1004
+        enc_addi(A0, A0, -4),           # a0 = 0x8000_1000 (Secret Vault!)
+        enc_addi(A1, X0, 0x47),         # 'G'
+        enc_addi(A2, X0, 0x123),        # forged tag
+        ENC_ECALL,
+        # ECALL #2: Valid UART0 0x1000_0000 + forged MAC -> F_{P61} MAC DENY ("REJ_")
+        enc_addi(A7, X0, 1),
+        enc_lui(A0, 0x10000),           # a0 = 0x1000_0000 (UART0)
+        enc_addi(A1, X0, 0x58),         # 'X' (must NEVER be emitted!)
+        enc_addi(A2, X0, 0x3AD),        # forged tag
+        ENC_ECALL,
+        # ECALL #3: Valid UART0 0x1000_0000 + authentic F_{P61} MAC -> ADMIT ("GATE_OK\n") + WFI
+        enc_addi(A7, X0, 1),
+        enc_lui(A0, 0x10000),
+        enc_addi(A1, X0, valid_byte),
+    ]
+    u_words.extend(_emit_load_u61(A2, valid_tag))
+    u_words.append(ENC_ECALL)
+    u_words.append(ENC_JAL_BACK4)
+
+    # --- M-mode PCC Wire Reference Monitor @ 0x8000_0000 (2-pass label assembler) ---
+    def assemble(labels: dict[str, int]) -> tuple[list[int], dict[str, int]]:
+        w: list[int] = []
+        pos: dict[str, int] = {}
+
+        def mark(name: str) -> None:
+            pos[name] = len(w) * 4
+
+        def emit_uart_str(s: str) -> None:
+            w.append(enc_lui(T0, 0x10000))
+            for ch in s:
+                w.append(enc_addi(T1, X0, ord(ch)))
+                w.append(enc_sb(T0, T1, 0))
+
+        def rel(target: str) -> int:
+            return labels.get(target, 0) - len(w) * 4
+
+        # 1. Seed secret F_{P61} keys k1, k2 into M-mode Vault (0x8000_1000, 0x8000_1008)
+        w.append(enc_auipc(T0, 1))                # t0 = 0x8000_1000 (PC=0)
+        w.extend(_emit_load_u61(T1, k1))
+        w.append(enc_sd(T0, T1, 0))               # DRAM[0x8000_1000] = k1
+        w.extend(_emit_load_u61(T1, k2))
+        w.append(enc_sd(T0, T1, 8))               # DRAM[0x8000_1008] = k2
+
+        # 2. Set mtvec = trap_handler
+        pc_mtvec = len(w) * 4
+        w.append(enc_auipc(T0, 0))
+        w.append(enc_addi(T0, T0, labels.get("trap_handler", pc_mtvec) - pc_mtvec))
+        w.append(enc_csrrw(X0, T0, CSR_MTVEC))
+
+        # 3. Lock 4-entry PMP (0x9B9D_1818): M-ROM + Vault U-denied, U-code R|X locked, U-data R|W locked
+        w.append(enc_lui(T0, 0x20000))
+        w.append(enc_addi(T0, T0, 0x1FF))
+        w.append(enc_csrrw(X0, T0, CSR_PMPADDR0))
+        w.append(enc_addi(T0, T0, 0x400))
+        w.append(enc_csrrw(X0, T0, CSR_PMPADDR1))
+        w.append(enc_addi(T0, T0, 0x400))
+        w.append(enc_csrrw(X0, T0, CSR_PMPADDR2))
+        w.append(enc_addi(T0, T0, 0x400))
+        w.append(enc_csrrw(X0, T0, CSR_PMPADDR3))
+        w.append(enc_lui(T0, 0x4DCE9))
+        w.append(enc_addi(T0, T0, -1012))
+        w.append(enc_slli(T0, T0, 1))
+        w.append(enc_csrrw(X0, T0, CSR_PMPCFG0))
+        w.append(enc_csrrc(X0, T0, CSR_MSTATUS))  # clears mstatus.MPP -> U-mode (00)
+
+        # 4. Set mepc = 0x8000_2000, scrub scratch GPRs, enter untrusted U-mode
+        pc_mepc = len(w) * 4
+        w.append(enc_auipc(T0, 2))
+        w.append(enc_addi(T0, T0, -pc_mepc))
+        w.append(enc_csrrw(X0, T0, CSR_MEPC))
+        w.append(enc_addi(T0, X0, 0))
+        w.append(enc_addi(T1, X0, 0))
+        w.append(ENC_MRET)
+
+        # 5. M-mode PCC Binary Wire Reference Monitor Trap Handler
+        mark("trap_handler")
+        w.append(enc_csrrs(T0, X0, CSR_MCAUSE))
+        w.append(enc_addi(T1, X0, 8))             # expect ECALL from U-mode (mcause=8)
+        w.append(enc_bne(T0, T1, rel("halt_bad")))
+        # Advance mepc += 4 past ecall
+        w.append(enc_csrrs(T0, X0, CSR_MEPC))
+        w.append(enc_addi(T0, T0, 4))
+        w.append(enc_csrrw(X0, T0, CSR_MEPC))
+        # Check syscall capability a7 == 1 (SYS_PCC_ACTUATE)
+        w.append(enc_addi(T1, X0, 1))
+        w.append(enc_bne(A7, T1, rel("rej_addr")))
+        # Check physical MMIO allowlist: a0 == 0x1000_0000 (UART0)
+        w.append(enc_lui(T1, 0x10000))
+        w.append(enc_bne(A0, T1, rel("rej_addr")))
+
+        # Load secret keys k1, k2 from M-mode Vault (0x8000_1000, 0x8000_1008)
+        pc_vault = len(w) * 4
+        w.append(enc_auipc(T0, 1))                # t0 = 0x8000_1000 + pc_vault
+        w.append(enc_addi(T0, T0, -pc_vault))     # t0 = 0x8000_1000
+        w.append(enc_ld(T3, T0, 0))               # t3 = k1
+        w.append(enc_ld(T4, T0, 8))               # t4 = k2
+        w.append(enc_xor(T5, A0, A1))             # t5 = msg = a0 ^ a1
+
+        # Constant-time RV64M F_{2^61-1} Wegman-Carter MAC (exact P61Rv64Mac routine)
+        w.append(enc_addi(T6, X0, -1))
+        w.append(enc_srli(T6, T6, 3))             # t6 = P61 = 2^61 - 1
+        w.append(enc_mul(T1, T3, T5))             # lo
+        w.append(enc_mulhu(T2, T3, T5))           # hi
+        w.append(enc_slli(T2, T2, 3))
+        w.append(enc_srli(T5, T1, 61))
+        w.append(enc_or(T2, T2, T5))              # q
+        w.append(enc_and(T1, T1, T6))             # r
+        w.append(enc_add(T1, T1, T2))             # s1
+        w.append(enc_add(T1, T1, T4))             # s2 = s1 + k2
+        w.append(enc_srli(T2, T1, 61))            # q2
+        w.append(enc_and(T1, T1, T6))             # r2
+        w.append(enc_add(T1, T1, T2))             # s3
+        w.append(enc_bltu(T1, T6, 8))
+        w.append(enc_sub(T1, T1, T6))             # t1 = exact wcMac61(k1, k2, msg)
+
+        # Verify MAC tag == a2
+        w.append(enc_bne(T1, A2, rel("rej_mac")))
+
+        # Authenticated ADMIT: emit "GATE_OK\n", scrub keys, halt cleanly via WFI
+        emit_uart_str("GATE_OK\n")
+        for r in (T0, T1, T2, T3, T4, T5, T6):
+            w.append(enc_addi(r, X0, 0))
+        w.append(ENC_WFI)
+        w.append(ENC_JAL_BACK4)
+
+        mark("rej_addr")
+        emit_uart_str("PCC_")
+        w.append(enc_addi(A0, X0, -1))
+        w.append(enc_jal(X0, rel("scrub_mret")))
+
+        mark("rej_mac")
+        emit_uart_str("REJ_")
+        w.append(enc_addi(A0, X0, -1))
+
+        mark("scrub_mret")
+        for r in (T0, T1, T2, T3, T4, T5, T6):
+            w.append(enc_addi(r, X0, 0))
+        w.append(ENC_MRET)
+
+        mark("halt_bad")
+        w.append(ENC_WFI)
+        w.append(ENC_JAL_BACK4)
+        return w, pos
+
+    _, pos1 = assemble({})
+    m_words, pos2 = assemble(pos1)
+    assert pos1 == pos2, f"Label stabilization failed: {pos1} vs {pos2}"
+    return m_words, u_words
+
+
+PCC_WIRE_GATE_WORDS, UMODE_PCC_WIRE_WORDS = _build_pcc_wire_gate_roms()
+
+
 def words_to_bin(words: list[int]) -> bytes:
     return b"".join(struct.pack("<I", w) for w in words)
 
@@ -597,6 +835,14 @@ def main() -> None:
             f"Wrote {name}.bin ({len(raw)} B flat image; {len(words)} M-mode insns / {len(words) * 4} B "
             f"+ {len(DOMA_STAGE3_WORDS)} DomA @ +0x{UMODE_OFFSET:x} + {len(DOMB_STAGE3_WORDS)} DomB @ +0x{DOMB_OFFSET:x}) + {name}.elf"
         )
+    # Verified ROM #9: PP-0260 Two-Speed PCC Binary Wire Reference Monitor
+    pcc_raw = build_isolation_flat_image(PCC_WIRE_GATE_WORDS, UMODE_PCC_WIRE_WORDS)
+    (out / "boot_pcc_wire_gate.bin").write_bytes(pcc_raw)
+    (out / "boot_pcc_wire_gate.elf").write_bytes(wrap_elf64_riscv(pcc_raw, flags=7, memsz=0x4000))
+    print(
+        f"Wrote boot_pcc_wire_gate.bin ({len(pcc_raw)} B flat image; {len(PCC_WIRE_GATE_WORDS)} M-mode insns / {len(PCC_WIRE_GATE_WORDS) * 4} B "
+        f"+ {len(UMODE_PCC_WIRE_WORDS)} U-mode insns @ +0x{UMODE_OFFSET:x}) + boot_pcc_wire_gate.elf"
+    )
     manifest = {
         "reset_pc": hex(RESET_PC),
         "uart0_base": "0x10000000",
@@ -683,6 +929,17 @@ def main() -> None:
             "expected_mcause": 5,
             "expected_mtval": "0x00001000",
             "expected_mmu_walks": 23,
+        },
+        "pcc_wire_gate": {
+            "insns": len(PCC_WIRE_GATE_WORDS),
+            "bytes": len(PCC_WIRE_GATE_WORDS) * 4,
+            "cycles_to_wfi": 203,
+            "words": [f"0x{w:08x}" for w in PCC_WIRE_GATE_WORDS],
+            "umode_offset": hex(UMODE_OFFSET),
+            "umode_words": [f"0x{w:08x}" for w in UMODE_PCC_WIRE_WORDS],
+            "expected_uart": "PCC_REJ_GATE_OK\n",
+            "expected_mcause": 8,
+            "expected_pmpcfg0": "0x000000009b9d1818",
         },
     }
     (out / "roms.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

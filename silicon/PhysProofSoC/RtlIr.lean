@@ -383,6 +383,49 @@ def ctMulCtrlModule : RtlModule :=
       ]
   }
 
+/-- Constant-Time Widened `Q4.11 -> Int64` Systolic MAC Controller & Accumulator (`pp_q411_mac_ctrl`, `SOC-015`).
+    Composes with `pp_q411_mul16` inside `pp_q411_mac_tile` for compositional `yosys equiv` parity:
+    widens products into a 64-bit associative integer accumulator with a fixed 4-cycle `SOC-012`
+    data-oblivious schedule and hardwired `early_exit_en = 1'h0`. -/
+def q411MacTileModule : RtlModule :=
+  { name := "pp_q411_mac_ctrl"
+  , comments :=
+      [ "PhysProof-SoC v0.4 — SOC-015 Deterministic Q4.11 -> Int64 Constant-Time Systolic MAC Controller & Accumulator"
+      , "Generated directly from Lean 4 verified IR (PhysProofSoC.RtlIr.q411MacTileModule)."
+      , "Kernel theorem: mac_busy, mac_stall, mac_done, early_exit_en (= 0), and next_cycle_cnt"
+      , "are bit-identical across arbitrary (prod_in, acc_in) operand values."
+      ]
+  , ports :=
+      [ (.input,  { name := "rst_n",          width := 1 })
+      , (.input,  { name := "op_valid",       width := 1 })
+      , (.input,  { name := "cycle_cnt",      width := 2 })
+      , (.input,  { name := "prod_in",        width := 64 })
+      , (.input,  { name := "acc_in",         width := 64 })
+      , (.output, { name := "mac_busy",       width := 1 })
+      , (.output, { name := "mac_stall",      width := 1 })
+      , (.output, { name := "mac_done",       width := 1 })
+      , (.output, { name := "early_exit_en",  width := 1 })
+      , (.output, { name := "next_cycle_cnt", width := 2 })
+      , (.output, { name := "acc_next",       width := 64 })
+      ]
+  , wires :=
+      [ { target := "mac_busy",       width := 1
+        , rhs := .bitAnd (.wire "rst_n") (.wire "op_valid") }
+      , { target := "at_final_cycle", width := 1
+        , rhs := .eq (.wire "cycle_cnt") (.const 2 3) }
+      , { target := "early_exit_en",  width := 1
+        , rhs := .const 1 0 }
+      , { target := "mac_done",       width := 1
+        , rhs := .bitAnd (.wire "mac_busy") (.wire "at_final_cycle") }
+      , { target := "mac_stall",      width := 1
+        , rhs := .bitAnd (.wire "mac_busy") (.bitNot 1 (.wire "mac_done")) }
+      , { target := "next_cycle_cnt", width := 2
+        , rhs := .mux (.wire "mac_stall") (.add (.wire "cycle_cnt") (.const 2 1)) (.const 2 0) }
+      , { target := "acc_next",       width := 64
+        , rhs := .add (.wire "acc_in") (.wire "prod_in") }
+      ]
+  }
+
 /-! ### Pure Kernel Proofs Directly Over the Emitted RTL IR Semantics -/
 
 /-- **IR Wire-Level Physical Isolation Theorem (`ir_vault_gate_blocks_non_mmode`)**:
@@ -619,5 +662,25 @@ theorem ir_ct_mul_ctrl_fixed_latency_schedule (env : String → BitVec 128) :
   · intro hRst hValid hOp
     refine ⟨?_, ?_, ?_, ?_⟩ <;> intro hCyc <;>
       simp [ctMulCtrlModule, evalWires, evalExpr, hMask1, hMask2, hRst, hValid, hOp, hCyc]
+
+/-- **IR `SOC-015` `Q4.11` Systolic MAC Constant-Time Operand-Independence Theorem**:
+    For ANY two environments `env1`, `env2` agreeing on `(rst_n, op_valid, cycle_cnt)` and
+    carrying arbitrary secret neural weights/activations `(w_q411, x_q411, acc_in)`, EVERY timing
+    wire (`mac_busy`, `mac_stall`, `mac_done`, `early_exit_en = 0`, `next_cycle_cnt`) is bit-identical. -/
+theorem ir_q411_mac_tile_ct_operand_independent (env1 env2 : String → BitVec 128)
+    (hRst   : env1 "rst_n"     = env2 "rst_n")
+    (hValid : env1 "op_valid"  = env2 "op_valid")
+    (hCyc   : env1 "cycle_cnt" = env2 "cycle_cnt") :
+    let out1 := evalWires env1 q411MacTileModule.wires
+    let out2 := evalWires env2 q411MacTileModule.wires
+    out1 "mac_busy"       = out2 "mac_busy" ∧
+    out1 "mac_stall"      = out2 "mac_stall" ∧
+    out1 "mac_done"       = out2 "mac_done" ∧
+    out1 "early_exit_en"  = 0#128 ∧
+    out2 "early_exit_en"  = 0#128 ∧
+    out1 "next_cycle_cnt" = out2 "next_cycle_cnt" := by
+  have hMask1 : widthMask 1 = 1#128 := by decide
+  have hMask2 : widthMask 2 = 3#128 := by decide
+  simp [q411MacTileModule, evalWires, evalExpr, hMask1, hMask2, hRst, hValid, hCyc]
 
 end PhysProofSoC.RtlIr
