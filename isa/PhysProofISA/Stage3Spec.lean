@@ -10,6 +10,7 @@ all states that satisfy their premises. `Fetches st w` is the premise that the m
 
 - trap entry, also without a trap vector (DEV-ISA-016)
 - `MPRV`, then `SUM` and `MXR`, then `TVM`, `TW` and `TSR` (DEV-ISA-007)
+- loads and stores that succeed: which bytes a register or memory gets, and that nothing else changes
 - the CSRs that keep a value and those that are constant 0 (DEV-ISA-008)
 - the M extension (DEV-ISA-013)
 - `sret` and `sstatus` (DEV-ISA-014)
@@ -76,7 +77,7 @@ private theorem advance_reg (st : Stage3State) (r : BitVec 5) : readReg3 (advanc
 
 /-- A trap goes to the handler in M-mode for every value of `mtvec`, 0 included. It saves the cause, the value and the
     address of the instruction, changes `mstatus` as `trap_mstatus` says, and takes the instruction out of `minstret`
-    (`counters_after_trap`). Everything else stays: registers, memory, `satp`, PMP and the other CSRs. `trapped` records
+    (`counters_trapped`). Everything else stays: registers, memory, `satp`, PMP and the other CSRs. `trapped` records
     that a trap has met `mtvec = 0`. -/
 theorem trap_entry (st : Stage3State) (cause tval : BitVec 64) :
     trap3 st cause tval =
@@ -299,14 +300,17 @@ private theorem step_store {st : Stage3State} {w : BitVec 32} {i : Instr} {rs1 r
   cases i <;> first | (cases hS; done) | (cases hS; dsimp only [s3ExecBody])
 
 /-- `t` is `st` after a trap at its instruction: the machine is in M-mode at the handler, the cause, the value and the
-    address of the instruction are saved, and registers and memory are as before. -/
+    address of the instruction are saved, and registers and memory are as before. The step counts in `mcycle`. The
+    offset of `minstret` goes down by 1, so that the instruction does not count there (`counters_trapped`); the other
+    registers in `aux` are as before. -/
 def TrappedWith (st t : Stage3State) (cause tval : BitVec 64) : Prop :=
   t.privMode = PRIV_M ∧ t.pc = st.mtvec &&& ~~~3#64 ∧ t.mepc = st.pc ∧ t.mcause = cause ∧ t.mtval = tval ∧
-  t.mstatus = mstatusTrap st.mstatus st.privMode ∧ t.regs = st.regs ∧ t.mem = st.mem
+  t.mstatus = mstatusTrap st.mstatus st.privMode ∧ t.regs = st.regs ∧ t.mem = st.mem ∧
+  t.mcycle = st.mcycle + 1 ∧ t.aux = { st.aux with instretOff := st.aux.instretOff - 1#64 }
 
 private theorem trapped_advance (st : Stage3State) (c v : BitVec 64) :
     TrappedWith st (trap3 (advance st) c v) c v := by
-  rw [trap_entry, advance_eq]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [trap_entry, advance_eq]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem bumpDataWalk_eq (st : Stage3State) :
     bumpDataWalk st = { st with mmuWalks := (bumpDataWalk st).mmuWalks } := by
@@ -319,7 +323,7 @@ private theorem data_eq (st : Stage3State) :
 
 private theorem trapped_data (st : Stage3State) (c v : BitVec 64) :
     TrappedWith st (trap3 (bumpDataWalk (advance st)) c v) c v := by
-  rw [trap_entry, data_eq]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [trap_entry, data_eq]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem translate_data (st : Stage3State) (va : BitVec 64) (n : Nat) (acc : MemAccess) :
     translateStage3 (bumpDataWalk (advance st)).dataView va n acc = translateStage3 st.dataView va n acc := by
@@ -365,6 +369,393 @@ theorem store_faults {st : Stage3State} {w : BitVec 32} {i : Instr} {rs1 rs2 : B
   · exact trapped_data _ _ _
   · rw [faultAddr_data]; exact trapped_data _ _ _
   · exact trapped_data _ _ _
+
+/-! ### Loads and stores that succeed
+
+Every load ends in one of four ways: a fault of the translation (`load_faults`), a value from RAM (`load_ok`), a value
+from the UART (`load_uart`), or an access fault because nothing is at the address (`load_outside`). For stores the
+theorems are `store_faults`, `store_ok`, `store_uart` and `store_outside`. -/
+
+/-- The bytes that PMP checks are those at the translated address, with the rights of the effective mode. -/
+theorem data_checked {st : Stage3State} {va pa : BitVec 64} {n : Nat} {acc : MemAccess}
+    (h : translateStage3 st.dataView va n acc = .ok pa) :
+    pmpAllow8Range st st.dataView.privMode pa n (accessToPmpMask acc) = true :=
+  translateStage3_ok_implies_pmp st.dataView va pa n acc h
+
+/-- The value that a load of `n` bytes at `pa` gives: the bytes in memory from `pa` on, the first one in the lowest
+    bits, extended to 64 bits with the sign if `sg` is set and with zeros otherwise. `loadValue_bit` says it bit by
+    bit. -/
+def loadValue (mem : BitVec 64 → BitVec 8) (pa : BitVec 64) (n : Nat) (sg : Bool) : BitVec 64 :=
+  match n with
+  | 1 => if sg then (mem pa).signExtend 64 else (mem pa).zeroExtend 64
+  | 2 => if sg then (readU16 mem pa).signExtend 64 else (readU16 mem pa).zeroExtend 64
+  | 4 => if sg then (readU32 mem pa).signExtend 64 else (readU32 mem pa).zeroExtend 64
+  | _ => readU64 mem pa
+
+private theorem cat_bytes {mem : BitVec 64 → BitVec 8} {pa : BitVec 64} {w k : Nat} {x : BitVec w}
+    (h : ∀ i < w, x.getLsbD i = (mem (pa + BitVec.ofNat 64 ((8 * (k + 1) + i) / 8))).getLsbD ((8 * (k + 1) + i) % 8))
+    (i : Nat) (hi : i < w + 8) :
+    (x ++ mem (pa + BitVec.ofNat 64 k)).getLsbD i =
+      (mem (pa + BitVec.ofNat 64 ((8 * k + i) / 8))).getLsbD ((8 * k + i) % 8) := by
+  rw [BitVec.getLsbD_append]
+  by_cases hl : i < 8
+  · rw [ite_eq_left hl, show (8 * k + i) / 8 = k by omega, show (8 * k + i) % 8 = i by omega]
+  · rw [ite_eq_right hl, h (i - 8) (by omega), show 8 * (k + 1) + (i - 8) = 8 * k + i by omega]
+
+private theorem one_byte {mem : BitVec 64 → BitVec 8} {pa : BitVec 64} {k : Nat} (i : Nat) (hi : i < 8) :
+    (mem (pa + BitVec.ofNat 64 k)).getLsbD i =
+      (mem (pa + BitVec.ofNat 64 ((8 * k + i) / 8))).getLsbD ((8 * k + i) % 8) := by
+  rw [show (8 * k + i) / 8 = k by omega, show (8 * k + i) % 8 = i by omega]
+
+private theorem extend_bit {w : Nat} (x : BitVec w) (sg : Bool) (i : Nat) (hi : i < 64) :
+    (if sg then x.signExtend 64 else x.zeroExtend 64).getLsbD i =
+      if i < w then x.getLsbD i else sg && x.getLsbD (w - 1) := by
+  cases sg
+  · rw [ite_false_view, Bool.false_and, BitVec.getLsbD_setWidth, decide_eq_true hi, Bool.true_and]
+    by_cases h : i < w
+    · rw [ite_eq_left h]
+    · rw [ite_eq_right h, BitVec.getLsbD_of_ge x i (Nat.le_of_not_lt h)]
+  · rw [ite_eq_left rfl, BitVec.getLsbD_signExtend, decide_eq_true hi, Bool.true_and, Bool.true_and,
+      BitVec.msb_eq_getLsbD_last]
+
+private theorem extend_bytes {mem : BitVec 64 → BitVec 8} {pa : BitVec 64} {n : Nat} {x : BitVec (8 * n)} (hn : 0 < n)
+    (h : ∀ i < 8 * n, x.getLsbD i = (mem (pa + BitVec.ofNat 64 (i / 8))).getLsbD (i % 8)) (sg : Bool) (i : Nat)
+    (hi : i < 64) :
+    (if sg then x.signExtend 64 else x.zeroExtend 64).getLsbD i =
+      if i < 8 * n then (mem (pa + BitVec.ofNat 64 (i / 8))).getLsbD (i % 8)
+      else sg && (mem (pa + BitVec.ofNat 64 (n - 1))).getLsbD 7 := by
+  rw [extend_bit x sg i hi, h (8 * n - 1) (by omega), show (8 * n - 1) / 8 = n - 1 by omega,
+    show (8 * n - 1) % 8 = 7 by omega]
+  by_cases hl : i < 8 * n
+  · rw [ite_eq_left hl, ite_eq_left hl, h i hl]
+  · rw [ite_eq_right hl, ite_eq_right hl]
+
+private theorem from_zero {mem : BitVec 64 → BitVec 8} {pa : BitVec 64} {w : Nat} {f : BitVec 8 → BitVec w}
+    (h : ∀ i < w, (f (mem (pa + BitVec.ofNat 64 0))).getLsbD i =
+      (mem (pa + BitVec.ofNat 64 ((8 * 0 + i) / 8))).getLsbD ((8 * 0 + i) % 8)) :
+    ∀ i < w, (f (mem pa)).getLsbD i = (mem (pa + BitVec.ofNat 64 (i / 8))).getLsbD (i % 8) := fun i hi => by
+  have := h i hi
+  rwa [show pa + BitVec.ofNat 64 0 = pa from BitVec.add_zero pa, Nat.mul_zero, Nat.zero_add] at this
+
+/-- Bit `i` of the value is bit `i % 8` of the byte at `pa + i / 8`. Above the `n` bytes it is the highest bit of the
+    last byte if the load extends the sign, and 0 otherwise. -/
+theorem loadValue_bit (mem : BitVec 64 → BitVec 8) (pa : BitVec 64) (n : Nat) (sg : Bool)
+    (hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8) (i : Nat) (hi : i < 64) :
+    (loadValue mem pa n sg).getLsbD i =
+      if i < 8 * n then (mem (pa + BitVec.ofNat 64 (i / 8))).getLsbD (i % 8)
+      else sg && (mem (pa + BitVec.ofNat 64 (n - 1))).getLsbD 7 := by
+  rcases hn with rfl | rfl | rfl | rfl
+  · exact extend_bytes (n := 1) (by decide) (from_zero (f := fun b => b) one_byte) sg i hi
+  · exact extend_bytes (n := 2) (by decide)
+      (from_zero (f := fun b => mem (pa + 1#64) ++ b) (cat_bytes one_byte)) sg i hi
+  · exact extend_bytes (n := 4) (by decide)
+      (from_zero (f := fun b => mem (pa + 3#64) ++ mem (pa + 2#64) ++ mem (pa + 1#64) ++ b)
+        (cat_bytes (cat_bytes (cat_bytes one_byte)))) sg i hi
+  · rw [ite_eq_left (show i < 8 * 8 from hi)]
+    exact from_zero (f := fun b => mem (pa + 7#64) ++ mem (pa + 6#64) ++ mem (pa + 5#64) ++ mem (pa + 4#64) ++
+        mem (pa + 3#64) ++ mem (pa + 2#64) ++ mem (pa + 1#64) ++ b)
+      (cat_bytes (cat_bytes (cat_bytes (cat_bytes (cat_bytes (cat_bytes (cat_bytes one_byte))))))) i hi
+
+/-- Memory after a store of the lowest `n` bytes of `v` at `pa`: the byte at `pa + k` is byte `k` of `v` for `k < n`,
+    and all other bytes are as before. -/
+def storeBytes (mem : BitVec 64 → BitVec 8) (pa : BitVec 64) (n : Nat) (v : BitVec 64) : BitVec 64 → BitVec 8 :=
+  fun a => if (a - pa).toNat < n then v.extractLsb' (8 * (a - pa).toNat) 8 else mem a
+
+private theorem writeByte_storeBytes (mem : BitVec 64 → BitVec 8) (pa : BitVec 64) (n : Nat) (v : BitVec 64)
+    (hn : n < 8) : writeByte (storeBytes mem pa n v) (pa + BitVec.ofNat 64 n) (v.extractLsb' (8 * n) 8) =
+      storeBytes mem pa (n + 1) v := by
+  funext a
+  unfold writeByte storeBytes
+  by_cases h : a = pa + BitVec.ofNat 64 n
+  · have hd : (a - pa).toNat = n := by rw [h]; simp only [BitVec.toNat_sub, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    rw [beq_iff_eq.mpr h, ite_eq_left rfl, hd, ite_eq_left (Nat.lt_succ_self n)]
+  · have hd : (a - pa).toNat ≠ n := fun hc => h (by
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_sub, BitVec.toNat_add, BitVec.toNat_ofNat] at hc ⊢
+      omega)
+    rw [beq_false_of_ne h, ite_false_view]
+    by_cases hl : (a - pa).toNat < n
+    · rw [ite_eq_left hl, ite_eq_left (Nat.lt_succ_of_lt hl)]
+    · rw [ite_eq_right hl, ite_eq_right (fun hc => hl (by omega))]
+
+private theorem extract_low (v : BitVec 64) (k n : Nat) (h : k + 8 ≤ n) :
+    (v.extractLsb' 0 n).extractLsb' k 8 = v.extractLsb' k 8 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_extractLsb', hi, decide_true, Bool.true_and, Nat.zero_add]
+  rw [decide_eq_true (by omega : k + i < n), Bool.true_and]
+
+private theorem storeBytes_zero (mem : BitVec 64 → BitVec 8) (pa v : BitVec 64) : storeBytes mem pa 0 v = mem := by
+  funext a; exact ite_eq_right (Nat.not_lt_zero _)
+
+private theorem writeByte_eq (mem : BitVec 64 → BitVec 8) (pa v : BitVec 64) :
+    writeByte mem pa (v.extractLsb' 0 8) = storeBytes mem pa 1 v := by
+  have h := writeByte_storeBytes mem pa 0 v (by decide)
+  rw [storeBytes_zero, show pa + BitVec.ofNat 64 0 = pa from BitVec.add_zero pa] at h
+  exact h
+
+private theorem writeU16_eq (mem : BitVec 64 → BitVec 8) (pa v : BitVec 64) :
+    writeU16 mem pa (v.extractLsb' 0 16) = storeBytes mem pa 2 v := by
+  unfold writeU16
+  rw [extract_low v 0 16 (by decide), extract_low v 8 16 (by decide), writeByte_eq]
+  exact writeByte_storeBytes mem pa 1 v (by decide)
+
+private theorem writeU32_eq (mem : BitVec 64 → BitVec 8) (pa v : BitVec 64) :
+    writeU32 mem pa (v.extractLsb' 0 32) = storeBytes mem pa 4 v := by
+  unfold writeU32
+  dsimp only
+  rw [extract_low v 0 32 (by decide), extract_low v 8 32 (by decide), extract_low v 16 32 (by decide),
+    extract_low v 24 32 (by decide), writeByte_eq]
+  rw [← writeByte_storeBytes mem pa 3 v (by decide), ← writeByte_storeBytes mem pa 2 v (by decide),
+    ← writeByte_storeBytes mem pa 1 v (by decide)]
+
+private theorem writeU64_eq (mem : BitVec 64 → BitVec 8) (pa v : BitVec 64) :
+    writeU64 mem pa v = storeBytes mem pa 8 v := by
+  unfold writeU64
+  dsimp only
+  rw [writeByte_eq]
+  rw [← writeByte_storeBytes mem pa 7 v (by decide), ← writeByte_storeBytes mem pa 6 v (by decide),
+    ← writeByte_storeBytes mem pa 5 v (by decide), ← writeByte_storeBytes mem pa 4 v (by decide),
+    ← writeByte_storeBytes mem pa 3 v (by decide), ← writeByte_storeBytes mem pa 2 v (by decide),
+    ← writeByte_storeBytes mem pa 1 v (by decide)]
+
+private theorem load_width {i : Instr} {rd rs1 : BitVec 5} {imm : BitVec 12} {n : Nat} {sg : Bool}
+    (hL : loadOf i = some (rd, rs1, imm, n, sg)) : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 := by
+  cases i <;> first | (cases hL; decide) | cases hL
+
+private theorem store_width {i : Instr} {rs1 rs2 : BitVec 5} {imm : BitVec 12} {n : Nat}
+    (hS : storeOf i = some (rs1, rs2, imm, n)) : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 := by
+  cases i <;> first | (cases hS; decide) | cases hS
+
+private theorem dram_not_uart {pa : BitVec 64} (h : inDram pa = true) : ¬ pa < UART0_BASE + 8#64 := by
+  simp only [inDram, DRAM_BASE, DRAM_SIZE, RESET_PC, UART0_BASE, Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def,
+    BitVec.lt_def, BitVec.toNat_ofNat, BitVec.toNat_add] at h ⊢
+  omega
+
+private theorem loadByte_ram {s : Stage3State} {pa : BitVec 64} (h : inDram pa = true) :
+    loadBytePhys3 s pa = some (s.mem pa) := by
+  unfold loadBytePhys3
+  rw [decide_eq_false (dram_not_uart h), Bool.and_false, ite_false_view, h]; rfl
+
+private theorem loadByte_uart {s : Stage3State} {pa : BitVec 64} (h : UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64) :
+    loadBytePhys3 s pa = some (if pa = UART0_BASE + 5#64 then 0x60#8 else 0#8) := by
+  unfold loadBytePhys3
+  rw [decide_eq_true h.1, decide_eq_true h.2, Bool.and_self, ite_eq_left rfl]
+  by_cases h5 : pa = UART0_BASE + 5#64
+  · rw [beq_iff_eq.mpr h5, ite_eq_left h5]; rfl
+  · rw [beq_false_of_ne h5, ite_eq_right h5]; rfl
+
+private theorem loadByte_outside {s : Stage3State} {pa : BitVec 64} (h : inDram pa = false)
+    (hU : ¬(UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64)) : loadBytePhys3 s pa = none := by
+  unfold loadBytePhys3
+  rw [ite_eq_right (fun hc => hU (by simpa using hc)), h]; rfl
+
+private theorem storeByte_ram {s : Stage3State} {pa : BitVec 64} (v : BitVec 8) (h : inDram pa = true) :
+    storeBytePhys3 s pa v = some { s with mem := writeByte s.mem pa v } := by
+  have h0 : (pa == UART0_BASE) = false := beq_false_of_ne fun hc => by rw [hc] at h; exact absurd h (by decide)
+  unfold storeBytePhys3
+  rw [h0, ite_false_view, decide_eq_false (dram_not_uart h), Bool.and_false, ite_false_view, h]; rfl
+
+private theorem storeByte_uart {s : Stage3State} {pa : BitVec 64} (v : BitVec 8)
+    (h : UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64) :
+    storeBytePhys3 s pa v = some { s with uartTx := if pa = UART0_BASE then s.uartTx ++ [v] else s.uartTx } := by
+  unfold storeBytePhys3
+  by_cases h0 : pa = UART0_BASE
+  · rw [beq_iff_eq.mpr h0, ite_eq_left rfl, ite_eq_left h0]
+  · have hL : UART0_BASE < pa := by
+      have h1 := h.1
+      have h2 : pa.toNat ≠ UART0_BASE.toNat := fun hc => h0 (BitVec.eq_of_toNat_eq hc)
+      rw [BitVec.le_def] at h1; rw [BitVec.lt_def]; omega
+    rw [beq_false_of_ne h0, ite_false_view, decide_eq_true hL, decide_eq_true h.2, Bool.and_self, ite_eq_left rfl,
+      ite_eq_right h0]
+
+private theorem storeByte_outside {s : Stage3State} {pa : BitVec 64} (v : BitVec 8) (h : inDram pa = false)
+    (hU : ¬(UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64)) : storeBytePhys3 s pa v = none := by
+  have h0 : (pa == UART0_BASE) = false := beq_false_of_ne fun hc => hU (by rw [hc]; decide)
+  have h1 : (UART0_BASE < pa && pa < UART0_BASE + 8#64 : Bool) = false := by
+    rw [Bool.eq_false_iff]
+    intro hc
+    rw [Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq] at hc
+    refine hU ⟨?_, hc.2⟩
+    have := hc.1
+    rw [BitVec.lt_def] at this; rw [BitVec.le_def]; omega
+  unfold storeBytePhys3
+  rw [h0, ite_false_view, h1, ite_false_view, h]; rfl
+
+private theorem doLoad3_ram {s : Stage3State} {m : BitVec 64 → BitVec 8} {pc va pa : BitVec 64} {rd : BitVec 5}
+    {n : Nat} {sg : Bool} (hm : (bumpDataWalk s).mem = m) (hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8)
+    (hT : translateStage3 (bumpDataWalk s).dataView va n .read = .ok pa) (hRam : inDramRange pa n = true) :
+    doLoad3 s pc rd va n sg = { writeReg3 (bumpDataWalk s) rd (loadValue m pa n sg) with pc := pc } := by
+  subst hm
+  unfold doLoad3
+  dsimp only
+  rw [hT]
+  clear hT
+  generalize bumpDataWalk s = y
+  rcases hn with rfl | rfl | rfl | rfl
+  · dsimp only; rw [loadByte_ram hRam]; rfl
+  all_goals dsimp only; rw [hRam]; rfl
+
+private theorem doStore3_ram {s : Stage3State} {m : BitVec 64 → BitVec 8} {pc va pa v : BitVec 64} {n : Nat}
+    (hm : (bumpDataWalk s).mem = m) (hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8)
+    (hT : translateStage3 (bumpDataWalk s).dataView va n .write = .ok pa) (hRam : inDramRange pa n = true) :
+    doStore3 s pc va v n = { bumpDataWalk s with mem := storeBytes m pa n v, pc := pc } := by
+  subst hm
+  unfold doStore3
+  dsimp only
+  rw [hT]
+  clear hT
+  generalize bumpDataWalk s = y
+  rcases hn with rfl | rfl | rfl | rfl
+  · dsimp only; rw [storeByte_ram _ hRam, writeByte_eq]; rfl
+  · dsimp only; rw [hRam, writeU16_eq]; rfl
+  · dsimp only; rw [hRam, writeU32_eq]; rfl
+  · dsimp only; rw [hRam, writeU64_eq]; rfl
+
+private theorem loaded_data (st : Stage3State) (rd : BitVec 5) (v pc : BitVec 64) :
+    { writeReg3 (bumpDataWalk (advance st)) rd v with pc := pc } =
+      { writeReg3 st rd v with
+          pc := pc, mcycle := st.mcycle + 1, mmuWalks := (bumpDataWalk (advance st)).mmuWalks } := by
+  have h := data_eq st
+  revert h
+  generalize bumpDataWalk (advance st) = y
+  intro h
+  rw [h]
+  unfold writeReg3
+  split <;> rfl
+
+private theorem data_update (st : Stage3State) (mem : BitVec 64 → BitVec 8) (pc : BitVec 64) :
+    { bumpDataWalk (advance st) with mem := mem, pc := pc } =
+      { st with
+          mem := mem, pc := pc, mcycle := st.mcycle + 1, mmuWalks := (bumpDataWalk (advance st)).mmuWalks } := by
+  have h := data_eq st
+  revert h
+  generalize bumpDataWalk (advance st) = y
+  intro h
+  rw [h]
+
+private theorem data_mem (st : Stage3State) : (bumpDataWalk (advance st)).mem = st.mem := by rw [data_eq]
+
+
+/-- A load from RAM. The address is translated and checked by PMP in the effective mode: the mode in `MPP` in M-mode
+    with `MPRV = 1` (`dataView_mprv`), else the mode of the machine (`dataView_self`). Then `rd` gets exactly the `n`
+    bytes at the translated address `pa` (`loadValue_bit`), `pc` goes on by 4, and nothing else changes, apart from the
+    count of steps and that of page-table walks. A load to `x0` writes no register. -/
+theorem load_ok {st : Stage3State} {w : BitVec 32} {i : Instr} {rd rs1 : BitVec 5} {imm : BitVec 12} {n : Nat}
+    {sg : Bool} (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hL : loadOf i = some (rd, rs1, imm, n, sg))
+    {pa : BitVec 64} (hT : translateStage3 st.dataView (readReg3 st rs1 + imm.signExtend 64) n .read = .ok pa)
+    (hRam : inDramRange pa n = true) :
+    pmpAllow8Range st st.dataView.privMode pa n PMP_R = true ∧
+    stepStage3 st =
+      { writeReg3 st rd (loadValue st.mem pa n sg) with
+          pc := st.pc + 4#64, mcycle := st.mcycle + 1, mmuWalks := (bumpDataWalk (advance st)).mmuWalks } := by
+  refine ⟨data_checked (acc := .read) hT, ?_⟩
+  rw [step_load hF hD hL, doLoad3_ram (data_mem st) (load_width hL) ((translate_data _ _ _ _).trans hT) hRam]
+  exact loaded_data st rd (loadValue st.mem pa n sg) (st.pc + 4#64)
+
+/-- A load of one byte from the UART: the line status register at offset 5 reads `0x60` (ready to send), and the other
+    seven registers read 0. -/
+theorem load_uart {st : Stage3State} {w : BitVec 32} {i : Instr} {rd rs1 : BitVec 5} {imm : BitVec 12} {sg : Bool}
+    (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hL : loadOf i = some (rd, rs1, imm, 1, sg)) {pa : BitVec 64}
+    (hT : translateStage3 st.dataView (readReg3 st rs1 + imm.signExtend 64) 1 .read = .ok pa)
+    (hU : UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64) :
+    pmpAllow8Range st st.dataView.privMode pa 1 PMP_R = true ∧
+    stepStage3 st =
+      { writeReg3 st rd (if pa = UART0_BASE + 5#64 then 0x60#64 else 0#64) with
+          pc := st.pc + 4#64, mcycle := st.mcycle + 1, mmuWalks := (bumpDataWalk (advance st)).mmuWalks } := by
+  refine ⟨data_checked (acc := .read) hT, ?_⟩
+  rw [← loaded_data, step_load hF hD hL]
+  unfold doLoad3
+  dsimp only
+  rw [translate_data, hT]
+  dsimp only
+  rw [loadByte_uart hU]
+  dsimp only
+  by_cases h : pa = UART0_BASE + 5#64
+  · rw [ite_eq_left h, ite_eq_left h]; cases sg <;> rfl
+  · rw [ite_eq_right h, ite_eq_right h]; cases sg <;> rfl
+
+/-- A load whose translation succeeds is an access fault if the address is neither in RAM nor, for one byte, in the
+    UART. -/
+theorem load_outside {st : Stage3State} {w : BitVec 32} {i : Instr} {rd rs1 : BitVec 5} {imm : BitVec 12} {n : Nat}
+    {sg : Bool} (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hL : loadOf i = some (rd, rs1, imm, n, sg))
+    {pa : BitVec 64} (hT : translateStage3 st.dataView (readReg3 st rs1 + imm.signExtend 64) n .read = .ok pa)
+    (hRam : inDramRange pa n = false) (hU : ¬(n = 1 ∧ UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64)) :
+    TrappedWith st (stepStage3 st) CAUSE_LOAD_FAULT (readReg3 st rs1 + imm.signExtend 64) := by
+  rw [step_load hF hD hL]
+  have hw := load_width hL
+  unfold doLoad3
+  dsimp only
+  rw [translate_data, hT]
+  have ht := trapped_data st CAUSE_LOAD_FAULT (readReg3 st rs1 + imm.signExtend 64)
+  clear hT hL
+  revert ht
+  generalize bumpDataWalk (advance st) = y
+  intro ht
+  rcases hw with rfl | rfl | rfl | rfl
+  · dsimp only; rw [loadByte_outside hRam fun h => hU ⟨rfl, h⟩]; exact ht
+  all_goals dsimp only; rw [hRam]; exact ht
+
+/-- A store to RAM. The address is translated and checked by PMP in the effective mode, as for a load. Then the `n`
+    bytes at the translated address `pa` are the lowest `n` bytes of `rs2` (`storeBytes`), `pc` goes on by 4, and
+    nothing else changes, apart from the count of steps and that of page-table walks. -/
+theorem store_ok {st : Stage3State} {w : BitVec 32} {i : Instr} {rs1 rs2 : BitVec 5} {imm : BitVec 12} {n : Nat}
+    (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hS : storeOf i = some (rs1, rs2, imm, n)) {pa : BitVec 64}
+    (hT : translateStage3 st.dataView (readReg3 st rs1 + imm.signExtend 64) n .write = .ok pa)
+    (hRam : inDramRange pa n = true) :
+    pmpAllow8Range st st.dataView.privMode pa n PMP_W = true ∧
+    stepStage3 st =
+      { st with
+          mem := storeBytes st.mem pa n (readReg3 st rs2),
+          pc := st.pc + 4#64, mcycle := st.mcycle + 1, mmuWalks := (bumpDataWalk (advance st)).mmuWalks } := by
+  refine ⟨data_checked (acc := .write) hT, ?_⟩
+  rw [step_store hF hD hS, doStore3_ram (data_mem st) (store_width hS) ((translate_data _ _ _ _).trans hT) hRam]
+  exact data_update st (storeBytes st.mem pa n (readReg3 st rs2)) (st.pc + 4#64)
+
+/-- A store of one byte to the UART: at offset 0 the byte is sent, and at the other seven offsets nothing happens. -/
+theorem store_uart {st : Stage3State} {w : BitVec 32} {i : Instr} {rs1 rs2 : BitVec 5} {imm : BitVec 12}
+    (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hS : storeOf i = some (rs1, rs2, imm, 1)) {pa : BitVec 64}
+    (hT : translateStage3 st.dataView (readReg3 st rs1 + imm.signExtend 64) 1 .write = .ok pa)
+    (hU : UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64) :
+    pmpAllow8Range st st.dataView.privMode pa 1 PMP_W = true ∧
+    stepStage3 st =
+      { st with
+          uartTx := if pa = UART0_BASE then st.uartTx ++ [(readReg3 st rs2).extractLsb' 0 8] else st.uartTx,
+          pc := st.pc + 4#64, mcycle := st.mcycle + 1, mmuWalks := (bumpDataWalk (advance st)).mmuWalks } := by
+  refine ⟨data_checked (acc := .write) hT, ?_⟩
+  rw [step_store hF hD hS]
+  unfold doStore3
+  dsimp only
+  rw [translate_data, hT]
+  dsimp only
+  rw [storeByte_uart _ hU]
+  have h := data_eq st
+  clear hT
+  revert h
+  generalize bumpDataWalk (advance st) = y
+  intro h
+  rw [h]; rfl
+
+/-- A store whose translation succeeds is an access fault if the address is neither in RAM nor, for one byte, in the
+    UART. -/
+theorem store_outside {st : Stage3State} {w : BitVec 32} {i : Instr} {rs1 rs2 : BitVec 5} {imm : BitVec 12} {n : Nat}
+    (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hS : storeOf i = some (rs1, rs2, imm, n)) {pa : BitVec 64}
+    (hT : translateStage3 st.dataView (readReg3 st rs1 + imm.signExtend 64) n .write = .ok pa)
+    (hRam : inDramRange pa n = false) (hU : ¬(n = 1 ∧ UART0_BASE ≤ pa ∧ pa < UART0_BASE + 8#64)) :
+    TrappedWith st (stepStage3 st) CAUSE_STORE_FAULT (readReg3 st rs1 + imm.signExtend 64) := by
+  rw [step_store hF hD hS]
+  have hw := store_width hS
+  unfold doStore3
+  dsimp only
+  rw [translate_data, hT]
+  have ht := trapped_data st CAUSE_STORE_FAULT (readReg3 st rs1 + imm.signExtend 64)
+  clear hT hS
+  revert ht
+  generalize bumpDataWalk (advance st) = y
+  intro ht
+  rcases hw with rfl | rfl | rfl | rfl
+  · dsimp only; rw [storeByte_outside _ hRam fun h => hU ⟨rfl, h⟩]; exact ht
+  all_goals dsimp only; rw [hRam]; exact ht
 
 /-- Without translation an access is allowed exactly if PMP allows it. -/
 theorem translate_bare (st : Stage3State) (va : BitVec 64) (n : Nat) (acc : MemAccess)
@@ -1275,18 +1666,136 @@ theorem minstret_write {st : Stage3State} {w : BitVec 32} {i : Instr} {rd : BitV
   generalize BitVec.ofNat 64 st.mcycle = m
   constructor <;> bv_omega
 
+private def Outcome (st : Stage3State) (ins : Stage3Instr) (t : Stage3State) : Prop :=
+  (∃ cause tval, TrappedWith st t cause tval) ∨ t.aux = st.aux ∨
+  ∃ i rd csr v, ins = .base i ∧ csrEffect (advance st) i = some (rd, csr, some v) ∧ t = csrDone st rd csr (some v)
+
+private theorem outcome_trap {st : Stage3State} {ins : Stage3Instr} (c v : BitVec 64) :
+    Outcome st ins (trap3 (advance st) c v) := .inl ⟨c, v, trapped_advance st c v⟩
+
+private theorem outcome_ite {st : Stage3State} {ins : Stage3Instr} {c : Prop} [Decidable c] {a b : Stage3State}
+    (ha : Outcome st ins a) (hb : Outcome st ins b) : Outcome st ins (if c then a else b) := by
+  split
+  · exact ha
+  · exact hb
+
+private theorem writeReg3_aux_eq (st : Stage3State) (r : BitVec 5) (v : BitVec 64) :
+    (writeReg3 st r v).aux = st.aux := ite_keeps (f := (·.aux)) rfl rfl
+
+private theorem data_aux (st : Stage3State) : (bumpDataWalk (advance st)).aux = st.aux := by rw [data_eq]
+
+private theorem load_outcome (st : Stage3State) (ins : Stage3Instr) (pc va : BitVec 64) (rd : BitVec 5) (n : Nat)
+    (sg : Bool) : Outcome st ins (doLoad3 (advance st) pc rd va n sg) := by
+  have ht : ∀ c v, Outcome st ins (trap3 (bumpDataWalk (advance st)) c v) := fun c v =>
+    .inl ⟨c, v, trapped_data st c v⟩
+  have hw : ∀ v, Outcome st ins { writeReg3 (bumpDataWalk (advance st)) rd v with pc := pc } := fun v =>
+    .inr (.inl ((writeReg3_aux_eq _ _ _).trans (data_aux st)))
+  unfold doLoad3
+  revert ht hw
+  generalize bumpDataWalk (advance st) = y
+  intro ht hw
+  dsimp only
+  repeat' split
+  all_goals first | exact ht _ _ | exact hw _
+
+private theorem store_outcome (st : Stage3State) (ins : Stage3Instr) (pc va v : BitVec 64) (n : Nat) :
+    Outcome st ins (doStore3 (advance st) pc va v n) := by
+  have ht : ∀ c v, Outcome st ins (trap3 (bumpDataWalk (advance st)) c v) := fun c v =>
+    .inl ⟨c, v, trapped_data st c v⟩
+  have hs : ∀ t : Stage3State, t.aux = (bumpDataWalk (advance st)).aux → Outcome st ins t := fun t h =>
+    .inr (.inl (h.trans (data_aux st)))
+  unfold doStore3
+  revert ht hs
+  generalize bumpDataWalk (advance st) = y
+  intro ht hs
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact ht _ _
+    | exact hs _ rfl
+    | (rename_i b hb
+       refine hs _ ?_
+       unfold storeBytePhys3 at hb
+       repeat' split at hb
+       all_goals first | (cases hb; rfl) | cases hb)
+
+private theorem exec_outcome (st : Stage3State) (w : BitVec 32) (ins : Stage3Instr) :
+    Outcome st ins (s3ExecBody st (advance st) w ins) := by
+  have hk : ∀ t : Stage3State, t.aux = (advance st).aux → Outcome st ins t := fun t h =>
+    .inr (.inl (h.trans (advance_aux st)))
+  have hw : ∀ rd v pc, Outcome st ins { writeReg3 (advance st) rd v with pc := pc } := fun rd v pc =>
+    hk _ (writeReg3_aux_eq _ _ _)
+  cases ins with
+  | base i =>
+    have hc : ∀ {rd csr v}, csrEffect (advance st) i = some (rd, csr, some v) →
+        Outcome st (.base i) (csrDone st rd csr (some v)) := fun h => .inr (.inr ⟨i, _, _, _, rfl, h, rfl⟩)
+    cases i with
+    | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+      dsimp only [s3ExecBody]; exact load_outcome _ _ _ _ _ _ _
+    | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
+      dsimp only [s3ExecBody]; exact store_outcome _ _ _ _ _ _
+    | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ | wfi | mret =>
+      exact outcome_ite (outcome_trap _ _) (hk _ rfl)
+    | jal _ _ | jalr _ _ _ => exact outcome_ite (outcome_trap _ _) (hw _ _ _)
+    | csrrw _ _ _ | csrrwi _ _ _ => exact outcome_ite (outcome_trap _ _) (hc rfl)
+    | csrrs _ z _ | csrrc _ z _ | csrrsi _ z _ | csrrci _ z _ =>
+      refine outcome_ite (outcome_trap _ _) ?_
+      dsimp only
+      cases hz : z != 0#5
+      · exact hw _ _ _
+      · exact hc (by unfold csrEffect; dsimp only; rw [ite_eq_left hz])
+    | ecall | ebreak | illegal _ => exact outcome_trap _ _
+    | _ => exact hw _ _ _
+  | fence => exact hk _ rfl
+  | sfenceVma _ _ | sret => exact outcome_ite (outcome_trap _ _) (hk _ rfl)
+  | _ => exact hw _ _ _
+
+/-- Every step of a running machine is one of three: a trap, which does what `TrappedWith` says, whether the fetch, the
+    instruction or its access to memory fails; a step that leaves `aux` alone; or a CSR instruction that writes. So the
+    counters behave as in `counters_trapped`, as in `counters_next`, or as in `mcycle_write` and `minstret_write`. -/
+theorem step_outcome (st : Stage3State) (hRun : st.stopped = false) :
+    (∃ cause tval, TrappedWith st (stepStage3 st) cause tval) ∨ (stepStage3 st).aux = st.aux ∨
+    ∃ w i rd csr v, Fetches st w ∧ decodeStage3 w = .base i ∧ csrEffect (advance st) i = some (rd, csr, some v) ∧
+      stepStage3 st = csrDone st rd csr (some v) := by
+  cases hT : translateStage3 (advance st) st.pc 4 .exec with
+  | ok pa =>
+    cases hR : inDramRange pa 4 with
+    | false =>
+      refine .inl ⟨CAUSE_FETCH_FAULT, st.pc, ?_⟩
+      rw [step_shape, hRun, ite_false_view, hT]; dsimp only; rw [hR]
+      exact trapped_advance _ _ _
+    | true =>
+      have hF : Fetches st (readU32 st.mem pa) := ⟨hRun, pa, by rw [advance_eq] at hT; exact hT, hR, rfl⟩
+      rw [step_exec hF]
+      rcases exec_outcome st (readU32 st.mem pa) (decodeStage3 (readU32 st.mem pa)) with h | h | ⟨i, rd, csr, v, h⟩
+      · exact .inl h
+      · exact .inr (.inl h)
+      · exact .inr (.inr ⟨_, i, rd, csr, v, hF, h⟩)
+  | pageFault =>
+    refine .inl ⟨CAUSE_FETCH_PAGE_FAULT, st.pc, ?_⟩
+    rw [step_shape, hRun, ite_false_view, hT]; exact trapped_advance _ _ _
+  | accessFault =>
+    refine .inl ⟨CAUSE_FETCH_FAULT, st.pc, ?_⟩
+    rw [step_shape, hRun, ite_false_view, hT]; exact trapped_advance _ _ _
+  | misaligned =>
+    refine .inl ⟨CAUSE_FETCH_MISALIGNED, st.pc, ?_⟩
+    rw [step_shape, hRun, ite_false_view, hT]; exact trapped_advance _ _ _
+
 /-- An instruction that ends in a trap does not count in `minstret`: the first instruction of the handler reads the
-    value that the trapped instruction would have read. In `mcycle` the step counts. -/
-theorem counters_after_trap (st : Stage3State) (cause tval : BitVec 64) :
-    seen (trap3 (advance st) cause tval) CSR_MINSTRET = seen st CSR_MINSTRET ∧
-    seen (trap3 (advance st) cause tval) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 := by
-  have hc : (trap3 (advance st) cause tval).mcycle = st.mcycle + 1 ∧
-      (trap3 (advance st) cause tval).aux = { st.aux with instretOff := st.aux.instretOff - 1#64 } := by
-    rw [trap_entry, advance_eq]; exact ⟨rfl, rfl⟩
-  rw [seen_mcycle, seen_minstret, seen_mcycle, seen_minstret, hc.1, hc.2, ofNat_succ (st.mcycle + 1),
-    ofNat_succ st.mcycle]
+    value that the trapped instruction would have read. In `mcycle` the step counts. This holds for every trap, since
+    `TrappedWith` is what every trapped step does (`step_outcome`). -/
+theorem counters_trapped {st t : Stage3State} {cause tval : BitVec 64} (h : TrappedWith st t cause tval) :
+    seen t CSR_MINSTRET = seen st CSR_MINSTRET ∧ seen t CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 := by
+  obtain ⟨_, _, _, _, _, _, _, _, hc, ha⟩ := h
+  rw [seen_mcycle, seen_minstret, seen_mcycle, seen_minstret, hc, ha, ofNat_succ (st.mcycle + 1), ofNat_succ st.mcycle]
   generalize BitVec.ofNat 64 st.mcycle = m
   constructor <;> bv_omega
+
+/-- The same for the function `trap3`, for a trap that is not one of a load or store. -/
+theorem counters_after_trap (st : Stage3State) (cause tval : BitVec 64) :
+    seen (trap3 (advance st) cause tval) CSR_MINSTRET = seen st CSR_MINSTRET ∧
+    seen (trap3 (advance st) cause tval) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 :=
+  counters_trapped (trapped_advance st cause tval)
 
 /-! ### `mtval` of an access fault (DEV-ISA-024) -/
 
@@ -1430,6 +1939,14 @@ example : let t := stepStage3 (demo PRIV_M 0x20000#64 0x00033283#32 0x8000B000#6
     (t.mcause, t.mtval, t.privMode) = (5#64, 0x8000B000#64, PRIV_M) := by decide +kernel
 example : let t := stepStage3 (demo PRIV_M 0#64 0x00033283#32 0x8000B000#64)
     (t.mcause, t.pc) = (0#64, RESET_PC + 4#64) := by decide +kernel
+-- `lh x5, -2048(x6)` in U-mode reads the two bytes at `0x8000_0002` and extends the sign. `sh x7, 1(x6)` writes the two
+-- lowest bytes of `x7`, here to a misaligned address. `sb x7, 0(x6)` sends a byte if `x6` is the address of the UART.
+example : let t := stepStage3 (demo PRIV_U 0#64 0x80031283#32 0x80000802#64)
+    (t.regs 5#5, t.pc, t.mcycle) = (0xFFFFFFFFFFFF8003#64, RESET_PC + 4#64, 1) := by decide +kernel
+example : let t := stepStage3 (demo PRIV_U 0#64 0x007310A3#32 0x80009ABC#64)
+    [t.mem 0x80009ABC#64, t.mem 0x80009ABD#64, t.mem 0x80009ABE#64, t.mem 0x80009ABF#64] =
+      [0#8, 0xBC#8, 0x9A#8, 0#8] := by decide +kernel
+example : (stepStage3 (demo PRIV_M 0#64 0x00730023#32 UART0_BASE)).uartTx = [0#8] := by decide +kernel
 -- The same load in S-mode at `0x8000_9FFF`: PMP refuses the last three bytes, the first of them at `0x8000_A004`.
 example : let t := stepStage3 (demo PRIV_S 0#64 0x00033283#32 0x80009FFF#64)
     (t.mcause, t.mtval) = (5#64, 0x8000A004#64) := by decide +kernel
