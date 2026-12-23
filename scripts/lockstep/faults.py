@@ -75,6 +75,10 @@ VM_CSR_PRIV = "(self.priv_mode == PrivMode::Machine || min_priv == 0)"
 LOCKED_NEXT, VM_LOCKED_NEXT = "(cfg(idx + 1) & 0x98) == 0x88", "(next_cfg & (0b11 << 3)) == PMP_A_TOR"
 OP, OP_32 = (f"let res = match (f3, f7) {{\n{' ' * 32}(0, 0x00) => Some({a}" for a in ("a.wrapping_add(b)", "(a32.wrapping_add(b32) as"))
 IN_RAM = "8, PMP_R) && in_dram_range(pte_addr{}, 8)) {{"
+RESERVED = "(pte{0} & PTE_V) == 0 || pte_reserved(pte{0})"
+CHECK_ENTRY = "return pmp_check_cfg(priv_mode, cfg, access_mask);"
+ENTRY_MATCHES, VM_ENTRY_MATCHES = "if pmp_entry_match(cfg, prev_addr, cur_addr, paddr) {", "PMP_A_TOR => {"
+ENTRY_LOCKED, VM_ENTRY_LOCKED = "(cfg(idx) & PMP_L) != 0 ||", "if (cfg & PMP_L) != 0 {\n                    return;"
 NO_RAM = "if !in_dram_range(pc_pa, 4) {"
 NO_HANDLER = "        if self.mtvec == 0 {\n            self.trapped = true;"
 # The results of the M extension, with the lines around them.
@@ -407,6 +411,11 @@ FAULTS = [
     soc("a megapage need not be aligned for a fetch", "if (ppn & 0x1FF) != 0 ||", "if (acc != MemAccess::Exec && (ppn & 0x1FF) != 0) ||"),
     soc("only the low 9 bits of the address of a gigapage are checked", "if (ppn & 0x3_FFFF) != 0 ||", "if (ppn & 0x1FF) != 0 ||"),
     soc("a fetch from an address that is not canonical is an access fault", "} else if !is_canonical_sv39(va) {", "} else if !is_canonical_sv39(va) && acc == MemAccess::Exec {\n TransResult::AccessFault\n } else if !is_canonical_sv39(va) {"),
+    soc("a fetch ignores the reserved bits of an entry of level 1", RESERVED.format(1), "(pte1 & PTE_V) == 0 || (acc != MemAccess::Exec && pte_reserved(pte1))"),
+    soc("U-mode ignores V in an entry of level 1 for a fetch", RESERVED.format(1), "((pte1 & PTE_V) == 0 && (arch.priv_mode != PRIV_U || acc != MemAccess::Exec)) || pte_reserved(pte1)"),
+    *(soc(f"PMP does not protect a table of level {level} from a fetch in S-mode", TABLE.format(level), f"({TABLE.format(level)} || (arch.priv_mode == PRIV_S && acc == MemAccess::Exec))") for level in (0, 1)),
+    soc("U-mode executes a page of 4 KiB without X", LEAF.format(0), LEAF.format(0).replace("pte0", "pte0 | if arch.priv_mode == PRIV_U && acc == MemAccess::Exec { PTE_X } else { 0 }")),
+    soc("S-mode executes a page of 2 MiB without A", LEAF.format(1), LEAF.format(1).replace("pte1", "pte1 | if arch.priv_mode == PRIV_S && acc == MemAccess::Exec { PTE_A } else { 0 }")),
     # Physical addresses above 16 GiB.
     soc("the address of the root table has 34 bits", "(arch.satp & 0x0FFF_FFFF_FFFF) << 12", "(arch.satp & 0x003F_FFFF) << 12"),
     soc("the address of a table of level 0 has 34 bits", "((pte1 >> 10) & 0x0FFF_FFFF_FFFF) << 12", "((pte1 >> 10) & 0x003F_FFFF) << 12"),
@@ -415,12 +424,35 @@ FAULTS = [
     soc("mtval of a refused access is found with the mode of the machine", "match self.translate_stage3(arch, va, 1, acc) {", "match self.translate_stage3(&self.arch, va, 1, acc) {"),
     soc("a crossing looks at PMP in the mode of the machine", "if arch.pmp_allow_priv(arch.priv_mode, pa, acc.pmp_mask()) {", "if arch.pmp_allow_priv(self.arch.priv_mode, pa, acc.pmp_mask()) {"),
     # Locked PMP entries of each kind.
-    soc("the last PMP entry is not locked", "(cfg(idx) & PMP_L) != 0 ||", "(idx < 7 && cfg(idx) & PMP_L != 0) ||"),
+    soc("the last PMP entry is not locked", ENTRY_LOCKED, "(idx < 7 && cfg(idx) & PMP_L != 0) ||"),
     soc("a locked NA4 entry locks the address below", LOCKED_NEXT, f"{LOCKED_NEXT} || (cfg(idx + 1) & 0x98) == 0x90"),
     soc("a locked pmpcfg byte can be written if the entry is off", "let res_b = if (old_b & PMP_L) != 0 {", "let res_b = if (old_b & PMP_L) != 0 && old_b & 0x18 != 0 {"),
-    vm("the last PMP entry is not locked", "if (cfg & PMP_L) != 0 {\n                    return;", "if idx < 7 && (cfg & PMP_L) != 0 {\n                    return;"),
+    vm("the last PMP entry is not locked", VM_ENTRY_LOCKED, "if idx < 7 && (cfg & PMP_L) != 0 {\n                    return;"),
     vm("a locked NA4 entry locks the address below", VM_LOCKED_NEXT, "matches!(next_cfg & (0b11 << 3), PMP_A_TOR | PMP_A_NA4)"),
     vm("a locked pmpcfg byte can be written if the entry is off", "if (old_cfg & PMP_L) != 0 {", "if (old_cfg & PMP_L) != 0 && old_cfg & 0x18 != 0 {"),
+    # Every kind of PMP entry in every mode and at every place.
+    *(
+        soc(f"{what} is ignored in {mode} for a fetch", CHECK_ENTRY, f"if priv_mode == PRIV_{mode[0]} && access_mask == PMP_X && cfg & 0x98 == {cfg:#x} {{ return true; }} {CHECK_ENTRY}")
+        for what, cfg, mode in (("an NA4 entry", 0x10, "U-mode"), ("a NAPOT entry", 0x18, "S-mode"), ("a locked NA4 entry", 0x90, "S-mode"), ("a locked NAPOT entry", 0x98, "M-mode"))
+    ),
+    *(soc(f"the last entry has no effect as {name}", ENTRY_MATCHES, f"if !(i == 7 && cfg & 0x18 == {kind}) && {ENTRY_MATCHES[3:]}") for name, kind in (("TOR", 8), ("NA4", 16))),
+    vm("the last entry has no effect as TOR", VM_ENTRY_MATCHES, "PMP_A_TOR if idx == 7 => false,\n            PMP_A_TOR => {"),
+    *(
+        fault
+        for i, name, kind in ((3, "TOR", 8), (4, "NA4", 16), (6, "NAPOT", 24))
+        for fault in (
+            soc(f"entry {i} does not lock its address as {name}", ENTRY_LOCKED, f"((cfg(idx) & PMP_L) != 0 && !(idx == {i} && cfg(idx) & 0x18 == {kind})) ||"),
+            soc(f"entry {i} does not lock its rights as {name}", "let res_b = if (old_b & PMP_L) != 0 {", f"let res_b = if (old_b & PMP_L) != 0 && !(i == {i} && old_b & 0x18 == {kind}) {{"),
+            vm(f"entry {i} does not lock its address as {name}", VM_ENTRY_LOCKED, f"if (cfg & PMP_L) != 0 && !(idx == {i} && cfg & 0x18 == {kind}) {{\n                    return;"),
+        )
+    ),
+    *(soc(f"a locked TOR entry {i} does not lock the address below", LOCKED_NEXT, f"(idx != {i - 1} && {LOCKED_NEXT})") for i in (3, 6)),
+    # Every CSR instruction with every register.
+    *(soc(f"{name} does not change {csr}", "next.write_csr(csr, nw);", f"if !(csr == {number:#x} && f3 == 5) {{ next.write_csr(csr, nw); }}") for name, csr, number in (("csrrwi", "mstatus", 0x300), ("csrrwi", "pmpaddr3", 0x3B3))),
+    *(
+        soc(f"{name} does not change {csr}", CSR_WRITE, f"if !(csr == {number:#x} && f3 == {f3}) {{ {CSR_WRITE} }}")
+        for name, f3, csr, number in (("csrrs", 2, "satp", 0x180), ("csrrs", 2, "stvec", 0x105), ("csrrc", 3, "mtvec", 0x305), ("csrrsi", 6, "pmpcfg0", 0x3A0), ("csrrci", 7, "mstatus", 0x300), ("csrrci", 7, "pmpaddr6", 0x3B6))
+    ),
     # Fetches from places without RAM, and from the last word of RAM.
     *(
         soc(f"a fetch from the {name} reads 0", NO_RAM, f"if {where} {{\n (0u32, FETCH_OK, false)\n }} else {NO_RAM}")
