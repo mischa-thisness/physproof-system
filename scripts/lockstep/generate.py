@@ -835,6 +835,10 @@ def basic_programs() -> list[Program]:
             b.word(encode(name) | 1 << 15)  # rs1 = 1
 
     programs.append(machine_program("reserved-system-words", reserved_system_words))
+
+    # Without the C extension a word with other low bits than 11 is illegal, and `mtval` holds all its 32 bits.
+    words = [high | low for high in (0, 0x4500, 0xFFFC, 0xABCD0000, 0x12345678, 0xFFFFFFFC) for low in range(3)]
+    programs.append(machine_program("compressed-words", lambda b: [b.word(w) for w in words]))
     one("op-pp.mac61", ("pp.mac61", {"rd": 7, "rs1": 5, "rs2": 6, "rs3": 6}))
     one("op-pp.zeroize", ("pp.zeroize", {"rd": 7, "rs1": 6}))
     one("erasure-counter", ("csrrs", {"rd": 7, "csr": CSRS["merasure"]}))
