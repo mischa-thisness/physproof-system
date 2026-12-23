@@ -958,6 +958,9 @@ def main() -> int:
     import ndjson_signature_gate as nsg  # noqa: E402
 
     nsg.run_self_test()
+    ag.check_build("nanoda-verify", nanoda_bin)
+    if node_bin and wasm_bin:
+        ag.check_build("kernel.wasm", node_bin, wasm_runner, "--wasm", wasm_bin)
     sig_pins: dict[str, Any] = {}
     if args.signature_pins and args.signature_pins.is_file():
         sig_pins = json.loads(args.signature_pins.read_text(encoding="utf-8")).get("proofs", {})
