@@ -5,9 +5,9 @@ M-mode code and code in U-mode or S-mode. Its loads and stores go to addresses n
 page, a PMP entry or a device. Three profiles keep the models comparable for most of a program:
 
 - `base` uses what all three machines have: RV64I without most of the `*w` instructions, `mul`, `mulhu`,
-  Zicsr, PMP, M-mode and U-mode.
-- `isa` adds the rest of what `Stage3Isa` has: S-mode, Sv39, `*w`, `divu` and `remu`.
-- `soc` adds what only the SoC core has: all of M, `sret`, the S-mode CSRs, `custom-0` and the devices.
+  Zicsr, PMP, M-mode with MPRV, and U-mode.
+- `isa` adds the rest of what `Stage3Isa` has: S-mode with its CSRs and `sret`, Sv39, MXR, TVM, TW, TSR, `*w` and all of M.
+- `soc` adds what only the SoC core has: `custom-0` and the devices.
 """
 from __future__ import annotations
 
@@ -36,13 +36,15 @@ POINTER_REGS = range(20, 28)
 
 PRIV_U, PRIV_S, PRIV_M = 0, 1, 3
 V, R, W, X, U, A, D = 1, 2, 4, 8, 16, 64, 128  # bits of a page-table entry
+MPRV, SUM, MXR, TVM, TW, TSR = (1 << bit for bit in range(17, 23))  # fields of `mstatus`
 PMP_R, PMP_W, OFF, TOR, NA4, NAPOT, LOCK = 1, 2, 0, 8, 16, 24, 128  # fields of a pmpcfg byte
 
 ALU = {
     "base": ["add", "sub", "sll", "slt", "sltu", "xor", "srl", "sra", "or", "and", "addw", "mul", "mulhu"],
-    "isa": ["subw", "sllw", "srlw", "sraw", "divu", "remu"],
-    "soc": ["mulh", "mulhsu", "div", "rem", "mulw", "divw", "divuw", "remw", "remuw"],
+    "isa": ["subw", "sllw", "srlw", "sraw", "divu", "remu", "mulh", "mulhsu", "div", "rem", "mulw", "divw", "divuw", "remw", "remuw"],
+    "soc": [],
 }
+MULTIPLICATIONS = ["mul", "mulh", "mulhsu", "mulhu", "mulw", "div", "divu", "rem", "remu", "divw", "divuw", "remw", "remuw"]
 ALU_IMM = ["addi", "slti", "sltiu", "xori", "ori", "andi", "addiw"]
 SHIFT_IMM = {"base": ["slli", "srli", "srai"], "isa": ["slliw", "srliw", "sraiw"], "soc": []}
 CSR_OPS = {"base": ["csrrw", "csrrs", "csrrc", "csrrwi"], "isa": ["csrrsi", "csrrci"], "soc": []}
@@ -138,11 +140,12 @@ class Builder:
         self.i("csrrw", rs1=SCRATCH2, csr=CSRS[csr])
 
     def enter(self, priv: int, entry: int, set_bits: int = 0) -> None:
-        """`mret` to `entry`. After the next `ecall` there, execution goes on behind this `mret`."""
+        """`mret` to `entry`, with only the `set_bits` of the fields of `mstatus` that act on S-mode and U-mode. After the
+        next `ecall` there, execution goes on behind this `mret`."""
         start = self.pc
         self.i("auipc", rd=RESUME)
         self.i("addi", rd=RESUME, rs1=RESUME)  # the offset follows below
-        self.li(SCRATCH2, 0x1800)
+        self.li(SCRATCH2, 0x1800 | SUM | MXR | TVM | TW | TSR)
         self.i("csrrc", rs1=SCRATCH2, csr=CSRS["mstatus"])
         if priv or set_bits:
             self.li(SCRATCH2, priv << 11 | set_bits)
@@ -174,6 +177,7 @@ class RandomProgram(Builder):
         self.wild = rng.random() < 0.06
         self.boundaries: list[int] = []  # addresses next to which something changes
         self.pointers: dict[int, int] = {}
+        self.status = 0  # the fields of `mstatus` that the present S-mode or U-mode code runs with
 
     def pick(self, table: dict[str, list[str]]) -> str:
         """An entry of the profile's levels, more often one that the lower profiles do not have."""
@@ -248,7 +252,8 @@ class RandomProgram(Builder):
             elif address in (S_CODE, DRAM):
                 leaf = V | R | W | X | A | D
             else:
-                leaf = self.flags(data | rng.choice([0, U, U]))
+                only_execute = rng.random() < 0.08  # a load needs MXR
+                leaf = self.flags((V | X | A | D if only_execute else data) | rng.choice([0, U, U]))
             target = address if rng.random() < 0.85 or address in (U_CODE, S_CODE) else rng.choice(DATA_PAGES)
             entries[L0 + 8 * page] = target >> 2 | leaf
         if rng.random() < 0.04:
@@ -328,14 +333,15 @@ class RandomProgram(Builder):
         rng = self.rng
         name = self.pick(CSR_OPS)
         pmpaddr = f"pmpaddr{rng.randrange(8)}"
-        names = ["mepc", "mcause", "mtval", pmpaddr, pmpaddr, "pmpcfg0", "satp"]
+        names = ["mepc", "mcause", "mtval", pmpaddr, pmpaddr, "pmpcfg0", "satp", "mscratch", "mcycle", "minstret"]
         if priv != PRIV_M:
-            names += ["satp", "mstatus", "cycle", "mcycle"]
-        elif rng.random() < 0.4:  # read only, because the later code depends on them or the models do not have them
-            csr = rng.choice(["mstatus", "mtvec", "mcycle", "mhartid", "cycle", "satp"])
+            names += ["satp", "mstatus", "cycle"]
+        elif rng.random() < 0.4:  # only read, because the code that follows depends on most of them
+            csr = rng.choice(["mstatus", "mtvec", "mcycle", "minstret", "mhartid", "cycle", "satp", "mie", "mip"])
             return self.i(name if name in ("csrrs", "csrrc") else "csrrs", rd=self.dest(), csr=CSRS[csr])
-        if self.profile == "soc" and rng.random() < 0.6:
-            names = ["sstatus", "stvec", "sscratch", "sepc", "scause", "stval", "merasure", "mtoggle", "minstret", "misa"]
+        if self.profile != "base" and rng.random() < 0.6:
+            names = ["sstatus", "stvec", "sscratch", "sepc", "scause", "stval", "misa", "menvcfg", "senvcfg", "mie", "medeleg", "scounteren"]
+            names += ["merasure", "mtoggle"] * 2 if self.profile == "soc" else []
         csr = rng.choice(names)
         if csr == "satp" and priv == PRIV_M:
             csr = "mtval"
@@ -374,11 +380,11 @@ class RandomProgram(Builder):
         rng = self.rng
         names = ["fence", "fence.i", "ebreak", "word"]
         if priv != PRIV_M:
-            names += ["wfi" if priv == PRIV_U else "word", "mret"]
+            names += ["wfi" if priv == PRIV_U or self.status & TW else "word", "mret"]
         if self.profile != "base":
-            names += ["sfence.vma", "sfence.vma"]
+            names += ["sfence.vma", "sfence.vma"] + (["sret"] * 2 if priv == PRIV_S else ["word"])
         if self.profile == "soc":
-            names += ["pp.mac61"] * 2 + ["pp.zeroize"] * 2 + (["sret"] * 2 if priv == PRIV_S else ["word"])
+            names += ["pp.mac61"] * 2 + ["pp.zeroize"] * 2
         name = rng.choice(names)
         if name == "word":
             self.word(rng.choice([0, 0xFFFFFFFF, rng.getrandbits(32) | 3, rng.getrandbits(25) << 7 | 0x33, rng.getrandbits(25) << 7 | 0x0F]))
@@ -392,6 +398,19 @@ class RandomProgram(Builder):
             self.i(name, rd=self.dest(), rs1=self.source(), rs2=rs2, rs3=self.source())
         else:
             self.i(name)
+
+    def borrowed_rights(self) -> None:
+        """Loads and stores in M-mode with MPRV. The `mret` of the handler leaves MPP = 0, so that after a trap the rights are
+        those of U-mode. `li` is a load, so it cannot be used before MPRV is 0 again."""
+        rng = self.rng
+        self.li(SCRATCH2, 0x1800 | SUM | MXR)
+        self.i("csrrc", rs1=SCRATCH2, csr=CSRS["mstatus"])
+        self.li(SCRATCH2, MPRV | rng.choice([PRIV_U, PRIV_S, PRIV_S, PRIV_M]) << 11 | rng.choice([0, SUM]) | rng.choice([0, MXR]))
+        self.i("csrrs", rs1=SCRATCH2, csr=CSRS["mstatus"])
+        for _ in range(rng.randrange(2, 7)):
+            self.memory()
+        self.i("lui", rd=SCRATCH2, imm=MPRV)
+        self.i("csrrc", rs1=SCRATCH2, csr=CSRS["mstatus"])
 
     def block(self, count: int, priv: int) -> None:
         for _ in range(count):
@@ -418,9 +437,14 @@ class RandomProgram(Builder):
         code = {PRIV_U: U_CODE, PRIV_S: S_CODE}
         for _ in range(rng.choice([1, 2, 2, 3])):
             self.block(rng.randrange(2, 9), PRIV_M)
+            if rng.random() < 0.4:
+                self.borrowed_rights()
             priv = PRIV_U if self.profile == "base" else rng.choice([PRIV_U, PRIV_S])
             alias = rng.choice([0x40000000, 0xFFFFFFFF80000000]) - DRAM if translated and rng.random() < 0.15 else 0
-            self.enter(priv, code[priv] + alias & MASK64, rng.choice([0, 1 << 18]) if translated else 0)
+            self.status = rng.choice([0, SUM]) if translated else 0
+            if self.profile != "base":
+                self.status |= sum(bit for bit in (MXR, TVM, TW, TSR) if rng.random() < 0.25)
+            self.enter(priv, code[priv] + alias & MASK64, self.status)
 
             def low() -> None:
                 self.block(rng.randrange(8, 20), priv)
@@ -477,6 +501,10 @@ def pointer(b: Builder, rd: int, value: int) -> None:
 
 def directed_programs() -> list[Program]:
     """Short programs for single rules, and one for every difference that `compare.py` accepts."""
+    return [*basic_programs(), *partial_access_programs(), *mstatus_programs(), *csr_programs(), *multiplication_programs()]
+
+
+def basic_programs() -> list[Program]:
     page = DATA_PAGES[0]
     programs: list[Program] = []
 
@@ -574,8 +602,24 @@ def directed_programs() -> list[Program]:
         return body
 
     programs += [machine_program(f"mstatus-after-a-trap-{bits:x}", trap_state(bits)) for bits in (0x88, 0x08, 0x80)]
+
+    # A trap without a handler goes to address 0, where the fetch fails, so that the machine traps there again and again.
     programs.append(Program("trap-without-handler", 5, {DRAM: encode("addi", rd=5, imm=1), DRAM + 4: 0xFFFFFFFF}))
-    programs.append(Program("ecall-without-handler", 5, {DRAM: encode("ecall")}))
+    for name in ("ecall", "ebreak"):
+        programs.append(Program(f"{name}-without-handler", 5, {DRAM: encode(name)}))
+
+    def handler_at_0(mtvec: int, name: str, **operands: int):
+        def body(b: Builder) -> None:
+            b.csrw("mstatus", 0xA00001888)
+            b.csrw("mtvec", mtvec)
+            b.i(name, **operands)
+
+        return body
+
+    programs.append(machine_program("load-without-handler", handler_at_0(0, "ld", rd=6)))
+    programs.append(machine_program("handler-at-0-in-vectored-mode", handler_at_0(1, "ecall")))  # `mtvec` is not 0
+    for program in programs[-2:]:
+        program.steps = 14
 
     def misaligned_jumps(kind: str):
         def body(b: Builder) -> None:
@@ -635,29 +679,6 @@ def directed_programs() -> list[Program]:
 
     programs.append(machine_program("sret-twice", sret_twice))
 
-    def mstatus_bit(bit: int, *instructions: tuple[str, dict[str, int]]):
-        """The instructions in S-mode with one of the bits MXR, TVM, TW and TSR set. x20 points to their page,
-        which can only be executed."""
-
-        def body(b: Builder) -> None:
-            b.csrw("pmpaddr0", ALLOW_ALL[1])
-            b.csrw("pmpcfg0", ALLOW_ALL[0])
-            b.dword(L2 + 8 * 2, L1 >> 2 | V)
-            b.dword(L1, L0 >> 2 | V)
-            b.dword(L0 + 8 * 4, S_CODE >> 2 | V | X | A)
-            b.csrw("satp", 8 << 60 | L2 >> 12)
-            b.li(20, S_CODE)
-            b.enter(PRIV_S, S_CODE, 1 << bit)
-            b.at(S_CODE, lambda: [b.i(name, **operands) for name, operands in instructions])
-
-        return body
-
-    programs.append(machine_program("mxr", mstatus_bit(19, ("lw", {"rd": 6, "rs1": 20}))))
-    programs.append(machine_program("tvm-satp", mstatus_bit(20, ("csrrs", {"rd": 6, "csr": CSRS["satp"]}))))
-    programs.append(machine_program("tvm-sfence.vma", mstatus_bit(20, ("sfence.vma", {}))))
-    programs.append(machine_program("tw", mstatus_bit(21, ("wfi", {}))))
-    programs.append(machine_program("tsr", mstatus_bit(22, ("sret", {}))))
-
     def tables_without_pmp(b: Builder) -> None:
         """PMP refuses the page tables after a translation has used them, and no `sfence.vma` follows."""
         b.csrw("pmpaddr0", napot(L2, 0x1000))
@@ -673,15 +694,6 @@ def directed_programs() -> list[Program]:
         b.enter(PRIV_S, S_CODE)
 
     programs.append(machine_program("pmp-without-sfence.vma", tables_without_pmp))
-
-    def mprv(b: Builder) -> None:
-        """A store in M-mode with the rights of U-mode, which PMP refuses."""
-        b.li(20, page)
-        b.li(5, 0xA00000000 | 1 << 17)
-        b.i("csrrw", rs1=5, csr=CSRS["mstatus"])
-        b.i("sd", rs1=20, rs2=5)
-
-    programs.append(machine_program("mprv", mprv))
 
     def return_with_mprv(name: str, mstatus: int):
         """MPIE and SPIE are set as well."""
@@ -733,18 +745,14 @@ def directed_programs() -> list[Program]:
     def one(name: str, *instructions: tuple[str, dict[str, int]]) -> None:
         programs.append(machine_program(name, lambda b: [b.li(5, MASK64), b.li(6, 12345), *(b.i(n, **o) for n, o in instructions)]))
 
-    one("unknown-csr", ("csrrw", {"rs1": 5, "csr": CSRS["mscratch"]}), ("csrrs", {"rd": 7, "csr": CSRS["mscratch"]}))
-    unmodelled = [CSRS[name] for name in ("mcounteren", "scounteren", "menvcfg", "senvcfg", "medeleg", "mideleg")]
-    one("other-unmodelled-csrs", *(("csrrw", {"rs1": 5, "csr": csr}) for csr in unmodelled), ("csrrs", {"rd": 7, "csr": unmodelled[-1]}))
-    one("interrupt-csrs", *(("csrrw", {"rs1": 5, "csr": CSRS[name]}) for name in ("mie", "mip")), ("csrrs", {"rd": 7, "csr": CSRS["mip"]}), ("csrrs", {"rd": 7, "csr": CSRS["mie"]}))
     one("misa", ("csrrs", {"rd": 7, "csr": CSRS["misa"]}))
-    one("minstret", ("csrrs", {"rd": 7, "csr": CSRS["minstret"]}))
-    one("mcycle", ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mcycle"]}), ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}))
     one("ebreak", ("ebreak", {}), ("csrrs", {"rd": 7, "csr": CSRS["mtval"]}))
     one("reserved-pmpcfg", ("csrrwi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
     one("csrrsi-reserved-pmpcfg", ("csrrsi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
     one("csrrsi-mtvec-mode", ("csrrsi", {"rs1": 2, "csr": CSRS["mtvec"]}))
     one("mstatus-fields", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}))
+    for csr in ("mcause", "scause"):
+        one(f"{csr}-that-no-trap-has", ("csrrwi", {"rs1": 10, "csr": CSRS[csr]}))
     one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 3}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
     programs.append(machine_program("reserved-fence", lambda b: [b.word(encode("fence") | funct3 << 12) for funct3 in range(8)]))
 
@@ -764,7 +772,7 @@ def directed_programs() -> list[Program]:
 
     def csr_sweep(first: int) -> Program:
         """Reads 256 CSR addresses, except the few that a rule of `compare.py` is about. Longer programs are slow in Lean."""
-        skip = {CSRS[name] for name in ("sstatus", "misa", "mcycle", "minstret", "merasure", "mtoggle")}
+        skip = {CSRS[name] for name in ("sstatus", "misa", "merasure", "mtoggle")}
         start = DRAM + 0x8000
 
         def body(b: Builder) -> None:
@@ -807,15 +815,13 @@ def directed_programs() -> list[Program]:
         def body(b: Builder) -> None:
             b.li(5, MASK64)
             b.li(6, 12345)
-            b.li(7, 1 << 63)
-            b.li(8, 0xFFFFFFFF80000000)
-            for rs1, rs2 in ((5, 6), (6, 5), (6, 0), (7, 5), (8, 5), (7, 0), (8, 0)):  # the last four are the special cases of the divisions
+            for rs1, rs2 in ((5, 6), (6, 5), (6, 0)):
                 b.i(name, rd=9, rs1=rs1, rs2=rs2)
 
         return body
 
     for names in ALU.values():
-        programs += [machine_program(f"op-{name}", operand_pairs(name)) for name in names]
+        programs += [machine_program(f"op-{name}", operand_pairs(name)) for name in names if name not in MULTIPLICATIONS]
     for name in SHIFT_IMM["isa"]:
         one(f"op-{name}", (name, {"rd": 7, "rs1": 5, "imm": 31}))
     for name in CSR_OPS["isa"]:
@@ -832,8 +838,6 @@ def directed_programs() -> list[Program]:
     one("op-pp.mac61", ("pp.mac61", {"rd": 7, "rs1": 5, "rs2": 6, "rs3": 6}))
     one("op-pp.zeroize", ("pp.zeroize", {"rd": 7, "rs1": 6}))
     one("erasure-counter", ("csrrs", {"rd": 7, "csr": CSRS["merasure"]}))
-    for csr in ("sstatus", "stvec", "sscratch", "sepc", "scause", "stval"):
-        one(f"csr-{csr}", ("csrrw", {"rs1": 5, "csr": CSRS[csr]}), ("csrrs", {"rd": 7, "csr": CSRS[csr]}))
     one("op-sret", ("sret", {}))
     one("sret-with-every-bit-of-mstatus", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}), ("sret", {}))
 
@@ -942,12 +946,13 @@ def directed_programs() -> list[Program]:
         for reg, address in bad_addresses.items():
             b.li(reg, address)
 
-    def stopped_by_a_trap(b: Builder) -> None:
+    def no_handler(b: Builder) -> None:
         tables(b)
         b.i("csrrw", csr=CSRS["mtvec"])
 
-    # The step that stops the machine counts its page-table walk too.
-    programs.append(user_program("trap-without-handler-under-sv39", lambda b: None, before=stopped_by_a_trap))
+    program = user_program("trap-without-handler-under-sv39", lambda b: None, before=no_handler)
+    program.steps = 40
+    programs.append(program)
 
     def use_bad_addresses(b: Builder) -> None:
         for reg in bad_addresses:
@@ -960,4 +965,273 @@ def directed_programs() -> list[Program]:
     for name, table in {"l2": L2, "l1": L1, "l0": L0}.items():
         for access, cfg in {"no": 0, "read": PMP_R}.items():
             programs.append(user_program(f"page-table-{name}-{access}-access", translated, ((NAPOT | cfg, napot(table, 0x1000)),), before=tables))
+    return programs
+
+
+# What the pages from virtual address 0x80000000 on are for S-mode and U-mode: (physical address, rights). The pages 3 and 5
+# are exchanged, so that a virtual address is not taken for a physical one. M-mode code runs in page 0 and U-mode code in page 2.
+PAGES = {
+    0: (DRAM, R | W | X), 2: (U_CODE, R | W | X | U), 3: (DATA_PAGES[1], R | W | U), 4: (S_CODE, R | W | X), 5: (DATA_PAGES[0], R | W | U),
+    6: (DATA_PAGES[2], R | W), 7: (DATA_PAGES[3], X), 8: (DATA_PAGES[3], X | U), 9: (MMIO, R | W), 10: (UART, R | W | U), 11: (VAULT, R | W | U),
+}  # fmt: skip
+
+
+def map_pages(b: Builder) -> None:
+    b.dword(L2 + 8 * 2, L1 >> 2 | V)
+    b.dword(L1, L0 >> 2 | V)
+    for page, (address, rights) in PAGES.items():
+        b.dword(L0 + 8 * page, address >> 2 | rights | V | A | D)
+    b.csrw("satp", 8 << 60 | L2 >> 12)
+
+
+def allow_everything(b: Builder) -> None:
+    b.csrw("pmpaddr0", ALLOW_ALL[1])
+    b.csrw("pmpcfg0", ALLOW_ALL[0])
+
+
+def fill_data(program: Program) -> Program:
+    """Puts a different word at the start of each doubleword that the programs below read."""
+    for number, address in enumerate((*DATA_PAGES, VAULT)):
+        program.words |= {address + i: 0x11111111 * (number + 1) + i for i in range(0, 64, 4)}
+    return program
+
+
+def access(name: str, pointer: int, imm: int = 0) -> tuple[str, dict[str, int]]:
+    """A load into x6 or a store of x5."""
+    return name, {"rs1": pointer, "imm": imm, **({"rs2": 5} if name in STORES else {"rd": 6})}
+
+
+def set_mstatus(b: Builder, clear: int, bits: int) -> None:
+    """`clear` and `bits` are registers. Nothing is loaded, so it can be used while MPRV is set."""
+    b.i("csrrc", rs1=clear, csr=CSRS["mstatus"])
+    b.i("csrrs", rs1=bits, csr=CSRS["mstatus"])
+
+
+def partial_access_programs() -> list[Program]:
+    """Accesses of which PMP refuses a part. `mtval` is the address of the first refused byte, but the one of the access if
+    that is aligned or leaves RAM."""
+    page = DATA_PAGES[0]
+    programs = []
+
+    def around_a_word(b: Builder) -> None:
+        for name, width in (("lh", 2), ("lw", 4), ("ld", 8), ("sh", 2), ("sw", 4), ("sd", 8)):
+            for offset in range(9 - width, 12):  # every access that touches the word at offset 8
+                b.i("addi", rd=5, rs1=5, imm=1)
+                b.i(name, **access(name, 20, offset)[1])
+        for offset in (0x20, 0x28):  # aligned, and the entry decides about the upper or the lower half only
+            for name in ("ld", "sd"):
+                b.i(name, **access(name, 20, offset)[1])
+
+    def registers(address: int, mapped: bool):
+        def before(b: Builder) -> None:
+            if mapped:
+                map_pages(b)
+            b.li(20, address)
+            b.li(5, 0x1122334455667788)
+
+        return before
+
+    for kind, rights in (("refused", 0), ("read-only", PMP_R)):
+        entries = tuple((NA4 | rights, page + offset >> 2) for offset in (8, 0x24, 0x28))
+        for where, address in (("", page), ("-under-sv39", 0x80005000)):
+            program = user_program(f"accesses-around-a-{kind}-word{where}", around_a_word, entries, before=registers(address, bool(where)))
+            program.steps = 800
+            programs.append(fill_data(program))
+
+    def end_of_ram(b: Builder) -> None:
+        for name, width in (("lw", 4), ("ld", 8), ("sw", 4), ("sd", 8)):
+            for offset in range(1 - width, 0):
+                b.i(name, **access(name, 20, offset)[1])
+        b.i("ld", rd=6, rs1=20, imm=-11)  # ends in the last word, which PMP refuses
+
+    end = DRAM + DRAM_SIZE
+    programs.append(user_program("accesses-over-the-end-of-ram-behind-pmp", end_of_ram, ((NA4, end - 4 >> 2),), before=registers(end, False)))
+
+    def with_mprv(b: Builder) -> None:
+        """No PMP entry decides about the word at offset 8, so that M-mode may use it and the other modes may not."""
+        for i, bound in enumerate((page + 8 >> 2, page + 12 >> 2, (1 << 54) - 1)):
+            b.csrw(f"pmpaddr{i}", bound)
+        b.csrw("pmpcfg0", TOR | 7 | (TOR | 7) << 16)
+        registers(page, False)(b)
+        b.li(6, 0x1800)
+        for i, mode in enumerate((PRIV_U, PRIV_S, PRIV_M)):
+            b.li(7 + i, MPRV | mode << 11)
+        for i in range(3):
+            for name in ("ld", "sd", "lw", "sw"):
+                set_mstatus(b, 6, 7 + i)
+                b.i(name, rs1=20, imm=6, **({"rs2": 5} if name in STORES else {"rd": 10}))
+
+    programs.append(fill_data(machine_program("accesses-around-a-word-with-mprv", with_mprv)))
+    return programs
+
+
+def mstatus_programs() -> list[Program]:
+    """MPRV, MXR, TVM, TW and TSR."""
+    programs = []
+
+    def with_mprv(name: str, mode: int, bits: int, mapped: bool, addresses: list[int], names: tuple[str, ...] = ("ld", "sd")) -> None:
+        """The accesses in M-mode with MPP = `mode`."""
+
+        def body(b: Builder) -> None:
+            allow_everything(b)
+            if mapped:
+                map_pages(b)
+            b.li(5, 0x18)
+            b.li(7, 0x1800 | MPRV | SUM | MXR)
+            b.li(8, MPRV | mode << 11 | bits)
+            for i, address in enumerate(addresses):
+                b.li(20 + i, address)
+            for i in range(len(addresses)):
+                for access_name in names:
+                    set_mstatus(b, 7, 8)  # each time, because the `mret` of the handler changes MPP
+                    b.i(access_name, **access(access_name, 20 + i)[1])
+            b.i("csrrs", rd=9, csr=CSRS["mstatus"])
+
+        programs.append(fill_data(machine_program(f"mprv-to-mode-{mode}-{name}", body)))
+
+    pages = [0x80003000, 0x80004000, 0x80006000, 0x80007000, 0x80008000]
+    for mode in (PRIV_U, PRIV_S, PRIV_M):
+        with_mprv("bare", mode, 0, False, pages[:2])
+        for bits, name in ((0, "sv39"), (SUM, "sv39-sum"), (MXR, "sv39-mxr"), (SUM | MXR, "sv39-sum-mxr")):
+            with_mprv(name, mode, bits, True, pages)
+        # The comparison with one machine or another ends at each of these accesses, so they are alone in a program.
+        for name in ("ld", "sd"):
+            with_mprv(f"{name}-across-a-page", mode, SUM, True, [0x80005FFD], (name,))
+            with_mprv(f"{name}-device", mode, SUM, False, [MMIO + 0x40], (name,))
+            with_mprv(f"{name}-mapped-device", mode, SUM, True, [0x80009040], (name,))
+        with_mprv("vault", mode, SUM, False, [VAULT], ("ld", "lw", "sd", "ld"))
+        with_mprv("mapped-vault", mode, SUM, True, [0x8000B000], ("ld", "lw", "sd", "ld"))
+        with_mprv("mapped-uart", mode, SUM, True, [0x8000A000], ("sb",))
+
+    def in_mode(mode: int, bits: int, *instructions: tuple[str, dict[str, int]]):
+        """The instructions with the `bits` of `mstatus`. x5 holds `satp`, and x20 to x24 point to the `pages`."""
+
+        def body(b: Builder) -> None:
+            allow_everything(b)
+            map_pages(b)
+            for i, address in enumerate(pages):
+                b.li(20 + i, address)
+            b.li(5, 8 << 60 | L2 >> 12)
+            start = {PRIV_U: U_CODE, PRIV_S: S_CODE}.get(mode, b.pc)
+            b.csrw("sepc", start + 4 * len(instructions) if mode != PRIV_M else S_CODE)  # for a `sret` that is not refused
+            if mode == PRIV_M:
+                b.csrw("mstatus", 0xA00000000 | bits)
+                for name, operands in instructions:
+                    b.i(name, **operands)
+            else:
+                b.at(start, lambda: [*(b.i(name, **operands) for name, operands in instructions), b.i("ecall")])
+                b.enter(mode, start, bits)
+
+        return body
+
+    accesses = [access(name, 20 + i) for name in ("ld", "sd") for i in range(len(pages))]
+    others = [("csrrs", {"rd": 6, "csr": CSRS[name]}) for name in ("sstatus", "stvec", "mcycle")]
+    for mode in (PRIV_U, PRIV_S, PRIV_M):
+        for name, bits, instructions in (
+            ("mxr", MXR, accesses),
+            ("tvm-satp", TVM, [*every_csr_form(CSRS["satp"], 5, 0), *others]),
+            ("tvm-sfence.vma", TVM, [("sfence.vma", {}), ("sfence.vma", {"rs1": 20}), *others]),
+            ("tw", TW, [("wfi", {}), *others]),
+            ("tsr", TSR, [("sret", {}), *others]),
+        ):
+            programs.append(fill_data(machine_program(f"{name}-in-mode-{mode}", in_mode(mode, bits, *instructions))))
+
+    def fetch_with_mxr(b: Builder) -> None:
+        """MXR changes nothing for a fetch from a page that can only be read and for one from a page that can only be executed."""
+        allow_everything(b)
+        map_pages(b)
+        b.at(DATA_PAGES[3], lambda: b.i("ecall"))
+        for address in (0x80006000, 0x80007000):
+            b.enter(PRIV_S, address, MXR)
+
+    programs.append(machine_program("mxr-fetch", fetch_with_mxr))
+    return programs
+
+
+def every_csr_form(csr: int, source: int, immediate: int, rd: int = 6) -> list[tuple[str, dict[str, int]]]:
+    """A read and the six CSR instructions, with the register `source` or the 5 bits `immediate`."""
+    names = [*CSR_OPS["base"], *CSR_OPS["isa"]]
+    return [("csrrs", {"rd": rd, "csr": csr}), *((name, {"rd": rd, "rs1": immediate if name.endswith("i") else source, "csr": csr}) for name in names)]
+
+
+def csr_programs() -> list[Program]:
+    """The registers of `Stage3Aux` in the Lean model, the counters, and the registers that are constant 0."""
+    programs = []
+
+    def forms(csr: int, sources: list[int], immediates: list[int], *others: int):
+        """Every form of access with different operands. After each one the register and the `others` are read."""
+
+        def body(b: Builder) -> None:
+            for i, value in enumerate(sources):
+                b.li(5 + i, value)
+            for part in (slice(5), slice(5, 7)):  # the last two are illegal in the emulator
+                for i, immediate in enumerate(immediates):
+                    for name, operands in every_csr_form(csr, 5 + i % len(sources), immediate, rd=20)[part]:
+                        b.i(name, **operands)
+                        for other in (csr, *others):
+                            b.i("csrrs", rd=21, csr=other)
+
+        return body
+
+    wide = [MASK64, 0x5555555555555555, 0x123456789ABCDEF3, 0xFFF]
+    for name in ("mscratch", "menvcfg", "senvcfg", "sstatus", "stvec", "sscratch", "sepc", "stval"):
+        programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], wide, [31, 1, 21, 10])))
+    # Only numbers of exceptions are written and result (DEV-ISA-025).
+    programs.append(machine_program("every-access-to-scause", forms(CSRS["scause"], [13], [5, 2, 7])))
+    for name, other in (("mcycle", "minstret"), ("minstret", "mcycle")):
+        programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], [1000, MASK64], [9, 31], CSRS[other])))
+
+    def steps_that_trap(b: Builder) -> None:
+        """They count in `mcycle` and not in `minstret`. The handler has no part in it."""
+        b.at(HANDLER, lambda: [b.i("csrrw", rs1=RESUME, csr=CSRS["mepc"]), b.i("mret")])
+        for name, operands in (("ecall", {}), ("ebreak", {}), ("csrrs", {"rs1": 5, "csr": CSRS["mhartid"]}), ("ld", {}), ("jal", {"imm": 6}), ("fence", {})):
+            b.i("auipc", rd=RESUME)
+            b.i("addi", rd=RESUME, rs1=RESUME, imm=12)
+            b.i(name, **operands)
+            for counter in ("mcycle", "minstret"):
+                b.i("csrrs", rd=6, csr=CSRS[counter])
+
+    programs.append(machine_program("counters-and-traps", steps_that_trap))
+
+    # sie, sip, `mcountinhibit`, two event counters and two selectors of events have no name in rv64.py.
+    constant = [CSRS[name] for name in ("mie", "mip", "medeleg", "mideleg", "mcounteren", "scounteren")]
+    constant += [0x104, 0x144, 0x320, 0xB03, 0xB1F, 0x323, 0x33F]
+
+    def writes_to_constants(b: Builder) -> None:
+        for name in ("mscratch", "mcause", "mtval"):  # so that reading one of them instead of a constant shows
+            b.csrw(name, 7)
+        b.li(5, MASK64)
+        for part in (slice(5), slice(5, 7)):
+            for csr in constant:
+                for name, operands in every_csr_form(csr, 5, 31)[part]:
+                    b.i(name, **operands)
+                b.i("csrrs", rd=7, csr=csr)
+
+    programs.append(machine_program("writes-to-registers-that-stay-0", writes_to_constants))
+    return programs
+
+
+def multiplication_programs() -> list[Program]:
+    """All pairs of special values for the 13 instructions of the M extension."""
+    values = [
+        0, 1, 2, 3, 7, MASK64, MASK64 - 1, MASK64 - 6, 1 << 63, (1 << 63) - 1, 0x80000000, 0x7FFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF80000000,
+        0x1234567880000000, 0xDEADBEEFFFFFFFFF, 1 << 32, 0x5555555555555555,
+    ]  # fmt: skip
+    registers = range(5, 5 + len(values))
+    start = DRAM + 0xC000  # there is more room than below the handler
+    programs = []
+
+    def all_pairs(name: str):
+        def body(b: Builder) -> None:
+            for register, value in zip(registers, values):
+                b.li(register, value)
+            b.i("jal", imm=start - b.pc)
+            pairs = [(name, {"rd": SCRATCH, "rs1": rs1, "rs2": rs2}) for rs1 in registers for rs2 in registers]
+            same = [(name, {"rd": register, "rs1": register, "rs2": register}) for register in (0, 8)]
+            b.at(start, lambda: [*(b.i(insn, **operands) for insn, operands in (*pairs, *same)), b.i("wfi")])
+
+        return body
+
+    for name in MULTIPLICATIONS:
+        programs.append(machine_program(f"all-pairs-{name}", all_pairs(name)))
     return programs

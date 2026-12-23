@@ -8,8 +8,8 @@
     lockstep.py replay FILE                  only the programs in FILE, for example a reported one
     lockstep.py replay FILE --reference NAME=TRACE   also compare a trace from another simulator
     lockstep.py generate FILE                write the programs of the CI run to a file
-    lockstep.py faults                       put known faults into copies of the Rust models, one at a time,
-                                             and check that the programs of the CI run find each of them
+    lockstep.py faults                       put known faults into copies of the Rust models, one fault at a time in
+                                             each copy, and check that the programs of the CI run find each of them
 
 README.md in this directory describes the formats and how to add a simulator.
 """
@@ -24,9 +24,11 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
+from queue import SimpleQueue
+from threading import Lock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -51,12 +53,12 @@ SHARD = 124
 FIXED_SHARDS = 8
 
 # What the CI run must have executed, so that a change of the generator cannot make the test empty.
-MIN_STEPS = {cmp.ISA_SOC: 150_000, cmp.SOC_TWIN: 200_000, cmp.ISA_VM: 100_000, **dict.fromkeys(cmp.SAIL_PAIRS, 140_000)}
+MIN_STEPS = {cmp.ISA_SOC: 200_000, cmp.SOC_TWIN: 230_000, cmp.ISA_VM: 115_000, **dict.fromkeys(cmp.SAIL_PAIRS, 165_000)}
 MIN_RETIRED = 10
 MIN_TRAPS = 2
 TRAPS = [
-    *((cause, mode) for cause in (2, 3, 5, 7) for mode in (0, 1, 3)), (8, 0), (9, 1), (11, 3), (1, 0), (1, 1), (1, 3),
-    *((cause, mode) for cause in (4, 6, 12, 13, 15) for mode in (0, 1)), (0, 0), (0, 1), (0, 3),
+    # In M-mode the causes 4, 6, 13 and 15 need MPRV, and 12 is not possible.
+    *((cause, mode) for cause in (0, 1, 2, 3, 4, 5, 6, 7, 13, 15) for mode in (0, 1, 3)), (12, 0), (12, 1), (8, 0), (9, 1), (11, 3),
 ]  # fmt: skip
 
 Trace = tuple[list[str], str]  # the lines of the steps, and the last line
@@ -369,28 +371,33 @@ class FaultRunner:
 
     def __init__(self, seed: int, count: int, directory: Path) -> None:
         self.seed, self.count, self.directory = seed, count, directory
+        self.lock = Lock()  # for the two dictionaries
         self.cache: dict[tuple[str, int], dict[str, Trace]] = {}
         self.programs: dict[int, tuple[list[Program], Path]] = {}
 
     def shard(self, number: int) -> tuple[list[Program], Path]:
-        if number not in self.programs:
-            programs = shard_programs(self.seed, self.count, number)
-            self.programs[number] = programs, write_programs(self.directory / f"{number}.txt", programs)
-        return self.programs[number]
+        with self.lock:
+            if number not in self.programs:
+                programs = shard_programs(self.seed, self.count, number)
+                self.programs[number] = programs, write_programs(self.directory / f"{number}.txt", programs)
+            return self.programs[number]
 
     def trace(self, model: str, number: int) -> dict[str, Trace]:
-        if (model, number) not in self.cache:
-            self.cache[model, number] = Models().trace(model, self.shard(number)[1])
-        return self.cache[model, number]
+        _, path = self.shard(number)
+        with self.lock:
+            if (model, number) not in self.cache:
+                self.cache[model, number] = Models().trace(model, path)
+            return self.cache[model, number]
 
     def find(self, fault: Fault, models: Models) -> cmp.Divergence | None:
         """The first program on which the changed model differs and the unchanged one, in the same place, does not."""
         for number in shards(self.count):
             programs, path = self.shard(number)
             changed, unchanged = models.trace(fault.model, path), self.trace(fault.model, number)
+            others = {model: self.trace(model, number) for model in fault.pair if model != fault.place}
 
             def differ(program: Program, traces: dict[str, Trace]) -> cmp.Divergence | None:
-                ta, tb = ((traces if model == fault.place else self.trace(model, number))[program.name] for model in fault.pair)
+                ta, tb = ((traces if model == fault.place else others[model])[program.name] for model in fault.pair)
                 return cmp.compare(program, fault.pair, ta, tb, cmp.Tally())
 
             for program in programs:
@@ -400,37 +407,53 @@ class FaultRunner:
 
 
 def command_faults(args: argparse.Namespace) -> int:
-    copy = OUT / "faults"
-    shutil.rmtree(copy, ignore_errors=True)
-    for crate in CRATES:
-        # `copyfile` gives the files a new time stamp, so that Cargo does not reuse the build of another fault.
-        shutil.copytree(REPO / crate, copy / crate, ignore=shutil.ignore_patterns("target"), copy_function=shutil.copyfile)
-    runner = FaultRunner(args.seed, args.programs, copy / "programs")
-    missed = []
-    selected = [f for f in FAULTS if not args.only or args.only in f.name]
-    for fault in selected:
+    copies = OUT / "faults"
+    shutil.rmtree(copies, ignore_errors=True)
+    jobs = 1 if args.minimise else args.jobs
+    free: SimpleQueue[int] = SimpleQueue()  # the numbers of the copies that no thread uses
+    for number in range(jobs):
+        for crate in CRATES:
+            # `copyfile` gives the files a new time stamp, so that Cargo does not reuse the build of another fault.
+            shutil.copytree(REPO / crate, copies / f"{number}" / crate, ignore=shutil.ignore_patterns("target"), copy_function=shutil.copyfile)
+        free.put(number)
+    runner = FaultRunner(args.seed, args.programs, copies / "programs")
+
+    def check(fault: Fault, copy: Path, target: Path) -> tuple[bool, str]:
+        """Whether the fault was found, and a line that says where."""
         source = copy / fault.file
         original = source.read_text(encoding="utf-8")
         if original.count(fault.old) != 1:
-            print(f"LOCKSTEP ERROR: the text that the fault `{fault.name}` replaces occurs {original.count(fault.old)} times in {fault.file}", file=sys.stderr)
-            missed.append(fault.name)
-            continue
+            return False, f"LOCKSTEP ERROR: the text that the fault `{fault.name}` replaces occurs {original.count(fault.old)} times in {fault.file}"
         source.write_text(original.replace(fault.old, fault.new), encoding="utf-8")
-        # A fault can leave a name unused.
-        twins = cargo_build(copy / CRATES[0], OUT / "faults-target", RUSTFLAGS="-Awarnings")
-        models = Models(twins=twins, replaced=fault.place if fault.place != fault.model else "")
-        divergence = runner.find(fault, models)
-        source.write_text(original, encoding="utf-8")
+        try:
+            # A fault can leave a name unused.
+            models = Models(twins=cargo_build(copy / CRATES[0], target, RUSTFLAGS="-Awarnings"), replaced=fault.place if fault.place != fault.model else "")
+            divergence = runner.find(fault, models)
+        finally:
+            source.write_text(original, encoding="utf-8")
         if divergence is None:
-            print(f"NOT FOUND  {fault.name} ({fault.place})", flush=True)
-            missed.append(fault.name)
-            continue
-        print(f"found      {fault.name} ({fault.place}): program {divergence.program.name}, step {divergence.step}, {', '.join(divergence.items)}", flush=True)
+            return False, f"NOT FOUND  {fault.name} ({fault.place})"
         if args.minimise:
             report(divergence, models)
-    shutil.rmtree(copy)
-    print(f"{len(selected) - len(missed)} of {len(selected)} faults found by the programs of the CI run")
-    return 1 if missed or not selected else 0
+        where = f"program {divergence.program.name}, step {divergence.step}, `{cmp.instruction(divergence.lines[0])}`"
+        return True, f"found      {fault.name} ({fault.place}): {where}, {', '.join(divergence.items)}"
+
+    def check_in_a_copy(fault: Fault) -> tuple[bool, str]:
+        number = free.get()
+        try:
+            return check(fault, copies / f"{number}", OUT / "faults-target" / f"{number}")
+        finally:
+            free.put(number)
+
+    selected = [f for f in FAULTS if not args.only or args.only in f.name]
+    found = 0
+    with ThreadPoolExecutor(jobs) as pool:
+        for ok, line in pool.map(check_in_a_copy, selected):
+            print(line, flush=True)
+            found += ok
+    shutil.rmtree(copies)
+    print(f"{found} of {len(selected)} faults found by the programs of the CI run")
+    return 1 if found < len(selected) or not selected else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -446,8 +469,9 @@ def main(argv: list[str] | None = None) -> int:
         if name not in ("replay", "roms"):
             sub.add_argument("--seed", type=int, default=CI_SEED)
             sub.add_argument("--programs", type=int, default=CI_PROGRAMS, help="number of random programs")
-        if name == "run":
+        if name in ("run", "faults"):
             sub.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+        if name == "run":
             sub.add_argument("--coverage", action="store_true", help="list what the programs have executed")
         if name in ("run", "replay", "roms"):
             sub.add_argument("--sail", type=Path, metavar="PATH", help="the program `sail_riscv_sim`, to compare the Lean models with it as well")
