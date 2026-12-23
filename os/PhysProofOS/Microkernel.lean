@@ -40,10 +40,11 @@ and carries the noninterference theorem over to them.
   `bootMicrokernelSuperoptRom` (75 instructions, 131 cycles) both pass `passesMicrokernelContract`:
   the run of this program, and a list of single syscalls that must be refused or served as the model
   says. These are finitely many test runs evaluated by the kernel, not an equivalence proof.
-- `stripped_rom_rejected`, `backdoor_rom_rejected`, `wrong_slot_rom_rejected`, `leaky_rom_rejected`:
-  the contract rejects a ROM without capability checks, a ROM that returns a vault byte from a
-  refused call, a ROM that tests the pad byte instead of the capability mask, and a ROM that copies a
-  vault byte to user memory.
+- `stripped_rom_rejected`, `backdoor_rom_rejected`, `wrong_slot_rom_rejected`,
+  `putc_leak_rom_rejected`, `leaky_rom_rejected`: the contract rejects a ROM without capability checks,
+  a ROM that returns a vault byte from a refused call, a ROM that tests the pad byte instead of the
+  capability mask, a ROM that returns the pad byte from a print call, and a ROM that copies a vault
+  byte to user memory.
 -/
 
 namespace PhysProofOS.Microkernel
@@ -1413,20 +1414,21 @@ def syscallsMatchModel : List (BitVec 64 × BitVec 64) → SecureState → Bool
 /-- The probes: a capability mask, and the calls `(a7, a0)` to make with it.
     - Every mask bit except `CAP_UART_PUTC`: `SYS_UART_PUTC` is refused.
     - Every mask bit except `CAP_OTP_SEAL`: `SYS_OTP_SEAL` is refused while the pad is unused. The
-      second call of the last probe does not replace this one: there the pad is zero, and a ROM that
+      last call of the last probe does not replace this one: there the pad is zero, and a ROM that
       refuses because of the pad and never looks at the mask would pass (`wrong_slot_rom_rejected`).
     - Both capabilities, and numbers that are not syscalls: `0`, `3`, and two that a comparison of the
       low bits only would take for 1 and 2.
-    - All mask bits set, and `SYS_OTP_SEAL` twice, then `SYS_UART_PUTC`: the first call clears only
-      `CAP_OTP_SEAL`, so the second one is refused although every other bit is set; the third one is
-      served. -/
+    - All mask bits set. `SYS_UART_PUTC` is served while the pad is unused. In the boot run the pad is
+      already zero at that point, and a ROM that returns the pad byte passes
+      (`putc_leak_rom_rejected`). Then `SYS_OTP_SEAL` twice: the first call clears only
+      `CAP_OTP_SEAL`, so the second one is refused although every other bit is set. -/
 def syscallProbes : List (BitVec 8 × List (BitVec 64 × BitVec 64)) :=
   [ (0xFE#8, [(SYS_UART_PUTC, 0x43#64)])
   , (0xFD#8, [(SYS_OTP_SEAL, 0x42#64)])
   , (0x03#8, [(0#64, 0x44#64), (SYS_IPC_SEND, 0x44#64)])
   , (0x03#8, [(0x100000001#64, 0x45#64), (0x8000000000000002#64, 0x45#64)])
-  , (0xFF#8, [(SYS_OTP_SEAL, 0xFFFFFFFFFFFFFFFF#64), (SYS_OTP_SEAL, 0x09#64),
-      (SYS_UART_PUTC, 0xFFFFFFFFFFFFFF47#64)]) ]
+  , (0xFF#8, [(SYS_UART_PUTC, 0xFFFFFFFFFFFFFF47#64), (SYS_OTP_SEAL, 0xFFFFFFFFFFFFFFFF#64),
+      (SYS_OTP_SEAL, 0x09#64)]) ]
 
 /-- The pad byte in the probes. It is not the byte that the boot code writes, so that a ROM with a
     built-in pad is noticed, and its top bit is set, so that a sign-extending load is. -/
@@ -1807,6 +1809,11 @@ def backdoorMicrokernelRom : List (BitVec 32) :=
 def wrongSlotMicrokernelRom : List (BitVec 32) :=
   bootMicrokernelSuperoptRom.set (0xC0 / 4) (encLbu t1 t0 0xF7C#12)
 
+/-- The baseline ROM with one word changed: a served `SYS_UART_PUTC` returns the pad byte instead of 0
+    (`0xF4`, where `t0 = 0x80001000`). -/
+def putcLeakMicrokernelRom : List (BitVec 32) :=
+  bootMicrokernelRom.set (0xF4 / 4) (encLbu a0 t0 8#12)
+
 /-- The superopt ROM with the refusal path extended by code behind its last word: a refused or unknown
     syscall returns -1 as it should, but first copies the canary byte to `0x80003130`, in user data
     memory. -/
@@ -1835,6 +1842,12 @@ theorem wrong_slot_rom_rejected :
     passesMicrokernelBootRun wrongSlotMicrokernelRom = true ∧
     passesMicrokernelContract wrongSlotMicrokernelRom = false := by
   have hProbes : passesSyscallProbes wrongSlotMicrokernelRom = false := by decide +kernel
+  exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
+
+theorem putc_leak_rom_rejected :
+    passesMicrokernelBootRun putcLeakMicrokernelRom = true ∧
+    passesMicrokernelContract putcLeakMicrokernelRom = false := by
+  have hProbes : passesSyscallProbes putcLeakMicrokernelRom = false := by decide +kernel
   exact ⟨by decide +kernel, by rw [passesMicrokernelContract, hProbes, Bool.and_false]⟩
 
 theorem leaky_rom_rejected :
