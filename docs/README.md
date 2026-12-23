@@ -2,6 +2,8 @@
 
 Public archive of adversarial Executive Council deliberations, primary-source Deep Research dossiers, and hardware/OS blueprints governing **`mischa-thisness/physproof-system`** (Layers 1–4: zero-Mathlib `PhysProofISA`, `PhysProofOS`, `PhysProofSoC`, consolidated `metal/`, and `PhysProofSystem`), built collaboratively by **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity).
 
+What to work on next, with a check for each step: [ROADMAP.md](ROADMAP.md).
+
 All documents in this archive have been scrubbed of local workstation paths, hostnames, private endpoints, and personal metadata.
 
 ---
