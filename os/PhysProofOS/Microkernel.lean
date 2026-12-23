@@ -1659,22 +1659,69 @@ private theorem optSecureState_eq_some (o : Option SecureState) (s : SecureState
     congr 1
     exact secureState_eq_of_check a s hCore hMem
 
-private def mkSupInit : SecureState :=
-  mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload
+/-! ### The initial memory, for evaluation
 
-private def mkSupMem1 : BitVec 64 → BitVec 8 :=
+The kernel evaluates the runs below step by step. With `ws[i]?` half of the work is to read the instruction words from
+the ROM lists. `wordAt ws i` is the same, written with the recursors: that way the kernel needs two reductions for each
+word that it passes. `initMemFast` is `initSecureMem` with this lookup, and is equal to it for all lists. -/
+
+private noncomputable def wordAt (ws : List (BitVec 32)) : Nat → Option (BitVec 32) :=
+  List.rec (fun _ => none) (fun w _ next i => Nat.rec (some w) (fun k _ => next k) i) ws
+
+private theorem wordAt_eq (ws : List (BitVec 32)) (i : Nat) : wordAt ws i = ws[i]? := by
+  induction ws generalizing i with
+  | nil => rfl
+  | cons w ws ih =>
+    cases i with
+    | zero => rfl
+    | succ k => exact (ih k).trans List.getElem?_cons_succ.symm
+
+private noncomputable def byteAt (base : BitVec 64) (ws : List (BitVec 32)) (addr : BitVec 64) : Option (BitVec 8) :=
+  if addr < base then none
+  else
+    match wordAt ws ((addr - base).toNat / 4) with
+    | none => none
+    | some w => some (w.extractLsb' (((addr - base).toNat % 4) * 8) 8)
+
+private theorem byteAt_eq (base : BitVec 64) (ws : List (BitVec 32)) (addr : BitVec 64) :
+    byteAt base ws addr = loadWordListByte base ws addr := by
+  unfold byteAt loadWordListByte
+  rw [wordAt_eq]
+  rfl
+
+private noncomputable def initMemFast (mRom uRom : List (BitVec 32)) : BitVec 64 → BitVec 8 := fun addr =>
+  match byteAt MROM_BASE mRom addr with
+  | some b => b
+  | none =>
+    match byteAt UCODE_BASE uRom addr with
+    | some b => b
+    | none => 0#8
+
+private theorem initMemFast_eq (mRom uRom : List (BitVec 32)) : initMemFast mRom uRom = initSecureMem mRom uRom := by
+  funext addr
+  unfold initMemFast initSecureMem
+  rw [byteAt_eq, byteAt_eq]
+  rfl
+
+private noncomputable def mkSupInit : SecureState :=
+  { mem := initMemFast bootMicrokernelSuperoptRom umodeMicrokernelPayload }
+
+private theorem mkSupInit_eq : mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload = mkSupInit := by
+  rw [mkSupInit, initMemFast_eq]; rfl
+
+private noncomputable def mkSupMem1 : BitVec 64 → BitVec 8 :=
   writeByte
     (writeByte
-      (writeByte (initSecureMem bootMicrokernelSuperoptRom umodeMicrokernelPayload)
+      (writeByte (initMemFast bootMicrokernelSuperoptRom umodeMicrokernelPayload)
         VAULT_CANARY_ADDR 0xA5#8)
       VAULT_OTP_ADDR 0x5A#8)
     VAULT_CAP_ADDR 0x03#8
 
-private def mkSupMem2 : BitVec 64 → BitVec 8 :=
+private noncomputable def mkSupMem2 : BitVec 64 → BitVec 8 :=
   writeByte (writeByte mkSupMem1 VAULT_CAP_ADDR 0x01#8) VAULT_OTP_ADDR 0#8
 
 -- `mret` sets `mstatus.MPIE` (bit 7); the last trap clears it, because `MIE` is 0 in user mode.
-private def mkSupS29 : SecureState :=
+private noncomputable def mkSupS29 : SecureState :=
   { pc       := 0x80002000#64
     regs     := fun _ => 0#64
     mem      := mkSupMem1
@@ -1695,7 +1742,7 @@ private def mkSupS29 : SecureState :=
     halted   := false
     trapped  := false }
 
-private def mkSupS57 : SecureState :=
+private noncomputable def mkSupS57 : SecureState :=
   { mkSupS29 with
     pc     := 0x8000200C#64
     mepc   := 0x8000200C#64
@@ -1705,7 +1752,7 @@ private def mkSupS57 : SecureState :=
     mem    := mkSupMem2
     regs   := fun r => if r == 10#5 then 0x53#64 else if r == 17#5 then 2#64 else 0#64 }
 
-private def mkSupS76 : SecureState :=
+private noncomputable def mkSupS76 : SecureState :=
   { mkSupS57 with
     pc     := 0x80002014#64
     mepc   := 0x80002014#64
@@ -1714,7 +1761,7 @@ private def mkSupS76 : SecureState :=
     uartTx := [0x53#8]
     regs   := fun r => if r == 17#5 then 1#64 else 0#64 }
 
-private def mkSupS95 : SecureState :=
+private noncomputable def mkSupS95 : SecureState :=
   { mkSupS76 with
     pc     := 0x8000201C#64
     mepc   := 0x8000201C#64
@@ -1722,7 +1769,7 @@ private def mkSupS95 : SecureState :=
     aux    := { instretOff := -3#64 }
     uartTx := [0x53#8, 0x59#8] }
 
-private def mkSupS114 : SecureState :=
+private noncomputable def mkSupS114 : SecureState :=
   { mkSupS95 with
     pc     := 0x80002024#64
     mepc   := 0x80002024#64
@@ -1730,7 +1777,7 @@ private def mkSupS114 : SecureState :=
     aux    := { instretOff := -4#64 }
     uartTx := [0x53#8, 0x59#8, 0x53#8] }
 
-private def mkSupS131 : SecureState :=
+private noncomputable def mkSupS131 : SecureState :=
   { mkSupS114 with
     pc       := 0x80000128#64
     mstatus  := 0x0000000A00000000#64
@@ -1748,15 +1795,69 @@ private def mkSupS131 : SecureState :=
       else if r == 17#5 then 1#64
       else 0#64 }
 
-set_option maxRecDepth 16384 in
-private theorem mkSup_findUmode :
-    BootProof.findUmodeEntry 50 mkSupInit = some mkSupS29 :=
-  optSecureState_eq_some _ _ rfl rfl
+/-- `n` steps from `st`, if the machine is in machine mode before each of them and in user mode after the last.
+    The boot run is evaluated once in this form, and gives `findUmodeEntry` and `verifyMicrokernelTrace`. -/
+private def bootSteps : Nat → SecureState → Option SecureState
+  | 0, st => if st.privMode == PRIV_U then some st else none
+  | n + 1, st => if st.privMode == PRIV_M then bootSteps n (stepSecure st) else none
+
+private theorem findUmodeEntry_of_bootSteps (n k : Nat) (st s : SecureState) (h : bootSteps n st = some s) :
+    BootProof.findUmodeEntry (n + (k + 1)) st = some s := by
+  induction n generalizing st with
+  | zero =>
+    rw [Nat.zero_add]
+    unfold bootSteps at h; unfold BootProof.findUmodeEntry
+    split at h
+    · next hU => rw [ite_eq_left hU]; exact h
+    · cases h
+  | succ n ih =>
+    rw [Nat.succ_add]
+    unfold bootSteps at h; unfold BootProof.findUmodeEntry
+    split at h
+    · next hM => rw [ite_eq_right (by rw [beq_iff_eq.mp hM]; decide)]; exact ih _ h
+    · cases h
+
+private theorem trace_of_bootSteps (n : Nat) (st s : SecureState) (ok : Bool) (c : Nat)
+    (h : bootSteps (n + 1) st = some s) :
+    verifyMicrokernelTrace (n + 1) st ok c =
+      (ok && (readRegSecure s 5#5 == 0#64 && readRegSecure s 6#5 == 0#64 && readRegSecure s 7#5 == 0#64),
+        c + 1, s) := by
+  induction n generalizing st with
+  | zero =>
+    unfold bootSteps at h
+    split at h
+    · next hM =>
+      unfold bootSteps at h
+      split at h
+      · next hU =>
+        cases h
+        unfold verifyMicrokernelTrace; dsimp only
+        rw [hM, hU]; rfl
+      · cases h
+    · cases h
+  | succ n ih =>
+    unfold bootSteps at h
+    split at h
+    · next hM =>
+      have hM' : ((stepSecure st).privMode == PRIV_U) = false := by
+        unfold bootSteps at h
+        split at h
+        · next hM' => rw [beq_iff_eq.mp hM']; decide
+        · cases h
+      unfold verifyMicrokernelTrace; dsimp only
+      rw [hM', Bool.and_false, ite_eq_right Bool.false_ne_true]
+      exact ih _ h
+    · cases h
 
 set_option maxRecDepth 16384 in
-private theorem mkSup_chunk1 :
-    verifyMicrokernelTrace 29 mkSupInit true 0 = (true, 1, mkSupS29) :=
-  mkTraceChunk_eq _ true 1 mkSupS29 rfl rfl
+private theorem mkSup_boot : bootSteps 29 mkSupInit = some mkSupS29 :=
+  optSecureState_eq_some _ _ rfl rfl
+
+private theorem mkSup_findUmode : BootProof.findUmodeEntry 50 mkSupInit = some mkSupS29 :=
+  findUmodeEntry_of_bootSteps 29 20 _ _ mkSup_boot
+
+private theorem mkSup_chunk1 : verifyMicrokernelTrace 29 mkSupInit true 0 = (true, 1, mkSupS29) :=
+  trace_of_bootSteps 28 _ _ true 0 mkSup_boot
 
 set_option maxRecDepth 16384 in
 private theorem mkSup_chunk2 :
@@ -1804,11 +1905,7 @@ private theorem microkernel_superopt_boot_run_ok :
     passesMicrokernelBootRun bootMicrokernelSuperoptRom = true := by
   unfold passesMicrokernelBootRun
   dsimp only
-  have hF : BootProof.findUmodeEntry 50 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) =
-      some mkSupS29 := mkSup_findUmode
-  have hT : verifyMicrokernelTrace 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) true 0 =
-      (true, 5, mkSupS131) := mkSup_trace_165
-  rw [hF, hT]
+  rw [mkSupInit_eq, mkSup_findUmode, mkSup_trace_165]
   rfl
 
 -- The probes are evaluated one by one from the explicit state `mkSupS29` at user-mode entry. This
@@ -1823,9 +1920,7 @@ private theorem mkSup_probe4 : passesProbe mkSupS29 syscallProbes[4] = true := b
 private theorem microkernel_superopt_contract_ok :
     passesMicrokernelContract bootMicrokernelSuperoptRom = true := by
   rw [passesMicrokernelContract, microkernel_superopt_boot_run_ok, Bool.true_and,
-    passesSyscallProbes, show BootProof.findUmodeEntry 50
-      (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) = some mkSupS29
-      from mkSup_findUmode]
+    passesSyscallProbes, mkSupInit_eq, mkSup_findUmode]
   have hList : syscallProbes = [syscallProbes[0], syscallProbes[1], syscallProbes[2],
       syscallProbes[3], syscallProbes[4]] := rfl
   dsimp only
