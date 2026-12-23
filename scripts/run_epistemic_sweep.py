@@ -36,9 +36,7 @@ SOC_LOOP_PY = REPO_ROOT / "silicon" / "scripts" / "soc_loop.py"
 # Any newly introduced or removed underscore/unused-anon Prop binder fails closed.
 PINNED_UNDERSCORE_BY_PKG: dict[str, list[str]] = {
     "os": [
-        "PhysProofOS.Microkernel.cap_uart_enforcement",
         "PhysProofOS.Microkernel.roundtrip_ecall_noninterference",
-        "PhysProofOS.SecurityProof.umode_vault_integrity",
     ],
     "silicon": [],
     "integration": [],
