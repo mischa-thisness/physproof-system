@@ -16,14 +16,14 @@ and **NIST FIPS 202 `Keccak-f[1600]` (SHA-3 / SHAKE)** — strictly zero solver 
 
 | Target Kernel | Baseline | Superoptimized | Compression | Branches | CT & Frame |
 | :--- | ---: | ---: | ---: | :---: | :---: |
-| `mlkem_montgomery_reduce` (FIPS 203 $q=3329$, $\text{QINV}=3327$) | 14 insns (56 B) | 10 insns (40 B) | -28.6% | 0 -> 0 | Locked-PMP CT |
+| `mlkem_montgomery_reduce` (FIPS 203 $q=3329$, $\text{QINV}=3327$) | 14 insns (56 B) | 9 insns (36 B) | -35.7% | 0 -> 0 | Locked-PMP CT |
 | `mlkem_barrett_reduce` (FIPS 203 $v=20159$, $|r| \le 1664$) | 15 insns (60 B) | 10 insns (40 B) | -33.3% | 0 -> 0 | Locked-PMP CT |
 | `mlkem_ntt_butterfly` (FIPS 203 Cooley–Tukey NTT) | 18 insns (72 B) | 13 insns (52 B) | -27.8% | 0 -> 0 | Locked-PMP CT |
 | `x25519_cswap_limb` (RFC 7748 §5 branchless `cswap`) | 10 insns (40 B) | 6 insns (24 B) | -40.0% | 0 -> 0 | Locked-PMP CT |
 | `x25519_carry_fold_25519` (RFC 7748 $\mathbb{F}_{2^{255}-19}$ 5×51-bit) | 68 insns (272 B) | 55 insns (220 B) | -19.1% | 0 -> 0 | Locked-PMP CT |
 | `keccak_chi_row` (FIPS 202 §3.2.4 5-lane $\chi$ row) | 21 insns (84 B) | 16 insns (64 B) | -23.8% | 0 -> 0 | Locked-PMP CT |
 | `keccak_theta_d_step` (FIPS 202 §3.2.1 $\theta$ parity + $D$) | 11 insns (44 B) | 9 insns (36 B) | -18.2% | 0 -> 0 | Locked-PMP CT |
-| **Combined 7-Kernel PQC Suite** | **157 insns (628 B)** | **119 insns (476 B)** | **-24.2%** | **0 -> 0** | **100% Kernel-Checked** |
+| **Combined 7-Kernel PQC Suite** | **157 insns (628 B)** | **118 insns (472 B)** | **-24.8%** | **0 -> 0** | **100% Kernel-Checked** |
 
 Includes **5 constructive kernel-rejected adversarial PQC mutants**:
 1. `mlkem_wrong_qinv_3328` (1-bit LSB flip `QINV: 3327 -> 3328`, refuted at `a = 20`: `51 ≠ 52`);
@@ -718,7 +718,7 @@ private theorem int_shiftRight_eq_ediv (x : Int) (k : Nat) : x >>> k = x / (2 ^ 
     obtain ⟨d, hd⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt (Nat.two_pow_pos k))
     rw [hd]; rfl
 
-/-! ### Section 2: NIST FIPS 203 `ML-KEM` Montgomery Reduction (`14 → 10` insns, `-28.6%`) -/
+/-! ### Section 2: NIST FIPS 203 `ML-KEM` Montgomery Reduction (`14 → 9` insns, `-35.7%`) -/
 
 /-- NIST FIPS 203 ML-KEM prime modulus $q = 3329$ and Montgomery constant $\text{QINV} = 3327$
     ($q \cdot 3327 = 169 \cdot 2^{16} - 1 \equiv -1 \pmod{2^{16}}$). -/
@@ -740,19 +740,17 @@ def MlkemMontPre (regs : BitVec 5 → BitVec 64) : Prop :=
 
 def MLKEM_MONT_SECRET_MASK : TaintMask := taintMaskOf [10#5]
 
-/-- Superoptimized RV64IM ML-KEM Montgomery reduction (10 insns / 40 B, 3 regs `a0..a2`,
-    sharing a single `lui a1, 1` to materialize both `3327` and `3329`). -/
+/-- Short RV64IM ML-KEM Montgomery reduction (9 insns / 36 B, 3 regs `a0..a2`), see `mlkemMontShortBv`. -/
 def opt_mlkem_mont_words : List (BitVec 32) := [
-  0x000015B7#32,  -- +00: lui a1, 1
-  0xCFF58613#32,  -- +04: addi a2, a1, -769  (3327 = QINV)
-  0xD0158593#32,  -- +08: addi a1, a1, -767  (3329 = Q)
-  0x02C50633#32,  -- +0c: mul a2, a0, a2
-  0x03061613#32,  -- +10: slli a2, a2, 48
-  0x43065613#32,  -- +14: srai a2, a2, 48
-  0x02B60633#32,  -- +18: mul a2, a2, a1
-  0x00C50533#32,  -- +1c: add a0, a0, a2
-  0x41055513#32,  -- +20: srai a0, a0, 16
-  0x00008067#32   -- +24: ret
+  0x02351513#32,  -- +00: slli a0, a0, 35
+  0x019FE5B7#32,  -- +04: lui a1, 6654
+  0x02B505B3#32,  -- +08: mul a1, a0, a1
+  0x4195D593#32,  -- +0c: srai a1, a1, 25
+  0x00D01637#32,  -- +10: lui a2, 3329
+  0x02C585B3#32,  -- +14: mul a1, a1, a2
+  0x00B50533#32,  -- +18: add a0, a0, a1
+  0x43355513#32,  -- +1c: srai a0, a0, 51
+  0x00008067#32   -- +20: ret
 ]
 
 /-- Baseline RV64IM ML-KEM Montgomery reduction (14 insns / 56 B, 6 regs `a0..a5`). -/
@@ -773,21 +771,25 @@ def ref_mlkem_mont_words : List (BitVec 32) := [
   0x00008067#32   -- +34: ret
 ]
 
-private def opt_mlkem_mont_body : List (BitVec 32) := opt_mlkem_mont_words.take 9
+private def opt_mlkem_mont_body : List (BitVec 32) := opt_mlkem_mont_words.take 8
 private def ref_mlkem_mont_body : List (BitVec 32) := ref_mlkem_mont_words.take 13
 private theorem opt_mlkem_mont_words_eq : opt_mlkem_mont_words = opt_mlkem_mont_body ++ [0x00008067#32] := rfl
 private theorem ref_mlkem_mont_words_eq : ref_mlkem_mont_words = ref_mlkem_mont_body ++ [0x00008067#32] := rfl
 
 -- One-time decode lemmas for ML-KEM Montgomery
+private theorem dec_ms_00 : decodeStage3 0x02351513#32 = .base (.slli 10#5 10#5 35#6) := by decide
+private theorem dec_ms_01 : decodeStage3 0x019FE5B7#32 = .base (.lui 11#5 6654#20) := by decide
+private theorem dec_ms_02 : decodeStage3 0x02B505B3#32 = .mul 11#5 10#5 11#5 := by decide
+private theorem dec_ms_03 : decodeStage3 0x4195D593#32 = .base (.srai 11#5 11#5 25#6) := by decide
+private theorem dec_ms_04 : decodeStage3 0x00D01637#32 = .base (.lui 12#5 3329#20) := by decide
+private theorem dec_mb_mul2      : decodeStage3 0x02C585B3#32 = .mul 11#5 11#5 12#5 := by decide
+private theorem dec_ms_06 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
+private theorem dec_ms_07 : decodeStage3 0x43355513#32 = .base (.srai 10#5 10#5 51#6) := by decide
 private theorem dec_mm_lui_a1    : decodeStage3 0x000015B7#32 = .base (.lui 11#5 1#20) := by decide
-private theorem dec_mm_addi_qinv : decodeStage3 0xCFF58613#32 = .base (.addi 12#5 11#5 (-769#12)) := by decide
 private theorem dec_mm_addi_q    : decodeStage3 0xD0158593#32 = .base (.addi 11#5 11#5 (-767#12)) := by decide
-private theorem dec_mm_mul1      : decodeStage3 0x02C50633#32 = .mul 12#5 10#5 12#5 := by decide
 private theorem dec_mm_slli48    : decodeStage3 0x03061613#32 = .base (.slli 12#5 12#5 48#6) := by decide
 private theorem dec_mm_srai48    : decodeStage3 0x43065613#32 = .base (.srai 12#5 12#5 48#6) := by decide
 private theorem dec_mm_mul2      : decodeStage3 0x02B60633#32 = .mul 12#5 12#5 11#5 := by decide
-private theorem dec_mm_add0      : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := by decide
-private theorem dec_mm_srai16    : decodeStage3 0x41055513#32 = .base (.srai 10#5 10#5 16#6) := by decide
 
 private theorem dec_mmr_qinv     : decodeStage3 0xCFF58593#32 = .base (.addi 11#5 11#5 (-769#12)) := by decide
 private theorem dec_mmr_mul1     : decodeStage3 0x02B50633#32 = .mul 12#5 10#5 11#5 := by decide
@@ -801,9 +803,9 @@ private theorem dec_mmr_srai48   : decodeStage3 0x4307D793#32 = .base (.srai 15#
 private theorem dec_mmr_mov05    : decodeStage3 0x00078513#32 = .base (.addi 10#5 15#5 0#12) := by decide
 
 private def opt_mlkem_mont_inss : List Stage3Instr := [
-  .base (.lui 11#5 1#20), .base (.addi 12#5 11#5 (-769#12)), .base (.addi 11#5 11#5 (-767#12)),
-  .mul 12#5 10#5 12#5, .base (.slli 12#5 12#5 48#6), .base (.srai 12#5 12#5 48#6),
-  .mul 12#5 12#5 11#5, .base (.add 10#5 10#5 12#5), .base (.srai 10#5 10#5 16#6)
+  .base (.slli 10#5 10#5 35#6), .base (.lui 11#5 6654#20), .mul 11#5 10#5 11#5,
+  .base (.srai 11#5 11#5 25#6), .base (.lui 12#5 3329#20), .mul 11#5 11#5 12#5,
+  .base (.add 10#5 10#5 11#5), .base (.srai 10#5 10#5 51#6)
 ]
 
 private def ref_mlkem_mont_inss : List Stage3Instr := [
@@ -816,8 +818,7 @@ private def ref_mlkem_mont_inss : List Stage3Instr := [
 
 private theorem opt_mlkem_mont_map_decode : opt_mlkem_mont_body.map decodeStage3 = opt_mlkem_mont_inss := by
   simp only [opt_mlkem_mont_body, opt_mlkem_mont_words, opt_mlkem_mont_inss, List.take, List.map_cons, List.map_nil,
-    dec_mm_lui_a1, dec_mm_addi_qinv, dec_mm_addi_q, dec_mm_mul1, dec_mm_slli48, dec_mm_srai48,
-    dec_mm_mul2, dec_mm_add0, dec_mm_srai16]
+    dec_ms_00, dec_ms_01, dec_ms_02, dec_ms_03, dec_ms_04, dec_mb_mul2, dec_ms_06, dec_ms_07]
 
 private theorem ref_mlkem_mont_map_decode : ref_mlkem_mont_body.map decodeStage3 = ref_mlkem_mont_inss := by
   simp only [ref_mlkem_mont_body, ref_mlkem_mont_words, ref_mlkem_mont_inss, List.take, List.map_cons, List.map_nil,
@@ -872,20 +873,66 @@ theorem mlkem_montgomery_congruence_and_bound (a : BitVec 64)
   unfold MLKEM_Q at hLo hHi ⊢
   omega
 
+/-- The same reduction on `a * 2^35`: `3327 * 2^13` and `3329 * 2^12` are one `lui` each, and the shift that
+    selects the low 16 bits of `a * 3327` leaves them at the right place for the second product. Unlike
+    `mlkemMontSpec` it needs `a + u * 3329 < 2^28`, so that nothing is shifted out. -/
+private def mlkemMontShortBv (a : BitVec 64) : BitVec 64 :=
+  let hi := a <<< 35
+  let u := BitVec.sshiftRight (hi * ((6654#20 ++ 0#12).signExtend 64)) 25
+  BitVec.sshiftRight (hi + u * ((3329#20 ++ 0#12).signExtend 64)) 51
+
+private theorem mlkemMontShortBv_eq (a : BitVec 64)
+    (hLo : -(MLKEM_Q * 32768) + 1 ≤ a.toInt) (hHi : a.toInt ≤ MLKEM_Q * 32768) :
+    mlkemMontShortBv a = mlkemMontSpec a := by
+  unfold mlkemMontShortBv mlkemMontSpec; dsimp only
+  have h1 : (a <<< 35) * ((6654#20 ++ 0#12).signExtend 64) = (a * MLKEM_QINV_BV) <<< 48 := by
+    rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow, BitVec.mul_assoc, BitVec.mul_assoc]
+    congr 1
+  rw [h1]
+  let u := BitVec.sshiftRight ((a * MLKEM_QINV_BV) <<< 48) 48
+  have h2 : BitVec.sshiftRight ((a * MLKEM_QINV_BV) <<< 48) 25 = u <<< 23 := by
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [u, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_sshiftRight, hi, decide_true, Bool.true_and,
+      Nat.not_le.mpr hi, decide_false, Bool.not_false]
+    by_cases h : i < 23
+    · have h25 : 25 + i < 64 := by omega
+      have h48 : 25 + i < 48 := by omega
+      simp only [h, h25, h48, ↓reduceIte, decide_true, Bool.not_true, Bool.false_and, Bool.and_false]
+    · have hj : ¬ 64 ≤ i - 23 := by omega
+      have hs : 48 + (i - 23) = 25 + i := by omega
+      simp only [h, hj, hs, decide_false, Bool.not_false, Bool.true_and]
+  rw [h2]
+  have h3 : (u <<< 23) * ((3329#20 ++ 0#12).signExtend 64) = (u * MLKEM_Q_BV) <<< 35 := by
+    rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow, BitVec.mul_assoc, BitVec.mul_assoc]
+    congr 1
+  have h4 : a <<< 35 + (u * MLKEM_Q_BV) <<< 35 = (a + u * MLKEM_Q_BV) <<< 35 := by
+    simp only [BitVec.shiftLeft_eq_mul_twoPow, BitVec.add_mul]
+  rw [h3, h4]
+  have hQI : MLKEM_Q_BV.toInt = 3329 := by decide
+  have hu : -32768 ≤ u.toInt ∧ u.toInt ≤ 32767 := by
+    show -32768 ≤ (BitVec.sshiftRight _ 48).toInt ∧ (BitVec.sshiftRight _ 48).toInt ≤ 32767
+    rw [bv64_sext16_via_shift]; exact (bv64_sext16_toInt_bounds_and_mod _).1
+  have huq : (u * MLKEM_Q_BV).toInt = u.toInt * 3329 := by
+    rw [bv64_toInt_mul_no_ovf _ _ (by rw [hQI]; omega) (by rw [hQI]; omega), hQI]
+  unfold MLKEM_Q at hLo hHi
+  have hsum : (a + u * MLKEM_Q_BV).toInt = a.toInt + u.toInt * 3329 := by
+    rw [bv64_toInt_add_no_ovf _ _ (by rw [huq]; omega) (by rw [huq]; omega), huq]
+  show BitVec.sshiftRight ((a + u * MLKEM_Q_BV) <<< 35) 51 = BitVec.sshiftRight (a + u * MLKEM_Q_BV) 16
+  generalize a + u * MLKEM_Q_BV = z at hsum
+  have h2p : (34359738368#64).toInt = 34359738368 := by decide
+  have hz : (z <<< 35).toInt = z.toInt * 34359738368 := by
+    rw [BitVec.shiftLeft_eq_mul_twoPow, show BitVec.twoPow 64 35 = 34359738368#64 by decide,
+        bv64_toInt_mul_no_ovf _ _ (by rw [h2p]; omega) (by rw [h2p]; omega), h2p]
+  apply BitVec.eq_of_toInt_eq
+  rw [BitVec.toInt_sshiftRight, BitVec.toInt_sshiftRight, int_shiftRight_eq_ediv, int_shiftRight_eq_ediv, hz]
+  omega
+
 private theorem simBlock_opt_mlkem_mont (r0 : CallerRegs) :
-    ∃ r', SimBlock opt_mlkem_mont_inss r0 r' ∧ r'.a0 = mlkemMontSpec r0.a0 := by
+    ∃ r', SimBlock opt_mlkem_mont_inss r0 r' ∧ r'.a0 = mlkemMontShortBv r0.a0 := by
   refine ⟨_,
-    sim_lui (sw_a1 _) ;;
-    sim_addi g_a1 (sw_a2 _) ;;
-    sim_addi g_a1 (sw_a1 _) ;;
-    sim_mul g_a0 g_a2 (sw_a2 _) ;;
-    sim_slli g_a2 (sw_a2 _) ;;
-    sim_srai g_a2 (sw_a2 _) ;;
-    sim_mul g_a2 g_a1 (sw_a2 _) ;;
-    sim_add g_a0 g_a2 (sw_a0 _) ;;
-    sim_srai g_a0 (sw_a0 _) ;; simBlock_nil, ?_⟩
-  dsimp only [mlkemMontSpec]
-  rw [mlkem_qinv_const_eq, mlkem_q_const_eq]; rfl
+    sim_slli g_a0 (sw_a0 _) ;; sim_lui (sw_a1 _) ;; sim_mul g_a0 g_a1 (sw_a1 _) ;;
+    sim_srai g_a1 (sw_a1 _) ;; sim_lui (sw_a2 _) ;; sim_mul g_a1 g_a2 (sw_a1 _) ;;
+    sim_add g_a0 g_a1 (sw_a0 _) ;; sim_srai g_a0 (sw_a0 _) ;; simBlock_nil, rfl⟩
 
 private theorem simBlock_ref_mlkem_mont (r0 : CallerRegs) :
     ∃ r', SimBlock ref_mlkem_mont_inss r0 r' ∧
@@ -922,15 +969,16 @@ theorem opt_mlkem_mont_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : Mlkem
     ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
      regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
   rcases simBlock_opt_mlkem_mont r0 with ⟨r1, hSim, ha0⟩
-  have hEx := execRv64Func_simBlock_ret opt_mlkem_mont_body opt_mlkem_mont_inss 1 r0 r1 regs
+  have hEx := execRv64Func_simBlock_ret opt_mlkem_mont_body opt_mlkem_mont_inss 2 r0 r1 regs
     (by decide) opt_mlkem_mont_map_decode (callerRegs_agrees_init regs) hSim hPre.1
-  have hFuel : opt_mlkem_mont_body.length + 1 + 1 = 11 := rfl
+  have hFuel : opt_mlkem_mont_body.length + 1 + 2 = 11 := rfl
   rw [hFuel] at hEx
   have ⟨hCong, hBLo, hBHi⟩ := mlkem_montgomery_congruence_and_bound (regs 10#5) hPre.2.1 hPre.2.2
   dsimp only at hEx ⊢
   rw [opt_mlkem_mont_words_eq]
   have hOutEq : readReg3 (execRv64Func 11 (mkRv64CallState (opt_mlkem_mont_body ++ [0x00008067#32]) regs)) 10#5 =
-      mlkemMontSpec (regs 10#5) := (g_a0_s hEx.2.2.2.1).trans ha0
+      mlkemMontSpec (regs 10#5) :=
+    ((g_a0_s hEx.2.2.2.1).trans ha0).trans (mlkemMontShortBv_eq (regs 10#5) hPre.2.1 hPre.2.2)
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, hOutEq, ?_, ?_, ?_, hEx.2.2.2.2.1, hEx.2.2.2.2.2.1, hEx.2.2.2.2.2.2⟩
   · rw [hOutEq]; exact hCong
   · rw [hOutEq]; exact hBLo
@@ -964,15 +1012,15 @@ private theorem opt_mlkem_mont_body_alu : opt_mlkem_mont_body.all isStraightLine
 
 private theorem opt_mlkem_mont_ct_some :
     checkBlockCt (opt_mlkem_mont_body ++ [0x00008067#32]) MLKEM_MONT_SECRET_MASK =
-      some (taintMaskOf [10#5, 12#5]) := by
+      some (taintMaskOf [10#5, 11#5]) := by
   rw [checkBlockCt_eq_dec, List.map_append, opt_mlkem_mont_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Montgomery Reduction (`14 → 10` insns).** -/
+/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Montgomery Reduction (`14 → 9` insns).** -/
 theorem mlkem_montgomery_rv64_equiv :
     LeafFuncSysCtEquiv ref_mlkem_mont_words opt_mlkem_mont_words 15 11 10#5
       MLKEM_MONT_SECRET_MASK MlkemMontPre ∧
-    opt_mlkem_mont_words.length = 10 ∧ ref_mlkem_mont_words.length = 14 ∧
+    opt_mlkem_mont_words.length = 9 ∧ ref_mlkem_mont_words.length = 14 ∧
     opt_mlkem_mont_words.length < ref_mlkem_mont_words.length := by
   refine ⟨⟨⟨?_, ?_⟩, ?_, ?_⟩, rfl, rfl, by decide⟩
   · intro regs hPre
@@ -991,7 +1039,7 @@ theorem mlkem_montgomery_rv64_equiv :
   · intro st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
     rw [opt_mlkem_mont_words_eq] at hHi hC1 hC2 ⊢
     exact (checkLeafCt_trace_sound_pmp opt_mlkem_mont_body 0x00008067#32 0#5 1#5 0#12
-      MLKEM_MONT_SECRET_MASK (taintMaskOf [10#5, 12#5])
+      MLKEM_MONT_SECRET_MASK (taintMaskOf [10#5, 11#5])
       st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
       opt_mlkem_mont_body_alu dec_retP opt_mlkem_mont_ct_some).1
 
@@ -1060,7 +1108,6 @@ private theorem dec_mb_lui5      : decodeStage3 0x000055B7#32 = .base (.lui 11#5
 private theorem dec_mb_addi_v    : decodeStage3 0xEBF58593#32 = .base (.addi 11#5 11#5 (-321#12)) := by decide
 private theorem dec_mb_lui1_a2   : decodeStage3 0x00001637#32 = .base (.lui 12#5 1#20) := by decide
 private theorem dec_mb_addi_q_a2 : decodeStage3 0xD0160613#32 = .base (.addi 12#5 12#5 (-767#12)) := by decide
-private theorem dec_mb_mul2      : decodeStage3 0x02C585B3#32 = .mul 11#5 11#5 12#5 := by decide
 
 private theorem dec_mbr_addi1    : decodeStage3 0x00100693#32 = .base (.addi 13#5 0#5 1#12) := by decide
 private theorem dec_mbr_slli25   : decodeStage3 0x01969693#32 = .base (.slli 13#5 13#5 25#6) := by decide
@@ -3265,26 +3312,25 @@ theorem keccak_theta_d_rv64_equiv :
 
 /-! ### Section 6: 5 Constructive Kernel-Rejected Adversarial PQC Mutants -/
 
-/-- Mutant 1 (`mlkem_wrong_qinv_3328`): flips `QINV` from `3327` (`-769`) to `3328` (`-768`).
+/-- Mutant 1 (`mlkem_wrong_qinv_3328`): changes `QINV` from `3327` (`lui 6654`) to `3328` (`lui 6656`).
     Refuted constructively at `a = 20`: true ML-KEM yields `51` while mutant yields `52`! -/
 def mut_mlkem_qinv_3328_words : List (BitVec 32) :=
-  [0x000015B7#32, 0xD0058613#32] ++ opt_mlkem_mont_words.drop 2
+  [0x02351513#32, 0x01A005B7#32] ++ opt_mlkem_mont_words.drop 2
 
-private def mut_mlkem_qinv_3328_body : List (BitVec 32) := mut_mlkem_qinv_3328_words.take 9
+private def mut_mlkem_qinv_3328_body : List (BitVec 32) := mut_mlkem_qinv_3328_words.take 8
 private theorem mut_mlkem_qinv_3328_words_eq :
     mut_mlkem_qinv_3328_words = mut_mlkem_qinv_3328_body ++ [0x00008067#32] := rfl
-private theorem dec_mut1_qinv3328 : decodeStage3 0xD0058613#32 = .base (.addi 12#5 11#5 (-768#12)) := by decide
+private theorem dec_mut1_qinv3328 : decodeStage3 0x01A005B7#32 = .base (.lui 11#5 6656#20) := by decide
 
 private def mut_mlkem_qinv_3328_inss : List Stage3Instr :=
-  [.base (.lui 11#5 1#20), .base (.addi 12#5 11#5 (-768#12))] ++ opt_mlkem_mont_inss.drop 2
+  [.base (.slli 10#5 10#5 35#6), .base (.lui 11#5 6656#20)] ++ opt_mlkem_mont_inss.drop 2
 
 private theorem mut_mlkem_qinv_3328_map_decode :
     mut_mlkem_qinv_3328_body.map decodeStage3 = mut_mlkem_qinv_3328_inss := by
   simp only [mut_mlkem_qinv_3328_body, mut_mlkem_qinv_3328_words, opt_mlkem_mont_words,
     mut_mlkem_qinv_3328_inss, opt_mlkem_mont_inss, List.take, List.drop, List.cons_append,
     List.nil_append, List.map_cons, List.map_nil,
-    dec_mm_lui_a1, dec_mut1_qinv3328, dec_mm_addi_q, dec_mm_mul1, dec_mm_slli48, dec_mm_srai48,
-    dec_mm_mul2, dec_mm_add0, dec_mm_srai16]
+    dec_ms_00, dec_mut1_qinv3328, dec_ms_02, dec_ms_03, dec_ms_04, dec_mb_mul2, dec_ms_06, dec_ms_07]
 
 theorem mutant_mlkem_wrong_qinv_3328_rejected :
     ¬ LeafFuncEquiv ref_mlkem_mont_words mut_mlkem_qinv_3328_words 15 11 10#5 MlkemMontPre := by
@@ -3298,14 +3344,14 @@ theorem mutant_mlkem_wrong_qinv_3328_rejected :
   let r0 : CallerRegs := ⟨0#64, 0#64, 0#64, 20#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64⟩
   have hSimM : ∃ r', SimBlock mut_mlkem_qinv_3328_inss r0 r' ∧ r'.a0 = 52#64 := by
     refine ⟨_,
-      sim_lui (sw_a1 _) ;; sim_addi g_a1 (sw_a2 _) ;; sim_addi g_a1 (sw_a1 _) ;;
-      sim_mul g_a0 g_a2 (sw_a2 _) ;; sim_slli g_a2 (sw_a2 _) ;; sim_srai g_a2 (sw_a2 _) ;;
-      sim_mul g_a2 g_a1 (sw_a2 _) ;; sim_add g_a0 g_a2 (sw_a0 _) ;; sim_srai g_a0 (sw_a0 _) ;; simBlock_nil,
+      sim_slli g_a0 (sw_a0 _) ;; sim_lui (sw_a1 _) ;; sim_mul g_a0 g_a1 (sw_a1 _) ;;
+      sim_srai g_a1 (sw_a1 _) ;; sim_lui (sw_a2 _) ;; sim_mul g_a1 g_a2 (sw_a1 _) ;;
+      sim_add g_a0 g_a1 (sw_a0 _) ;; sim_srai g_a0 (sw_a0 _) ;; simBlock_nil,
       by decide⟩
   rcases hSimM with ⟨rM, hSM, hMa0⟩
-  have hExM := execRv64Func_simBlock_ret mut_mlkem_qinv_3328_body mut_mlkem_qinv_3328_inss 1 r0 rM regs
+  have hExM := execRv64Func_simBlock_ret mut_mlkem_qinv_3328_body mut_mlkem_qinv_3328_inss 2 r0 rM regs
     (by decide) mut_mlkem_qinv_3328_map_decode (callerRegs_agrees_init regs) hSM rfl
-  have hFuelM : mut_mlkem_qinv_3328_body.length + 1 + 1 = 11 := rfl
+  have hFuelM : mut_mlkem_qinv_3328_body.length + 1 + 2 = 11 := rfl
   rw [hFuelM] at hExM
   have hB : readReg3 (execRv64Func 11 (mkRv64CallState mut_mlkem_qinv_3328_words regs)) 10#5 = 52#64 := by
     rw [mut_mlkem_qinv_3328_words_eq]; exact (g_a0 _ hExM.2.2.2.1).trans hMa0
@@ -3460,12 +3506,12 @@ theorem mutant_keccak_chi_secret_load_ld_rejected :
 /-! ### Section 7: Unified PQC Headline Bundle & Explicit Axiom Verification -/
 
 /-- **Unified Post-Quantum & Modern Constant-Time RV64IM Headline Bundle:**
-    Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 119` insns,
-    `-24.2%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`) + all 5 constructive kernel-rejected
+    Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 118` insns,
+    `-24.8%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`) + all 5 constructive kernel-rejected
     adversarial PQC mutants. -/
 theorem superopt_pqc_headline_bundle :
     (LeafFuncSysCtEquiv ref_mlkem_mont_words opt_mlkem_mont_words 15 11 10#5 MLKEM_MONT_SECRET_MASK MlkemMontPre ∧
-     opt_mlkem_mont_words.length = 10 ∧ ref_mlkem_mont_words.length = 14 ∧ opt_mlkem_mont_words.length < ref_mlkem_mont_words.length) ∧
+     opt_mlkem_mont_words.length = 9 ∧ ref_mlkem_mont_words.length = 14 ∧ opt_mlkem_mont_words.length < ref_mlkem_mont_words.length) ∧
     (LeafFuncSysCtEquiv ref_mlkem_barrett_words opt_mlkem_barrett_words 16 12 10#5 MLKEM_BARRETT_SECRET_MASK MlkemBarrettPre ∧
      opt_mlkem_barrett_words.length = 10 ∧ ref_mlkem_barrett_words.length = 15 ∧ opt_mlkem_barrett_words.length < ref_mlkem_barrett_words.length) ∧
     (LeafFuncSysCtEquiv ref_mlkem_ntt_words opt_mlkem_ntt_words 19 14 10#5 MLKEM_NTT_SECRET_MASK MlkemNttPre ∧
