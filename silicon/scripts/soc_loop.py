@@ -722,10 +722,28 @@ def report_eda(eda: dict[str, Any], require: bool) -> tuple[list[str], list[str]
     return failed, skipped
 
 
-def matches_commit(path: pathlib.Path) -> bool | None:
-    """Whether `path` equals the version in the current commit; None if git cannot tell."""
-    rc, _, _ = run_cmd(["git", "diff", "--quiet", "HEAD", "--", str(path)])
-    return {0: True, 1: False}.get(rc)
+def git_state(path: pathlib.Path) -> str | None:
+    """"differs" if `path` is not the version in the index, which the next commit takes. Otherwise
+    "committed" if the current commit has that version too, else "staged". None if git cannot tell."""
+    for state, against in (("differs", []), ("staged", ["HEAD"])):
+        rc, _, _ = run_cmd(["git", "diff", "--quiet", *against, "--", str(path)], cwd=path.parent)
+        if rc != 0:
+            return {1: state}.get(rc)
+    return "committed"
+
+
+def emitted_rtl_error(state: str | None, publish: bool) -> str | None:
+    """Why the run cannot go on with the emitted Verilog in `state` (see `git_state`), or None."""
+    if state == "differs":
+        return (
+            "silicon/rtl/physproof_soc.v in git is not what the Lean sources emit.\n"
+            "This run has written the emitted file. Look at `git diff -- silicon/rtl`, then add it to the commit\n"
+            "with `git add silicon/rtl/physproof_soc.v` and run the check again. To emit it without this script:\n"
+            "    cd integration && lake exe emit_soc ../silicon"
+        )
+    if publish and state != "committed":
+        return "refusing to publish: the emitted Verilog is not the committed file"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -807,11 +825,17 @@ def main(argv: list[str] | None = None) -> int:
         print(out_emit)
         return rc_emit
     rtl_path = ROOT / "rtl" / "physproof_soc.v"
-    rtl_committed = matches_commit(rtl_path)
-    committed_note = {True: "equal to", False: "DIFFERS from", None: "not compared with"}[rtl_committed]
-    print(f"[3/5 EMIT RTL] PASS ({dt_emit}s, {rtl_path.stat().st_size} B, {committed_note} the committed file)")
-    if args.publish and not rtl_committed:
-        print("ERROR: refusing to publish: the emitted Verilog is not the committed file", file=sys.stderr)
+    rtl_state = git_state(rtl_path)
+    rtl_error = emitted_rtl_error(rtl_state, args.publish)
+    state_note = {
+        "committed": "equal to the committed file",
+        "staged": "equal to the staged file, which is not committed yet",
+        "differs": "DIFFERS from the version in git",
+        None: "not compared with the committed file: git cannot tell",
+    }[rtl_state]
+    print(f"[3/5 EMIT RTL] {'FAIL' if rtl_error else 'PASS'} ({dt_emit}s, {rtl_path.stat().st_size} B, {state_note})")
+    if rtl_error:
+        print(f"ERROR: {rtl_error}", file=sys.stderr)
         return 1
 
     if do_stream:
@@ -881,7 +905,7 @@ def main(argv: list[str] | None = None) -> int:
             "bytes": rtl_path.stat().st_size,
             "sha256": sha256_file(rtl_path),
             "emit_elapsed_s": dt_emit,
-            "matches_commit": rtl_committed,
+            "matches_commit": None if rtl_state is None else rtl_state == "committed",
         },
         "soc_wasm": wasm_res,
         "eda": eda_res,

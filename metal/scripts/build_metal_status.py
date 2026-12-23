@@ -480,7 +480,7 @@ def build_metal_status(
                 "in_tcb": True,
                 "status": noetheron[0],
                 "proof_surface": "#![no_std] #![forbid(unsafe_code)] BLAKE3-256 + 13-op ConvCert + RegVM + Z^7 Dim + Stoch_QBS + ArbBall DyadicLBInt (0 floats, 0 external deps)",
-                "metric": f"{noetheron_loc:,} LOC (<=2,200) · {noetheron[1]}",
+                "metric": f"{noetheron_loc:,} LOC · {noetheron[1]}",
             },
             {
                 "id": "rv64-stage0",

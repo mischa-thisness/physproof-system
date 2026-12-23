@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Unit tests for the mutant check and the EDA verdict in silicon/scripts/soc_loop.py."""
+"""Unit tests for the mutant check, the emitted Verilog and the EDA verdict in silicon/scripts/soc_loop.py."""
 from __future__ import annotations
 
 import contextlib
 import io
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -155,6 +156,75 @@ class MutantFileTests(unittest.TestCase):
         self.assertFalse(self.check((1, f"{KILL}\n{sorry_cx}"), (0, CONTROL_OK))["killed_by_lean"])
         sorry_ctl = f"'{NS}.mutant99_is_zero' depends on axioms: [propext, sorryAx]"
         self.assertFalse(self.check((1, f"{KILL}\n{CX_OK}"), (0, sorry_ctl))["killed_by_lean"])
+
+
+class EmittedRtlTests(unittest.TestCase):
+    """`main` with the Lean and Rust stages replaced, in a small repository of its own."""
+
+    def setUp(self) -> None:
+        repo = tempfile.TemporaryDirectory()
+        self.addCleanup(repo.cleanup)
+        self.root = pathlib.Path(repo.name) / "silicon"
+        self.rtl = self.root / "rtl" / "physproof_soc.v"
+        self.rtl.parent.mkdir(parents=True)
+        self.rtl.write_text("module committed;\n", encoding="utf-8")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "x")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def run_main(self, emitted: str) -> tuple[int, str]:
+        real_run_cmd = sl.run_cmd
+
+        def run_cmd(cmd: list[str], **kwargs: object) -> tuple[int, str, float]:
+            if cmd[0] == "git":
+                return real_run_cmd(cmd, **kwargs)
+            if "emit_soc" in cmd:
+                self.rtl.write_text(emitted, encoding="utf-8")
+            return 0, "", 0.0
+
+        stages = {
+            "ROOT": self.root,
+            "find_bin": lambda *_: "lake",
+            "run_cmd": run_cmd,
+            "stage_lean_axioms": lambda _: {"passed": True, "theorems": [], "theorem_count": 0, "elapsed_s": 0},
+            "stage_mutants": lambda _: {"passed": True},
+            "print_mutants": lambda _: None,
+            "stage_rust_wasm": lambda: {"passed": False},  # ends the run
+        }
+        out = io.StringIO()
+        with mock.patch.multiple(sl, **stages), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = sl.main(["--no-eda"])
+        return rc, out.getvalue()
+
+    def test_same_verilog_goes_on_to_the_next_stage(self) -> None:
+        _, out = self.run_main("module committed;\n")
+        self.assertIn("equal to the committed file", out)
+        self.assertIn("SOC.WASM", out)
+
+    def test_other_verilog_fails_until_it_is_staged(self) -> None:
+        rc, out = self.run_main("module changed;\n")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("SOC.WASM", out)
+        self.assertIn("lake exe emit_soc ../silicon", out)
+        self.git("add", "rtl")
+        _, out = self.run_main("module changed;\n")
+        self.assertIn("equal to the staged file, which is not committed yet", out)
+        self.assertIn("SOC.WASM", out)
+
+    def test_a_wrong_file_staged_for_the_next_commit_fails(self) -> None:
+        self.rtl.write_text("module wrong;\n", encoding="utf-8")
+        self.git("add", "rtl")
+        rc, out = self.run_main("module committed;\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("DIFFERS from the version in git", out)
+
+    def test_publish_needs_the_committed_file(self) -> None:
+        self.assertIsNone(sl.emitted_rtl_error("committed", publish=True))
+        for state in ("staged", "differs", None):
+            self.assertIsNotNone(sl.emitted_rtl_error(state, publish=True), state)
 
 
 class EdaTests(unittest.TestCase):

@@ -1527,6 +1527,11 @@ impl SocMachine {
     pub fn mmu_walks(&self) -> u64 { self.arch.mmu_walks }
     pub fn reg(&self, idx: usize) -> u64 { self.arch.r(idx) }
     pub fn read_mem_u64(&self, addr: u64) -> u64 { self.mem_u64(addr) }
+    pub fn pc(&self) -> u64 { self.arch.pc }
+    pub fn priv_mode(&self) -> u8 { self.arch.priv_mode }
+    pub fn dram(&self) -> &[u8] { &self.mem }
+    /// The value that a `csrr` in M-mode would read now.
+    pub fn csr(&self, csr: u16) -> u64 { self.arch.read_csr(csr, self.merasure, self.mtoggle) }
 }
 
 // =============================================================================
