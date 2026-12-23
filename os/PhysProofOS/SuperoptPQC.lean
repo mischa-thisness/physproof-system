@@ -16,17 +16,17 @@ and **NIST FIPS 202 `Keccak-f[1600]` (SHA-3 / SHAKE)** — strictly zero solver 
 
 | Target Kernel | Baseline | Superoptimized | Compression | Branches | CT & Frame |
 | :--- | ---: | ---: | ---: | :---: | :---: |
-| `mlkem_montgomery_reduce` (FIPS 203 $q=3329$, $\text{QINV}=3327$) | 14 insns (56 B) | 10 insns (40 B) | -28.6% | 0 -> 0 | Locked-PMP CT |
-| `mlkem_barrett_reduce` (FIPS 203 $v=20159$, $|r| \le 1664$) | 15 insns (60 B) | 11 insns (44 B) | -26.7% | 0 -> 0 | Locked-PMP CT |
-| `mlkem_ntt_butterfly` (FIPS 203 Cooley–Tukey NTT) | 18 insns (72 B) | 13 insns (52 B) | -27.8% | 0 -> 0 | Locked-PMP CT |
+| `mlkem_montgomery_reduce` (FIPS 203 $q=3329$, $\text{QINV}=3327$) | 14 insns (56 B) | 9 insns (36 B) | -35.7% | 0 -> 0 | Locked-PMP CT |
+| `mlkem_barrett_reduce` (FIPS 203 $v=20159$, $|r| \le 1664$) | 15 insns (60 B) | 10 insns (40 B) | -33.3% | 0 -> 0 | Locked-PMP CT |
+| `mlkem_ntt_butterfly` (FIPS 203 Cooley–Tukey NTT) | 18 insns (72 B) | 12 insns (48 B) | -33.3% | 0 -> 0 | Locked-PMP CT |
 | `x25519_cswap_limb` (RFC 7748 §5 branchless `cswap`) | 10 insns (40 B) | 6 insns (24 B) | -40.0% | 0 -> 0 | Locked-PMP CT |
 | `x25519_carry_fold_25519` (RFC 7748 $\mathbb{F}_{2^{255}-19}$ 5×51-bit) | 68 insns (272 B) | 55 insns (220 B) | -19.1% | 0 -> 0 | Locked-PMP CT |
-| `keccak_chi_row` (FIPS 202 §3.2.4 5-lane $\chi$ row) | 21 insns (84 B) | 18 insns (72 B) | -14.3% | 0 -> 0 | Locked-PMP CT |
+| `keccak_chi_row` (FIPS 202 §3.2.4 5-lane $\chi$ row) | 21 insns (84 B) | 16 insns (64 B) | -23.8% | 0 -> 0 | Locked-PMP CT |
 | `keccak_theta_d_step` (FIPS 202 §3.2.1 $\theta$ parity + $D$) | 11 insns (44 B) | 9 insns (36 B) | -18.2% | 0 -> 0 | Locked-PMP CT |
-| **Combined 7-Kernel PQC Suite** | **157 insns (628 B)** | **122 insns (488 B)** | **-22.3%** | **0 -> 0** | **100% Kernel-Checked** |
+| **Combined 7-Kernel PQC Suite** | **157 insns (628 B)** | **117 insns (468 B)** | **-25.5%** | **0 -> 0** | **100% Kernel-Checked** |
 
 Includes **5 constructive kernel-rejected adversarial PQC mutants**:
-1. `mlkem_wrong_qinv_3328` (1-bit LSB flip `QINV: 3327 -> 3328`, refuted at `a = 20`: `51 ≠ 52`);
+1. `mlkem_wrong_qinv_3328` (`QINV` off by one: `3327 -> 3328`, refuted at `a = 20`: `51 ≠ 52`);
 2. `mlkem_secret_branch_blt` (`blt a0, zero, +8` timing leak rejected by `checkBlockCtOk = false`);
 3. `x25519_wrong_fold_const_17` (fold constant `19 -> 17`, refuted at `H = 2^255 - 19`);
 4. `x25519_secret_cswap_branch` (`beq a2, zero, +8` scalar-bit leak rejected by `checkBlockCtOk = false`);
@@ -718,7 +718,7 @@ private theorem int_shiftRight_eq_ediv (x : Int) (k : Nat) : x >>> k = x / (2 ^ 
     obtain ⟨d, hd⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt (Nat.two_pow_pos k))
     rw [hd]; rfl
 
-/-! ### Section 2: NIST FIPS 203 `ML-KEM` Montgomery Reduction (`14 → 10` insns, `-28.6%`) -/
+/-! ### Section 2: NIST FIPS 203 `ML-KEM` Montgomery Reduction (`14 → 9` insns, `-35.7%`) -/
 
 /-- NIST FIPS 203 ML-KEM prime modulus $q = 3329$ and Montgomery constant $\text{QINV} = 3327$
     ($q \cdot 3327 = 169 \cdot 2^{16} - 1 \equiv -1 \pmod{2^{16}}$). -/
@@ -740,19 +740,17 @@ def MlkemMontPre (regs : BitVec 5 → BitVec 64) : Prop :=
 
 def MLKEM_MONT_SECRET_MASK : TaintMask := taintMaskOf [10#5]
 
-/-- Superoptimized RV64IM ML-KEM Montgomery reduction (10 insns / 40 B, 3 regs `a0..a2`,
-    sharing a single `lui a1, 1` to materialize both `3327` and `3329`). -/
+/-- Short RV64IM ML-KEM Montgomery reduction (9 insns / 36 B, 3 regs `a0..a2`), see `mlkemMontShortBv`. -/
 def opt_mlkem_mont_words : List (BitVec 32) := [
-  0x000015B7#32,  -- +00: lui a1, 1
-  0xCFF58613#32,  -- +04: addi a2, a1, -769  (3327 = QINV)
-  0xD0158593#32,  -- +08: addi a1, a1, -767  (3329 = Q)
-  0x02C50633#32,  -- +0c: mul a2, a0, a2
-  0x03061613#32,  -- +10: slli a2, a2, 48
-  0x43065613#32,  -- +14: srai a2, a2, 48
-  0x02B60633#32,  -- +18: mul a2, a2, a1
-  0x00C50533#32,  -- +1c: add a0, a0, a2
-  0x41055513#32,  -- +20: srai a0, a0, 16
-  0x00008067#32   -- +24: ret
+  0x02351513#32,  -- +00: slli a0, a0, 35
+  0x019FE5B7#32,  -- +04: lui a1, 6654
+  0x02B505B3#32,  -- +08: mul a1, a0, a1
+  0x4195D593#32,  -- +0c: srai a1, a1, 25
+  0x00D01637#32,  -- +10: lui a2, 3329
+  0x02C585B3#32,  -- +14: mul a1, a1, a2
+  0x00B50533#32,  -- +18: add a0, a0, a1
+  0x43355513#32,  -- +1c: srai a0, a0, 51
+  0x00008067#32   -- +20: ret
 ]
 
 /-- Baseline RV64IM ML-KEM Montgomery reduction (14 insns / 56 B, 6 regs `a0..a5`). -/
@@ -773,21 +771,25 @@ def ref_mlkem_mont_words : List (BitVec 32) := [
   0x00008067#32   -- +34: ret
 ]
 
-private def opt_mlkem_mont_body : List (BitVec 32) := opt_mlkem_mont_words.take 9
+private def opt_mlkem_mont_body : List (BitVec 32) := opt_mlkem_mont_words.take 8
 private def ref_mlkem_mont_body : List (BitVec 32) := ref_mlkem_mont_words.take 13
 private theorem opt_mlkem_mont_words_eq : opt_mlkem_mont_words = opt_mlkem_mont_body ++ [0x00008067#32] := rfl
 private theorem ref_mlkem_mont_words_eq : ref_mlkem_mont_words = ref_mlkem_mont_body ++ [0x00008067#32] := rfl
 
 -- One-time decode lemmas for ML-KEM Montgomery
+private theorem dec_ms_00 : decodeStage3 0x02351513#32 = .base (.slli 10#5 10#5 35#6) := by decide
+private theorem dec_ms_01 : decodeStage3 0x019FE5B7#32 = .base (.lui 11#5 6654#20) := by decide
+private theorem dec_ms_02 : decodeStage3 0x02B505B3#32 = .mul 11#5 10#5 11#5 := by decide
+private theorem dec_ms_03 : decodeStage3 0x4195D593#32 = .base (.srai 11#5 11#5 25#6) := by decide
+private theorem dec_ms_04 : decodeStage3 0x00D01637#32 = .base (.lui 12#5 3329#20) := by decide
+private theorem dec_mb_mul2      : decodeStage3 0x02C585B3#32 = .mul 11#5 11#5 12#5 := by decide
+private theorem dec_ms_06 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
+private theorem dec_ms_07 : decodeStage3 0x43355513#32 = .base (.srai 10#5 10#5 51#6) := by decide
 private theorem dec_mm_lui_a1    : decodeStage3 0x000015B7#32 = .base (.lui 11#5 1#20) := by decide
-private theorem dec_mm_addi_qinv : decodeStage3 0xCFF58613#32 = .base (.addi 12#5 11#5 (-769#12)) := by decide
 private theorem dec_mm_addi_q    : decodeStage3 0xD0158593#32 = .base (.addi 11#5 11#5 (-767#12)) := by decide
-private theorem dec_mm_mul1      : decodeStage3 0x02C50633#32 = .mul 12#5 10#5 12#5 := by decide
 private theorem dec_mm_slli48    : decodeStage3 0x03061613#32 = .base (.slli 12#5 12#5 48#6) := by decide
 private theorem dec_mm_srai48    : decodeStage3 0x43065613#32 = .base (.srai 12#5 12#5 48#6) := by decide
 private theorem dec_mm_mul2      : decodeStage3 0x02B60633#32 = .mul 12#5 12#5 11#5 := by decide
-private theorem dec_mm_add0      : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := by decide
-private theorem dec_mm_srai16    : decodeStage3 0x41055513#32 = .base (.srai 10#5 10#5 16#6) := by decide
 
 private theorem dec_mmr_qinv     : decodeStage3 0xCFF58593#32 = .base (.addi 11#5 11#5 (-769#12)) := by decide
 private theorem dec_mmr_mul1     : decodeStage3 0x02B50633#32 = .mul 12#5 10#5 11#5 := by decide
@@ -801,9 +803,9 @@ private theorem dec_mmr_srai48   : decodeStage3 0x4307D793#32 = .base (.srai 15#
 private theorem dec_mmr_mov05    : decodeStage3 0x00078513#32 = .base (.addi 10#5 15#5 0#12) := by decide
 
 private def opt_mlkem_mont_inss : List Stage3Instr := [
-  .base (.lui 11#5 1#20), .base (.addi 12#5 11#5 (-769#12)), .base (.addi 11#5 11#5 (-767#12)),
-  .mul 12#5 10#5 12#5, .base (.slli 12#5 12#5 48#6), .base (.srai 12#5 12#5 48#6),
-  .mul 12#5 12#5 11#5, .base (.add 10#5 10#5 12#5), .base (.srai 10#5 10#5 16#6)
+  .base (.slli 10#5 10#5 35#6), .base (.lui 11#5 6654#20), .mul 11#5 10#5 11#5,
+  .base (.srai 11#5 11#5 25#6), .base (.lui 12#5 3329#20), .mul 11#5 11#5 12#5,
+  .base (.add 10#5 10#5 11#5), .base (.srai 10#5 10#5 51#6)
 ]
 
 private def ref_mlkem_mont_inss : List Stage3Instr := [
@@ -816,8 +818,7 @@ private def ref_mlkem_mont_inss : List Stage3Instr := [
 
 private theorem opt_mlkem_mont_map_decode : opt_mlkem_mont_body.map decodeStage3 = opt_mlkem_mont_inss := by
   simp only [opt_mlkem_mont_body, opt_mlkem_mont_words, opt_mlkem_mont_inss, List.take, List.map_cons, List.map_nil,
-    dec_mm_lui_a1, dec_mm_addi_qinv, dec_mm_addi_q, dec_mm_mul1, dec_mm_slli48, dec_mm_srai48,
-    dec_mm_mul2, dec_mm_add0, dec_mm_srai16]
+    dec_ms_00, dec_ms_01, dec_ms_02, dec_ms_03, dec_ms_04, dec_mb_mul2, dec_ms_06, dec_ms_07]
 
 private theorem ref_mlkem_mont_map_decode : ref_mlkem_mont_body.map decodeStage3 = ref_mlkem_mont_inss := by
   simp only [ref_mlkem_mont_body, ref_mlkem_mont_words, ref_mlkem_mont_inss, List.take, List.map_cons, List.map_nil,
@@ -872,20 +873,66 @@ theorem mlkem_montgomery_congruence_and_bound (a : BitVec 64)
   unfold MLKEM_Q at hLo hHi ⊢
   omega
 
+/-- The same reduction on `a * 2^35`: `3327 * 2^13` and `3329 * 2^12` are one `lui` each, and the shift that
+    selects the low 16 bits of `a * 3327` leaves them at the right place for the second product. Unlike
+    `mlkemMontSpec` it needs `a + u * 3329 < 2^28`, so that nothing is shifted out. -/
+private def mlkemMontShortBv (a : BitVec 64) : BitVec 64 :=
+  let hi := a <<< 35
+  let u := BitVec.sshiftRight (hi * ((6654#20 ++ 0#12).signExtend 64)) 25
+  BitVec.sshiftRight (hi + u * ((3329#20 ++ 0#12).signExtend 64)) 51
+
+private theorem mlkemMontShortBv_eq (a : BitVec 64)
+    (hLo : -(MLKEM_Q * 32768) + 1 ≤ a.toInt) (hHi : a.toInt ≤ MLKEM_Q * 32768) :
+    mlkemMontShortBv a = mlkemMontSpec a := by
+  unfold mlkemMontShortBv mlkemMontSpec; dsimp only
+  have h1 : (a <<< 35) * ((6654#20 ++ 0#12).signExtend 64) = (a * MLKEM_QINV_BV) <<< 48 := by
+    rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow, BitVec.mul_assoc, BitVec.mul_assoc]
+    congr 1
+  rw [h1]
+  let u := BitVec.sshiftRight ((a * MLKEM_QINV_BV) <<< 48) 48
+  have h2 : BitVec.sshiftRight ((a * MLKEM_QINV_BV) <<< 48) 25 = u <<< 23 := by
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [u, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_sshiftRight, hi, decide_true, Bool.true_and,
+      Nat.not_le.mpr hi, decide_false, Bool.not_false]
+    by_cases h : i < 23
+    · have h25 : 25 + i < 64 := by omega
+      have h48 : 25 + i < 48 := by omega
+      simp only [h, h25, h48, ↓reduceIte, decide_true, Bool.not_true, Bool.false_and, Bool.and_false]
+    · have hj : ¬ 64 ≤ i - 23 := by omega
+      have hs : 48 + (i - 23) = 25 + i := by omega
+      simp only [h, hj, hs, decide_false, Bool.not_false, Bool.true_and]
+  rw [h2]
+  have h3 : (u <<< 23) * ((3329#20 ++ 0#12).signExtend 64) = (u * MLKEM_Q_BV) <<< 35 := by
+    rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow, BitVec.mul_assoc, BitVec.mul_assoc]
+    congr 1
+  have h4 : a <<< 35 + (u * MLKEM_Q_BV) <<< 35 = (a + u * MLKEM_Q_BV) <<< 35 := by
+    simp only [BitVec.shiftLeft_eq_mul_twoPow, BitVec.add_mul]
+  rw [h3, h4]
+  have hQI : MLKEM_Q_BV.toInt = 3329 := by decide
+  have hu : -32768 ≤ u.toInt ∧ u.toInt ≤ 32767 := by
+    show -32768 ≤ (BitVec.sshiftRight _ 48).toInt ∧ (BitVec.sshiftRight _ 48).toInt ≤ 32767
+    rw [bv64_sext16_via_shift]; exact (bv64_sext16_toInt_bounds_and_mod _).1
+  have huq : (u * MLKEM_Q_BV).toInt = u.toInt * 3329 := by
+    rw [bv64_toInt_mul_no_ovf _ _ (by rw [hQI]; omega) (by rw [hQI]; omega), hQI]
+  unfold MLKEM_Q at hLo hHi
+  have hsum : (a + u * MLKEM_Q_BV).toInt = a.toInt + u.toInt * 3329 := by
+    rw [bv64_toInt_add_no_ovf _ _ (by rw [huq]; omega) (by rw [huq]; omega), huq]
+  show BitVec.sshiftRight ((a + u * MLKEM_Q_BV) <<< 35) 51 = BitVec.sshiftRight (a + u * MLKEM_Q_BV) 16
+  generalize a + u * MLKEM_Q_BV = z at hsum
+  have h2p : (34359738368#64).toInt = 34359738368 := by decide
+  have hz : (z <<< 35).toInt = z.toInt * 34359738368 := by
+    rw [BitVec.shiftLeft_eq_mul_twoPow, show BitVec.twoPow 64 35 = 34359738368#64 by decide,
+        bv64_toInt_mul_no_ovf _ _ (by rw [h2p]; omega) (by rw [h2p]; omega), h2p]
+  apply BitVec.eq_of_toInt_eq
+  rw [BitVec.toInt_sshiftRight, BitVec.toInt_sshiftRight, int_shiftRight_eq_ediv, int_shiftRight_eq_ediv, hz]
+  omega
+
 private theorem simBlock_opt_mlkem_mont (r0 : CallerRegs) :
-    ∃ r', SimBlock opt_mlkem_mont_inss r0 r' ∧ r'.a0 = mlkemMontSpec r0.a0 := by
+    ∃ r', SimBlock opt_mlkem_mont_inss r0 r' ∧ r'.a0 = mlkemMontShortBv r0.a0 := by
   refine ⟨_,
-    sim_lui (sw_a1 _) ;;
-    sim_addi g_a1 (sw_a2 _) ;;
-    sim_addi g_a1 (sw_a1 _) ;;
-    sim_mul g_a0 g_a2 (sw_a2 _) ;;
-    sim_slli g_a2 (sw_a2 _) ;;
-    sim_srai g_a2 (sw_a2 _) ;;
-    sim_mul g_a2 g_a1 (sw_a2 _) ;;
-    sim_add g_a0 g_a2 (sw_a0 _) ;;
-    sim_srai g_a0 (sw_a0 _) ;; simBlock_nil, ?_⟩
-  dsimp only [mlkemMontSpec]
-  rw [mlkem_qinv_const_eq, mlkem_q_const_eq]; rfl
+    sim_slli g_a0 (sw_a0 _) ;; sim_lui (sw_a1 _) ;; sim_mul g_a0 g_a1 (sw_a1 _) ;;
+    sim_srai g_a1 (sw_a1 _) ;; sim_lui (sw_a2 _) ;; sim_mul g_a1 g_a2 (sw_a1 _) ;;
+    sim_add g_a0 g_a1 (sw_a0 _) ;; sim_srai g_a0 (sw_a0 _) ;; simBlock_nil, rfl⟩
 
 private theorem simBlock_ref_mlkem_mont (r0 : CallerRegs) :
     ∃ r', SimBlock ref_mlkem_mont_inss r0 r' ∧
@@ -922,15 +969,16 @@ theorem opt_mlkem_mont_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : Mlkem
     ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
      regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
   rcases simBlock_opt_mlkem_mont r0 with ⟨r1, hSim, ha0⟩
-  have hEx := execRv64Func_simBlock_ret opt_mlkem_mont_body opt_mlkem_mont_inss 1 r0 r1 regs
+  have hEx := execRv64Func_simBlock_ret opt_mlkem_mont_body opt_mlkem_mont_inss 2 r0 r1 regs
     (by decide) opt_mlkem_mont_map_decode (callerRegs_agrees_init regs) hSim hPre.1
-  have hFuel : opt_mlkem_mont_body.length + 1 + 1 = 11 := rfl
+  have hFuel : opt_mlkem_mont_body.length + 1 + 2 = 11 := rfl
   rw [hFuel] at hEx
   have ⟨hCong, hBLo, hBHi⟩ := mlkem_montgomery_congruence_and_bound (regs 10#5) hPre.2.1 hPre.2.2
   dsimp only at hEx ⊢
   rw [opt_mlkem_mont_words_eq]
   have hOutEq : readReg3 (execRv64Func 11 (mkRv64CallState (opt_mlkem_mont_body ++ [0x00008067#32]) regs)) 10#5 =
-      mlkemMontSpec (regs 10#5) := (g_a0_s hEx.2.2.2.1).trans ha0
+      mlkemMontSpec (regs 10#5) :=
+    ((g_a0_s hEx.2.2.2.1).trans ha0).trans (mlkemMontShortBv_eq (regs 10#5) hPre.2.1 hPre.2.2)
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, hOutEq, ?_, ?_, ?_, hEx.2.2.2.2.1, hEx.2.2.2.2.2.1, hEx.2.2.2.2.2.2⟩
   · rw [hOutEq]; exact hCong
   · rw [hOutEq]; exact hBLo
@@ -964,15 +1012,15 @@ private theorem opt_mlkem_mont_body_alu : opt_mlkem_mont_body.all isStraightLine
 
 private theorem opt_mlkem_mont_ct_some :
     checkBlockCt (opt_mlkem_mont_body ++ [0x00008067#32]) MLKEM_MONT_SECRET_MASK =
-      some (taintMaskOf [10#5, 12#5]) := by
+      some (taintMaskOf [10#5, 11#5]) := by
   rw [checkBlockCt_eq_dec, List.map_append, opt_mlkem_mont_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Montgomery Reduction (`14 → 10` insns).** -/
+/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Montgomery Reduction (`14 → 9` insns).** -/
 theorem mlkem_montgomery_rv64_equiv :
     LeafFuncSysCtEquiv ref_mlkem_mont_words opt_mlkem_mont_words 15 11 10#5
       MLKEM_MONT_SECRET_MASK MlkemMontPre ∧
-    opt_mlkem_mont_words.length = 10 ∧ ref_mlkem_mont_words.length = 14 ∧
+    opt_mlkem_mont_words.length = 9 ∧ ref_mlkem_mont_words.length = 14 ∧
     opt_mlkem_mont_words.length < ref_mlkem_mont_words.length := by
   refine ⟨⟨⟨?_, ?_⟩, ?_, ?_⟩, rfl, rfl, by decide⟩
   · intro regs hPre
@@ -991,11 +1039,11 @@ theorem mlkem_montgomery_rv64_equiv :
   · intro st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
     rw [opt_mlkem_mont_words_eq] at hHi hC1 hC2 ⊢
     exact (checkLeafCt_trace_sound_pmp opt_mlkem_mont_body 0x00008067#32 0#5 1#5 0#12
-      MLKEM_MONT_SECRET_MASK (taintMaskOf [10#5, 12#5])
+      MLKEM_MONT_SECRET_MASK (taintMaskOf [10#5, 11#5])
       st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
       opt_mlkem_mont_body_alu dec_retP opt_mlkem_mont_ct_some).1
 
-/-! ### Section 3: NIST FIPS 203 `ML-KEM` Barrett Reduction (`15 → 11`) & Cooley–Tukey NTT Butterfly (`18 → 13`) -/
+/-! ### Section 3: NIST FIPS 203 `ML-KEM` Barrett Reduction (`15 → 10`) & Cooley–Tukey NTT Butterfly (`18 → 12`) -/
 
 def MLKEM_BARRETT_V_BV : BitVec 64 := 20159#64
 def MLKEM_BARRETT_R_BV : BitVec 64 := 0x02000000#64
@@ -1012,19 +1060,18 @@ def MlkemBarrettPre (regs : BitVec 5 → BitVec 64) : Prop :=
 
 def MLKEM_BARRETT_SECRET_MASK : TaintMask := taintMaskOf [10#5]
 
-/-- Superoptimized RV64IM ML-KEM Barrett reduction (11 insns / 44 B, 3 regs `a0..a2`). -/
+/-- Short RV64IM ML-KEM Barrett reduction (10 insns / 40 B, 4 regs `a0..a3`), see `mlkemBarrettShortBv`. -/
 def opt_mlkem_barrett_words : List (BitVec 32) := [
-  0x000055B7#32,  -- +00: lui a1, 5
-  0xEBF58593#32,  -- +04: addi a1, a1, -321  (20159 = v)
-  0x02B505B3#32,  -- +08: mul a1, a0, a1
-  0x02000637#32,  -- +0c: lui a2, 0x2000     (2^25)
-  0x00C585B3#32,  -- +10: add a1, a1, a2
-  0x41A5D593#32,  -- +14: srai a1, a1, 26
-  0x00001637#32,  -- +18: lui a2, 1
-  0xD0160613#32,  -- +1c: addi a2, a2, -767  (3329 = q)
-  0x02C585B3#32,  -- +20: mul a1, a1, a2
-  0x40B50533#32,  -- +24: sub a0, a0, a1
-  0x00008067#32   -- +28: ret
+  0x000015B7#32,  -- +00: lui a1, 1
+  0xD0158593#32,  -- +04: addi a1, a1, -767
+  0x00A50633#32,  -- +08: add a2, a0, a0
+  0x00B60633#32,  -- +0c: add a2, a2, a1
+  0x4EBED6B7#32,  -- +10: lui a3, 322541
+  0x02D60633#32,  -- +14: mul a2, a2, a3
+  0x42B65613#32,  -- +18: srai a2, a2, 43
+  0x02B60633#32,  -- +1c: mul a2, a2, a1
+  0x40C50533#32,  -- +20: sub a0, a0, a2
+  0x00008067#32   -- +24: ret
 ]
 
 /-- Baseline RV64IM ML-KEM Barrett reduction (15 insns / 60 B, 6 regs `a0..a5`). -/
@@ -1046,21 +1093,19 @@ def ref_mlkem_barrett_words : List (BitVec 32) := [
   0x00008067#32   -- +38: ret
 ]
 
-private def opt_mlkem_barrett_body : List (BitVec 32) := opt_mlkem_barrett_words.take 10
+private def opt_mlkem_barrett_body : List (BitVec 32) := opt_mlkem_barrett_words.take 9
 private def ref_mlkem_barrett_body : List (BitVec 32) := ref_mlkem_barrett_words.take 14
 private theorem opt_mlkem_barrett_words_eq : opt_mlkem_barrett_words = opt_mlkem_barrett_body ++ [0x00008067#32] := rfl
 private theorem ref_mlkem_barrett_words_eq : ref_mlkem_barrett_words = ref_mlkem_barrett_body ++ [0x00008067#32] := rfl
 
+private theorem dec_mb_02 : decodeStage3 0x00A50633#32 = .base (.add 12#5 10#5 10#5) := by decide
+private theorem dec_mb_03 : decodeStage3 0x00B60633#32 = .base (.add 12#5 12#5 11#5) := by decide
+private theorem dec_mb_04 : decodeStage3 0x4EBED6B7#32 = .base (.lui 13#5 322541#20) := by decide
+private theorem dec_mb_05 : decodeStage3 0x02D60633#32 = .mul 12#5 12#5 13#5 := by decide
+private theorem dec_mb_06 : decodeStage3 0x42B65613#32 = .base (.srai 12#5 12#5 43#6) := by decide
+private theorem dec_mb_08 : decodeStage3 0x40C50533#32 = .base (.sub 10#5 10#5 12#5) := by decide
 private theorem dec_mb_lui5      : decodeStage3 0x000055B7#32 = .base (.lui 11#5 5#20) := by decide
 private theorem dec_mb_addi_v    : decodeStage3 0xEBF58593#32 = .base (.addi 11#5 11#5 (-321#12)) := by decide
-private theorem dec_mb_mul1      : decodeStage3 0x02B505B3#32 = .mul 11#5 10#5 11#5 := by decide
-private theorem dec_mb_lui25     : decodeStage3 0x02000637#32 = .base (.lui 12#5 0x2000#20) := by decide
-private theorem dec_mb_add_r     : decodeStage3 0x00C585B3#32 = .base (.add 11#5 11#5 12#5) := by decide
-private theorem dec_mb_srai26    : decodeStage3 0x41A5D593#32 = .base (.srai 11#5 11#5 26#6) := by decide
-private theorem dec_mb_lui1_a2   : decodeStage3 0x00001637#32 = .base (.lui 12#5 1#20) := by decide
-private theorem dec_mb_addi_q_a2 : decodeStage3 0xD0160613#32 = .base (.addi 12#5 12#5 (-767#12)) := by decide
-private theorem dec_mb_mul2      : decodeStage3 0x02C585B3#32 = .mul 11#5 11#5 12#5 := by decide
-private theorem dec_mb_sub0      : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := by decide
 
 private theorem dec_mbr_addi1    : decodeStage3 0x00100693#32 = .base (.addi 13#5 0#5 1#12) := by decide
 private theorem dec_mbr_slli25   : decodeStage3 0x01969693#32 = .base (.slli 13#5 13#5 25#6) := by decide
@@ -1072,10 +1117,9 @@ private theorem dec_mbr_mul2     : decodeStage3 0x02E607B3#32 = .mul 15#5 12#5 1
 private theorem dec_mbr_sub5     : decodeStage3 0x40F507B3#32 = .base (.sub 15#5 10#5 15#5) := by decide
 
 private def opt_mlkem_barrett_inss : List Stage3Instr := [
-  .base (.lui 11#5 5#20), .base (.addi 11#5 11#5 (-321#12)), .mul 11#5 10#5 11#5,
-  .base (.lui 12#5 0x2000#20), .base (.add 11#5 11#5 12#5), .base (.srai 11#5 11#5 26#6),
-  .base (.lui 12#5 1#20), .base (.addi 12#5 12#5 (-767#12)), .mul 11#5 11#5 12#5,
-  .base (.sub 10#5 10#5 11#5)
+  .base (.lui 11#5 1#20), .base (.addi 11#5 11#5 (-767#12)), .base (.add 12#5 10#5 10#5),
+  .base (.add 12#5 12#5 11#5), .base (.lui 13#5 322541#20), .mul 12#5 12#5 13#5,
+  .base (.srai 12#5 12#5 43#6), .mul 12#5 12#5 11#5, .base (.sub 10#5 10#5 12#5)
 ]
 
 private def ref_mlkem_barrett_inss : List Stage3Instr := [
@@ -1088,8 +1132,8 @@ private def ref_mlkem_barrett_inss : List Stage3Instr := [
 
 private theorem opt_mlkem_barrett_map_decode : opt_mlkem_barrett_body.map decodeStage3 = opt_mlkem_barrett_inss := by
   simp only [opt_mlkem_barrett_body, opt_mlkem_barrett_words, opt_mlkem_barrett_inss, List.take, List.map_cons, List.map_nil,
-    dec_mb_lui5, dec_mb_addi_v, dec_mb_mul1, dec_mb_lui25, dec_mb_add_r, dec_mb_srai26,
-    dec_mb_lui1_a2, dec_mb_addi_q_a2, dec_mb_mul2, dec_mb_sub0]
+    dec_mm_lui_a1, dec_mm_addi_q, dec_mb_02, dec_mb_03, dec_mb_04, dec_mb_05, dec_mb_06, dec_mm_mul2,
+    dec_mb_08]
 
 private theorem ref_mlkem_barrett_map_decode : ref_mlkem_barrett_body.map decodeStage3 = ref_mlkem_barrett_inss := by
   simp only [ref_mlkem_barrett_body, ref_mlkem_barrett_words, ref_mlkem_barrett_inss, List.take, List.map_cons, List.map_nil,
@@ -1098,7 +1142,6 @@ private theorem ref_mlkem_barrett_map_decode : ref_mlkem_barrett_body.map decode
     dec_mmr_slli48, dec_mmr_srai48, dec_mmr_mov05]
 
 private theorem mlkem_barrett_v_eq  : ((5#20 ++ 0#12).signExtend 64) + (-321#12).signExtend 64 = MLKEM_BARRETT_V_BV := by decide
-private theorem mlkem_barrett_r_eq  : ((0x2000#20 ++ 0#12).signExtend 64) = MLKEM_BARRETT_R_BV := by decide
 private theorem mlkem_barrett_r2_eq : (0#64 + (1#12).signExtend 64) <<< (25#6).toNat = MLKEM_BARRETT_R_BV := by decide
 
 /-- **Pure-Kernel FIPS 203 Barrett Congruence & Centered Bound (`mlkem_barrett_congruence_and_bound`):**
@@ -1132,21 +1175,45 @@ theorem mlkem_barrett_congruence_and_bound (a : BitVec 64)
     rw [htqI] at h; exact h
   rw [hrI]; unfold MLKEM_Q; omega
 
+/-- Reduction with the quotient `(2a + q) * 322541 * 2^12 / 2^43`. The factor is one `lui`, and the rounding
+    term `q` is needed for the last product anyway. -/
+private def mlkemBarrettShortBv (a : BitVec 64) : BitVec 64 :=
+  a - BitVec.sshiftRight ((a + a + MLKEM_Q_BV) * ((322541#20 ++ 0#12).signExtend 64)) 43 * MLKEM_Q_BV
+
+/-- Both quotients leave a remainder in `[-1664, 1664]`, and there is only one such multiple of `q`. -/
+private theorem mlkemBarrettShortBv_eq (a : BitVec 64) (hLo : -32768 ≤ a.toInt) (hHi : a.toInt ≤ 32767) :
+    mlkemBarrettShortBv a = mlkemBarrettSpec a := by
+  have ⟨hCong, hBLo, hBHi⟩ := mlkem_barrett_congruence_and_bound a hLo hHi
+  apply BitVec.eq_of_toInt_eq
+  unfold mlkemBarrettShortBv
+  have hMI : ((322541#20 ++ 0#12).signExtend 64).toInt = 1321127936 := by decide
+  generalize (322541#20 ++ 0#12).signExtend 64 = m at hMI
+  have hQI : MLKEM_Q_BV.toInt = 3329 := by decide
+  have h2 : (a + a).toInt = a.toInt + a.toInt := bv64_toInt_add_no_ovf a a (by omega) (by omega)
+  have h3 : (a + a + MLKEM_Q_BV).toInt = a.toInt + a.toInt + 3329 := by
+    rw [bv64_toInt_add_no_ovf _ _ (by omega) (by omega), h2, hQI]
+  have hp : ((a + a + MLKEM_Q_BV) * m).toInt = (a.toInt + a.toInt + 3329) * 1321127936 := by
+    rw [bv64_toInt_mul_no_ovf _ _ (by rw [h3, hMI]; omega) (by rw [h3, hMI]; omega), h3, hMI]
+  let t := BitVec.sshiftRight ((a + a + MLKEM_Q_BV) * m) 43
+  have ht : t.toInt = (a.toInt + a.toInt + 3329) * 1321127936 / 8796093022208 := by
+    show (BitVec.sshiftRight _ 43).toInt = _
+    rw [BitVec.toInt_sshiftRight, int_shiftRight_eq_ediv, hp]; rfl
+  have htq : (t * MLKEM_Q_BV).toInt = t.toInt * 3329 := by
+    rw [bv64_toInt_mul_no_ovf _ _ (by rw [hQI]; omega) (by rw [hQI]; omega), hQI]
+  show (a - t * MLKEM_Q_BV).toInt = _
+  rw [bv64_toInt_sub_no_ovf _ _ (by rw [htq]; omega) (by rw [htq]; omega), htq]
+  unfold MLKEM_Q at hCong
+  omega
+
 private theorem simBlock_opt_mlkem_barrett (r0 : CallerRegs) :
-    ∃ r', SimBlock opt_mlkem_barrett_inss r0 r' ∧ r'.a0 = mlkemBarrettSpec r0.a0 := by
+    ∃ r', SimBlock opt_mlkem_barrett_inss r0 r' ∧ r'.a0 = mlkemBarrettShortBv r0.a0 := by
   refine ⟨_,
-    sim_lui (sw_a1 _) ;;
-    sim_addi g_a1 (sw_a1 _) ;;
-    sim_mul g_a0 g_a1 (sw_a1 _) ;;
-    sim_lui (sw_a2 _) ;;
-    sim_add g_a1 g_a2 (sw_a1 _) ;;
-    sim_srai g_a1 (sw_a1 _) ;;
-    sim_lui (sw_a2 _) ;;
-    sim_addi g_a2 (sw_a2 _) ;;
-    sim_mul g_a1 g_a2 (sw_a1 _) ;;
-    sim_sub g_a0 g_a1 (sw_a0 _) ;; simBlock_nil, ?_⟩
-  dsimp only [mlkemBarrettSpec]
-  rw [mlkem_barrett_v_eq, mlkem_barrett_r_eq, mlkem_q_const_eq]; rfl
+    sim_lui (sw_a1 _) ;; sim_addi g_a1 (sw_a1 _) ;; sim_add g_a0 g_a0 (sw_a2 _) ;;
+    sim_add g_a2 g_a1 (sw_a2 _) ;; sim_lui (sw_a3 _) ;; sim_mul g_a2 g_a3 (sw_a2 _) ;;
+    sim_srai g_a2 (sw_a2 _) ;; sim_mul g_a2 g_a1 (sw_a2 _) ;; sim_sub g_a0 g_a2 (sw_a0 _) ;;
+    simBlock_nil, ?_⟩
+  dsimp only [mlkemBarrettShortBv]
+  rw [mlkem_q_const_eq]; rfl
 
 private theorem simBlock_ref_mlkem_barrett (r0 : CallerRegs) :
     ∃ r', SimBlock ref_mlkem_barrett_inss r0 r' ∧
@@ -1184,15 +1251,16 @@ theorem opt_mlkem_barrett_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : Ml
     ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
      regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
   rcases simBlock_opt_mlkem_barrett r0 with ⟨r1, hSim, ha0⟩
-  have hEx := execRv64Func_simBlock_ret opt_mlkem_barrett_body opt_mlkem_barrett_inss 1 r0 r1 regs
+  have hEx := execRv64Func_simBlock_ret opt_mlkem_barrett_body opt_mlkem_barrett_inss 2 r0 r1 regs
     (by decide) opt_mlkem_barrett_map_decode (callerRegs_agrees_init regs) hSim hPre.1
-  have hFuel : opt_mlkem_barrett_body.length + 1 + 1 = 12 := rfl
+  have hFuel : opt_mlkem_barrett_body.length + 1 + 2 = 12 := rfl
   rw [hFuel] at hEx
   have ⟨hCong, hBLo, hBHi⟩ := mlkem_barrett_congruence_and_bound (regs 10#5) hPre.2.1 hPre.2.2
   dsimp only at hEx ⊢
   rw [opt_mlkem_barrett_words_eq]
   have hOutEq : readReg3 (execRv64Func 12 (mkRv64CallState (opt_mlkem_barrett_body ++ [0x00008067#32]) regs)) 10#5 =
-      mlkemBarrettSpec (regs 10#5) := (g_a0_s hEx.2.2.2.1).trans ha0
+      mlkemBarrettSpec (regs 10#5) :=
+    ((g_a0_s hEx.2.2.2.1).trans ha0).trans (mlkemBarrettShortBv_eq (regs 10#5) hPre.2.1 hPre.2.2)
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, hOutEq, ?_, ?_, ?_,
           hEx.2.2.2.2.1, hEx.2.2.2.2.2.1, hEx.2.2.2.2.2.2⟩
   · rw [hOutEq]; exact hCong
@@ -1227,15 +1295,15 @@ private theorem opt_mlkem_barrett_body_alu : opt_mlkem_barrett_body.all isStraig
 
 private theorem opt_mlkem_barrett_ct_some :
     checkBlockCt (opt_mlkem_barrett_body ++ [0x00008067#32]) MLKEM_BARRETT_SECRET_MASK =
-      some (taintMaskOf [10#5, 11#5]) := by
+      some (taintMaskOf [10#5, 12#5]) := by
   rw [checkBlockCt_eq_dec, List.map_append, opt_mlkem_barrett_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Barrett Reduction (`15 → 11` insns).** -/
+/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Barrett Reduction (`15 → 10` insns).** -/
 theorem mlkem_barrett_rv64_equiv :
     LeafFuncSysCtEquiv ref_mlkem_barrett_words opt_mlkem_barrett_words 16 12 10#5
       MLKEM_BARRETT_SECRET_MASK MlkemBarrettPre ∧
-    opt_mlkem_barrett_words.length = 11 ∧ ref_mlkem_barrett_words.length = 15 ∧
+    opt_mlkem_barrett_words.length = 10 ∧ ref_mlkem_barrett_words.length = 15 ∧
     opt_mlkem_barrett_words.length < ref_mlkem_barrett_words.length := by
   refine ⟨⟨⟨?_, ?_⟩, ?_, ?_⟩, rfl, rfl, by decide⟩
   · intro regs hPre
@@ -1254,11 +1322,11 @@ theorem mlkem_barrett_rv64_equiv :
   · intro st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
     rw [opt_mlkem_barrett_words_eq] at hHi hC1 hC2 ⊢
     exact (checkLeafCt_trace_sound_pmp opt_mlkem_barrett_body 0x00008067#32 0#5 1#5 0#12
-      MLKEM_BARRETT_SECRET_MASK (taintMaskOf [10#5, 11#5])
+      MLKEM_BARRETT_SECRET_MASK (taintMaskOf [10#5, 12#5])
       st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
       opt_mlkem_barrett_body_alu dec_retP opt_mlkem_barrett_ct_some).1
 
-/-! #### FIPS 203 Cooley–Tukey NTT Butterfly (`mlkem_ntt_butterfly`, `18 → 13` insns, `-27.8%`) -/
+/-! #### FIPS 203 Cooley–Tukey NTT Butterfly (`mlkem_ntt_butterfly`, `18 → 12` insns, `-33.3%`) -/
 
 def mlkemNttSpec (u v zeta : BitVec 64) : BitVec 64 × BitVec 64 :=
   let t := mlkemMontSpec (v * zeta)
@@ -1272,21 +1340,21 @@ def MlkemNttPre (regs : BitVec 5 → BitVec 64) : Prop :=
 
 def MLKEM_NTT_SECRET_MASK : TaintMask := taintMaskOf [10#5, 11#5]
 
-/-- Superoptimized RV64IM ML-KEM Cooley–Tukey NTT butterfly (13 insns / 52 B, 4 regs `a0..a3`). -/
+/-- Short RV64IM ML-KEM Cooley–Tukey NTT butterfly (12 insns / 48 B, 4 regs `a0..a3`), with the reduction of
+    `mlkemMontShortBv` on `v * zeta`. -/
 def opt_mlkem_ntt_words : List (BitVec 32) := [
   0x02C585B3#32,  -- +00: mul a1, a1, a2
-  0x00001637#32,  -- +04: lui a2, 1
-  0xCFF60693#32,  -- +08: addi a3, a2, -769
-  0xD0160613#32,  -- +0c: addi a2, a2, -767
-  0x02D586B3#32,  -- +10: mul a3, a1, a3
-  0x03069693#32,  -- +14: slli a3, a3, 48
-  0x4306D693#32,  -- +18: srai a3, a3, 48
-  0x02C686B3#32,  -- +1c: mul a3, a3, a2
-  0x00D586B3#32,  -- +20: add a3, a1, a3
-  0x4106D693#32,  -- +24: srai a3, a3, 16
-  0x40D505B3#32,  -- +28: sub a1, a0, a3
-  0x00D50533#32,  -- +2c: add a0, a0, a3
-  0x00008067#32   -- +30: ret
+  0x02359593#32,  -- +04: slli a1, a1, 35
+  0x019FE637#32,  -- +08: lui a2, 6654
+  0x02C58633#32,  -- +0c: mul a2, a1, a2
+  0x41965613#32,  -- +10: srai a2, a2, 25
+  0x00D016B7#32,  -- +14: lui a3, 3329
+  0x02D60633#32,  -- +18: mul a2, a2, a3
+  0x00C585B3#32,  -- +1c: add a1, a1, a2
+  0x4335D613#32,  -- +20: srai a2, a1, 51
+  0x40C505B3#32,  -- +24: sub a1, a0, a2
+  0x00C50533#32,  -- +28: add a0, a0, a2
+  0x00008067#32   -- +2c: ret
 ]
 
 /-- Baseline RV64IM ML-KEM Cooley–Tukey NTT butterfly (18 insns / 72 B, 7 regs `a0..a6`). -/
@@ -1311,20 +1379,20 @@ def ref_mlkem_ntt_words : List (BitVec 32) := [
   0x00008067#32   -- +44: ret
 ]
 
-private def opt_mlkem_ntt_body : List (BitVec 32) := opt_mlkem_ntt_words.take 12
+private def opt_mlkem_ntt_body : List (BitVec 32) := opt_mlkem_ntt_words.take 11
 private def ref_mlkem_ntt_body : List (BitVec 32) := ref_mlkem_ntt_words.take 17
 private theorem opt_mlkem_ntt_words_eq : opt_mlkem_ntt_words = opt_mlkem_ntt_body ++ [0x00008067#32] := rfl
 private theorem ref_mlkem_ntt_words_eq : ref_mlkem_ntt_words = ref_mlkem_ntt_body ++ [0x00008067#32] := rfl
 
-private theorem dec_ntt_qinv3  : decodeStage3 0xCFF60693#32 = .base (.addi 13#5 12#5 (-769#12)) := by decide
-private theorem dec_ntt_mul13  : decodeStage3 0x02D586B3#32 = .mul 13#5 11#5 13#5 := by decide
-private theorem dec_ntt_sll3   : decodeStage3 0x03069693#32 = .base (.slli 13#5 13#5 48#6) := by decide
-private theorem dec_ntt_sra3   : decodeStage3 0x4306D693#32 = .base (.srai 13#5 13#5 48#6) := by decide
-private theorem dec_ntt_mul32  : decodeStage3 0x02C686B3#32 = .mul 13#5 13#5 12#5 := by decide
-private theorem dec_ntt_add13  : decodeStage3 0x00D586B3#32 = .base (.add 13#5 11#5 13#5) := by decide
-private theorem dec_ntt_sra16  : decodeStage3 0x4106D693#32 = .base (.srai 13#5 13#5 16#6) := by decide
-private theorem dec_ntt_sub1   : decodeStage3 0x40D505B3#32 = .base (.sub 11#5 10#5 13#5) := by decide
-private theorem dec_ntt_add0   : decodeStage3 0x00D50533#32 = .base (.add 10#5 10#5 13#5) := by decide
+private theorem dec_ns_01 : decodeStage3 0x02359593#32 = .base (.slli 11#5 11#5 35#6) := by decide
+private theorem dec_ns_02 : decodeStage3 0x019FE637#32 = .base (.lui 12#5 6654#20) := by decide
+private theorem dec_ns_03 : decodeStage3 0x02C58633#32 = .mul 12#5 11#5 12#5 := by decide
+private theorem dec_ns_04 : decodeStage3 0x41965613#32 = .base (.srai 12#5 12#5 25#6) := by decide
+private theorem dec_ns_05 : decodeStage3 0x00D016B7#32 = .base (.lui 13#5 3329#20) := by decide
+private theorem dec_ns_07 : decodeStage3 0x00C585B3#32 = .base (.add 11#5 11#5 12#5) := by decide
+private theorem dec_ns_08 : decodeStage3 0x4335D613#32 = .base (.srai 12#5 11#5 51#6) := by decide
+private theorem dec_ns_09 : decodeStage3 0x40C505B3#32 = .base (.sub 11#5 10#5 12#5) := by decide
+private theorem dec_ns_10 : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := by decide
 
 private theorem dec_nttr_mul0  : decodeStage3 0x02C586B3#32 = .mul 13#5 11#5 12#5 := by decide
 private theorem dec_nttr_qinv4 : decodeStage3 0xCFF70713#32 = .base (.addi 14#5 14#5 (-769#12)) := by decide
@@ -1337,11 +1405,10 @@ private theorem dec_nttr_mov06 : decodeStage3 0x00080513#32 = .base (.addi 10#5 
 private theorem dec_nttr_mov14 : decodeStage3 0x00070593#32 = .base (.addi 11#5 14#5 0#12) := by decide
 
 private def opt_mlkem_ntt_inss : List Stage3Instr := [
-  .mul 11#5 11#5 12#5, .base (.lui 12#5 1#20), .base (.addi 13#5 12#5 (-769#12)),
-  .base (.addi 12#5 12#5 (-767#12)), .mul 13#5 11#5 13#5,
-  .base (.slli 13#5 13#5 48#6), .base (.srai 13#5 13#5 48#6),
-  .mul 13#5 13#5 12#5, .base (.add 13#5 11#5 13#5), .base (.srai 13#5 13#5 16#6),
-  .base (.sub 11#5 10#5 13#5), .base (.add 10#5 10#5 13#5)
+  .mul 11#5 11#5 12#5, .base (.slli 11#5 11#5 35#6), .base (.lui 12#5 6654#20), .mul 12#5 11#5 12#5,
+  .base (.srai 12#5 12#5 25#6), .base (.lui 13#5 3329#20), .mul 12#5 12#5 13#5,
+  .base (.add 11#5 11#5 12#5), .base (.srai 12#5 11#5 51#6), .base (.sub 11#5 10#5 12#5),
+  .base (.add 10#5 10#5 12#5)
 ]
 
 private def ref_mlkem_ntt_inss : List Stage3Instr := [
@@ -1356,8 +1423,8 @@ private def ref_mlkem_ntt_inss : List Stage3Instr := [
 
 private theorem opt_mlkem_ntt_map_decode : opt_mlkem_ntt_body.map decodeStage3 = opt_mlkem_ntt_inss := by
   simp only [opt_mlkem_ntt_body, opt_mlkem_ntt_words, opt_mlkem_ntt_inss, List.take, List.map_cons, List.map_nil,
-    dec_mb_mul2, dec_mb_lui1_a2, dec_ntt_qinv3, dec_mb_addi_q_a2, dec_ntt_mul13, dec_ntt_sll3,
-    dec_ntt_sra3, dec_ntt_mul32, dec_ntt_add13, dec_ntt_sra16, dec_ntt_sub1, dec_ntt_add0]
+    dec_mb_mul2, dec_ns_01, dec_ns_02, dec_ns_03, dec_ns_04, dec_ns_05, dec_mb_05, dec_ns_07, dec_ns_08,
+    dec_ns_09, dec_ns_10]
 
 private theorem ref_mlkem_ntt_map_decode : ref_mlkem_ntt_body.map decodeStage3 = ref_mlkem_ntt_inss := by
   simp only [ref_mlkem_ntt_body, ref_mlkem_ntt_words, ref_mlkem_ntt_inss, List.take, List.map_cons, List.map_nil,
@@ -1367,22 +1434,12 @@ private theorem ref_mlkem_ntt_map_decode : ref_mlkem_ntt_body.map decodeStage3 =
 
 private theorem simBlock_opt_mlkem_ntt (r0 : CallerRegs) :
     ∃ r', SimBlock opt_mlkem_ntt_inss r0 r' ∧
-      (r'.a0, r'.a1) = mlkemNttSpec r0.a0 r0.a1 r0.a2 := by
+      r'.a0 = r0.a0 + mlkemMontShortBv (r0.a1 * r0.a2) ∧ r'.a1 = r0.a0 - mlkemMontShortBv (r0.a1 * r0.a2) := by
   refine ⟨_,
-    sim_mul g_a1 g_a2 (sw_a1 _) ;;
-    sim_lui (sw_a2 _) ;;
-    sim_addi g_a2 (sw_a3 _) ;;
-    sim_addi g_a2 (sw_a2 _) ;;
-    sim_mul g_a1 g_a3 (sw_a3 _) ;;
-    sim_slli g_a3 (sw_a3 _) ;;
-    sim_srai g_a3 (sw_a3 _) ;;
-    sim_mul g_a3 g_a2 (sw_a3 _) ;;
-    sim_add g_a1 g_a3 (sw_a3 _) ;;
-    sim_srai g_a3 (sw_a3 _) ;;
-    sim_sub g_a0 g_a3 (sw_a1 _) ;;
-    sim_add g_a0 g_a3 (sw_a0 _) ;; simBlock_nil, ?_⟩
-  dsimp only [mlkemNttSpec, mlkemMontSpec]
-  rw [mlkem_qinv_const_eq, mlkem_q_const_eq]; rfl
+    sim_mul g_a1 g_a2 (sw_a1 _) ;; sim_slli g_a1 (sw_a1 _) ;; sim_lui (sw_a2 _) ;;
+    sim_mul g_a1 g_a2 (sw_a2 _) ;; sim_srai g_a2 (sw_a2 _) ;; sim_lui (sw_a3 _) ;;
+    sim_mul g_a2 g_a3 (sw_a2 _) ;; sim_add g_a1 g_a2 (sw_a1 _) ;; sim_srai g_a1 (sw_a2 _) ;;
+    sim_sub g_a0 g_a2 (sw_a1 _) ;; sim_add g_a0 g_a2 (sw_a0 _) ;; simBlock_nil, rfl, rfl⟩
 
 private theorem simBlock_ref_mlkem_ntt (r0 : CallerRegs) :
     ∃ r', SimBlock ref_mlkem_ntt_inss r0 r' ∧
@@ -1433,12 +1490,10 @@ theorem opt_mlkem_ntt_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : MlkemN
   let r0 : CallerRegs :=
     ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
      regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
-  rcases simBlock_opt_mlkem_ntt r0 with ⟨r1, hSim, hPair⟩
-  have ha0 : r1.a0 = (mlkemNttSpec (regs 10#5) (regs 11#5) (regs 12#5)).1 := congrArg Prod.fst hPair
-  have ha1 : r1.a1 = (mlkemNttSpec (regs 10#5) (regs 11#5) (regs 12#5)).2 := congrArg Prod.snd hPair
-  have hEx := execRv64Func_simBlock_ret opt_mlkem_ntt_body opt_mlkem_ntt_inss 1 r0 r1 regs
+  rcases simBlock_opt_mlkem_ntt r0 with ⟨r1, hSim, ha0, ha1⟩
+  have hEx := execRv64Func_simBlock_ret opt_mlkem_ntt_body opt_mlkem_ntt_inss 2 r0 r1 regs
     (by decide) opt_mlkem_ntt_map_decode (callerRegs_agrees_init regs) hSim hPre.1
-  have hFuel : opt_mlkem_ntt_body.length + 1 + 1 = 14 := rfl
+  have hFuel : opt_mlkem_ntt_body.length + 1 + 2 = 14 := rfl
   rw [hFuel] at hEx
   have ⟨hMulLo, hMulHi⟩ := int_mul_bounds_ntt (regs 11#5).toInt (regs 12#5).toInt
     hPre.2.2.2.1 hPre.2.2.2.2.1 hPre.2.2.2.2.2.1 hPre.2.2.2.2.2.2
@@ -1447,6 +1502,9 @@ theorem opt_mlkem_ntt_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : MlkemN
   have hProdBounds : -(MLKEM_Q * 32768) + 1 ≤ (regs 11#5 * regs 12#5).toInt ∧
       (regs 11#5 * regs 12#5).toInt ≤ MLKEM_Q * 32768 := by
     rw [hProdI]; unfold MLKEM_Q; omega
+  change r1.a0 = regs 10#5 + mlkemMontShortBv (regs 11#5 * regs 12#5) at ha0
+  change r1.a1 = regs 10#5 - mlkemMontShortBv (regs 11#5 * regs 12#5) at ha1
+  rw [mlkemMontShortBv_eq _ hProdBounds.1 hProdBounds.2] at ha0 ha1
   have ⟨hMontC, hMontLo, hMontHi⟩ :=
     mlkem_montgomery_congruence_and_bound (regs 11#5 * regs 12#5) hProdBounds.1 hProdBounds.2
   rw [hProdI] at hMontC
@@ -1460,7 +1518,7 @@ theorem opt_mlkem_ntt_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : MlkemN
   have hvSub : (regs 10#5 - t).toInt = (regs 10#5).toInt - t.toInt :=
     bv64_toInt_sub_no_ovf (regs 10#5) t (by rcases hPre with ⟨_, hu1, hu2, _⟩; omega)
       (by rcases hPre with ⟨_, hu1, hu2, _⟩; omega)
-  dsimp only [mlkemNttSpec] at ha0 ha1 hEx ⊢
+  dsimp only [mlkemNttSpec] at hEx ⊢
   rw [opt_mlkem_ntt_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, (g_a0 _ hEx.2.2.2.1).trans ha0, (g_a1 _ hEx.2.2.2.1).trans ha1,
           ?_, ?_, hEx.2.2.2.2.1, hEx.2.2.2.2.2.1, hEx.2.2.2.2.2.2⟩
@@ -1507,17 +1565,17 @@ private theorem opt_mlkem_ntt_body_alu : opt_mlkem_ntt_body.all isStraightLineCt
 
 private theorem opt_mlkem_ntt_ct_some :
     checkBlockCt (opt_mlkem_ntt_body ++ [0x00008067#32]) MLKEM_NTT_SECRET_MASK =
-      some (taintMaskOf [10#5, 11#5, 13#5]) := by
+      some (taintMaskOf [10#5, 11#5, 12#5]) := by
   rw [checkBlockCt_eq_dec, List.map_append, opt_mlkem_ntt_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 Cooley–Tukey NTT Butterfly (`18 → 13` insns).** -/
+/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 Cooley–Tukey NTT Butterfly (`18 → 12` insns).** -/
 theorem mlkem_ntt_butterfly_rv64_equiv :
     LeafFuncSysCtEquiv ref_mlkem_ntt_words opt_mlkem_ntt_words 19 14 10#5
       MLKEM_NTT_SECRET_MASK MlkemNttPre ∧
     LeafFuncSysCtEquiv ref_mlkem_ntt_words opt_mlkem_ntt_words 19 14 11#5
       MLKEM_NTT_SECRET_MASK MlkemNttPre ∧
-    opt_mlkem_ntt_words.length = 13 ∧ ref_mlkem_ntt_words.length = 18 ∧
+    opt_mlkem_ntt_words.length = 12 ∧ ref_mlkem_ntt_words.length = 18 ∧
     opt_mlkem_ntt_words.length < ref_mlkem_ntt_words.length := by
   have hCtOk : checkBlockCtOk opt_mlkem_ntt_words MLKEM_NTT_SECRET_MASK = true := by
     rw [opt_mlkem_ntt_words_eq]; unfold checkBlockCtOk; rw [opt_mlkem_ntt_ct_some]; rfl
@@ -1531,7 +1589,7 @@ theorem mlkem_ntt_butterfly_rv64_equiv :
     intro st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
     rw [opt_mlkem_ntt_words_eq] at hHi hC1 hC2 ⊢
     exact (checkLeafCt_trace_sound_pmp opt_mlkem_ntt_body 0x00008067#32 0#5 1#5 0#12
-      MLKEM_NTT_SECRET_MASK (taintMaskOf [10#5, 11#5, 13#5])
+      MLKEM_NTT_SECRET_MASK (taintMaskOf [10#5, 11#5, 12#5])
       st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
       opt_mlkem_ntt_body_alu dec_retP opt_mlkem_ntt_ct_some).1
   have mkEq : ∀ (outReg : BitVec 5),
@@ -2755,7 +2813,7 @@ theorem x25519_fold51_rv64_equiv :
               (congrArg (fun p => p.2.2.2.2) (opt_x25519_fold51_valid_frame regs hPre).2.2.2.1).symm),
           rfl, rfl, by decide⟩
 
-/-! ### Section 5: NIST FIPS 202 `Keccak-f[1600]` $\chi$ 5-Lane Row (`21 → 18`) & $\theta$ Parity (`11 → 9`) -/
+/-! ### Section 5: NIST FIPS 202 `Keccak-f[1600]` $\chi$ 5-Lane Row (`21 → 16`) & $\theta$ Parity (`11 → 9`) -/
 
 /-- Exact FIPS 202 §3.2.4 Keccak-f[1600] 5-lane nonlinear $\chi$ row mixing specification. -/
 def keccakChiRowSpec (a0 a1 a2 a3 a4 : BitVec 64) :
@@ -2768,15 +2826,25 @@ def keccakChiRowSpec (a0 a1 a2 a3 a4 : BitVec 64) :
 
 def KECCAK_CHI_SECRET_MASK : TaintMask := taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5]
 
-/-- Superoptimized RV64IM Keccak-f[1600] 5-lane $\chi$ row (18 insns / 72 B, 8 regs `a0..a7`). -/
+/-- Short RV64IM Keccak-f[1600] 5-lane $\chi$ row (16 insns / 64 B, 10 regs `a0..a7`, `t0`, `t1`): all five
+    terms `~a & b` first, so that no lane has to be copied. -/
 def opt_keccak_chi_words : List (BitVec 32) := [
-  0xFFF5C893#32, 0x00C8F8B3#32, 0x011547B3#32,
-  0xFFF64893#32, 0x00D8F8B3#32, 0x0115C833#32,
-  0xFFF6C893#32, 0x00E8F8B3#32, 0x01164633#32,
-  0xFFF74893#32, 0x00A8F8B3#32, 0x0116C6B3#32,
-  0xFFF54893#32, 0x00B8F8B3#32, 0x01174733#32,
-  0x00078513#32, 0x00080593#32,
-  0x00008067#32
+  0xFFF5C793#32,  -- +00: xori a5, a1, -1
+  0x00C7F7B3#32,  -- +04: and a5, a5, a2
+  0xFFF64813#32,  -- +08: xori a6, a2, -1
+  0x00D87833#32,  -- +0c: and a6, a6, a3
+  0xFFF6C893#32,  -- +10: xori a7, a3, -1
+  0x00E8F8B3#32,  -- +14: and a7, a7, a4
+  0xFFF74293#32,  -- +18: xori t0, a4, -1
+  0x00A2F2B3#32,  -- +1c: and t0, t0, a0
+  0xFFF54313#32,  -- +20: xori t1, a0, -1
+  0x00B37333#32,  -- +24: and t1, t1, a1
+  0x00F54533#32,  -- +28: xor a0, a0, a5
+  0x0105C5B3#32,  -- +2c: xor a1, a1, a6
+  0x01164633#32,  -- +30: xor a2, a2, a7
+  0x0056C6B3#32,  -- +34: xor a3, a3, t0
+  0x00674733#32,  -- +38: xor a4, a4, t1
+  0x00008067#32   -- +3c: ret
 ]
 
 /-- Baseline RV64IM Keccak-f[1600] 5-lane $\chi$ row (21 insns / 84 B, 11 regs). -/
@@ -2790,27 +2858,26 @@ def ref_keccak_chi_words : List (BitVec 32) := [
   0x00008067#32
 ]
 
-private def opt_keccak_chi_body : List (BitVec 32) := opt_keccak_chi_words.take 17
+private def opt_keccak_chi_body : List (BitVec 32) := opt_keccak_chi_words.take 15
 private def ref_keccak_chi_body : List (BitVec 32) := ref_keccak_chi_words.take 20
 private theorem opt_keccak_chi_words_eq : opt_keccak_chi_words = opt_keccak_chi_body ++ [0x00008067#32] := rfl
 private theorem ref_keccak_chi_words_eq : ref_keccak_chi_words = ref_keccak_chi_body ++ [0x00008067#32] := rfl
 
-private theorem dec_kc_not1  : decodeStage3 0xFFF5C893#32 = .base (.xori 17#5 11#5 (-1#12)) := by decide
-private theorem dec_kc_and2  : decodeStage3 0x00C8F8B3#32 = .base (.and 17#5 17#5 12#5) := by decide
-private theorem dec_kc_xor5  : decodeStage3 0x011547B3#32 = .base (.xor 15#5 10#5 17#5) := by decide
-private theorem dec_kc_not2  : decodeStage3 0xFFF64893#32 = .base (.xori 17#5 12#5 (-1#12)) := by decide
-private theorem dec_kc_and3  : decodeStage3 0x00D8F8B3#32 = .base (.and 17#5 17#5 13#5) := by decide
-private theorem dec_kc_xor6  : decodeStage3 0x0115C833#32 = .base (.xor 16#5 11#5 17#5) := by decide
-private theorem dec_kc_not3  : decodeStage3 0xFFF6C893#32 = .base (.xori 17#5 13#5 (-1#12)) := by decide
-private theorem dec_kc_and4  : decodeStage3 0x00E8F8B3#32 = .base (.and 17#5 17#5 14#5) := by decide
-private theorem dec_kc_xor2  : decodeStage3 0x01164633#32 = .base (.xor 12#5 12#5 17#5) := by decide
-private theorem dec_kc_not4  : decodeStage3 0xFFF74893#32 = .base (.xori 17#5 14#5 (-1#12)) := by decide
-private theorem dec_kc_and0  : decodeStage3 0x00A8F8B3#32 = .base (.and 17#5 17#5 10#5) := by decide
-private theorem dec_kc_xor3  : decodeStage3 0x0116C6B3#32 = .base (.xor 13#5 13#5 17#5) := by decide
-private theorem dec_kc_not0  : decodeStage3 0xFFF54893#32 = .base (.xori 17#5 10#5 (-1#12)) := by decide
-private theorem dec_kc_and1  : decodeStage3 0x00B8F8B3#32 = .base (.and 17#5 17#5 11#5) := by decide
-private theorem dec_kc_xor4  : decodeStage3 0x01174733#32 = .base (.xor 14#5 14#5 17#5) := by decide
-private theorem dec_kc_mov16 : decodeStage3 0x00080593#32 = .base (.addi 11#5 16#5 0#12) := by decide
+private theorem dec_kc_00 : decodeStage3 0xFFF5C793#32 = .base (.xori 15#5 11#5 (-1#12)) := by decide
+private theorem dec_kc_01 : decodeStage3 0x00C7F7B3#32 = .base (.and 15#5 15#5 12#5) := by decide
+private theorem dec_kc_02 : decodeStage3 0xFFF64813#32 = .base (.xori 16#5 12#5 (-1#12)) := by decide
+private theorem dec_kc_03 : decodeStage3 0x00D87833#32 = .base (.and 16#5 16#5 13#5) := by decide
+private theorem dec_kc_04 : decodeStage3 0xFFF6C893#32 = .base (.xori 17#5 13#5 (-1#12)) := by decide
+private theorem dec_kc_05 : decodeStage3 0x00E8F8B3#32 = .base (.and 17#5 17#5 14#5) := by decide
+private theorem dec_kc_06 : decodeStage3 0xFFF74293#32 = .base (.xori 5#5 14#5 (-1#12)) := by decide
+private theorem dec_kc_07 : decodeStage3 0x00A2F2B3#32 = .base (.and 5#5 5#5 10#5) := by decide
+private theorem dec_kc_08 : decodeStage3 0xFFF54313#32 = .base (.xori 6#5 10#5 (-1#12)) := by decide
+private theorem dec_kc_09 : decodeStage3 0x00B37333#32 = .base (.and 6#5 6#5 11#5) := by decide
+private theorem dec_kc_10 : decodeStage3 0x00F54533#32 = .base (.xor 10#5 10#5 15#5) := by decide
+private theorem dec_kc_11 : decodeStage3 0x0105C5B3#32 = .base (.xor 11#5 11#5 16#5) := by decide
+private theorem dec_kc_12 : decodeStage3 0x01164633#32 = .base (.xor 12#5 12#5 17#5) := by decide
+private theorem dec_kc_13 : decodeStage3 0x0056C6B3#32 = .base (.xor 13#5 13#5 5#5) := by decide
+private theorem dec_kc_14 : decodeStage3 0x00674733#32 = .base (.xor 14#5 14#5 6#5) := by decide
 
 private theorem dec_kcr_m0   : decodeStage3 0x00050293#32 = .base (.addi 5#5 10#5 0#12) := by decide
 private theorem dec_kcr_m1   : decodeStage3 0x00058313#32 = .base (.addi 6#5 11#5 0#12) := by decide
@@ -2834,12 +2901,11 @@ private theorem dec_kcr_a1   : decodeStage3 0x0067F7B3#32 = .base (.and 15#5 15#
 private theorem dec_kcr_x4   : decodeStage3 0x00FEC733#32 = .base (.xor 14#5 29#5 15#5) := by decide
 
 private def opt_keccak_chi_inss : List Stage3Instr := [
-  .base (.xori 17#5 11#5 (-1#12)), .base (.and 17#5 17#5 12#5), .base (.xor 15#5 10#5 17#5),
-  .base (.xori 17#5 12#5 (-1#12)), .base (.and 17#5 17#5 13#5), .base (.xor 16#5 11#5 17#5),
-  .base (.xori 17#5 13#5 (-1#12)), .base (.and 17#5 17#5 14#5), .base (.xor 12#5 12#5 17#5),
-  .base (.xori 17#5 14#5 (-1#12)), .base (.and 17#5 17#5 10#5), .base (.xor 13#5 13#5 17#5),
-  .base (.xori 17#5 10#5 (-1#12)), .base (.and 17#5 17#5 11#5), .base (.xor 14#5 14#5 17#5),
-  .base (.addi 10#5 15#5 0#12), .base (.addi 11#5 16#5 0#12)
+  .base (.xori 15#5 11#5 (-1#12)), .base (.and 15#5 15#5 12#5), .base (.xori 16#5 12#5 (-1#12)),
+  .base (.and 16#5 16#5 13#5), .base (.xori 17#5 13#5 (-1#12)), .base (.and 17#5 17#5 14#5),
+  .base (.xori 5#5 14#5 (-1#12)), .base (.and 5#5 5#5 10#5), .base (.xori 6#5 10#5 (-1#12)),
+  .base (.and 6#5 6#5 11#5), .base (.xor 10#5 10#5 15#5), .base (.xor 11#5 11#5 16#5),
+  .base (.xor 12#5 12#5 17#5), .base (.xor 13#5 13#5 5#5), .base (.xor 14#5 14#5 6#5)
 ]
 
 private def ref_keccak_chi_inss : List Stage3Instr := [
@@ -2854,9 +2920,8 @@ private def ref_keccak_chi_inss : List Stage3Instr := [
 
 private theorem opt_keccak_chi_map_decode : opt_keccak_chi_body.map decodeStage3 = opt_keccak_chi_inss := by
   simp only [opt_keccak_chi_body, opt_keccak_chi_words, opt_keccak_chi_inss, List.take, List.map_cons, List.map_nil,
-    dec_kc_not1, dec_kc_and2, dec_kc_xor5, dec_kc_not2, dec_kc_and3, dec_kc_xor6,
-    dec_kc_not3, dec_kc_and4, dec_kc_xor2, dec_kc_not4, dec_kc_and0, dec_kc_xor3,
-    dec_kc_not0, dec_kc_and1, dec_kc_xor4, dec_mmr_mov05, dec_kc_mov16]
+    dec_kc_00, dec_kc_01, dec_kc_02, dec_kc_03, dec_kc_04, dec_kc_05, dec_kc_06, dec_kc_07, dec_kc_08,
+    dec_kc_09, dec_kc_10, dec_kc_11, dec_kc_12, dec_kc_13, dec_kc_14]
 
 private theorem ref_keccak_chi_map_decode : ref_keccak_chi_body.map decodeStage3 = ref_keccak_chi_inss := by
   simp only [ref_keccak_chi_body, ref_keccak_chi_words, ref_keccak_chi_inss, List.take, List.map_cons, List.map_nil,
@@ -2869,14 +2934,14 @@ private theorem simBlock_opt_keccak_chi (r0 : CallerRegs) :
     ∃ r', SimBlock opt_keccak_chi_inss r0 r' ∧
       (r'.a0, r'.a1, r'.a2, r'.a3, r'.a4) = keccakChiRowSpec r0.a0 r0.a1 r0.a2 r0.a3 r0.a4 := by
   refine ⟨_,
-    sim_xori g_a1 (sw_a7 _) ;; sim_and g_a7 g_a2 (sw_a7 _) ;; sim_xor g_a0 g_a7 (sw_a5 _) ;;
-    sim_xori g_a2 (sw_a7 _) ;; sim_and g_a7 g_a3 (sw_a7 _) ;; sim_xor g_a1 g_a7 (sw_a6 _) ;;
-    sim_xori g_a3 (sw_a7 _) ;; sim_and g_a7 g_a4 (sw_a7 _) ;; sim_xor g_a2 g_a7 (sw_a2 _) ;;
-    sim_xori g_a4 (sw_a7 _) ;; sim_and g_a7 g_a0 (sw_a7 _) ;; sim_xor g_a3 g_a7 (sw_a3 _) ;;
-    sim_xori g_a0 (sw_a7 _) ;; sim_and g_a7 g_a1 (sw_a7 _) ;; sim_xor g_a4 g_a7 (sw_a4 _) ;;
-    sim_addi g_a5 (sw_a0 _) ;; sim_addi g_a6 (sw_a1 _) ;; simBlock_nil, ?_⟩
+    sim_xori g_a1 (sw_a5 _) ;; sim_and g_a5 g_a2 (sw_a5 _) ;; sim_xori g_a2 (sw_a6 _) ;;
+    sim_and g_a6 g_a3 (sw_a6 _) ;; sim_xori g_a3 (sw_a7 _) ;; sim_and g_a7 g_a4 (sw_a7 _) ;;
+    sim_xori g_a4 (sw_t0 _) ;; sim_and g_t0 g_a0 (sw_t0 _) ;; sim_xori g_a0 (sw_t1 _) ;;
+    sim_and g_t1 g_a1 (sw_t1 _) ;; sim_xor g_a0 g_a5 (sw_a0 _) ;; sim_xor g_a1 g_a6 (sw_a1 _) ;;
+    sim_xor g_a2 g_a7 (sw_a2 _) ;; sim_xor g_a3 g_t0 (sw_a3 _) ;; sim_xor g_a4 g_t1 (sw_a4 _) ;;
+    simBlock_nil, ?_⟩
   dsimp only [keccakChiRowSpec]
-  simp only [bv64_add_zero_imm, bv64_xor_allOnes_imm]
+  simp only [bv64_xor_allOnes_imm]
 
 private theorem simBlock_ref_keccak_chi (r0 : CallerRegs) :
     ∃ r', SimBlock ref_keccak_chi_inss r0 r' ∧
@@ -2905,9 +2970,9 @@ theorem opt_keccak_chi_valid_frame (regs : BitVec 5 → BitVec 64) (hRa : regs 1
     ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
      regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
   rcases simBlock_opt_keccak_chi r0 with ⟨r1, hSim, hTup⟩
-  have hEx := execRv64Func_simBlock_ret opt_keccak_chi_body opt_keccak_chi_inss 1 r0 r1 regs
+  have hEx := execRv64Func_simBlock_ret opt_keccak_chi_body opt_keccak_chi_inss 3 r0 r1 regs
     (by decide) opt_keccak_chi_map_decode (callerRegs_agrees_init regs) hSim hRa
-  have hFuel : opt_keccak_chi_body.length + 1 + 1 = 19 := rfl
+  have hFuel : opt_keccak_chi_body.length + 1 + 3 = 19 := rfl
   rw [hFuel] at hEx
   dsimp only at hEx ⊢
   rw [opt_keccak_chi_words_eq]
@@ -2943,15 +3008,15 @@ private theorem opt_keccak_chi_body_alu : opt_keccak_chi_body.all isStraightLine
 
 private theorem opt_keccak_chi_ct_some :
     checkBlockCt (opt_keccak_chi_body ++ [0x00008067#32]) KECCAK_CHI_SECRET_MASK =
-      some (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
+      some (taintMaskOf [5#5, 6#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
   rw [checkBlockCt_eq_dec, List.map_append, opt_keccak_chi_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]
   have hP : checkBlockCtPrefix opt_keccak_chi_inss KECCAK_CHI_SECRET_MASK =
-      some (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
-    have hSplit : opt_keccak_chi_inss = opt_keccak_chi_inss.take 9 ++ opt_keccak_chi_inss.drop 9 := rfl
+      some (taintMaskOf [5#5, 6#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
+    have hSplit : opt_keccak_chi_inss = opt_keccak_chi_inss.take 8 ++ opt_keccak_chi_inss.drop 8 := rfl
     rw [hSplit, checkBlockCtPrefix_append]
-    have h1 : checkBlockCtPrefix (opt_keccak_chi_inss.take 9) KECCAK_CHI_SECRET_MASK =
-        some (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by decide
+    have h1 : checkBlockCtPrefix (opt_keccak_chi_inss.take 8) KECCAK_CHI_SECRET_MASK =
+        some (taintMaskOf [5#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by decide
     rw [h1]; decide
   rw [hP]; decide
 
@@ -2981,18 +3046,18 @@ theorem keccak_chi_lane_rv64_equiv :
   · intro st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
     rw [opt_keccak_chi_words_eq] at hHi hC1 hC2 ⊢
     exact (checkLeafCt_trace_sound_pmp opt_keccak_chi_body 0x00008067#32 0#5 1#5 0#12
-      KECCAK_CHI_SECRET_MASK (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5])
+      KECCAK_CHI_SECRET_MASK (taintMaskOf [5#5, 6#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5])
       st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
       opt_keccak_chi_body_alu dec_retP opt_keccak_chi_ct_some).1
 
-/-- **Full 5-Lane Universal Locked-PMP `LeafFuncSysCtEquiv` for Keccak-f[1600] $\chi$ Row (`21 → 18` insns).** -/
+/-- **Full 5-Lane Universal Locked-PMP `LeafFuncSysCtEquiv` for Keccak-f[1600] $\chi$ Row (`21 → 16` insns).** -/
 theorem keccak_chi_row_rv64_equiv :
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 10#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 11#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 12#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 13#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 14#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
-    opt_keccak_chi_words.length = 18 ∧ ref_keccak_chi_words.length = 21 ∧
+    opt_keccak_chi_words.length = 16 ∧ ref_keccak_chi_words.length = 21 ∧
     opt_keccak_chi_words.length < ref_keccak_chi_words.length := by
   have mkEq : ∀ (outReg : BitVec 5),
       (∀ regs, regs 1#5 = RustcValidation.RET_ADDR →
@@ -3235,26 +3300,25 @@ theorem keccak_theta_d_rv64_equiv :
 
 /-! ### Section 6: 5 Constructive Kernel-Rejected Adversarial PQC Mutants -/
 
-/-- Mutant 1 (`mlkem_wrong_qinv_3328`): flips `QINV` from `3327` (`-769`) to `3328` (`-768`).
+/-- Mutant 1 (`mlkem_wrong_qinv_3328`): changes `QINV` from `3327` (`lui 6654`) to `3328` (`lui 6656`).
     Refuted constructively at `a = 20`: true ML-KEM yields `51` while mutant yields `52`! -/
 def mut_mlkem_qinv_3328_words : List (BitVec 32) :=
-  [0x000015B7#32, 0xD0058613#32] ++ opt_mlkem_mont_words.drop 2
+  [0x02351513#32, 0x01A005B7#32] ++ opt_mlkem_mont_words.drop 2
 
-private def mut_mlkem_qinv_3328_body : List (BitVec 32) := mut_mlkem_qinv_3328_words.take 9
+private def mut_mlkem_qinv_3328_body : List (BitVec 32) := mut_mlkem_qinv_3328_words.take 8
 private theorem mut_mlkem_qinv_3328_words_eq :
     mut_mlkem_qinv_3328_words = mut_mlkem_qinv_3328_body ++ [0x00008067#32] := rfl
-private theorem dec_mut1_qinv3328 : decodeStage3 0xD0058613#32 = .base (.addi 12#5 11#5 (-768#12)) := by decide
+private theorem dec_mut1_qinv3328 : decodeStage3 0x01A005B7#32 = .base (.lui 11#5 6656#20) := by decide
 
 private def mut_mlkem_qinv_3328_inss : List Stage3Instr :=
-  [.base (.lui 11#5 1#20), .base (.addi 12#5 11#5 (-768#12))] ++ opt_mlkem_mont_inss.drop 2
+  [.base (.slli 10#5 10#5 35#6), .base (.lui 11#5 6656#20)] ++ opt_mlkem_mont_inss.drop 2
 
 private theorem mut_mlkem_qinv_3328_map_decode :
     mut_mlkem_qinv_3328_body.map decodeStage3 = mut_mlkem_qinv_3328_inss := by
   simp only [mut_mlkem_qinv_3328_body, mut_mlkem_qinv_3328_words, opt_mlkem_mont_words,
     mut_mlkem_qinv_3328_inss, opt_mlkem_mont_inss, List.take, List.drop, List.cons_append,
     List.nil_append, List.map_cons, List.map_nil,
-    dec_mm_lui_a1, dec_mut1_qinv3328, dec_mm_addi_q, dec_mm_mul1, dec_mm_slli48, dec_mm_srai48,
-    dec_mm_mul2, dec_mm_add0, dec_mm_srai16]
+    dec_ms_00, dec_mut1_qinv3328, dec_ms_02, dec_ms_03, dec_ms_04, dec_mb_mul2, dec_ms_06, dec_ms_07]
 
 theorem mutant_mlkem_wrong_qinv_3328_rejected :
     ¬ LeafFuncEquiv ref_mlkem_mont_words mut_mlkem_qinv_3328_words 15 11 10#5 MlkemMontPre := by
@@ -3268,14 +3332,14 @@ theorem mutant_mlkem_wrong_qinv_3328_rejected :
   let r0 : CallerRegs := ⟨0#64, 0#64, 0#64, 20#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64⟩
   have hSimM : ∃ r', SimBlock mut_mlkem_qinv_3328_inss r0 r' ∧ r'.a0 = 52#64 := by
     refine ⟨_,
-      sim_lui (sw_a1 _) ;; sim_addi g_a1 (sw_a2 _) ;; sim_addi g_a1 (sw_a1 _) ;;
-      sim_mul g_a0 g_a2 (sw_a2 _) ;; sim_slli g_a2 (sw_a2 _) ;; sim_srai g_a2 (sw_a2 _) ;;
-      sim_mul g_a2 g_a1 (sw_a2 _) ;; sim_add g_a0 g_a2 (sw_a0 _) ;; sim_srai g_a0 (sw_a0 _) ;; simBlock_nil,
+      sim_slli g_a0 (sw_a0 _) ;; sim_lui (sw_a1 _) ;; sim_mul g_a0 g_a1 (sw_a1 _) ;;
+      sim_srai g_a1 (sw_a1 _) ;; sim_lui (sw_a2 _) ;; sim_mul g_a1 g_a2 (sw_a1 _) ;;
+      sim_add g_a0 g_a1 (sw_a0 _) ;; sim_srai g_a0 (sw_a0 _) ;; simBlock_nil,
       by decide⟩
   rcases hSimM with ⟨rM, hSM, hMa0⟩
-  have hExM := execRv64Func_simBlock_ret mut_mlkem_qinv_3328_body mut_mlkem_qinv_3328_inss 1 r0 rM regs
+  have hExM := execRv64Func_simBlock_ret mut_mlkem_qinv_3328_body mut_mlkem_qinv_3328_inss 2 r0 rM regs
     (by decide) mut_mlkem_qinv_3328_map_decode (callerRegs_agrees_init regs) hSM rfl
-  have hFuelM : mut_mlkem_qinv_3328_body.length + 1 + 1 = 11 := rfl
+  have hFuelM : mut_mlkem_qinv_3328_body.length + 1 + 2 = 11 := rfl
   rw [hFuelM] at hExM
   have hB : readReg3 (execRv64Func 11 (mkRv64CallState mut_mlkem_qinv_3328_words regs)) 10#5 = 52#64 := by
     rw [mut_mlkem_qinv_3328_words_eq]; exact (g_a0 _ hExM.2.2.2.1).trans hMa0
@@ -3430,17 +3494,17 @@ theorem mutant_keccak_chi_secret_load_ld_rejected :
 /-! ### Section 7: Unified PQC Headline Bundle & Explicit Axiom Verification -/
 
 /-- **Unified Post-Quantum & Modern Constant-Time RV64IM Headline Bundle:**
-    Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 122` insns,
-    `-22.3%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`) + all 5 constructive kernel-rejected
+    Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 117` insns,
+    `-25.5%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`) + all 5 constructive kernel-rejected
     adversarial PQC mutants. -/
 theorem superopt_pqc_headline_bundle :
     (LeafFuncSysCtEquiv ref_mlkem_mont_words opt_mlkem_mont_words 15 11 10#5 MLKEM_MONT_SECRET_MASK MlkemMontPre ∧
-     opt_mlkem_mont_words.length = 10 ∧ ref_mlkem_mont_words.length = 14 ∧ opt_mlkem_mont_words.length < ref_mlkem_mont_words.length) ∧
+     opt_mlkem_mont_words.length = 9 ∧ ref_mlkem_mont_words.length = 14 ∧ opt_mlkem_mont_words.length < ref_mlkem_mont_words.length) ∧
     (LeafFuncSysCtEquiv ref_mlkem_barrett_words opt_mlkem_barrett_words 16 12 10#5 MLKEM_BARRETT_SECRET_MASK MlkemBarrettPre ∧
-     opt_mlkem_barrett_words.length = 11 ∧ ref_mlkem_barrett_words.length = 15 ∧ opt_mlkem_barrett_words.length < ref_mlkem_barrett_words.length) ∧
+     opt_mlkem_barrett_words.length = 10 ∧ ref_mlkem_barrett_words.length = 15 ∧ opt_mlkem_barrett_words.length < ref_mlkem_barrett_words.length) ∧
     (LeafFuncSysCtEquiv ref_mlkem_ntt_words opt_mlkem_ntt_words 19 14 10#5 MLKEM_NTT_SECRET_MASK MlkemNttPre ∧
      LeafFuncSysCtEquiv ref_mlkem_ntt_words opt_mlkem_ntt_words 19 14 11#5 MLKEM_NTT_SECRET_MASK MlkemNttPre ∧
-     opt_mlkem_ntt_words.length = 13 ∧ ref_mlkem_ntt_words.length = 18 ∧ opt_mlkem_ntt_words.length < ref_mlkem_ntt_words.length) ∧
+     opt_mlkem_ntt_words.length = 12 ∧ ref_mlkem_ntt_words.length = 18 ∧ opt_mlkem_ntt_words.length < ref_mlkem_ntt_words.length) ∧
     (LeafFuncSysCtEquiv ref_x25519_cswap_words opt_x25519_cswap_words 11 7 10#5 X25519_CSWAP_SECRET_MASK X25519CswapPre ∧
      LeafFuncSysCtEquiv ref_x25519_cswap_words opt_x25519_cswap_words 11 7 11#5 X25519_CSWAP_SECRET_MASK X25519CswapPre ∧
      opt_x25519_cswap_words.length = 6 ∧ ref_x25519_cswap_words.length = 10 ∧ opt_x25519_cswap_words.length < ref_x25519_cswap_words.length) ∧
@@ -3455,7 +3519,7 @@ theorem superopt_pqc_headline_bundle :
      LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 12#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 13#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 14#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
-     opt_keccak_chi_words.length = 18 ∧ ref_keccak_chi_words.length = 21 ∧ opt_keccak_chi_words.length < ref_keccak_chi_words.length) ∧
+     opt_keccak_chi_words.length = 16 ∧ ref_keccak_chi_words.length = 21 ∧ opt_keccak_chi_words.length < ref_keccak_chi_words.length) ∧
     (LeafFuncSysCtEquiv ref_keccak_theta_words opt_keccak_theta_words 12 10 10#5 KECCAK_THETA_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      LeafFuncSysCtEquiv ref_keccak_theta_words opt_keccak_theta_words 12 10 11#5 KECCAK_THETA_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      opt_keccak_theta_words.length = 9 ∧ ref_keccak_theta_words.length = 11 ∧ opt_keccak_theta_words.length < ref_keccak_theta_words.length) ∧

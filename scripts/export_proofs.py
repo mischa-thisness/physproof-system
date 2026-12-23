@@ -274,7 +274,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Superopt & CT",
         "module": "PhysProofOS.SuperoptCryptoCerts",
         "decl": "PhysProofOS.SuperoptCryptoCerts.superopt_crypto_certs_headline_bundle",
-        "summary": "Offline CEGIS RV64IM crypto/field/CT superoptimizer pure-Lean 4 certificates: 7 branchless CT kernels (wc_mac_block_p61 48->18 -62.5%, p61_mul 17->13, p61_mod_reduce 10->9, p61_add_mod 8->7, ct_select64 7->6, ct_eq64 5->3, ct_is_zero64 5->2; 100->58 total, -42.0%, zero solver trust) + 4 kernel-killed mutants.",
+        "summary": "Pure-Lean 4 certificates for 7 short branchless CT RV64IM crypto/field/CT kernels, chosen from hand-written candidates (wc_mac_block_p61 48->14, p61_mul 17->9, p61_mod_reduce 10->8, p61_add_mod 8->7, ct_select64 7->6, ct_eq64 5->3, ct_is_zero64 5->2; 100->49 total, zero solver trust) + 4 kernel-killed mutants.",
     },
     {
         "key": "leanos_superopt_chacha20",

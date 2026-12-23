@@ -96,7 +96,7 @@ jobs:
           fi
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 277-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
+      - name: Verify PhysProofISA + PhysProofOS modules & enforce strict 278-theorem core axiom + Layer 2 epistemic gate (0 sorryAx, 0 ofReduceBool, 0 custom axioms)
         run: |
           (cd ../isa && bash ../scripts/run_bwrap_lake.sh lake build)
           bash ../scripts/run_bwrap_lake.sh lake build
@@ -395,12 +395,13 @@ jobs:
           #print axioms PhysProofOS.SuperoptRomSplice.spliced_rom_strictly_smaller_and_faster
           #print axioms PhysProofOS.SuperoptRomSplice.superopt_rom_splice_headline_bundle
 
-          -- PhysProofOS.SuperoptCryptoCerts (34: offline CEGIS RV64IM crypto/field/CT superoptimizer pure-Lean 4 certificates & 4 kernel-killed mutants)
-          #print axioms PhysProofOS.SuperoptCryptoCerts.fusedWcMac61Bv_exact
+          -- PhysProofOS.SuperoptCryptoCerts (35: certificates for short RV64IM crypto/field/CT kernels & 4 kernel-killed mutants)
+          #print axioms PhysProofOS.SuperoptCryptoCerts.shl3WcMac61Bv_exact
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_valid_frame
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_abi_equiv
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_wc_mac_block_abi_ct_equiv
           #print axioms PhysProofOS.SuperoptCryptoCerts.p61MulNoSubBv_exact
+          #print axioms PhysProofOS.SuperoptCryptoCerts.shl3P61MulBv_exact
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_p61_mul_body_valid_frame
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_p61_mul_body_equiv_p61MulRoutine
           #print axioms PhysProofOS.SuperoptCryptoCerts.opt_p61_mul_valid_frame
@@ -438,13 +439,13 @@ jobs:
           allowed = {"propext", "Classical.choice", "Quot.sound"}
           text = os.environ["CI_AXIOMS_OUT"]
           blocks = re.findall(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-          assert len(blocks) == 277, f"Expected 277 axiom blocks, got {len(blocks)}"
+          assert len(blocks) == 278, f"Expected 278 axiom blocks, got {len(blocks)}"
           for name, raw in blocks:
               axs = [a.strip() for a in raw.split(",") if a.strip()]
               bad = [a for a in axs if a not in allowed]
               if bad:
                   raise SystemExit(f"DISALLOWED AXIOM(S) in {name}: {bad}")
-          print(f"Axiom gate PASSED: {len(blocks)}/277 theorems strictly within {sorted(allowed)}")
+          print(f"Axiom gate PASSED: {len(blocks)}/278 theorems strictly within {sorted(allowed)}")
           PY
           python3 ../scripts/run_epistemic_sweep.py --pkg os --self-test
 
@@ -463,7 +464,7 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --target riscv64gc-unknown-none-elf
           RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean --verify-against PhysProofOS/RustcCryptoValidation.lean
 
-      - name: Install QEMU RISC-V and verify byte-identical boot of all 11 ROMs (8 core + superopt certs + spliced + CEGIS crypto)
+      - name: Install QEMU RISC-V and verify byte-identical boot of all 11 ROMs (8 core + superopt certs + spliced + crypto kernels)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-riscv || sudo apt-get install -y -qq qemu-system-misc
@@ -472,6 +473,7 @@ jobs:
           python3 scripts/test_rv64_superopt_search.py
           python3 scripts/rv64_superopt_search.py --check-lean PhysProofOS/SuperoptCerts.lean --emit-qemu-elf build/boot_superopt_certs.elf
           python3 scripts/test_rv64_cegis_superopt.py
+          python3 scripts/test_rv64_enum_search.py
           python3 scripts/rv64_cegis_superopt.py --check-lean PhysProofOS/SuperoptCryptoCerts.lean --emit-qemu-elf build/boot_superopt_crypto_certs.elf
           python3 scripts/test_boot_roms.py
           python3 scripts/boot_roms.py

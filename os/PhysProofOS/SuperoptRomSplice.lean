@@ -4397,7 +4397,7 @@ theorem superopt_rom_splice_headline_bundle :
    spliced_rom_strictly_smaller_and_faster.2.2.1,
    spliced_rom_strictly_smaller_and_faster.2.2.2.2.2.2.2⟩
 
-/-! ### Section 6: CEGIS-Superoptimized `P61` Crypto (`p61_mul` & `wc_mac_block_p61`) Stage-3 ROM Splicing -/
+/-! ### Section 7: Stage-3 ROM Splicing of the Shortened `P61` Kernels (`p61_mul` & `wc_mac_block_p61`) -/
 
 private theorem checkBlockCt_append_splice {ws1 ws2 : List (BitVec 32)} {m0 m1 m2 : TaintMask}
     (hAlu : ws1.all isStraightLineCtAlu = true)
@@ -4473,7 +4473,7 @@ theorem rv64_wc_mac_block_body_reloc_free :
 
 theorem opt_wc_mac_block_body_reloc_free :
     SuperoptCryptoCerts.opt_wc_mac_block_body.all isRelocFreeAluInstr = true := by
-  apply list_all_take_drop_eq _ _ 9
+  apply list_all_take_drop_eq _ _ 7
   · decide
   · decide
 
@@ -4487,8 +4487,8 @@ theorem opt_wc_mac_block_reloc_free :
   rw [opt_wc_mac_block_words_eq_body]
   exact checkRelocFreeLeaf_of_pure_ret SuperoptCryptoCerts.opt_wc_mac_block_body (by decide) opt_wc_mac_block_body_reloc_free
 
-/-- Upgraded `LeafFuncSysCtEquiv` certificate for CEGIS-superoptimized `p61_mul` (`17 → 13` insns,
-    `-23.5%`, `0` branches) including locked-PMP (`CtMModePmpReady`) dynamic CT trace noninterference. -/
+/-- Upgraded `LeafFuncSysCtEquiv` certificate for `opt_p61_mul_words` (`17 → 9` insns,
+    `-47.1%`, `0` branches) including locked-PMP (`CtMModePmpReady`) dynamic CT trace noninterference. -/
 theorem opt_p61_mul_sys_ct_equiv :
     LeafFuncSysCtEquiv SuperoptCryptoCerts.ref_p61_mul_words SuperoptCryptoCerts.opt_p61_mul_words
       20 16 10#5 (taintMaskOf [10#5, 11#5])
@@ -4510,10 +4510,10 @@ theorem opt_p61_mul_sys_ct_equiv :
       SuperoptCryptoCerts.opt_p61_mul_body ++ [0x00008067#32] := rfl
   rw [hEq] at hAbi ⊢
   exact leafFuncSysCtEquiv_of_retLeaf hAbi (by decide)
-    (mOut := taintMaskOf [10#5, 11#5, 14#5, 15#5]) (by decide)
+    (mOut := taintMaskOf [10#5, 11#5, 12#5]) (by decide)
 
-/-- Upgraded `LeafFuncSysCtEquiv` certificate for CEGIS-superoptimized `wc_mac_block_p61`
-    (`48 → 18` insns vs live `rustc 1.100.0`, `-62.5%`, `0` branches) including locked-PMP
+/-- Upgraded `LeafFuncSysCtEquiv` certificate for `opt_wc_mac_block_words`
+    (`48 → 14` insns vs live `rustc 1.100.0`, `-70.8%`, `0` branches) including locked-PMP
     (`CtMModePmpReady`) dynamic CT trace noninterference. -/
 theorem opt_wc_mac_block_p61_sys_ct_equiv :
     LeafFuncSysCtEquiv RustcCryptoValidation.rv64_wc_mac_block_words SuperoptCryptoCerts.opt_wc_mac_block_words
@@ -4531,22 +4531,22 @@ theorem opt_wc_mac_block_p61_sys_ct_equiv :
   have hFrB : checkLeafAbiFrame SuperoptCryptoCerts.opt_wc_mac_block_words = true := by
     rw [opt_wc_mac_block_words_eq_body]
     have hPre : SuperoptCryptoCerts.opt_wc_mac_block_body.all isPureStraightLineAbiInstr = true := by
-      apply list_all_take_drop_eq _ _ 9 <;> decide
+      apply list_all_take_drop_eq _ _ 7 <;> decide
     exact checkLeafAbiFrame_of_pure_ret SuperoptCryptoCerts.opt_wc_mac_block_body (by decide) hPre
   have hAbi := leafFuncAbiEquiv_of_checkLeafAbiFrame SuperoptCryptoCerts.opt_wc_mac_block_abi_equiv
     hFrA hFrB (fun _ h => h.1)
   have hAluB : SuperoptCryptoCerts.opt_wc_mac_block_body.all isStraightLineCtAlu = true := by
-    apply list_all_take_drop_eq _ _ 9 <;> decide
+    apply list_all_take_drop_eq _ _ 7 <;> decide
   have hCtB : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body ++ [0x00008067#32])
-      (taintMaskOf [10#5, 11#5, 12#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by
-    have hAlu1 : (SuperoptCryptoCerts.opt_wc_mac_block_body.take 9).all isStraightLineCtAlu = true := by decide
-    have h1 : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body.take 9)
-        (taintMaskOf [10#5, 11#5, 12#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by decide
-    have h2 : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body.drop 9 ++ [0x00008067#32])
-        (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 14#5, 15#5]) := by decide
+      (taintMaskOf [10#5, 11#5, 12#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 13#5]) := by
+    have hAlu1 : (SuperoptCryptoCerts.opt_wc_mac_block_body.take 7).all isStraightLineCtAlu = true := by decide
+    have h1 : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body.take 7)
+        (taintMaskOf [10#5, 11#5, 12#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 13#5]) := by decide
+    have h2 : checkBlockCt (SuperoptCryptoCerts.opt_wc_mac_block_body.drop 7 ++ [0x00008067#32])
+        (taintMaskOf [10#5, 11#5, 12#5, 13#5]) = some (taintMaskOf [10#5, 11#5, 12#5, 13#5]) := by decide
     have hsp : SuperoptCryptoCerts.opt_wc_mac_block_body ++ [0x00008067#32] =
-        SuperoptCryptoCerts.opt_wc_mac_block_body.take 9 ++
-          (SuperoptCryptoCerts.opt_wc_mac_block_body.drop 9 ++ [0x00008067#32]) := rfl
+        SuperoptCryptoCerts.opt_wc_mac_block_body.take 7 ++
+          (SuperoptCryptoCerts.opt_wc_mac_block_body.drop 7 ++ [0x00008067#32]) := rfl
     rw [hsp]
     exact checkBlockCt_append_splice hAlu1 h1 h2
   rw [opt_wc_mac_block_words_eq_body] at hAbi ⊢
@@ -4554,12 +4554,12 @@ theorem opt_wc_mac_block_p61_sys_ct_equiv :
 
 /-- **Stage-3 ROM Splice Functional & Locked-PMP Constant-Time Equivalence for `p61_mul`
     (`opt_p61_mul_rom_splice_ct_equiv`):**
-    Splicing CEGIS-superoptimized `opt_p61_mul_words` (`13` insns) in place of `ref_p61_mul_words`
-    (`17` insns, `-23.5%`) at ANY 4-byte-aligned M-mode Stage-3 ROM offset under ANY
+    Splicing `opt_p61_mul_words` (`9` insns) in place of `ref_p61_mul_words`
+    (`17` insns, `-47.1%`) at ANY 4-byte-aligned M-mode Stage-3 ROM offset under ANY
     `CtMModePmpReady` configuration (including hardware-locked `STAGE3_PMPCFG0` + live Sv39 `satp`):
     1. Preserves bit-identical `a0` return value `(a * b) mod (2^61 - 1)` for ALL `a, b < P61`,
        clean return to `retAddr`, callee-saved regs, memory, `SysFramePreserved`, and `PmpRegsEq`,
-    2. Strictly reduces call latency from `17` cycles down to `13` cycles (`-4` cycles),
+    2. Strictly reduces call latency from `17` cycles down to `9` cycles (`-8` cycles),
     3. Satisfies static `ConstTime.checkBlockCtOk` AND locked-PMP dynamic `collectCtTrace`
        constant-time noninterference across secret `(a0, a1)` operands! -/
 theorem opt_p61_mul_rom_splice_ct_equiv :
@@ -4591,7 +4591,7 @@ theorem opt_p61_mul_rom_splice_ct_equiv :
       SysFramePreserved stA endA ∧ SysFramePreserved stB endB ∧
       PmpRegsEq endA stA ∧ PmpRegsEq endB stB ∧
       stepsToRet retAddrA 20 stA = 17 ∧
-      stepsToRet retAddrB 16 stB = 13) ∧
+      stepsToRet retAddrB 16 stB = 9) ∧
     checkBlockCtOk SuperoptCryptoCerts.opt_p61_mul_words (taintMaskOf [10#5, 11#5]) = true ∧
     (∀ st1 st2 : Stage3State,
       RegLowEquiv (taintMaskOf [10#5, 11#5]) st1 st2 →
@@ -4622,7 +4622,7 @@ theorem opt_p61_mul_rom_splice_ct_equiv :
     rw [hSimA.2.1]
     exact execRv64Func_straightLine_mcycle P61Rv64Mac.p61MulRoutine 20 _ (by decide) (by decide)
       ref_p61_mul_body_reloc_free rfl
-  have hCycB : stepsToRet retAddrB 16 stB = 13 := by
+  have hCycB : stepsToRet retAddrB 16 stB = 9 := by
     rw [hSimB.2.1]
     exact execRv64Func_straightLine_mcycle SuperoptCryptoCerts.opt_p61_mul_body 16 _ (by decide) (by decide)
       opt_p61_mul_body_reloc_free rfl
@@ -4635,13 +4635,13 @@ theorem opt_p61_mul_rom_splice_ct_equiv :
 
 /-- **Stage-3 ROM Splice Functional & Locked-PMP Constant-Time Equivalence for `wc_mac_block_p61`
     (`opt_wc_mac_block_p61_rom_splice_ct_equiv`):**
-    Splicing CEGIS-superoptimized `opt_wc_mac_block_words` (`18` insns) in place of live
-    `rustc 1.100.0` `rv64_wc_mac_block_words` (`48` insns, `-62.5%` / `-120 B`) at ANY
+    Splicing `opt_wc_mac_block_words` (`14` insns) in place of live
+    `rustc 1.100.0` `rv64_wc_mac_block_words` (`48` insns, `-70.8%` / `-136 B`) at ANY
     4-byte-aligned M-mode Stage-3 ROM offset under ANY `CtMModePmpReady` configuration
     (including hardware-locked `STAGE3_PMPCFG0` + live Sv39 `satp`):
     1. Preserves bit-identical `a0` MAC tag `(k1 * msg + k2) mod (2^61 - 1)` for ALL `k1, k2, msg < P61`,
        clean return to `retAddr`, callee-saved regs, memory, `SysFramePreserved`, and `PmpRegsEq`,
-    2. Strictly reduces call latency from `48` cycles down to `18` cycles (`-30` cycles),
+    2. Strictly reduces call latency from `48` cycles down to `14` cycles (`-34` cycles),
     3. Satisfies static `ConstTime.checkBlockCtOk` AND locked-PMP dynamic `collectCtTrace`
        constant-time noninterference across secret `(a0=k1, a1=k2, a2=msg)` operands! -/
 theorem opt_wc_mac_block_p61_rom_splice_ct_equiv :
@@ -4674,7 +4674,7 @@ theorem opt_wc_mac_block_p61_rom_splice_ct_equiv :
       SysFramePreserved stA endA ∧ SysFramePreserved stB endB ∧
       PmpRegsEq endA stA ∧ PmpRegsEq endB stB ∧
       stepsToRet retAddrA 48 stA = 48 ∧
-      stepsToRet retAddrB 18 stB = 18) ∧
+      stepsToRet retAddrB 18 stB = 14) ∧
     checkBlockCtOk SuperoptCryptoCerts.opt_wc_mac_block_words (taintMaskOf [10#5, 11#5, 12#5]) = true ∧
     (∀ st1 st2 : Stage3State,
       RegLowEquiv (taintMaskOf [10#5, 11#5, 12#5]) st1 st2 →
@@ -4707,7 +4707,7 @@ theorem opt_wc_mac_block_p61_rom_splice_ct_equiv :
     rw [hSimA.2.1, rv64_wc_mac_block_words_eq_body]
     exact execRv64Func_straightLine_mcycle rv64_wc_mac_block_body 48 _ (by decide) (by decide)
       rv64_wc_mac_block_body_reloc_free rfl
-  have hCycB : stepsToRet retAddrB 18 stB = 18 := by
+  have hCycB : stepsToRet retAddrB 18 stB = 14 := by
     rw [hSimB.2.1, opt_wc_mac_block_words_eq_body]
     exact execRv64Func_straightLine_mcycle SuperoptCryptoCerts.opt_wc_mac_block_body 18 _ (by decide) (by decide)
       opt_wc_mac_block_body_reloc_free rfl
@@ -4718,9 +4718,9 @@ theorem opt_wc_mac_block_p61_rom_splice_ct_equiv :
          hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hSpl.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
          hCycA, hCycB⟩
 
-/-- Concrete Stage-3 M-mode ROM with CEGIS-superoptimized `p61_mul` (`+0x1B4`, 13 insns) and
-    `wc_mac_block_p61` (`+0x1E8`, 18 insns) spliced directly after `superoptSplicedRom` (`109` insns),
-    fitting cleanly in `140` insns (`560 B <= 4096 B` M-mode ROM). -/
+/-- Concrete Stage-3 M-mode ROM with `opt_p61_mul_words` (`+0x1B4`, 9 insns) and
+    `opt_wc_mac_block_words` (`+0x1D8`, 14 insns) placed directly after `superoptSplicedRom` (`109` insns),
+    `132` insns in total (`528 B <= 4096 B` M-mode ROM). -/
 def stage3P61SpliceRom : List (BitVec 32) :=
   superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words ++ SuperoptCryptoCerts.opt_wc_mac_block_words
 
@@ -4730,12 +4730,12 @@ def stage3P61BaselineRom : List (BitVec 32) :=
   baselineSplicedRom ++ SuperoptCryptoCerts.ref_p61_mul_words ++ RustcCryptoValidation.rv64_wc_mac_block_words
 
 def STAGE3_P61_MUL_BASE : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * 109)
-def STAGE3_WC_MAC_P61_BASE : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * 122)
+def STAGE3_WC_MAC_P61_BASE : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * 118)
 
 /-- Concrete Stage-3 ROM layout & size-compression certificate for `stage3P61SpliceRom`
-    (`140 < 203` insns, `-63` insns / `-252 B` = `-31.0%` whole ROM; `31 < 65` P61 crypto insns = `-52.3%`). -/
+    (`132 < 203` insns, `-71` insns / `-284 B` = `-35.0%` whole ROM; `23 < 65` P61 crypto insns = `-64.6%`). -/
 theorem stage3_p61_splice_rom_layout_ok :
-    stage3P61SpliceRom.length = 140 ∧
+    stage3P61SpliceRom.length = 132 ∧
     stage3P61BaselineRom.length = 203 ∧
     stage3P61SpliceRom.length < stage3P61BaselineRom.length ∧
     4 * stage3P61SpliceRom.length ≤ 0x1000 ∧
@@ -4745,7 +4745,7 @@ theorem stage3_p61_splice_rom_layout_ok :
     unfold superoptSplicedRom; rw [buildSplicedRom_len]; rfl
   have hLenBase : baselineSplicedRom.length = 138 := by
     unfold baselineSplicedRom; rw [buildSplicedRom_len]; rfl
-  have hLenS : stage3P61SpliceRom.length = 140 := by
+  have hLenS : stage3P61SpliceRom.length = 132 := by
     simp [stage3P61SpliceRom, hLenOpt, SuperoptCryptoCerts.opt_p61_mul_words, SuperoptCryptoCerts.opt_wc_mac_block_words]
   have hLenB : stage3P61BaselineRom.length = 203 := by
     simp [stage3P61BaselineRom, hLenBase, SuperoptCryptoCerts.ref_p61_mul_words,
@@ -4763,27 +4763,27 @@ theorem stage3_p61_splice_rom_layout_ok :
       unfold STAGE3_P61_MUL_BASE MROM_BASE
       apply BitVec.eq_of_toNat_eq
       simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
-      have hLen13 : SuperoptCryptoCerts.opt_p61_mul_words.length = 13 := rfl
+      have hLen9 : SuperoptCryptoCerts.opt_p61_mul_words.length = 9 := rfl
       omega
     rw [hAddr]
     exact readU32_initStage3Mem_at stage3P61SpliceRom (109 + i) w (by omega) hAt
   · intro i w hi
-    have hAt : stage3P61SpliceRom[122 + i]? = some w := by
+    have hAt : stage3P61SpliceRom[118 + i]? = some w := by
       unfold stage3P61SpliceRom
-      have hPreLen : (superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words).length = 122 := by
+      have hPreLen : (superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words).length = 118 := by
         simp [hLenOpt, SuperoptCryptoCerts.opt_p61_mul_words]
       rw [List.getElem?_append_right (by omega)]
-      have hSub : 122 + i - (superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words).length = i := by omega
+      have hSub : 118 + i - (superoptSplicedRom ++ SuperoptCryptoCerts.opt_p61_mul_words).length = i := by omega
       rw [hSub]; exact hi
     have hiLt : i < SuperoptCryptoCerts.opt_wc_mac_block_words.length :=
       Nat.lt_of_not_ge fun hGe => by rw [List.getElem?_eq_none hGe] at hi; cases hi
-    have hAddr : STAGE3_WC_MAC_P61_BASE + BitVec.ofNat 64 (4 * i) = MROM_BASE + BitVec.ofNat 64 (4 * (122 + i)) := by
+    have hAddr : STAGE3_WC_MAC_P61_BASE + BitVec.ofNat 64 (4 * i) = MROM_BASE + BitVec.ofNat 64 (4 * (118 + i)) := by
       unfold STAGE3_WC_MAC_P61_BASE MROM_BASE
       apply BitVec.eq_of_toNat_eq
       simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
-      have hLen18 : SuperoptCryptoCerts.opt_wc_mac_block_words.length = 18 := rfl
+      have hLen14 : SuperoptCryptoCerts.opt_wc_mac_block_words.length = 14 := rfl
       omega
     rw [hAddr]
-    exact readU32_initStage3Mem_at stage3P61SpliceRom (122 + i) w (by omega) hAt
+    exact readU32_initStage3Mem_at stage3P61SpliceRom (118 + i) w (by omega) hAt
 
 end PhysProofOS.SuperoptRomSplice

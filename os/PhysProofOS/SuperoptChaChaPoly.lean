@@ -7,7 +7,7 @@ import PhysProofOS.SuperoptEquiv
 /-!
 # PhysProofOS.SuperoptChaChaPoly — RFC 8439 ChaCha20-Poly1305 Constant-Time RV64IM Certificates
 
-Pure Lean 4 kernel formalization of CEGIS-superoptimized bare-metal RV64IM cryptographic kernels
+Pure Lean 4 kernel formalization of hand-optimized bare-metal RV64IM cryptographic kernels
 for RFC 8439 `ChaCha20-Poly1305` (zero solver trust in Lean; every machine word decoded by
 `PhysProofISA.Stage3Isa.decodeStage3` and certified under `PhysProofOS.SuperoptEquiv.LeafFuncSysCtEquiv`
 with locked-PMP `CtMModePmpReady` dynamic `collectCtTrace` noninterference and `SysFramePreserved`):
@@ -663,7 +663,7 @@ def chacha20QuarterRoundSpec (a b c d : BitVec 32) :
 /-- Secret register taint mask for ChaCha20 quarter-round inputs (`a0..a3` = `x10..x13`). -/
 def CHACHA20_SECRET_MASK : TaintMask := taintMaskOf [10#5, 11#5, 12#5, 13#5]
 
-/-- CEGIS-superoptimized constant-time RV64IM ChaCha20 quarter-round (21 insns / 84 B, 6 regs `a0..a5`,
+/-- Shortened constant-time RV64IM ChaCha20 quarter-round (21 insns / 84 B, 6 regs `a0..a5`,
     0 branches, 0 memory ops, 0 callee-saved clobbers). -/
 def opt_chacha20_qr_words : List (BitVec 32) := [
   0x00B5053B#32,  -- +00: addw a0, a0, a1
@@ -1140,7 +1140,7 @@ def Poly1305Pre (regs : BitVec 5 → BitVec 64) : Prop :=
 /-- Secret register taint mask for Poly1305 5-limb accumulator inputs (`a0..a4` = `x10..x14`). -/
 def POLY1305_SECRET_MASK : TaintMask := taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5]
 
-/-- CEGIS-superoptimized constant-time RV64IM Poly1305 5×26-bit carry propagation + branchless
+/-- Shortened constant-time RV64IM Poly1305 5×26-bit carry propagation + branchless
     conditional subtraction modulo $2^{130}-5$ (55 insns / 220 B, 11 regs, 0 branches, 0 memory ops). -/
 def opt_poly1305_reduce_words : List (BitVec 32) := [
   0x04000337#32,  -- +00: lui t1, 0x04000

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Unit & regression tests for the offline CEGIS / Z3-assisted RV64IM superoptimizer."""
+"""Tests for `rv64_cegis_superopt.py`: candidate selection, emitted Lean file and test ROM."""
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import struct
 import sys
 import unittest
+from unittest import mock
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 OS_DIR = SCRIPT_DIR.parent
@@ -126,11 +128,11 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertTrue(ok_i)
             self.assertEqual(r_i[10], val, f"load_imm64_exact failed on {hex(val)}")
 
-    def test_all_seven_targets_compressed_ct_abi_and_genuine_cegis_refinement(self) -> None:
+    def test_all_seven_targets_are_shorter_and_reject_wrong_candidates_first(self) -> None:
         expected = {
-            "wc_mac_block_p61": (48, 18, 4),
-            "p61_mul": (17, 13, 3),
-            "p61_mod_reduce": (10, 9, 2),
+            "wc_mac_block_p61": (48, 14, 3),
+            "p61_mul": (17, 9, 3),
+            "p61_mod_reduce": (10, 8, 2),
             "p61_add_mod": (8, 7, 3),
             "ct_select64": (7, 6, 2),
             "ct_eq64": (5, 3, 3),
@@ -145,7 +147,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertEqual(len(res.baseline_words), b_len)
             self.assertEqual(len(res.opt_words), o_len)
             self.assertLess(len(res.opt_words), len(res.baseline_words))
-            self.assertGreaterEqual(res.iterations, min_iters, f"{name} must perform multi-round CEGIS refinement")
+            self.assertGreaterEqual(res.iterations, min_iters, f"{name} must reject wrong candidates first")
             self.assertEqual(len(res.cegis_trace), res.iterations)
             self.assertTrue(res.cegis_trace[-1].verified)
             for prev in res.cegis_trace[:-1]:
@@ -157,29 +159,41 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertGreater(res.verified_vectors, 1000)
 
         self.assertEqual(tot_b, 100)
-        self.assertEqual(tot_o, 58)
+        self.assertEqual(tot_o, 49)
 
-    def test_cegis_discovers_subtle_wc_mac_t_eq_2_pow_61_counterexample(self) -> None:
+    def test_near_misses_of_the_shifted_product_kernels_are_rejected(self) -> None:
+        # wc_mac_block_p61 without the `+ 1` in the quotient estimate leaves a sum of P61 unreduced.
         res = self.results["wc_mac_block_p61"]
-        # Iteration 3 tries the 17-insn zero-if-P61 finalizer and MUST be killed by t = 2^61!
-        self.assertEqual(res.cegis_trace[0].candidate_len, 3)
-        self.assertEqual(res.cegis_trace[1].candidate_len, 14)
-        self.assertEqual(res.cegis_trace[2].candidate_len, 17)
-        cex3 = res.cegis_trace[2].counterexample
-        self.assertIsNotNone(cex3)
-        assert cex3 is not None
-        self.assertEqual(cex3[10], (1 << 32) + 2)
-        self.assertEqual(cex3[11], cegis.P61 - 1)
-        self.assertEqual(cex3[12], (1 << 31) - 1)
-        self.assertEqual(res.cegis_trace[3].candidate_len, 18)
-        self.assertTrue(res.cegis_trace[3].verified)
+        self.assertEqual([it.candidate_len for it in res.cegis_trace], [3, 13, 14])
+        cex = res.cegis_trace[1].counterexample
+        assert cex is not None
+        self.assertEqual((cex[10] * cex[12] + cex[11]) % cegis.P61, 0)
+        self.assertNotEqual(cex[11], 0)
+        # p61_mul without the carry of the fold is wrong by one when the two halves overflow 2^61.
+        res = self.results["p61_mul"]
+        self.assertEqual([it.candidate_len for it in res.cegis_trace], [2, 7, 9])
+        cex = res.cegis_trace[1].counterexample
+        assert cex is not None
+        prod = cex[10] * cex[11]
+        self.assertGreaterEqual((prod & cegis.P61) + (prod >> 61), 1 << 61)
+
+    def test_shifted_product_kernels_need_canonical_inputs(self) -> None:
+        """The proved precondition is `< P61` for every operand, and `p61_mul` needs it: it returns P61
+        itself for P61 * 1, and from 2^61 on the first shift loses bits. (The 13-instruction program it
+        replaced agrees with it on all operands up to P61.)"""
+        run = lambda words, regs: sopt.emulate_leaf(words, regs)[1][10]
+        mul = self.results["p61_mul"].opt_words
+        self.assertEqual(run(mul, {10: cegis.P61, 11: 1}), cegis.P61)
+        self.assertNotEqual(run(mul, {10: 1 << 61, 11: 1}), 1)
+        # The reference routine ends in a conditional subtraction and gives 0 there.
+        self.assertEqual(run(cegis.ref_p61_mul_words(), {10: cegis.P61, 11: 1}), 0)
 
     def test_cegis_ct_upgrades_on_branchy_baselines(self) -> None:
         self.assertFalse(self.results["ct_eq64"].baseline_ct_ok)
         self.assertTrue(self.results["ct_eq64"].opt_ct_ok)
         self.assertFalse(self.results["ct_is_zero64"].baseline_ct_ok)
         self.assertTrue(self.results["ct_is_zero64"].opt_ct_ok)
-        # ct_is_zero64 CEGIS trace refines past both `xori 1` (cex=2) and signed `slti 1` (cex=2^63)!
+        # ct_is_zero64: the trace goes past both `xori 1` (cex=2) and signed `slti 1` (cex=2^63)!
         z_res = self.results["ct_is_zero64"]
         cexs = [it.counterexample[10] for it in z_res.cegis_trace[:-1] if it.counterexample is not None]
         self.assertIn(2, cexs)
@@ -195,12 +209,48 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 cegis.resolve_backend("z3")
 
-        # Pure-Python CEGIS fallback must be 100% deterministic across repeated runs
+        # The Python backend gives the same result on every run
         r2 = cegis.run_all_cegis_targets(backend="python")
         for name, r1 in self.results.items():
             self.assertEqual(r1.opt_words, r2[name].opt_words)
             self.assertEqual(r1.witness_history, r2[name].witness_history)
             self.assertEqual(r1.iterations, r2[name].iterations)
+
+    def test_z3_gives_up_after_a_time_and_the_result_says_who_checked(self) -> None:
+        # z3 does not finish the queries with a 64-bit product. A stand-in that never answers unless it
+        # has a time limit, and accepts everything for the kernels without a product.
+        class Solver:
+            timeout: "int | None" = None
+
+            def set(self, key: str, value: int) -> None:
+                self.timeout = value if key == "timeout" else None
+
+            def add(self, query: str) -> None:
+                self.hard = query == "with a product"
+
+            def check(self) -> str:
+                if self.hard and not self.timeout:
+                    raise AssertionError("z3 would run without a time limit")
+                return "unknown" if self.hard else "unsat"
+
+        class Expr(str):
+            def __ne__(self, other: object) -> str:  # type: ignore[override]
+                return str(self)
+
+        def expression(_z3: object, words: "list[int]", _regs: object) -> Expr:
+            ops = {sopt.decode_rv64(w)[0] for w in words}
+            return Expr("with a product" if ops & {"mul", "mulhu"} else "easy")
+
+        fake = mock.Mock(Solver=Solver, sat="sat", unsat="unsat", BitVec=lambda name, bits: name)
+        with mock.patch.multiple(cegis, create=True, z3=fake, HAS_Z3=True, z3_eval_rv64_straight_leaf=expression):
+            for name, by in (("p61_mul", "python"), ("ct_eq64", "z3")):
+                spec = dataclasses.replace(self.specs[name], z3_precond=lambda _z, _r: [], z3_spec_expr=lambda _z, _r: Expr())
+                words = self.results[name].opt_words
+                verdict = cegis.verify_candidate(spec, words, "z3")
+                self.assertTrue(verdict.ok)
+                self.assertEqual(verdict.backend, by)
+                with mock.patch.object(cegis, "gen_cegis_candidates", return_value=[words]):
+                    self.assertEqual(cegis.cegis_synthesize_target(spec, backend="z3").backend, by)
 
     def test_z3_symbolic_leaf_evaluator_matches_emulator_on_all_winners(self) -> None:
         fake_z3 = _FakeZ3Module()
@@ -215,17 +265,15 @@ class TestRv64CegisSuperopt(unittest.TestCase):
 
     def test_verifier_rejects_all_four_negative_control_mutants(self) -> None:
         # 1. wc_mac_block zero-if-P61 mutant (17 insns) -> boundary counterexample
-        w_mac = self.results["wc_mac_block_p61"].opt_words
-        mut_mac = w_mac[:13] + [
-            sopt.enc_sltu(14, 10, 13), sopt.enc_sub(14, 0, 14), sopt.enc_and(10, 10, 14), sopt.RET_WORD
-        ]
+        mut_mac = cegis.mut_wc_mac_zero_if_p61_words()
         vr1 = cegis.verify_candidate_python(self.specs["wc_mac_block_p61"], mut_mac)
         self.assertFalse(vr1.ok)
-        self.assertIsNotNone(vr1.counterexample)
+        # t = (s & P61) + (s >>> 61) = 2^61, which should give 1
+        self.assertEqual(vr1.counterexample, {10: (1 << 32) + 2, 11: cegis.P61 - 1, 12: (1 << 31) - 1})
 
         # 2. p61_mod_reduce dropped +1 bias -> boundary counterexample at P61
         mut_mod = list(self.results["p61_mod_reduce"].opt_words)
-        mut_mod[2] = sopt.enc_addi(11, 11, 0)
+        mut_mod[2] = sopt.enc_addi(10, 10, 0)
         vr2 = cegis.verify_candidate_python(self.specs["p61_mod_reduce"], mut_mod)
         self.assertFalse(vr2.ok)
         self.assertIsNotNone(vr2.counterexample)
@@ -268,10 +316,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
 
         # Inject subtle wc_mac_block t=2^61 mutant -> harness MUST print CEGIS_FAIL\n
         broken = dict(self.results)
-        w_mac = self.results["wc_mac_block_p61"].opt_words
-        bad_mac = w_mac[:13] + [
-            sopt.enc_sltu(14, 10, 13), sopt.enc_sub(14, 0, 14), sopt.enc_and(10, 10, 14), sopt.RET_WORD
-        ]
+        bad_mac = cegis.mut_wc_mac_zero_if_p61_words()
         broken["wc_mac_block_p61"] = cegis.CegisResult(
             **{**self.results["wc_mac_block_p61"].__dict__, "opt_words": bad_mac}
         )

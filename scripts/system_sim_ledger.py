@@ -496,7 +496,7 @@ def seed_ledger_from_cegis_results(
     *,
     policy_model: str = DEFAULT_SYSTEM_POLICY_MODEL,
 ) -> SystemSimLedger:
-    """Deterministically emit seed `SystemSIM` records from verified RV64IM CEGIS target results.
+    """Deterministically emit seed `SystemSIM` records from the results of `rv64_cegis_superopt.py`.
 
     Does NOT touch any `.lean` file or `.bin` ROM (`wasm_bytes_delta == 0`).
     """
@@ -524,7 +524,7 @@ def seed_ledger_from_cegis_results(
                 sys_problem_id=root_pid,
                 target_name=target_name,
                 action_summary=(
-                    f"CEGIS iter {idx}: synthesize {cand_len}-insn branchless LP64 RV64IM candidate "
+                    f"Candidate {idx}: try a {cand_len}-insn branchless LP64 RV64IM program "
                     f"(baseline={len(getattr(res, 'baseline_words', ()))} insns)"
                 ),
                 observation_summary=(
