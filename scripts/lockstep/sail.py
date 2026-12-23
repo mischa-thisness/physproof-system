@@ -18,7 +18,7 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from compare import MSTATUS_RESET
+import compare
 from generate import DRAM, DRAM_SIZE, UART, Program
 from rv64 import CSRS, MASK64, encode
 
@@ -31,7 +31,7 @@ EXTENSIONS = {"M", "Zmmul", "S", "U", "Zicsr", "Zifencei", "Sv39", "Svbare", "Sv
 # needs no register, but it reaches only 1 MiB.
 BOOT = DRAM - 0x80000
 
-MISA = 1 << 63 | sum(1 << ord(letter) - ord("A") for letter in "IMSU")
+MISA = compare.MISA | 1 << 12  # and M
 
 PAGE = 0x1000
 MODES = {"U": 0, "S": 1, "M": 3}
@@ -198,7 +198,7 @@ def events(log: str) -> Iterator[Event]:
 def convert(program: Program, log: str) -> tuple[list[str], str]:
     """The steps and the last line of the trace of `program`."""
     registers = [0] * 32
-    csrs = {"mstatus": MSTATUS_RESET, "misa": MISA}
+    csrs = {"mstatus": compare.MSTATUS_RESET, "misa": MISA}
     ram = bytearray(DRAM_SIZE)
     for address, word in program.words.items():
         struct.pack_into("<I", ram, address - DRAM, word)
@@ -207,7 +207,7 @@ def convert(program: Program, log: str) -> tuple[list[str], str]:
     boot = len(boot_code())
     if [e.pc for e in found[:boot]] != [BOOT + 4 * i for i in range(boot)] or {i for e in found[3:boot] for i, value in e.registers.items() if value == 0} != {*range(1, 32)}:
         raise ValueError(f"{program.name}: the start of the log is not the code at {BOOT:x}")
-    if [e.csrs for e in found[:boot] if e.csrs] != [{"mstatus": MSTATUS_RESET}]:
+    if [e.csrs for e in found[:boot] if e.csrs] != [{"mstatus": compare.MSTATUS_RESET}]:
         raise ValueError(f"{program.name}: the simulator does not start in the state that the programs expect")
     found = found[boot:]
 

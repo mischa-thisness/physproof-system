@@ -34,6 +34,11 @@ The models differ on purpose in some points. Each such point is a rule in `compa
 its entry in [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md). Everything else is a failure. After most accepted differences
 the machines are in different states, and the rest of that program is not compared for that pair.
 
+Before any rule is asked, the step of each side has to be one that its instruction can make, and a trap has to save and
+set what the specification says. A rule then checks that both sides do what the entry says. For loads, stores, fetches and
+CSRs it uses a second description of PMP, Sv39, the two UARTs and the legal CSR values in `compare.py`. If only one side
+has an instruction, for example `div`, its result is not checked for that pair.
+
 The CI run also fails if a rule was never needed, if an instruction or a trap cause did not occur, or if
 too few steps were compared. The limits are at the top of `lockstep.py`.
 
@@ -105,7 +110,8 @@ separated by one space:
 | `<csr>=<value>` | The new value of a CSR: `mstatus`, `mtvec`, `mepc`, `mcause`, `mtval`, `satp`, `pmpcfg0`, `pmpaddr0` to `pmpaddr7`. A model lists others that it has, but never counters. |
 
 If `mtvec` is 0, a trap stops the machine (DEV-ISA-016). The line then ends after `trap=`, and the last line is
-`end stop`. The other reasons are `halt` after `wfi` and `limit` after the largest number of steps. Behind
+`end stop`. The Rust models give `end not-stopped` instead if `mepc`, `mcause` or `mtval` does not hold the trap, or if
+one more step changes something. The other reasons are `halt` after `wfi` and `limit` after the largest number of steps. Behind
 the reason there can be totals of the form `<name>=<value>`; they are compared if both traces have them.
 
 ## Comparing with the official Sail model
@@ -128,10 +134,8 @@ With `sail_riscv_sim` on `PATH`, `python3 scripts/check.py lockstep-sail` does b
 `sail.py` configures the simulator as the machine of `Stage3Isa`, puts a program into an ELF file, and turns the log into a trace.
 A few instructions outside the RAM of the program set the start state. A line of the log that it does not know is an error.
 `lean-isa` and `lean-soc` are both compared with it, under the rules with the pairs `SPECS` in `compare.py`. These say where the Lean models
-differ from the specification. Before any rule is asked, the step of each side has to be one that its instruction can
-make. A rule then checks that the Lean model does what the entry says. For loads, stores and fetches it uses a second description of
-PMP and Sv39 in `compare.py`. If only one side executes the instruction, the result is not checked here. For `pp.mac61`, `pp.zeroize` and
-the devices of the core, only the comparison with `soc-wasm` does that. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
+differ from the specification. The results of `pp.mac61`, `pp.zeroize` and the devices of the core are not checked here. Only the comparison
+with `soc-wasm` does that. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
 lists what the comparison has shown.
 
 ## Adding another reference
