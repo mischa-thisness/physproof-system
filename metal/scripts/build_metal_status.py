@@ -398,7 +398,7 @@ def build_metal_status(
 
     auth = ev.cargo_tests("pcbm_auth")
     vcg = ev.cargo_tests("pcbm_rv64_vertical_slice")
-    lrat = ev.cargo_tests("stage0_lrat_check", "lrat_checker")
+    lrat = ev.cargo_tests("vmp_binding", "lrat_checker")
     boots = ev.qemu_boots(*RV64_BOOTS)
     noetheron = ev.cargo_tests("bdag_suite", "edag_suite", "noetheron_mutant_kill_40")
     smt = ev.cargo_tests("smt_suite")

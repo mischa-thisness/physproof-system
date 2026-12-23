@@ -117,9 +117,16 @@ class SourceStateTests(unittest.TestCase):
 
 class StatusTests(EvidenceDirCase):
     CARGO_TARGETS = (
-        "pcbm_auth", "pcbm_rv64_vertical_slice", "stage0_lrat_check", "lrat_checker", "bdag_suite", "edag_suite",
+        "pcbm_auth", "pcbm_rv64_vertical_slice", "vmp_binding", "lrat_checker", "bdag_suite", "edag_suite",
         "noetheron_mutant_kill_40", "smt_suite", "vm_trace_learn", "lstar_suite", "vmt_format",
     )
+
+    def test_the_required_test_programs_exist(self) -> None:
+        """A gate that asks for a test program that was moved or is empty would stay `not_run` for good."""
+        metal = pathlib.Path(bms.__file__).resolve().parents[1]
+        for name in self.CARGO_TARGETS:
+            files = [*metal.glob(f"*/*/tests/{name}.rs"), *metal.glob(f"*/{name.replace('_', '-')}/src/**/*.rs")]
+            self.assertTrue(any("#[test]" in path.read_text(encoding="utf-8") for path in files), name)
 
     def write_cargo(self, exit_code: int = 0, **counts: tuple[int, int]) -> None:
         tests = {
@@ -152,7 +159,7 @@ class StatusTests(EvidenceDirCase):
         self.write_boots()
         doc = self.build()
         self.assertEqual(doc["gates"]["lrat"], "pass")
-        self.assertEqual(doc["gate_evidence"]["lrat"], "stage0_lrat_check: 2 passed; lrat_checker: 2 passed")
+        self.assertEqual(doc["gate_evidence"]["lrat"], "vmp_binding: 2 passed; lrat_checker: 2 passed")
         self.assertEqual(doc["gates"]["qemu_boot"], "pass")
         self.assertEqual(doc["isas"][0]["status"], "pass")
         self.assertEqual(self.subsystem(doc, "metal-smt"), "pass")

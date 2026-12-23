@@ -16,8 +16,8 @@
 //!   unknown, so one pass over the body covers all iterations and all ways out of it.
 //! - The authorised exit `ECALL`. Every other backward branch and every `JALR` is refused.
 //!
-//! `tests/gate_fuzz.rs` checks admitted random programs against the emulator, and
-//! `tests/gate_regressions.rs` holds one program per rule.
+//! `metal/synth/vm-rv64-emu/tests/gate_fuzz.rs` checks admitted random programs against the emulator, and
+//! `gate_regressions.rs` next to it holds one program per rule.
 //!
 //! **Epistemic Boundary (`CNL-20261220-BC75`):** This crate is an imperative `#![no_std]`
 //! Rust abstract-interpretation gate inside `metal/tcb/` (not yet Lean-verified; Lean-proved
