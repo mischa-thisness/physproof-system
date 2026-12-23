@@ -84,7 +84,7 @@ DEV-ISA-005b and DEV-ISA-006, and in DEV-ISA-008 for `mscratch`, `mie` and `mip`
 
 | ID | Lean models | Simulator | Status | Consequence |
 |---|---|---|---|---|
-| DEV-SAIL-001 | The UART is one transmit register at `0x10000000`, and register 5 reports an empty transmit queue. | A region of memory is at least one page. The whole page from `0x10000000` can be read and written with every width, and reads return 0. | scope | Up to the platform. Only a byte that is stored at `0x10000000` is compared. |
+| DEV-SAIL-001 | The UART is one transmit register at `0x10000000`, and register 5 reports an empty transmit queue. | A region of memory is at least one page. The whole page from `0x10000000` can be read and written with every width, and reads return what was stored, at first 0. | scope | Up to the platform. Only a byte that is stored at `0x10000000` is compared. |
 
 ## Choices that the specification leaves open
 
@@ -106,7 +106,9 @@ differently.
 `scripts/lockstep/lockstep.py run --sail PATH` runs `stepStage3` and `SocCore` step by step against the simulator that is
 built from the [official Sail model](https://github.com/riscv/sail-riscv). It compares the registers, the memory, the CSRs, the mode,
 the traps and the next address after every step. Last run: 2026-12-22 with version 0.17.1, 109 fixed programs and 1500 random ones.
-About 150,000 steps of `stepStage3` and 144,000 of `SocCore` were equal. Every difference is covered by an entry of this file.
+Every difference that it found is covered by an entry of this file. After most of these differences the machines are in different states, and the rest
+of the program is not compared. So only about 60% of the 250,000 steps were compared: 150,000 of `stepStage3` and 144,000 of `SocCore`. They were equal
+apart from `MIE`, `MPIE` and the CSRs that the models ignore (DEV-ISA-007 and DEV-ISA-008).
 
 - The comparison found DEV-ISA-024, DEV-ISA-025 and DEV-ISA-026, that DEV-ISA-007 and DEV-ISA-017 also apply to CSRs of `SocCore`, and that
   DEV-ISA-019 also applies to PMP.

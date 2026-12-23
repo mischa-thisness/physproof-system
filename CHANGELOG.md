@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Comparison with the official RISC-V Sail model (`scripts/lockstep/sail.py`, `scripts/lockstep/lockstep.py`, `scripts/lockstep/compare.py`, `isa/DEVIATIONS.md` — 2026-12-22):**
   - `lockstep.py run --sail PATH` runs `stepStage3` and `SocCore` step by step against the simulator that is built from the official Sail model. `lockstep.py roms --sail PATH` does the same with the kernel images of `os/build/`. The simulator is not part of the repository, and CI does not run it. With `sail_riscv_sim` on `PATH`, `scripts/check.py lockstep-sail` does.
-  - With release 0.17.1, 1609 programs and all 11 images show no difference that `isa/DEVIATIONS.md` does not list. This is a test and no proof.
+  - With release 0.17.1, 1609 programs and all 11 images show no difference that `isa/DEVIATIONS.md` does not list. A program is compared only up to the first difference that changes the state, which leaves out about 40% of the steps. This is a test and no proof.
   - New entries: `mtval` holds the start of a misaligned access and not the part that faults (DEV-ISA-024), `mcause` keeps values that are no trap numbers (DEV-ISA-025), and `mret` and `sret` do not clear `MPRV` (DEV-ISA-026). DEV-ISA-007 and DEV-ISA-017 now name the S-mode CSRs of `SocCore`, DEV-ISA-008 names more registers, and DEV-ISA-019 also covers changes to PMP.
   - A rule accepts a difference only if both steps are possible for the instruction and the Lean model does what the entry says. A second description of PMP and Sv39 in `compare.py` checks its loads, stores and fetches. The comparison also tells a UART byte 0 from no byte.
 
