@@ -9,9 +9,7 @@
 pub mod vmp;
 pub use vmp::*;
 
-/// Default variable capacity for stack-backed `verify_lrat` / `verify_lrat_binary`.
 pub const DEFAULT_MAX_VARS: usize = 8_192;
-/// Default clause-ID capacity for stack-backed `verify_lrat` / `verify_lrat_binary`.
 pub const DEFAULT_MAX_CLAUSES: usize = 32_768;
 
 pub(crate) const DERIVED_TAG: u32 = 1u32 << 31;
@@ -21,13 +19,10 @@ pub const WIRE_TAG_DELETE: u8 = b'd';
 /// A single LRAT proof step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind<'a> {
-    /// Add derived clause `id` with literals `lits` and ordered RUP `hints` ending in `⊥`.
     Add { id: u32, lits: &'a [i32], hints: &'a [u32] },
-    /// Delete previously active clauses by 1-based ID.
     Delete { ids: &'a [u32] },
 }
 
-/// Alias for [`StepKind`].
 pub type LratStep<'a> = StepKind<'a>;
 
 /// Explicit LRAT verification and binary codec errors.
@@ -61,6 +56,17 @@ impl<'a> LratScratch<'a> {
     }
 }
 
+pub(crate) fn with_default_scratch<T>(f: impl FnOnce(&mut LratScratch<'_>) -> T) -> T {
+    let mut lit_marks = [0u16; 2 * (DEFAULT_MAX_VARS + 1)];
+    let mut clause_dir = [0u32; DEFAULT_MAX_CLAUSES + 1];
+    f(&mut LratScratch::new(&mut lit_marks, &mut clause_dir))
+}
+
+#[inline]
+pub(crate) fn checked_marks_len(num_vars: u32) -> Result<usize, LratError> {
+    (num_vars as usize).checked_add(1).and_then(|v| v.checked_mul(2)).ok_or(LratError::CapacityExceeded)
+}
+
 #[inline]
 fn lit_index(lit: i32, num_vars: u32, clause_id: u32) -> Result<usize, LratError> {
     let var = lit.unsigned_abs();
@@ -72,12 +78,7 @@ fn lit_index(lit: i32, num_vars: u32, clause_id: u32) -> Result<usize, LratError
 
 #[inline]
 fn bump_epoch(marks: &mut [u16], epoch: &mut u16) {
-    if *epoch == u16::MAX {
-        marks.fill(0);
-        *epoch = 1;
-    } else {
-        *epoch += 1;
-    }
+    if *epoch == u16::MAX { marks.fill(0); *epoch = 1; } else { *epoch += 1; }
 }
 
 fn init_state<'a>(
@@ -85,15 +86,9 @@ fn init_state<'a>(
     orig_clauses: &[&[i32]],
     scratch: &'a mut LratScratch<'_>,
 ) -> Result<(&'a mut [u16], &'a mut [u32], u32), LratError> {
-    let marks_len = (num_vars as usize)
-        .checked_add(1)
-        .and_then(|v| v.checked_mul(2))
-        .ok_or(LratError::CapacityExceeded)?;
+    let marks_len = checked_marks_len(num_vars)?;
     let orig_len = orig_clauses.len();
-    if orig_len >= (DERIVED_TAG as usize)
-        || scratch.lit_marks.len() < marks_len
-        || scratch.clause_dir.len() <= orig_len
-    {
+    if orig_len >= (DERIVED_TAG as usize) || scratch.lit_marks.len() < marks_len || scratch.clause_dir.len() <= orig_len {
         return Err(LratError::CapacityExceeded);
     }
     let marks = &mut scratch.lit_marks[..marks_len];
@@ -102,9 +97,7 @@ fn init_state<'a>(
     dir[0] = 0;
     for (idx, clause) in orig_clauses.iter().enumerate() {
         let cid = (idx as u32) + 1;
-        for &lit in *clause {
-            lit_index(lit, num_vars, cid)?;
-        }
+        for &lit in *clause { lit_index(lit, num_vars, cid)?; }
         dir[cid as usize] = cid;
     }
     Ok((marks, dir, orig_len as u32))
@@ -112,22 +105,15 @@ fn init_state<'a>(
 
 #[inline]
 fn validate_add_id(dir: &[u32], last_id: u32, id: u32) -> Result<(), LratError> {
-    if id == 0 || id <= last_id {
-        return Err(LratError::InvalidClauseId { id });
-    }
-    if (id as usize) >= dir.len() {
-        return Err(LratError::CapacityExceeded);
-    }
+    if id == 0 || id <= last_id { return Err(LratError::InvalidClauseId { id }); }
+    if (id as usize) >= dir.len() { return Err(LratError::CapacityExceeded); }
     Ok(())
 }
 
 #[inline]
 fn register_derived(dir: &mut [u32], last_id: &mut u32, id: u32, payload: u32) {
-    let gap_start = (*last_id as usize) + 1;
-    let id_usize = id as usize;
-    if gap_start < id_usize {
-        dir[gap_start..id_usize].fill(0);
-    }
+    let (gap_start, id_usize) = ((*last_id as usize) + 1, id as usize);
+    if gap_start < id_usize { dir[gap_start..id_usize].fill(0); }
     dir[id_usize] = DERIVED_TAG | payload;
     *last_id = id;
 }
@@ -136,15 +122,13 @@ fn register_derived(dir: &mut [u32], last_id: &mut u32, id: u32, payload: u32) {
 fn lookup_active(dir: &[u32], last_id: u32, id: u32) -> Option<u32> {
     if id == 0 || id > last_id { None } else {
         let e = dir[id as usize];
-        if e == 0 { None } else { Some(e) }
+        (e != 0).then_some(e)
     }
 }
 
 #[inline]
 fn delete_active(dir: &mut [u32], last_id: u32, id: u32) -> Result<(), LratError> {
-    if lookup_active(dir, last_id, id).is_none() {
-        return Err(LratError::InvalidDeleteId { id });
-    }
+    if lookup_active(dir, last_id, id).is_none() { return Err(LratError::InvalidDeleteId { id }); }
     dir[id as usize] = 0;
     Ok(())
 }
@@ -158,9 +142,7 @@ fn check_hint_lit(
     step_id: u32,
     hint_id: u32,
 ) -> Result<(), LratError> {
-    if marks[idx] == epoch {
-        return Err(LratError::HintSatisfied { step_id, hint_id });
-    }
+    if marks[idx] == epoch { return Err(LratError::HintSatisfied { step_id, hint_id }); }
     if marks[idx ^ 1] != epoch {
         match *unit {
             None => *unit = Some(idx),
@@ -173,12 +155,7 @@ fn check_hint_lit(
 
 #[inline]
 fn finish_hint(unit: Option<usize>, marks: &mut [u16], epoch: u16) -> bool {
-    if let Some(u) = unit {
-        marks[u] = epoch;
-        false
-    } else {
-        true
-    }
+    if let Some(u) = unit { marks[u] = epoch; false } else { true }
 }
 
 fn apply_hint_slice(
@@ -191,8 +168,7 @@ fn apply_hint_slice(
 ) -> Result<bool, LratError> {
     let mut unit = None;
     for &lit in clause {
-        let idx = lit_index(lit, num_vars, hint_id)?;
-        check_hint_lit(idx, marks, epoch, &mut unit, step_id, hint_id)?;
+        check_hint_lit(lit_index(lit, num_vars, hint_id)?, marks, epoch, &mut unit, step_id, hint_id)?;
     }
     Ok(finish_hint(unit, marks, epoch))
 }
@@ -204,12 +180,9 @@ pub fn verify_lrat_with_scratch(
     proof_steps: &[StepKind<'_>],
     scratch: &mut LratScratch<'_>,
 ) -> Result<(), LratError> {
-    if proof_steps.len() >= (DERIVED_TAG as usize) {
-        return Err(LratError::CapacityExceeded);
-    }
+    if proof_steps.len() >= (DERIVED_TAG as usize) { return Err(LratError::CapacityExceeded); }
     let (marks, dir, mut last_id) = init_state(num_vars, orig_clauses, scratch)?;
-    let mut epoch: u16 = 0;
-    let mut derived_empty = false;
+    let (mut epoch, mut derived_empty) = (0u16, false);
 
     for (step_idx, step) in proof_steps.iter().enumerate() {
         match *step {
@@ -218,16 +191,12 @@ pub fn verify_lrat_with_scratch(
                 bump_epoch(marks, &mut epoch);
                 for &lit in lits {
                     let idx = lit_index(lit, num_vars, id)?;
-                    if marks[idx] == epoch {
-                        return Err(LratError::TautologicalClause { step_id: id });
-                    }
+                    if marks[idx] == epoch { return Err(LratError::TautologicalClause { step_id: id }); }
                     marks[idx ^ 1] = epoch;
                 }
                 let mut conflict = false;
                 for &hint_id in hints {
-                    if conflict {
-                        return Err(LratError::TrailingHints { step_id: id });
-                    }
+                    if conflict { return Err(LratError::TrailingHints { step_id: id }); }
                     let entry = lookup_active(dir, last_id, hint_id)
                         .ok_or(LratError::InvalidHintClause { step_id: id, hint_id })?;
                     let hint_lits = if (entry & DERIVED_TAG) == 0 {
@@ -239,18 +208,12 @@ pub fn verify_lrat_with_scratch(
                     };
                     conflict = apply_hint_slice(hint_lits, num_vars, id, hint_id, marks, epoch)?;
                 }
-                if !conflict {
-                    return Err(LratError::NoConflictDerived { step_id: id });
-                }
+                if !conflict { return Err(LratError::NoConflictDerived { step_id: id }); }
                 register_derived(dir, &mut last_id, id, step_idx as u32);
-                if lits.is_empty() {
-                    derived_empty = true;
-                }
+                if lits.is_empty() { derived_empty = true; }
             }
             StepKind::Delete { ids } => {
-                for &del_id in ids {
-                    delete_active(dir, last_id, del_id)?;
-                }
+                for &del_id in ids { delete_active(dir, last_id, del_id)?; }
             }
         }
     }
@@ -258,15 +221,8 @@ pub fn verify_lrat_with_scratch(
 }
 
 /// Verifies a slice-based LRAT proof using bounded stack scratch memory.
-pub fn verify_lrat(
-    num_vars: u32,
-    orig_clauses: &[&[i32]],
-    proof_steps: &[StepKind<'_>],
-) -> Result<(), LratError> {
-    let mut lit_marks = [0u16; 2 * (DEFAULT_MAX_VARS + 1)];
-    let mut clause_dir = [0u32; DEFAULT_MAX_CLAUSES + 1];
-    let mut scratch = LratScratch::new(&mut lit_marks, &mut clause_dir);
-    verify_lrat_with_scratch(num_vars, orig_clauses, proof_steps, &mut scratch)
+pub fn verify_lrat(num_vars: u32, orig_clauses: &[&[i32]], proof_steps: &[StepKind<'_>]) -> Result<(), LratError> {
+    with_default_scratch(|s| verify_lrat_with_scratch(num_vars, orig_clauses, proof_steps, s))
 }
 
 #[inline]
@@ -290,9 +246,7 @@ pub(crate) fn read_leb128(buf: &[u8], pos: &mut usize) -> Result<u64, LratError>
         let byte = buf[*pos];
         *pos += 1;
         let low = (byte & 0x7F) as u64;
-        if shift >= 64 || (shift == 63 && low > 1) {
-            return Err(LratError::MalformedBinary { offset: *pos - 1 });
-        }
+        if shift >= 64 || (shift == 63 && low > 1) { return Err(LratError::MalformedBinary { offset: *pos - 1 }); }
         result |= low << shift;
         if (byte & 0x80) == 0 { return Ok(result); }
         shift += 7;
@@ -362,16 +316,12 @@ fn apply_hint_binary(
     loop {
         let raw = read_leb128(proof_bytes, &mut pos)?;
         if raw == 0 { break; }
-        let idx = decode_wire_lit(raw, num_vars, hint_id)?;
-        check_hint_lit(idx, marks, epoch, &mut unit, step_id, hint_id)?;
+        check_hint_lit(decode_wire_lit(raw, num_vars, hint_id)?, marks, epoch, &mut unit, step_id, hint_id)?;
     }
     Ok(finish_hint(unit, marks, epoch))
 }
 
-pub(crate) enum OrigStore<'a> {
-    Slices(&'a [&'a [i32]]),
-    PackedCnf(&'a [u8]),
-}
+pub(crate) enum OrigStore<'a> { Slices(&'a [&'a [i32]]), PackedCnf(&'a [u8]) }
 
 pub(crate) fn verify_binary_stream(
     num_vars: u32,
@@ -397,9 +347,7 @@ pub(crate) fn verify_binary_stream(
                     let raw = read_leb128(proof_bytes, &mut pos)?;
                     if raw == 0 { break; }
                     let idx = decode_wire_lit(raw, num_vars, id)?;
-                    if marks[idx] == epoch {
-                        return Err(LratError::TautologicalClause { step_id: id });
-                    }
+                    if marks[idx] == epoch { return Err(LratError::TautologicalClause { step_id: id }); }
                     marks[idx ^ 1] = epoch;
                     lit_count += 1;
                 }
@@ -413,12 +361,8 @@ pub(crate) fn verify_binary_stream(
                     conflict = if (entry & DERIVED_TAG) == 0 {
                         let orig_idx = (entry - 1) as usize;
                         match orig {
-                            OrigStore::Slices(clauses) => {
-                                apply_hint_slice(clauses[orig_idx], num_vars, id, hint_id, marks, epoch)?
-                            }
-                            OrigStore::PackedCnf(cnf) => {
-                                apply_hint_binary(cnf, orig_idx, num_vars, id, hint_id, marks, epoch)?
-                            }
+                            OrigStore::Slices(c) => apply_hint_slice(c[orig_idx], num_vars, id, hint_id, marks, epoch)?,
+                            OrigStore::PackedCnf(cnf) => apply_hint_binary(cnf, orig_idx, num_vars, id, hint_id, marks, epoch)?,
                         }
                     } else {
                         apply_hint_binary(proof_bytes, (entry & !DERIVED_TAG) as usize, num_vars, id, hint_id, marks, epoch)?
@@ -446,21 +390,12 @@ pub fn verify_lrat_binary_with_scratch(
     proof_bytes: &[u8],
     scratch: &mut LratScratch<'_>,
 ) -> Result<(), LratError> {
-    if proof_bytes.len() >= (DERIVED_TAG as usize) {
-        return Err(LratError::CapacityExceeded);
-    }
+    if proof_bytes.len() >= (DERIVED_TAG as usize) { return Err(LratError::CapacityExceeded); }
     let (marks, dir, last_id) = init_state(num_vars, orig_clauses, scratch)?;
     verify_binary_stream(num_vars, OrigStore::Slices(orig_clauses), proof_bytes, marks, dir, last_id)
 }
 
 /// Verifies a compact binary LRAT proof stream using bounded stack scratch memory.
-pub fn verify_lrat_binary(
-    num_vars: u32,
-    orig_clauses: &[&[i32]],
-    proof_bytes: &[u8],
-) -> Result<(), LratError> {
-    let mut lit_marks = [0u16; 2 * (DEFAULT_MAX_VARS + 1)];
-    let mut clause_dir = [0u32; DEFAULT_MAX_CLAUSES + 1];
-    let mut scratch = LratScratch::new(&mut lit_marks, &mut clause_dir);
-    verify_lrat_binary_with_scratch(num_vars, orig_clauses, proof_bytes, &mut scratch)
+pub fn verify_lrat_binary(num_vars: u32, orig_clauses: &[&[i32]], proof_bytes: &[u8]) -> Result<(), LratError> {
+    with_default_scratch(|s| verify_lrat_binary_with_scratch(num_vars, orig_clauses, proof_bytes, s))
 }

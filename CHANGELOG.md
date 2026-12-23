@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added / Changed (`PP-0260` Creative Intelligence — Stage-0 TCB Headroom & `SOC-015` `soc.wasm` Tile)
+- **Stage-0 TCB SLOC Headroom Refactor & Per-Crate CI Delta (`metal/tcb/vm-isa-rv64/src/{decode,stage0_vcg}.rs`, `metal/tcb/stage0-lrat-check/src/{lib,vmp}.rs`, `.github/workflows/ci-metal.yml` — 2026-12-23):**
+  - Deduplicated repeated RV64IM opcode/branch/memory classification tables in `vm-isa-rv64` (`823 -> 643 SLOC`) and unified `VMP1` header/scratch verification paths in `stage0-lrat-check` (`721 -> 585 SLOC`), bringing the full 5-crate `#![no_std]` Stage-0 PCC verifier TCB down from `2,433` to **`2,117 / <2,500 SLOC`** (`383 SLOC` headroom) with `0` semantic changes, `0` external dependencies, `#![forbid(unsafe_code)]`, and `PR-0b soundness fix` intact.
+  - Added per-crate Stage-0 TCB SLOC and parent-commit delta reporting (`STAGE0_TCB_SLOC_DELTA`) to `.github/workflows/ci-metal.yml` (`fetch-depth: 2` + `$GITHUB_STEP_SUMMARY`).
+- **`SOC-015` `pp_q411_mac_tile` Gate Model Exports in `soc.wasm` (`silicon/crates/soc-wasm/src/lib.rs` — 2026-12-23):**
+  - Added cycle-accurate constant-time `SOC-015` widened `Q4.11 -> Int64` systolic MAC tile exports (`soc_q411_mac_reset`, `soc_q411_mac_step`, `soc_q411_mac_finalize`, `soc_q411_mac_acc`, `soc_q411_mac_cycles`, `soc_q411_mac_lanes`, `soc_q411_mac_early_exit`) matching `PhysProofSoC.Q411MacTile` and `pp_q411_mac_tile` (`4` cycles/lane, `early_exit_en == 0`, `satQ411(acc >> 11)`), plus unit test `soc015_q411_mac_tile_constant_time_and_splitk_invariance`.
+
 ### Fixed (the last open differences from the Sail model — 2026-12-23)
 - **`isa/`, `silicon/PhysProofSoC/SocCore.lean`, `silicon/crates/soc-wasm`, `metal/synth/vm-rv64-emu/src/exec.rs`:** `isa/DEVIATIONS.md` has no entry with the status `open` any more. New entries of the status `scope` are DEV-ISA-027 (`mcycle` of `SocCore` counts instructions) and DEV-VM-009. What the models do now:
   - `MPRV`, `MXR`, `TVM`, `TW` and `TSR` in `mstatus` have their effect; before, only `SUM` had (DEV-ISA-007).

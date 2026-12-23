@@ -1839,9 +1839,141 @@ pub extern "C" fn soc_mac61_state(which: u32) -> u64 {
 #[no_mangle]
 pub extern "C" fn soc_mac61_eval(k1: u64, k2: u64, msg: u64) -> u64 { hw_mac61(k1, k2, msg) }
 
+// =============================================================================
+// SOC-015 Deterministic Q4.11 -> Int64 Constant-Time Systolic MAC Tile
+// Matches `PhysProofSoC.Q411MacTile` (`soc_q411_mac_tile_cic0`) and Verilog
+// `pp_q411_mac_tile` (`pp_q411_mul16` + `pp_q411_mac_ctrl`) in `rtl/physproof_soc.v`.
+// =============================================================================
+
+#[derive(Clone, Copy)]
+struct Q411MacTileState {
+    acc: i64,
+    total_cycles: u32,
+    lanes: u32,
+    last_cycle_cnt: u8,
+    early_exit_en: u8,
+}
+
+impl Q411MacTileState {
+    const fn zeroed() -> Self {
+        Self { acc: 0, total_cycles: 0, lanes: 0, last_cycle_cnt: 0, early_exit_en: 0 }
+    }
+}
+
+struct Q411MacCell(core::cell::UnsafeCell<Q411MacTileState>);
+unsafe impl Sync for Q411MacCell {}
+
+static GLOBAL_Q411_MAC: Q411MacCell = Q411MacCell(core::cell::UnsafeCell::new(Q411MacTileState::zeroed()));
+
+#[inline]
+pub const fn hw_q411_sat(x: i64) -> i32 {
+    if x < -32768 { -32768 } else if x > 32767 { 32767 } else { x as i32 }
+}
+
+/// Exact `pp_q411_mac_ctrl` 4-cycle constant-time step (`early_exit_en = 0` always).
+/// Widens signed Q4.11 `i16` operands into `Int64` and accumulates `acc_next = acc_in + w * x`.
+#[inline]
+pub const fn hw_q411_mac_tile_step(w_q411: i16, x_q411: i16, acc_in: i64) -> (i64, u32, u8) {
+    let mut cycle_cnt: u8 = 0;
+    let mut cycles: u32 = 0;
+    let mut done = false;
+    while !done {
+        let at_final = cycle_cnt == 3;
+        done = at_final;
+        cycle_cnt = if !done { cycle_cnt.wrapping_add(1) & 3 } else { 0 };
+        cycles += 1;
+    }
+    let prod = (w_q411 as i64) * (x_q411 as i64);
+    (acc_in.wrapping_add(prod), cycles, 0u8)
+}
+
+/// Exact `PhysProofSoC.Q411MacTile.finalizeQ411`: arithmetic floor div by 2048 (`>> 11`) + `satQ411`.
+#[inline]
+pub const fn hw_q411_finalize(acc: i64) -> i32 {
+    hw_q411_sat(acc >> 11)
+}
+
+#[no_mangle]
+pub extern "C" fn soc_q411_mac_reset() {
+    let m = unsafe { &mut *GLOBAL_Q411_MAC.0.get() };
+    *m = Q411MacTileState::zeroed();
+}
+
+#[no_mangle]
+pub extern "C" fn soc_q411_mac_step(w_q411: i32, x_q411: i32) -> i64 {
+    let m = unsafe { &mut *GLOBAL_Q411_MAC.0.get() };
+    let (acc_next, cyc, early_exit) = hw_q411_mac_tile_step(w_q411 as i16, x_q411 as i16, m.acc);
+    m.acc = acc_next;
+    m.total_cycles = m.total_cycles.wrapping_add(cyc);
+    m.lanes = m.lanes.wrapping_add(1);
+    m.last_cycle_cnt = 0;
+    m.early_exit_en |= early_exit;
+    m.acc
+}
+
+#[no_mangle]
+pub extern "C" fn soc_q411_mac_finalize() -> i32 {
+    let m = unsafe { &*GLOBAL_Q411_MAC.0.get() };
+    hw_q411_finalize(m.acc)
+}
+
+#[no_mangle]
+pub extern "C" fn soc_q411_mac_acc() -> i64 {
+    unsafe { (*GLOBAL_Q411_MAC.0.get()).acc }
+}
+
+#[no_mangle]
+pub extern "C" fn soc_q411_mac_cycles() -> u32 {
+    unsafe { (*GLOBAL_Q411_MAC.0.get()).total_cycles }
+}
+
+#[no_mangle]
+pub extern "C" fn soc_q411_mac_lanes() -> u32 {
+    unsafe { (*GLOBAL_Q411_MAC.0.get()).lanes }
+}
+
+#[no_mangle]
+pub extern "C" fn soc_q411_mac_early_exit() -> u32 {
+    unsafe { (*GLOBAL_Q411_MAC.0.get()).early_exit_en as u32 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soc015_q411_mac_tile_constant_time_and_splitk_invariance() {
+        let ws: [i16; 8] = [32752, -32752, 16384, -16384, 129, 131, 0, -2048];
+        let xs: [i16; 8] = [32752, 32752, 24576, 24576, 2048, 2067, 1234, 1024];
+        // Sequential (K=1)
+        soc_q411_mac_reset();
+        for (&w, &x) in ws.iter().zip(xs.iter()) {
+            let prev_cyc = soc_q411_mac_cycles();
+            soc_q411_mac_step(w as i32, x as i32);
+            // Constant-time 4 cycles even when w == 0 (refutes Mutant14)
+            assert_eq!(soc_q411_mac_cycles() - prev_cyc, 4);
+            assert_eq!(soc_q411_mac_early_exit(), 0);
+        }
+        assert_eq!(soc_q411_mac_lanes(), 8);
+        assert_eq!(soc_q411_mac_cycles(), 32);
+        let acc1 = soc_q411_mac_acc();
+        let out1 = soc_q411_mac_finalize();
+        // Split-K = 4 banked reduction
+        let mut banks = [0i64; 4];
+        for (i, (&w, &x)) in ws.iter().zip(xs.iter()).enumerate() {
+            let (next, cyc, ee) = hw_q411_mac_tile_step(w, x, banks[i % 4]);
+            assert_eq!((cyc, ee), (4, 0));
+            banks[i % 4] = next;
+        }
+        let acc4: i64 = banks.iter().sum();
+        assert_eq!(acc1, acc4);
+        assert_eq!(out1, hw_q411_finalize(acc4));
+        // Saturation bounds (refutes Mutant12 & Mutant13)
+        assert_eq!(hw_q411_finalize(34816i64 * 2048), 32767);
+        assert_eq!(hw_q411_finalize(-40000i64 * 2048), -32768);
+        // Floor division on negative residual (-1 >> 11 == -1, matches edivFloor2048)
+        assert_eq!(hw_q411_finalize(-1), -1);
+    }
 
     #[test]
     fn mac61_exact_mersenne_boundaries() {

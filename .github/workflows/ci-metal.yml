@@ -36,9 +36,62 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Verify mechanical metal/ TCB & supply-chain ratchets
         run: python3 scripts/check_trust_surface.py --self-test
+
+      - name: Report Stage-0 TCB per-crate SLOC & delta
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import check_trust_surface as cts
+
+          root = Path(".")
+          cur = {}
+          for crate in cts.STAGE0_TCB_VERIFIER_CRATES:
+              cur[crate] = sum(
+                  cts.count_rust_sloc(rs.read_text(encoding="utf-8", errors="replace"))
+                  for rs in sorted((root / "metal" / "tcb" / crate / "src").rglob("*.rs"))
+              )
+          prev = {}
+          has_parent = subprocess.run(["git", "rev-parse", "--verify", "HEAD~1"], capture_output=True).returncode == 0
+          if has_parent:
+              for crate in cts.STAGE0_TCB_VERIFIER_CRATES:
+                  ls = subprocess.run(
+                      ["git", "ls-tree", "-r", "--name-only", "HEAD~1", f"metal/tcb/{crate}/src"],
+                      capture_output=True, text=True, check=False,
+                  )
+                  c_prev = 0
+                  for rel in ls.stdout.splitlines():
+                      if rel.endswith(".rs"):
+                          blob = subprocess.run(["git", "show", f"HEAD~1:{rel}"], capture_output=True, text=True, check=False)
+                          if blob.returncode == 0:
+                              c_prev += cts.count_rust_sloc(blob.stdout)
+                  prev[crate] = c_prev
+          cur_total = sum(cur.values())
+          prev_total = sum(prev.values()) if has_parent else cur_total
+          headroom = cts.STAGE0_TCB_SLOC_CEILING - cur_total
+          parts = []
+          for crate in cts.STAGE0_TCB_VERIFIER_CRATES:
+              if has_parent:
+                  d = cur[crate] - prev[crate]
+                  parts.append(f"{crate}={cur[crate]} ({d:+d})")
+              else:
+                  parts.append(f"{crate}={cur[crate]}")
+          tot_delta = f" ({cur_total - prev_total:+d})" if has_parent else ""
+          line = (
+              f"STAGE0_TCB_SLOC_DELTA: total={cur_total}/{cts.STAGE0_TCB_SLOC_CEILING}{tot_delta} "
+              f"(headroom={headroom} SLOC) | " + " · ".join(parts)
+          )
+          print(line)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(f"### Stage-0 TCB SLOC Budget\n`{line}`\n")
+          PY
 
       - name: Install Rust + bare-metal Stage-0 targets
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
