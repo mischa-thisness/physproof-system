@@ -47,6 +47,8 @@ CI_PROGRAMS = 1500
 # Programs that a process handles at a time. For the first one the Lean models compare all of memory after
 # each step, which is slow. The number is no multiple of 5, so that these programs have every profile.
 SHARD = 124
+# The fixed programs are divided among so many processes.
+FIXED_SHARDS = 8
 
 # What the CI run must have executed, so that a change of the generator cannot make the test empty.
 MIN_STEPS = {cmp.ISA_SOC: 150_000, cmp.SOC_TWIN: 200_000, cmp.ISA_VM: 100_000, **dict.fromkeys(cmp.SAIL_PAIRS, 140_000)}
@@ -133,11 +135,16 @@ def run_programs(programs: list[Program], path: Path, models: Models, references
     return result
 
 
+def shards(count: int) -> range:
+    """The numbers of the shards for `count` random programs."""
+    return range(FIXED_SHARDS - (-count // SHARD))
+
+
 def shard_programs(seed: int, count: int, shard: int) -> list[Program]:
     """The programs of one shard. The fixed programs come first."""
-    if shard == 0:
-        return directed_programs()
-    start = (shard - 1) * SHARD
+    if shard < FIXED_SHARDS:
+        return directed_programs()[shard::FIXED_SHARDS]
+    start = (shard - FIXED_SHARDS) * SHARD
     return random_programs(seed, range(start, min(start + SHARD, count)))
 
 
@@ -276,10 +283,9 @@ def with_sail(path: Path | None) -> Models:
 def command_run(args: argparse.Namespace) -> int:
     start = time.monotonic()
     models = with_sail(args.sail)
-    shards = 1 + -(-args.programs // SHARD)
     total = ShardResult(cmp.Tally(), Counter(), [])
     with ProcessPoolExecutor(args.jobs) as pool:
-        tasks = [pool.submit(run_shard, args.seed, args.programs, shard, models) for shard in range(shards)]
+        tasks = [pool.submit(run_shard, args.seed, args.programs, shard, models) for shard in shards(args.programs)]
         for task in as_completed(tasks):
             result = task.result()
             total.tally.steps += result.tally.steps
@@ -375,7 +381,7 @@ class FaultRunner:
 
     def find(self, pair: tuple[str, str], models: Models) -> cmp.Divergence | None:
         """The first program on which the changed model differs and the unchanged one does not."""
-        for number in range(1 + -(-self.count // SHARD)):
+        for number in shards(self.count):
             programs, path = self.shard(number)
             expected, changed = self.trace(pair[0], number), models.trace(pair[1], path)
             for program in programs:

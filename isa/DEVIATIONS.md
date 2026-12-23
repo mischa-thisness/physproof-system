@@ -97,7 +97,7 @@ differently.
 | Misaligned loads and stores inside one page, in bare mode and in M-mode | They succeed. PMP is checked for each byte, as if the access was carried out as several smaller ones. |
 | Misaligned accesses that cross a page under Sv39 | They raise address-misaligned (cause 4 or 6). A fetch cannot cross a page, because `pc` is a multiple of 4 (DEV-ISA-005b). A page or access fault on the first byte comes first. The Sail model carries out such an access in two parts, and it stores the first part even if the second one faults. |
 | `A` clear, or `D` clear on a store | Page fault. The walk does not write to the page table. |
-| `mtval` | The faulting address for memory faults, the instruction word for illegal instructions, 0 for `ecall` and `ebreak`. |
+| `mtval` | The faulting address for memory faults, the target for misaligned jumps, the instruction word for illegal instructions, 0 for `ecall` and `ebreak`. |
 | PMP entries | 8. The address and configuration registers of the entries 8 to 15 exist and read 0. |
 | `mvendorid`, `marchid`, `mimpid`, `mhartid` | Read as 0. |
 | `misa` | Read-only. |
@@ -106,20 +106,21 @@ differently.
 
 `scripts/lockstep/lockstep.py run --sail PATH` runs `stepStage3` and `SocCore` step by step against the simulator that is
 built from the [official Sail model](https://github.com/riscv/sail-riscv). It compares the registers, the memory, the CSRs, the mode,
-the traps and the next address after every step. Last run: 2026-12-22 with version 0.17.1, 109 fixed programs and 1500 random ones.
-Every difference that it found is covered by an entry of this file. After most of these differences the machines are in different states, and the rest
-of the program is not compared. So only about 60% of the 250,000 steps were compared: 150,000 of `stepStage3` and 144,000 of `SocCore`. They were equal
-apart from `MIE`, `MPIE` and the CSRs that the models ignore (DEV-ISA-007 and DEV-ISA-008).
+the traps and the next address after every step. Last run: 2026-12-22 with version 0.17.1, 140 fixed programs and 1500 random ones.
+Every difference that it found is covered by an entry of this file. After most of these differences the machines are in different states, and
+the rest of the program is not compared. So about 70% of the 284,000 steps were compared: 198,000 of `stepStage3` and 195,000 of `SocCore`. They were
+equal apart from the CSRs that the models ignore (DEV-ISA-008).
 
-- The comparison found DEV-ISA-024, DEV-ISA-025 and DEV-ISA-026, that DEV-ISA-007 and DEV-ISA-017 also apply to CSRs of `SocCore`, and that
+- The first runs found DEV-ISA-024, DEV-ISA-025 and DEV-ISA-026, that DEV-ISA-007 and DEV-ISA-017 also apply to CSRs of `SocCore`, and that
   DEV-ISA-019 also applies to PMP.
-- It confirms the open entries 002, 003, 004, 005b, 006, 007, 008, 013, 014, 016, 017 and 018.
-- The models agree with it in the points of the fixed entries 001, 010, 011 (I, S and U) and 012.
+- The models agree with it in the points of the fixed entries. The comparison no longer accepts these differences, so a run fails if one comes back. The
+  exception is DEV-ISA-005a, where both choices are allowed.
+  Among the programs are reads of all 4096 CSR addresses.
+- It confirms the open entries 007, 008, 013, 014, 016, 018 and 024.
 - The nine instructions of DEV-ISA-013, which no theorem covers, give the same results in `SocCore`.
-- `lockstep.py roms --sail PATH` runs the images of `os/build/`. All of them behave in the same way up to their last instruction, apart from
-  `MIE` and `MPIE` in `mstatus`.
+- `lockstep.py roms --sail PATH` runs the images of `os/build/`. All of them behave in the same way up to their last instruction.
 
 This is a test and no proof. It says nothing about programs that were not run. Only a few programs reach `MPRV`, `MXR`, `TVM`, `TW` and `TSR` of
-DEV-ISA-007. Not tested are `mcountinhibit` and the `mhpm` registers of DEV-ISA-008, interrupts and delegated traps, which `sail.py` does not
+DEV-ISA-007. Not tested are writes to `mcountinhibit` and the `mhpm` registers of DEV-ISA-008, interrupts and delegated traps, which `sail.py` does not
 support, and the older models `Rv64.step`, `Rv64.stepSecure` and `Sv39Mmu.translateSv39`. A proof would need the
 [Lean version](https://github.com/riscv/sail-riscv) of the Sail model and a theorem that relates `stepStage3` to it.

@@ -439,7 +439,7 @@ class CoverageAndFaults(unittest.TestCase):
             self.assertIn(text, missing)
 
     def test_all_of_memory_is_compared_in_every_profile(self) -> None:
-        shards = range(1, 1 + -(-lockstep.CI_PROGRAMS // lockstep.SHARD))
+        shards = lockstep.shards(lockstep.CI_PROGRAMS)[lockstep.FIXED_SHARDS :]
         first = [lockstep.shard_programs(lockstep.CI_SEED, lockstep.CI_PROGRAMS, shard)[0].name for shard in shards]
         self.assertEqual({name.split("-")[0] for name in first}, {"base", "isa", "soc"})
 

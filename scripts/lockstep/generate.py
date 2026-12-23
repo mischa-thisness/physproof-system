@@ -723,18 +723,21 @@ def directed_programs() -> list[Program]:
     one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 3}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
     programs.append(machine_program("reserved-fence", lambda b: [b.word(encode("fence") | funct3 << 12) for funct3 in range(8)]))
 
-    def csr_sweep(b: Builder) -> None:
-        """Reads the CSRs of the machine and their neighbours, except the few that a rule of `compare.py` is about."""
+    def csr_sweep(first: int) -> Program:
+        """Reads 256 CSR addresses, except the few that a rule of `compare.py` is about. Longer programs are slow in Lean."""
         skip = {CSRS[name] for name in ("sstatus", "misa", "mcycle", "minstret", "merasure", "mtoggle")}
-        numbers = [0, 1, 2, 3, 0x15, 0x200, 0x7A0, 0x7C0, 0x800, *range(0x100, 0x200), *range(0x300, 0x400), *range(0xB00, 0xC20), *range(0xF00, 0x1000)]
         start = DRAM + 0x8000
-        b.at(start, lambda: [*(b.i("csrrs", rd=6, csr=csr) for csr in numbers if csr not in skip), b.i("wfi")])
-        b.at(HANDLER, lambda: [b.i("csrrs", rd=5, csr=CSRS["mepc"]), b.i("addi", rd=5, rs1=5, imm=4), b.i("csrrw", rs1=5, csr=CSRS["mepc"]), b.i("mret")])
-        b.i("jal", imm=start - b.pc)
 
-    sweep = machine_program("csr-sweep", csr_sweep)
-    sweep.steps = 6000
-    programs.append(sweep)
+        def body(b: Builder) -> None:
+            b.at(start, lambda: [*(b.i("csrrs", rd=6, csr=csr) for csr in range(first, first + 256) if csr not in skip), b.i("wfi")])
+            b.at(HANDLER, lambda: [b.i("csrrs", rd=5, csr=CSRS["mepc"]), b.i("addi", rd=5, rs1=5, imm=4), b.i("csrrw", rs1=5, csr=CSRS["mepc"]), b.i("mret")])
+            b.i("jal", imm=start - b.pc)
+
+        program = machine_program(f"csr-sweep-from-{first:03x}", body)
+        program.steps = 1500
+        return program
+
+    programs += [csr_sweep(first) for first in range(0, 1 << 12, 256)]
 
     def csr_values(csr: str, values: list[int]):
         """Writes each value and reads what the machine made of it. No other memory access is between the writes."""
