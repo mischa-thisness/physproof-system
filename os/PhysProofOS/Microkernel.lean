@@ -252,7 +252,7 @@ theorem ecall_entry_preserves_pmp_and_vault (st : SecureState)
     simp [bne_iff_ne, hMtvec]
   unfold stepSecure
   have hc : st.stopped = false := hH
-  simp only [hc, hT, hH, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+  simp only [hc, hT, hH, Bool.false_eq_true, ↓reduceIte,
              hPmpRange, hDramRange, Bool.and_self, Bool.not_true,
              hEcall, hDec, hU, beq_self_eq_true, trapSecure, noRetire, hMtvecNe,
              true_and, and_true, implies_true]
@@ -469,11 +469,11 @@ private theorem runMicrokernel_no_uart_without_cap (n : Nat) (st : SecureState)
 /-- Theorem 2 (`cap_uart_enforcement`): if the capability mask in the vault lacks
     `CAP_UART_PUTC (0x01)`, no sequence of `n : Nat` user-mode and `ECALL` steps under active
     Stage-1 PMP appends a byte to the UART. The mask is read from memory at every syscall, so this
-    includes that user code cannot give itself the capability. -/
+    includes that user code cannot give itself the capability. The run may start in user mode or at a
+    trap. -/
 theorem cap_uart_enforcement (n : Nat) (st : SecureState)
     (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8)
-    (hPmp : stage1PmpActive st)
-    (_hU : st.privMode = PRIV_U) :
+    (hPmp : stage1PmpActive st) :
     (runMicrokernel n st).uartTx = st.uartTx :=
   runMicrokernel_no_uart_without_cap n st hNoCap hPmp
 

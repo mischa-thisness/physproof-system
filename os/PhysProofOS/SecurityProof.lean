@@ -13,9 +13,10 @@ count `n : Nat`:
 
 1. `locked_pmp_immutable`: Hardware Lock bit (`L=1`) on PMP2/PMP3 makes their configuration bytes
    and address registers permanently immutable across any `n` steps in ANY privilege mode (`M`/`S`/`U`).
-2. `umode_cannot_escalate_or_touch_csrs`: Untrusted U-mode can never modify any M/S-mode CSR
-   (`pmpcfg0`, `pmpaddr0..3`, `mtvec`, `satp`) and can never enter M-mode except via a synchronous
-   hardware trap vectoring to `mtvec &&& ~~~3`.
+2. `umode_cannot_escalate_or_touch_csrs`: Untrusted U-mode can never modify `pmpcfg0`,
+   `pmpaddr0..3`, `mtvec` or `satp`, and can never enter M-mode except via a synchronous hardware
+   trap to `mtvec &&& ~~~3`. If no handler is installed (`mtvec = 0`), the trap goes to address 0
+   and sets `trapped`.
 3. `wx_enforced_umode`: Hardware-locked W^X — U-mode can never execute from the Data Sandbox
    (`0x8000_3000..0x8000_3FFF`, immediate `CAUSE_FETCH_FAULT = 1`) and can never modify a single
    byte of the Code Sandbox (`0x8000_2000..0x8000_2FFF`) across any `n` steps.
@@ -512,22 +513,16 @@ theorem writeCsrSecure_umode_noop (st : SecureState) (csr : BitVec 12) (v : BitV
   simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, csr_ne_of_priv csr CSR_SSTATUS h (by decide),
     writeAux_umode_noop _ _ csr v h]
 
-private theorem trapSecure_umode_priv (st : SecureState) (cause tval : BitVec 64)
-    (hU : st.privMode = PRIV_U) :
-    (trapSecure st cause tval).privMode = PRIV_U ∨
-    ((st.mtvec ≠ 0#64 ∨ (trapSecure st cause tval).trapped = true) ∧
-     (trapSecure st cause tval).privMode = PRIV_M ∧
-     (trapSecure st cause tval).pc = (st.mtvec &&& ~~~3#64) ∧
-     (trapSecure st cause tval).mepc = st.pc) := by
+private theorem trapSecure_enters_mmode (st : SecureState) (cause tval : BitVec 64) :
+    (st.mtvec ≠ 0#64 ∨ (trapSecure st cause tval).trapped = true) ∧
+    (trapSecure st cause tval).privMode = PRIV_M ∧
+    (trapSecure st cause tval).pc = (st.mtvec &&& ~~~3#64) ∧
+    (trapSecure st cause tval).mepc = st.pc := by
   unfold trapSecure
   split
   · rename_i hne
-    right
-    have hmt : st.mtvec ≠ 0#64 := by
-      intro heq
-      simp [heq] at hne
-    exact ⟨Or.inl hmt, rfl, rfl, rfl⟩
-  · exact Or.inr ⟨Or.inr rfl, rfl, rfl, rfl⟩
+    exact ⟨Or.inl (fun heq => by simp [heq] at hne), rfl, rfl, rfl⟩
+  · exact ⟨Or.inr rfl, rfl, rfl, rfl⟩
 
 private theorem dataView_of_ne_m {st : SecureState} (h : st.privMode ≠ PRIV_M) : st.dataView = st := by
   unfold SecureState.dataView; rw [effectivePriv_of_ne_m h]
@@ -541,7 +536,8 @@ private theorem csrPriv_of_lt {priv : BitVec 2} (ms : BitVec 64) {csr : BitVec 1
 
 /-- Theorem 2 (`umode_cannot_escalate_or_touch_csrs`): From ANY U-mode state, a single step of
     ANY instruction can NEVER modify `pmpcfg0`, `pmpaddr0..3`, `mtvec`, or `satp`, and can NEVER
-    leave U-mode except via a synchronous hardware trap transferring to trusted `mtvec &&& ~~~3`. -/
+    leave U-mode except via a synchronous hardware trap to `mtvec &&& ~~~3` with `mepc = pc`.
+    With `mtvec = 0` (no handler) the trap enters M-mode at address 0 and sets `trapped`. -/
 theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode = PRIV_U) :
     let st' := stepSecure st
     st'.pmpcfg0 = st.pmpcfg0 ∧
@@ -559,7 +555,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl hU⟩
   · split
     · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-             trapSecure_umode_priv st CAUSE_FETCH_FAULT st.pc hU⟩
+             Or.inr (trapSecure_enters_mmode st CAUSE_FETCH_FAULT st.pc)⟩
     · dsimp only
       generalize hdec : decode (readU32 st.mem st.pc) = insn
       cases insn with
@@ -574,7 +570,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
         dsimp only
         split
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+                 Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                  Or.inl (by simp [hU])⟩
       | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
@@ -583,7 +579,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                  Or.inl (by simp [hU])⟩
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+                 Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
       | sb _ _ _ =>
         dsimp only
         cases hsb : storeByteSecure { st with mcycle := st.mcycle + 1 } _ _ with
@@ -593,18 +589,18 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
                  hs.2.2.2.2.2.2.1, Or.inl (hs.2.2.2.2.2.2.2.trans hU)⟩
         | none =>
           exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+                 Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
       | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
         dsimp only
         split
         · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl hU⟩
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+                 Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
       | csrrw rd rs1 csr | csrrwi rd rs1 csr =>
         dsimp only
         split
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+                 Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
         · rename_i hok
           have hnotlt : ¬ (PRIV_U < csrMinPriv csr) := by
             intro hlt
@@ -617,7 +613,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
         dsimp only
         split
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+                 Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
         · rename_i hok
           have hnotlt : ¬ (PRIV_U < csrMinPriv csr) := by
             intro hlt
@@ -631,19 +627,19 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
                    Or.inl (by simp [hU])⟩
       | ecall | ebreak | illegal _ =>
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-               trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+               Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
       | wfi =>
         have hcond : wfiIllegal { st with mcycle := st.mcycle + 1 }.privMode { st with mcycle := st.mcycle + 1 }.mstatus = true := by
           simp [hU, wfiIllegal]
         simp only [hcond, ↓reduceIte]
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-               trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+               Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
       | mret =>
         have hcond : ({ st with mcycle := st.mcycle + 1 }.privMode != PRIV_M) = true := by
           simp [hU, PRIV_U, PRIV_M]
         simp only [hcond, ↓reduceIte]
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-               trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
+               Or.inr (trapSecure_enters_mmode (noRetire { st with mcycle := st.mcycle + 1 }) _ _)⟩
 
 /-- `stepWhileUmode` preserves `stage1PmpActive` unconditionally. -/
 theorem stepWhileUmode_preserves_stage1Pmp (st : SecureState) (hPmp : stage1PmpActive st) :
@@ -879,12 +875,13 @@ theorem runUmode_mem_only_udata (n : Nat) (st : SecureState) (a : BitVec 64)
     have h2 := ih (stepWhileUmode st) hPmp1
     exact ⟨h2.1.trans h1.1, h2.2.trans h1.2⟩
 
-/-- Theorem 3 (`umode_vault_integrity`): Starting in U-mode under Stage-1 PMP (`0x9B9D1818`),
-    for ANY untrusted U-mode instructions/memory and ANY step count `n : Nat` (up to trap/halt),
-    the M-mode Secret Vault (`0x8000_1000..0x8000_1FFF`), M-mode ROM (`0x8000_0000..0x8000_0FFF`),
-    Code Sandbox (`0x8000_2000..0x8000_2FFF`), and UART0 (`0x1000_0000`) are NEVER modified. -/
+/-- Theorem 3 (`umode_vault_integrity`): Under Stage-1 PMP (`0x9B9D1818`), for ANY untrusted
+    U-mode instructions/memory and ANY step count `n : Nat` (up to trap/halt), the M-mode Secret
+    Vault (`0x8000_1000..0x8000_1FFF`), M-mode ROM (`0x8000_0000..0x8000_0FFF`), Code Sandbox
+    (`0x8000_2000..0x8000_2FFF`), and UART0 (`0x1000_0000`) are NEVER modified. `runUmode` moves
+    only while the machine is in U-mode, so the mode of `st` does not matter. -/
 theorem umode_vault_integrity (n : Nat) (st : SecureState)
-    (hPmp : stage1PmpActive st) (_hU : st.privMode = PRIV_U) :
+    (hPmp : stage1PmpActive st) :
     (∀ a, inVault a = true → (runUmode n st).mem a = st.mem a) ∧
     (∀ a, inMModeRom a = true → (runUmode n st).mem a = st.mem a) ∧
     (∀ a, inUCode a = true → (runUmode n st).mem a = st.mem a) ∧
@@ -932,15 +929,18 @@ theorem wx_enforced_umode :
     have hRangeFalse : pmpAllowRange st st.pc 4 PMP_X = false := by
       simp [pmpAllowRange, hDeny]
     simp [hRangeFalse]
-  · intro n st a hPmp hU hCode
-    exact (umode_vault_integrity n st hPmp hU).2.2.1 a hCode
+  · intro n st a hPmp _ hCode
+    exact (umode_vault_integrity n st hPmp).2.2.1 a hCode
 
 /-! ### Section 7: P=NP- & P=BQP-Invariant Information-Theoretic Noninterference -/
 
 /-- Low-observational equivalence between two machine states: identical across EVERY register,
     CSR, privilege mode, UART stream, PC, halt/trap status, and EVERY physical memory byte outside
     the 4 KB M-mode Secret Vault (`0x8000_1000..0x8000_1FFF`). Secrets inside the vault may be
-    completely arbitrary and distinct. -/
+    completely arbitrary and distinct.
+
+    Every CSR counts as public. That includes the ones in `aux`: `mscratch`, `menvcfg`, `senvcfg`,
+    the S-mode trap CSRs and the offsets of the two counters. A secret in one of them is not covered. -/
 structure LowEquiv (s1 s2 : SecureState) : Prop where
   pc       : s1.pc = s2.pc
   regs     : s1.regs = s2.regs
