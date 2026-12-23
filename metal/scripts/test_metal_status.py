@@ -200,6 +200,10 @@ class StatusTests(EvidenceDirCase):
         self.assertEqual((entry["value"], entry["recorded"]), (100000, True))
         self.assertTrue((bms.REPO_ROOT / entry["receipt"]).is_file())
         self.assertNotIn("smt_fuzz_total", doc["metrics"])
+        shown = [row["metric"] for row in doc["subsystems"] if "recorded" in row["metric"]]
+        self.assertEqual(len(shown), 2)
+        for text in shown:
+            self.assertRegex(text, r"recorded \d{4}-\d\d-\d\d: ")
         wrong = {"smt_fuzz_total": (200_000, bms.RECORDED_METRICS["smt_fuzz_total"][1])}
         with mock.patch.object(bms, "RECORDED_METRICS", wrong), self.assertRaises(ValueError):
             self.build()
