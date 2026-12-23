@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Constitutional Model Policy — `Gemini Carbon` Research Scope & `Gemini Neon (XHigh)` Default (`scripts/system_sim_ledger.py`, `os/scripts/test_system_sim_ledger.py`, `AGENTS.md` — 2026-12-22):** Upgraded `DEFAULT_SYSTEM_POLICY_MODEL` to `Gemini Neon (XHigh)` for formalization, CEGIS superoptimization, swarms, and audits; added `run_scope="research"` authorizing `Gemini Carbon` strictly for research/reconnaissance while rejecting `Carbon` fail-closed in `standard` and `corpus_module_swarm`; kept `Gemini Helium` restricted to `>= 50`-module `corpus_module_swarm` runs and `Argon`/`Flash`/`Hydrogen`/`7B` hard-banned across all scopes.
+
 ### Added & Hardened
 - **Arithmetic gate for exported proofs (`scripts/arithmetic_gate.py`, `scripts/kernel_primitives.py`, `scripts/export_proofs.py`, `scripts/test_export_proofs_gate.py`, `.github/workflows/ci-proofs.yml` — 2026-12-22):**
   - Lean kernels compute `Nat.add`, `Nat.mul` and twelve other functions by name, without comparing them with the definitions in the file. The checks of the export accepted a hand-made closure that redefines `Nat.add` and proves `False` with 0 axioms. In Lean sources this was already blocked by the ban on `prelude` headers, and no published proof is affected.
