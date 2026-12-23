@@ -3,11 +3,7 @@ name = "vm-isa-rv64"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Clean-room RV64IM decoder/encoder, cycle-accurate locked-PMP emulator, and static machine-code verifier for .pcbm bundles."
-
-[features]
-default = ["std"]
-std = ["vm-pcbm-format/std"]
+description = "Strict #![no_std] #![forbid(unsafe_code)] RV64IM decoder, NAPOT PMP helpers, and Stage-0 VCG for .pcbm bundles."
 
 [dependencies]
 vm-pcbm-format = { path = "../vm-pcbm-format" }

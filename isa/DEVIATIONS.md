@@ -16,7 +16,7 @@ most SoC proofs. A row says so when it is about another model:
 - `PhysProofSoC.SocCore`: the model of the SoC core.
 - `silicon/crates/soc-wasm`: the Rust version of the SoC core. No proof connects it to the Lean
   model.
-- `metal/tcb/vm-isa-rv64`: the emulator of the metal/ workspace. It has its own table below.
+- `metal/synth/vm-rv64-emu`: the emulator of the metal/ workspace. It has its own table below.
 
 CI runs `stepStage3`, `SocCore`, the Rust version and the emulator on the same programs and accepts only
 differences that are listed here ([`scripts/lockstep`](../scripts/lockstep/README.md)). That finds differences
@@ -64,7 +64,7 @@ new difference gets the next free number; numbers are not reused.
 | DEV-ISA-025 | `mcause` and `scause` have to hold only the numbers of traps that exist. What a write of another value does is left open. | Every value is stored. | scope | Allowed by the specification. Only code that writes these CSRs itself can see it. |
 | DEV-ISA-026 | An `mret` or `sret` that enters a mode below M clears `MPRV`. | `MPRV` kept its value. Now it is cleared (`mstatusMret_mprv`; `SocCore` does the same for `sret`). | fixed | `MPRV` has no effect in the model (DEV-ISA-007), so only a later read of `mstatus` differed. |
 
-## Differences of the emulator `vm-isa-rv64`
+## Differences of the emulator `vm-rv64-emu`
 
 The emulator runs the programs of `metal/`, and the fuzz test of their gates uses it as the oracle. This table lists
 where it differs from `Stage3Isa`. The emulator already does what the specification says in DEV-ISA-008 for `mscratch`,

@@ -14,3 +14,6 @@ serde_json = "1.0"
 [profile.release]
 opt-level = 3
 lto = "thin"
+# nanoda_lib numbers open variables with 16 bits and relies on overflow checks. It sets them for its own builds, but Cargo
+# ignores the profile of a dependency. Without them a file with 65,536 open variables proves `False`.
+overflow-checks = true

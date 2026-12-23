@@ -22,7 +22,7 @@ def soc(name: str, old: str, new: str) -> Fault:
 
 
 def vm(name: str, old: str, new: str) -> Fault:
-    return Fault(name, "vm-isa-rv64", "metal/tcb/vm-isa-rv64/src/exec.rs", old, new)
+    return Fault(name, "vm-rv64-emu", "metal/synth/vm-rv64-emu/src/exec.rs", old, new)
 
 
 FAULTS = [

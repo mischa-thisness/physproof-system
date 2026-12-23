@@ -74,6 +74,75 @@ def _git_rev_parse(repo_root: pathlib.Path, *args: str) -> str:
     return "0000000" if "--short" in args else ("0" * 40)
 
 
+STAGE0_TCB_VERIFIER_CRATES = (
+    "vm-pcbm-format",
+    "vm-pcbm-auth",
+    "stage0-lrat-check",
+    "vm-isa-rv64",
+    "vm-stage0",
+)
+
+
+def _count_rust_sloc(src: str) -> int:
+    out: list[str] = []
+    i, n, depth = 0, len(src), 0
+    in_str = False
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if depth > 0:
+            if ch == "/" and nxt == "*":
+                depth += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+            elif ch == '"':
+                in_str = False
+                i += 1
+            else:
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            depth = 1
+            i += 2
+        elif ch == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+        elif ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return sum(1 for ln in "".join(out).splitlines() if ln.strip())
+
+
+def _measure_stage0_tcb_sloc(metal_root: pathlib.Path) -> tuple[int, dict[str, int]]:
+    per_crate: dict[str, int] = {}
+    total = 0
+    for crate in STAGE0_TCB_VERIFIER_CRATES:
+        src_dir = metal_root / "tcb" / crate / "src"
+        c_sloc = 0
+        if src_dir.is_dir():
+            for rs in sorted(src_dir.rglob("*.rs")):
+                c_sloc += _count_rust_sloc(rs.read_text(encoding="utf-8", errors="replace"))
+        per_crate[crate] = c_sloc
+        total += c_sloc
+    return total, per_crate
+
+
 def _count_crates(metal_root: pathlib.Path) -> int:
     total = 0
     for group in ("tcb", "experimental", "synth", "integration"):
@@ -311,6 +380,7 @@ def build_metal_status(
     commit_full = _git_rev_parse(repo_root, "HEAD")
     commit_short = _git_rev_parse(repo_root, "--short", "HEAD")
     crate_count = _count_crates(metal_root)
+    stage0_tcb_sloc, stage0_tcb_by_crate = _measure_stage0_tcb_sloc(metal_root)
 
     rv64_rom_bytes = _read_rom_bytes(
         metal_root / "tcb" / "vm-stage0" / "build" / "stage0-rv64.bin"
@@ -326,6 +396,7 @@ def build_metal_status(
     ev = Evidence(evidence_dir, source)
     recorded = recorded_metrics(repo_root)
 
+    auth = ev.cargo_tests("pcbm_auth")
     vcg = ev.cargo_tests("pcbm_rv64_vertical_slice")
     lrat = ev.cargo_tests("stage0_lrat_check", "lrat_checker")
     boots = ev.qemu_boots(*RV64_BOOTS)
@@ -338,7 +409,7 @@ def build_metal_status(
             ev.command("build-stage0"),
             (PASS, f"stage0-rv64.bin is {rv64_rom_bytes} B") if rv64_rom_bytes else (NOT_RUN, "no stage0-rv64.bin"),
         ),
-        "vcg_fuzz": _combine(vcg, ev.fuzz_tests(metal_root / "tcb" / "vm-isa-rv64")),
+        "vcg_fuzz": _combine(vcg, ev.fuzz_tests(metal_root / "synth" / "vm-rv64-emu")),
         "lrat": lrat,
         "qemu_boot": boots,
         "lean_nanoda": (NOT_RUN, "this workflow runs no Lean and no nanoda; see ci-os, ci-silicon and ci-proofs"),
@@ -347,9 +418,14 @@ def build_metal_status(
 
     tcb = metal_root / "tcb"
     pcbm: dict[str, dict[str, int]] = {}
-    for isa, crate in (("rv64", tcb / "vm-isa-rv64"), ("aarch64", metal_root / "experimental" / "vm-isa-aarch64"), ("x86_64", metal_root / "experimental" / "vm-isa-x86_64")):
+    prototypes = metal_root / "experimental"
+    for isa, crates in (
+        ("rv64", (metal_root / "synth" / "vm-rv64-emu", tcb / "vm-isa-rv64")),
+        ("aarch64", (prototypes / "vm-isa-aarch64",)),
+        ("x86_64", (prototypes / "vm-isa-x86_64",)),
+    ):
         # The bundle builders return `[u8; KERNEL_VMP_PCBM_SIZE]`, so the compiler enforces this size.
-        dirs = (crate / "src", tcb / "vm-pcbm-format" / "src")
+        dirs = tuple(crate / "src" for crate in (*crates, tcb / "vm-pcbm-format"))
         pcbm[isa] = {
             "pcbm_bytes": rust_usize_const("KERNEL_VMP_PCBM_SIZE", *dirs),
             "text_bytes": rust_usize_const("KERNEL_TEXT_SIZE", *dirs),
@@ -358,8 +434,11 @@ def build_metal_status(
     lrat_loc = _count_loc(tcb / "stage0-lrat-check" / "src")
     noetheron_loc = _count_loc(tcb / "noetheron-core-bdag" / "src", tcb / "noetheron-ext-edag" / "src")
 
-    metrics: dict[str, int] = {
+    metrics: dict[str, Any] = {
         "crates": crate_count,
+        "stage0_tcb_verifier_sloc": stage0_tcb_sloc,
+        "stage0_tcb_sloc_ceiling": 2500,
+        "stage0_tcb_by_crate": stage0_tcb_by_crate,
         "rv64_pcbm_bytes": pcbm["rv64"]["pcbm_bytes"],
         "aarch64_pcbm_bytes": pcbm["aarch64"]["pcbm_bytes"],
         "x86_64_pcbm_bytes": pcbm["x86_64"]["pcbm_bytes"],
@@ -407,7 +486,7 @@ def build_metal_status(
                 "isolation": "E1 · Hardware-Enforced Locked NAPOT PMP (L=1, W^X) + vm-stage0-flight 100-Step Control (QEMU virt)",
                 "qemu_machine": "virt",
                 "qemu_boot_tokens": list(dict.fromkeys(tok for toks in RV64_BOOTS.values() for tok in toks)),
-                "status": _combine(vcg, boots)[0],
+                "status": _combine(auth, vcg, boots)[0],
             },
             {
                 "id": "aarch64",
@@ -485,11 +564,11 @@ def build_metal_status(
             {
                 "id": "rv64-stage0",
                 "name": "vm-isa-rv64 + vm-stage0",
-                "layer": "RV64GC Bare-Metal Monitor (E1 QEMU PMP)",
+                "layer": "RV64GC Bare-Metal Monitor (E1 QEMU PMP, <2,500-SLOC PCC Core)",
                 "in_tcb": True,
-                "status": _combine(vcg, boots)[0],
-                "proof_surface": "Hardware NAPOT PMP (L=1, W^X) + mret/ECALL + 100-tick flight on QEMU virt (imperative VCG fixes gated on PR-0b)",
-                "metric": f"{rv64_rom_label} · {pcbm['rv64']['pcbm_bytes']} B .pcbm · {_combine(vcg, boots)[1]}",
+                "status": _combine(auth, vcg, boots)[0],
+                "proof_surface": "Hardware NAPOT PMP (L=1, W^X) + Wegman-Carter F_{P61} tag check (vm-pcbm-auth, tested Rust; the key is in the image) + mret/ECALL + 100-tick flight on QEMU virt (the imperative VCG is tested, not proved)",
+                "metric": f"{stage0_tcb_sloc}/2,500 SLOC TCB · {rv64_rom_label} · {pcbm['rv64']['pcbm_bytes']} B .pcbm · {_combine(auth, vcg, boots)[1]}",
             },
             {
                 "id": "aarch64-stage0",
@@ -585,6 +664,7 @@ def run_self_test() -> None:
     assert doc["crate_count"] >= 15, doc["crate_count"]
     assert re.fullmatch(r"[0-9a-f]{40}", doc["commit_sha"])
     assert doc["commit"] == {"short": doc["commit_sha_short"], "full": doc["commit_sha"]}
+    assert 0 < doc["metrics"]["stage0_tcb_verifier_sloc"] < doc["metrics"]["stage0_tcb_sloc_ceiling"], doc["metrics"]
 
     isas = {isa["id"]: isa for isa in doc["isas"]}
     assert list(isas) == ["rv64gc", "aarch64", "x86_64"], list(isas)

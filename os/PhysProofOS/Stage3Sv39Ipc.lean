@@ -1687,6 +1687,22 @@ private theorem WordTree.get_eq_toList (t : WordTree) (hWf : t.wellFormed = true
       have hle : l.toList.length ≤ idx := Nat.le_of_not_lt hge
       rw [ihr hR (idx - mid), hMid, List.getElem?_append_right hle]
 
+/-- `toList` with an accumulator. The kernel computes it in one pass, without `++` at every level. -/
+private def WordTree.prepend : WordTree → List (BitVec 32) → List (BitVec 32)
+  | .empty, ws => ws
+  | .leaf w, ws => w :: ws
+  | .node _ l r, ws => l.prepend (r.prepend ws)
+
+private theorem WordTree.prepend_eq : ∀ (t : WordTree) (ws : List (BitVec 32)), t.prepend ws = t.toList ++ ws
+  | .empty, _ => rfl
+  | .leaf _, _ => rfl
+  | .node _ l r, ws => by
+    unfold WordTree.prepend WordTree.toList
+    rw [WordTree.prepend_eq r, WordTree.prepend_eq l, List.append_assoc]
+
+private theorem WordTree.toList_of_prepend {t : WordTree} {ws : List (BitVec 32)} (h : t.prepend [] = ws) : t.toList = ws := by
+  rw [← h, WordTree.prepend_eq, List.append_nil]
+
 private def zeroPage : Nat → BitVec 8 := fun _ => 0#8
 
 private def fastRomPage (tree : WordTree) (off : Nat) : BitVec 8 :=
@@ -2052,7 +2068,8 @@ set_option maxRecDepth 8192 in
 private theorem s3RomTree_wf : s3RomTree.wellFormed = true := by decide
 
 set_option maxRecDepth 8192 in
-private theorem s3RomTree_toList : s3RomTree.toList = bootStage3SuperoptRom := rfl
+private theorem s3RomTree_toList : s3RomTree.toList = bootStage3SuperoptRom :=
+  WordTree.toList_of_prepend rfl
 
 private theorem s3RomTree_get (idx : Nat) : s3RomTree.get idx = bootStage3SuperoptRom[idx]? := by
   rw [WordTree.get_eq_toList s3RomTree s3RomTree_wf idx, s3RomTree_toList]
@@ -2856,6 +2873,135 @@ private def s3FastRun : Nat → S3FastState → Option S3FastState
     match s3FastStep f with
     | some f' => s3FastRun n f'
     | none => none
+
+/-! #### The same evaluator on decoded instructions
+
+`s3TRun` returns what `s3FastRun` returns (`s3TRun_eq`), for less than half the work of the kernel. It
+reads the ROM as a table of decoded instructions, so that each word is decoded once and not at every
+visit. And it writes a new state in one place (`S3FastState.adv`), because the kernel copies all branches
+of a function when it unfolds it. -/
+
+private inductive InstrTree where
+  | empty
+  | leaf (ins : Stage3Instr)
+  | node (mid : Nat) (l r : InstrTree)
+
+private def InstrTree.get : InstrTree → Nat → Option Stage3Instr
+  | .empty, _ => none
+  | .leaf ins, idx => if idx == 0 then some ins else none
+  | .node mid l r, idx =>
+    if idx.blt mid then l.get idx else r.get (idx - mid)
+
+private def WordTree.decoded : WordTree → InstrTree
+  | .empty => .empty
+  | .leaf w => .leaf (s3Decode w)
+  | .node mid l r => .node mid l.decoded r.decoded
+
+private theorem WordTree.get_decoded : ∀ (t : WordTree) (idx : Nat), t.decoded.get idx = (t.get idx).map decodeStage3
+  | .empty, _ => rfl
+  | .leaf w, idx => by
+    unfold WordTree.decoded InstrTree.get WordTree.get
+    rw [s3Decode_eq]
+    cases idx == 0 <;> rfl
+  | .node mid l r, idx => by
+    unfold WordTree.decoded InstrTree.get WordTree.get
+    cases idx.blt mid
+    · exact WordTree.get_decoded r (idx - mid)
+    · exact WordTree.get_decoded l idx
+
+/-- `s3RomTree`, decoded. If the ROM changes, print `s3RomTree.decoded` and put it here. -/
+private def s3RomInstrs : InstrTree := (.node 107 (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.auipc 5#5 0x00008#20))) (.node 1 (.leaf (.base (.lui 7#5 0x00001#20))) (.leaf (.base (.slli 6#5 7#5 0x01#6))))) (.node 1 (.leaf (.base (.csrrw 0#5 6#5 0x341#12))) (.node 1 (.leaf (.base (.lui 6#5 0x20002#20))) (.leaf (.base (.addi 6#5 6#5 0x401#12)))))) (.node 3 (.node 1 (.leaf (.base (.sd 5#5 6#5 0x000#12))) (.node 1 (.leaf (.base (.add 5#5 5#5 7#5))) (.leaf (.base (.addi 6#5 6#5 0x400#12))))) (.node 2 (.node 1 (.leaf (.base (.sd 5#5 6#5 0x000#12))) (.leaf (.base (.add 5#5 5#5 7#5)))) (.node 1 (.leaf (.base (.lui 28#5 0x20001#20))) (.leaf (.base (.addi 28#5 28#5 0x8db#12))))))) (.node 6 (.node 3 (.node 1 (.leaf (.base (.sd 5#5 28#5 0x010#12))) (.node 1 (.leaf (.base (.addi 28#5 28#5 0x3fc#12))) (.leaf (.base (.sd 5#5 28#5 0x018#12))))) (.node 1 (.leaf (.base (.add 5#5 5#5 7#5))) (.node 1 (.leaf (.base (.add 6#5 6#5 7#5))) (.leaf (.base (.addi 6#5 6#5 0x800#12)))))) (.node 3 (.node 1 (.leaf (.base (.sd 5#5 6#5 0x000#12))) (.node 1 (.leaf (.base (.add 5#5 5#5 7#5))) (.leaf (.base (.addi 6#5 6#5 0x400#12))))) (.node 2 (.node 1 (.leaf (.base (.sd 5#5 6#5 0x000#12))) (.leaf (.base (.add 5#5 5#5 7#5)))) (.node 1 (.leaf (.base (.addi 28#5 28#5 0x404#12))) (.leaf (.base (.sd 5#5 28#5 0x020#12)))))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.addi 28#5 28#5 0x3fc#12))) (.node 1 (.leaf (.base (.sd 5#5 28#5 0x028#12))) (.leaf (.base (.sub 28#5 28#5 7#5))))) (.node 1 (.leaf (.base (.sd 5#5 28#5 0x008#12))) (.node 1 (.leaf (.base (.sd 5#5 0#5 0x018#12))) (.leaf (.base (.auipc 5#5 0x00001#20)))))) (.node 3 (.node 1 (.leaf (.base (.addi 6#5 0#5 0x0a5#12))) (.node 1 (.leaf (.base (.sb 5#5 6#5 0xf84#12))) (.leaf (.base (.lui 6#5 0x13370#20))))) (.node 2 (.node 1 (.leaf (.base (.slli 6#5 6#5 0x20#6))) (.leaf (.base (.ori 6#5 6#5 0x5a5#12)))) (.node 1 (.leaf (.base (.sd 5#5 6#5 0xfa4#12))) (.leaf (.base (.lui 6#5 0x0cafe#20))))))) (.node 7 (.node 3 (.node 1 (.leaf (.base (.slli 6#5 6#5 0x20#6))) (.node 1 (.leaf (.base (.ori 6#5 6#5 0x3c3#12))) (.leaf (.base (.sd 5#5 6#5 0xfac#12))))) (.node 2 (.node 1 (.leaf (.base (.auipc 5#5 0x00000#20))) (.leaf (.base (.addi 5#5 5#5 0x0a0#12)))) (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x305#12))) (.leaf (.base (.lui 5#5 0x20000#20)))))) (.node 3 (.node 1 (.leaf (.base (.addi 5#5 5#5 0x1ff#12))) (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x3b0#12))) (.leaf (.base (.addi 5#5 5#5 0x400#12))))) (.node 2 (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x3b1#12))) (.leaf (.base (.addi 5#5 5#5 0x400#12)))) (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x3b2#12))) (.leaf (.base (.addi 5#5 5#5 0x400#12))))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x3b3#12))) (.node 1 (.leaf (.base (.addi 5#5 5#5 0x400#12))) (.leaf (.base (.csrrw 0#5 5#5 0x3b4#12))))) (.node 1 (.leaf (.base (.addi 5#5 5#5 0x400#12))) (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x3b5#12))) (.leaf (.base (.lui 5#5 0x20003#20)))))) (.node 3 (.node 1 (.leaf (.base (.addi 5#5 5#5 0xfff#12))) (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x3b6#12))) (.leaf (.base (.lui 5#5 0x4dce9#20))))) (.node 2 (.node 1 (.leaf (.base (.addi 5#5 5#5 0xc0c#12))) (.leaf (.base (.slli 5#5 5#5 0x01#6)))) (.node 1 (.leaf (.base (.csrrc 0#5 5#5 0x300#12))) (.leaf (.base (.lui 6#5 0x0099a#20))))))) (.node 7 (.node 3 (.node 1 (.leaf (.base (.addi 6#5 6#5 0xb9d#12))) (.node 1 (.leaf (.base (.slli 6#5 6#5 0x20#6))) (.leaf (.base (.or 5#5 5#5 6#5))))) (.node 2 (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x3a0#12))) (.leaf (.base (.lui 5#5 0x80001#20)))) (.node 1 (.leaf (.base (.slli 5#5 5#5 0x20#6))) (.leaf (.base (.lui 6#5 0x00080#20)))))) (.node 3 (.node 1 (.leaf (.base (.or 5#5 5#5 6#5))) (.node 1 (.leaf (.base (.ori 5#5 5#5 0x008#12))) (.leaf (.base (.csrrw 0#5 5#5 0x180#12))))) (.node 2 (.node 1 (.leaf (.sfenceVma 0#5 0#5)) (.leaf (.base (.addi 5#5 0#5 0x000#12)))) (.node 1 (.leaf (.base (.addi 6#5 0#5 0x000#12))) (.leaf (.base (.addi 7#5 0#5 0x000#12)))))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.addi 28#5 0#5 0x000#12))) (.node 1 (.leaf (.base .mret)) (.leaf (.base (.csrrs 5#5 0#5 0x342#12))))) (.node 1 (.leaf (.base (.addi 5#5 5#5 0xff8#12))) (.node 1 (.leaf (.base (.bne 5#5 0#5 0x0164#13))) (.leaf (.base (.csrrs 7#5 0#5 0x341#12)))))) (.node 3 (.node 1 (.leaf (.base (.addi 7#5 7#5 0x004#12))) (.node 1 (.leaf (.base (.csrrw 0#5 7#5 0x341#12))) (.leaf (.base (.addi 6#5 17#5 0xffd#12))))) (.node 2 (.node 1 (.leaf (.base (.csrrs 7#5 0#5 0x180#12))) (.leaf (.base (.andi 7#5 7#5 0x001#12)))) (.node 1 (.leaf (.base (.bne 6#5 7#5 0x0140#13))) (.leaf (.base (.auipc 5#5 0x00001#20))))))) (.node 7 (.node 3 (.node 1 (.leaf (.base (.ld 28#5 5#5 0xeb0#12))) (.node 1 (.leaf (.base (.ld 29#5 5#5 0xeb8#12))) (.leaf (.base (.bne 6#5 0#5 0x00bc#13))))) (.node 2 (.node 1 (.leaf (.base (.addi 30#5 10#5 0x000#12))) (.leaf (.base (.jal 1#5 0x000194#21)))) (.node 1 (.leaf (.base (.sd 5#5 10#5 0xed0#12))) (.leaf (.base (.sd 5#5 6#5 0xed8#12)))))) (.node 3 (.node 1 (.leaf (.base (.lui 5#5 0x10000#20))) (.node 1 (.leaf (.base (.addi 6#5 0#5 0x049#12))) (.leaf (.base (.sb 5#5 6#5 0x000#12))))) (.node 2 (.node 1 (.leaf (.base (.addi 6#5 0#5 0x050#12))) (.leaf (.base (.sb 5#5 6#5 0x000#12)))) (.node 1 (.leaf (.base (.addi 6#5 0#5 0x043#12))) (.leaf (.base (.sb 5#5 6#5 0x000#12)))))))))) (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.addi 6#5 0#5 0x05f#12))) (.node 1 (.leaf (.base (.sb 5#5 6#5 0x000#12))) (.leaf (.base (.lui 5#5 0x80002#20))))) (.node 1 (.leaf (.base (.slli 5#5 5#5 0x20#6))) (.node 1 (.leaf (.base (.lui 6#5 0x00080#20))) (.leaf (.base (.or 5#5 5#5 6#5)))))) (.node 3 (.node 1 (.leaf (.base (.ori 5#5 5#5 0x00b#12))) (.node 1 (.leaf (.base (.csrrw 0#5 5#5 0x180#12))) (.leaf (.sfenceVma 0#5 0#5)))) (.node 2 (.node 1 (.leaf (.base (.lui 5#5 0x00004#20))) (.leaf (.base (.csrrw 0#5 5#5 0x341#12)))) (.node 1 (.leaf (.base (.addi 10#5 0#5 0x000#12))) (.leaf (.base (.addi 11#5 0#5 0x000#12))))))) (.node 6 (.node 3 (.node 1 (.leaf (.base (.addi 17#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 2#5 0#5 0x000#12))) (.leaf (.base (.addi 3#5 0#5 0x000#12))))) (.node 1 (.leaf (.base (.addi 4#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 8#5 0#5 0x000#12))) (.leaf (.base (.addi 9#5 0#5 0x000#12)))))) (.node 3 (.node 1 (.leaf (.base (.addi 12#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 13#5 0#5 0x000#12))) (.leaf (.base (.addi 14#5 0#5 0x000#12))))) (.node 2 (.node 1 (.leaf (.base (.addi 15#5 0#5 0x000#12))) (.leaf (.base (.addi 16#5 0#5 0x000#12)))) (.node 1 (.leaf (.base (.addi 18#5 0#5 0x000#12))) (.leaf (.base (.addi 19#5 0#5 0x000#12)))))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.addi 20#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 21#5 0#5 0x000#12))) (.leaf (.base (.addi 22#5 0#5 0x000#12))))) (.node 1 (.leaf (.base (.addi 23#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 24#5 0#5 0x000#12))) (.leaf (.base (.addi 25#5 0#5 0x000#12)))))) (.node 3 (.node 1 (.leaf (.base (.addi 26#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 27#5 0#5 0x000#12))) (.leaf (.base (.jal 0#5 0x000054#21))))) (.node 2 (.node 1 (.leaf (.base (.ld 30#5 5#5 0xed0#12))) (.leaf (.base (.xor 30#5 30#5 10#5)))) (.node 1 (.leaf (.base (.ld 5#5 5#5 0xed8#12))) (.leaf (.base (.jal 1#5 0x0000d4#21))))))) (.node 7 (.node 3 (.node 1 (.leaf (.base (.bne 6#5 5#5 0x0014#13))) (.node 1 (.leaf (.base (.addi 10#5 0#5 0x001#12))) (.leaf (.base (.lui 7#5 0x5f434#20))))) (.node 2 (.node 1 (.leaf (.base (.addi 7#5 7#5 0x14d#12))) (.leaf (.base (.jal 0#5 0x000010#21)))) (.node 1 (.leaf (.base (.addi 10#5 0#5 0x000#12))) (.leaf (.base (.lui 7#5 0x5f4a4#20)))))) (.node 3 (.node 1 (.leaf (.base (.addi 7#5 7#5 0x552#12))) (.node 1 (.leaf (.base (.lui 6#5 0x10000#20))) (.leaf (.base (.sb 6#5 7#5 0x000#12))))) (.node 2 (.node 1 (.leaf (.base (.srli 7#5 7#5 0x08#6))) (.leaf (.base (.sb 6#5 7#5 0x000#12)))) (.node 1 (.leaf (.base (.srli 7#5 7#5 0x08#6))) (.leaf (.base (.sb 6#5 7#5 0x000#12))))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.srli 7#5 7#5 0x08#6))) (.node 1 (.leaf (.base (.sb 6#5 7#5 0x000#12))) (.leaf (.base (.addi 28#5 0#5 0x000#12))))) (.node 1 (.leaf (.base (.addi 29#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 30#5 0#5 0x000#12))) (.leaf (.base (.addi 31#5 0#5 0x000#12)))))) (.node 3 (.node 1 (.leaf (.base (.addi 1#5 0#5 0x000#12))) (.node 1 (.leaf (.base (.addi 5#5 0#5 0x000#12))) (.leaf (.base (.addi 6#5 0#5 0x000#12))))) (.node 2 (.node 1 (.leaf (.base (.addi 7#5 0#5 0x000#12))) (.leaf (.base .mret))) (.node 1 (.leaf (.base (.addi 10#5 0#5 0xfff#12))) (.leaf (.base (.jal 0#5 0x1fffd8#21))))))) (.node 7 (.node 3 (.node 1 (.leaf (.base (.addi 5#5 5#5 0xffb#12))) (.node 1 (.leaf (.base (.bne 5#5 0#5 0x0034#13))) (.leaf (.base (.csrrs 5#5 0#5 0x341#12))))) (.node 2 (.node 1 (.leaf (.base (.addi 5#5 5#5 0x004#12))) (.leaf (.base (.csrrw 0#5 5#5 0x341#12)))) (.node 1 (.leaf (.base (.lui 5#5 0x10000#20))) (.leaf (.base (.addi 6#5 0#5 0x04d#12)))))) (.node 3 (.node 1 (.leaf (.base (.sb 5#5 6#5 0x000#12))) (.node 1 (.leaf (.base (.sb 5#5 6#5 0x000#12))) (.leaf (.base (.addi 6#5 0#5 0x055#12))))) (.node 2 (.node 1 (.leaf (.base (.sb 5#5 6#5 0x000#12))) (.leaf (.base (.addi 6#5 0#5 0x05f#12)))) (.node 1 (.leaf (.base (.sb 5#5 6#5 0x000#12))) (.leaf (.base (.jal 0#5 0x1fffb0#21)))))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf (.base (.addi 5#5 5#5 0x008#12))) (.node 1 (.leaf (.base (.bne 5#5 0#5 0x0020#13))) (.leaf (.base (.lui 6#5 0x10000#20))))) (.node 1 (.leaf (.base (.addi 7#5 0#5 0x04f#12))) (.node 1 (.leaf (.base (.sb 6#5 7#5 0x000#12))) (.leaf (.base (.addi 7#5 0#5 0x04b#12)))))) (.node 3 (.node 1 (.leaf (.base (.sb 6#5 7#5 0x000#12))) (.node 1 (.leaf (.base (.addi 7#5 0#5 0x00a#12))) (.leaf (.base (.sb 6#5 7#5 0x000#12))))) (.node 2 (.node 1 (.leaf (.base .wfi)) (.leaf (.base (.jal 0#5 0x1ffffc#21)))) (.node 1 (.leaf (.base (.addi 31#5 0#5 0xfff#12))) (.leaf (.base (.srli 31#5 31#5 0x03#6))))))) (.node 7 (.node 3 (.node 1 (.leaf (.mul 6#5 28#5 30#5)) (.node 1 (.leaf (.mulhu 7#5 28#5 30#5)) (.leaf (.base (.slli 7#5 7#5 0x03#6))))) (.node 2 (.node 1 (.leaf (.base (.srli 30#5 6#5 0x3d#6))) (.leaf (.base (.or 7#5 7#5 30#5)))) (.node 1 (.leaf (.base (.and 6#5 6#5 31#5))) (.leaf (.base (.add 6#5 6#5 7#5)))))) (.node 3 (.node 1 (.leaf (.base (.add 6#5 6#5 29#5))) (.node 1 (.leaf (.base (.srli 7#5 6#5 0x3d#6))) (.leaf (.base (.and 6#5 6#5 31#5))))) (.node 2 (.node 1 (.leaf (.base (.add 6#5 6#5 7#5))) (.leaf (.base (.bltu 6#5 31#5 0x0008#13)))) (.node 1 (.leaf (.base (.sub 6#5 6#5 31#5))) (.leaf (.base (.jalr 0#5 1#5 0x000#12)))))))))))
+
+set_option maxRecDepth 8192 in
+private theorem s3RomInstrs_eq : s3RomTree.decoded = s3RomInstrs := rfl
+
+private def S3FastState.adv (f : S3FastState) (pcIdx : Nat) (regs : RegFile32) : S3FastState :=
+  { f with pcIdx := pcIdx, regs := regs, mcycle := f.mcycle + 1 }
+
+private def s3TJump (f : S3FastState) (tgt : BitVec 64) (regs : RegFile32) : Option S3FastState :=
+  if 0x80000000 ≤ tgt.toNat && tgt.toNat < 0x80001000 && (tgt.toNat - 0x80000000) % 4 == 0 then
+    some (f.adv ((tgt.toNat - 0x80000000) / 4) regs)
+  else none
+
+private def s3TExecM (f : S3FastState) (pc64 : BitVec 64) : S3MOp → Option S3FastState
+  | .sfenceVma _ _ => some (f.adv (f.pcIdx + 1) f.regs)
+  | .bne rs1 rs2 off =>
+    match f.regs.get rs1 != f.regs.get rs2 with
+    | true => s3TJump f (pc64 + off.signExtend 64) f.regs
+    | false => some (f.adv (f.pcIdx + 1) f.regs)
+  | .bltu rs1 rs2 off =>
+    match BitVec.ult (f.regs.get rs1) (f.regs.get rs2) with
+    | true => s3TJump f (pc64 + off.signExtend 64) f.regs
+    | false => some (f.adv (f.pcIdx + 1) f.regs)
+  | .jal rd off => s3TJump f (pc64 + off.signExtend 64) (f.regs.set rd (pc64 + 4#64))
+  | .jalr rd rs1 imm => s3TJump f ((f.regs.get rs1 + imm.signExtend 64) &&& ~~~1#64) (f.regs.set rd (pc64 + 4#64))
+  | .ld rd rs1 imm => s3StepLd f rd rs1 imm
+  | .sd rs1 rs2 imm => s3StepSd f rs1 rs2 imm
+  | .sb rs1 rs2 imm => s3StepSb f rs1 rs2 imm
+  | .csrrw rd rs1 csr => s3StepCsrrw f rd rs1 csr
+  | .csrrs rd rs1 csr =>
+    if rs1 == 0#5 then
+      if csr == CSR_MCAUSE then some (f.adv (f.pcIdx + 1) (f.regs.set rd f.mcause))
+      else if csr == CSR_MEPC then some (f.adv (f.pcIdx + 1) (f.regs.set rd f.mepc))
+      else if csr == CSR_SATP then some (f.adv (f.pcIdx + 1) (f.regs.set rd f.satp))
+      else none
+    else none
+  | .csrrc rd rs1 csr =>
+    if rd == 0#5 && rs1 != 0#5 && csr == CSR_MSTATUS then
+      some { f.adv (f.pcIdx + 1) f.regs with mstatus := legalMstatus f.mstatus (f.mstatus &&& ~~~(f.regs.get rs1)) }
+    else none
+  | .wfi => some { f.adv (f.pcIdx + 1) f.regs with halted := true }
+
+private def s3TStepActive (f : S3FastState) : Option S3FastState :=
+  match s3RomInstrs.get f.pcIdx with
+  | none => none
+  | some ins =>
+    let pc64 := MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx)
+    match s3EvalAlu pc64 f.regs ins with
+    | some (rd, v) => some (f.adv (f.pcIdx + 1) (f.regs.set rd v))
+    | none =>
+      match s3ClassifyMOp ins with
+      | none => none
+      | some op => s3TExecM f pc64 op
+
+private def s3TStep (f : S3FastState) : Option S3FastState :=
+  match f.halted with
+  | true => some f
+  | false => s3TStepActive f
+
+private theorem s3TStepActive_eq (f : S3FastState) : s3TStepActive f = s3FastStepActive f := by
+  unfold s3TStepActive s3FastStepActive
+  rw [← s3RomInstrs_eq, WordTree.get_decoded]
+  cases s3RomTree.get f.pcIdx with
+  | none => rfl
+  | some w =>
+    dsimp only [Option.map]; rw [s3Decode_eq]
+    cases s3EvalAlu (MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx)) f.regs (decodeStage3 w) with
+    | some p => rfl
+    | none =>
+      cases s3ClassifyMOp (decodeStage3 w) with
+      | none => rfl
+      | some op => cases op <;> rfl
+
+private theorem s3TStep_eq (f : S3FastState) : s3TStep f = s3FastStep f := by
+  unfold s3TStep s3FastStep
+  rw [s3TStepActive_eq]
+
+private def s3TRun : Nat → S3FastState → Option S3FastState
+  | 0, f => some f
+  | n + 1, f =>
+    match s3TStep f with
+    | some f' => s3TRun n f'
+    | none => none
+
+private theorem s3TRun_eq : ∀ (n : Nat) (f : S3FastState), s3TRun n f = s3FastRun n f
+  | 0, _ => rfl
+  | n + 1, f => by
+    unfold s3TRun s3FastRun
+    rw [s3TStep_eq]
+    cases s3FastStep f with
+    | none => rfl
+    | some f' => exact s3TRun_eq n f'
 
 private theorem readReg3_toStage3State (f : S3FastState) (r : BitVec 5) :
     readReg3 f.toStage3State r = f.regs.get r := by
@@ -4158,6 +4304,11 @@ private theorem s3FastRun_verifyTrace :
       simp only [hCond, Bool.false_eq_true, ↓reduceIte]
       exact s3FastRun_verifyTrace n f1 f' ok c hInv1 hRun
 
+private theorem s3TRun_verifyTrace (n : Nat) (f f' : S3FastState) (ok : Bool) (c : Nat)
+    (hInv : S3FastInv f) (hRun : s3TRun n f = some f') :
+    verifyStage3Trace n f.toStage3State ok c = (ok, c, f'.toStage3State) :=
+  s3FastRun_verifyTrace n f f' ok c hInv (s3TRun_eq n f ▸ hRun)
+
 private structure S3UState where
   isDomB   : Bool
   pcIdx    : Nat
@@ -5346,7 +5497,7 @@ private theorem s3UInv_boot (u : S3UState) (h2 : u.pages.p2 = fastRomPage s3DomA
 set_option maxRecDepth 32768 in
 private theorem s3_block_m1 :
     verifyStage3Trace 81 s3M0.toStage3State true 0 = (true, 0, s3R1.toStage3State) :=
-  s3FastRun_verifyTrace 81 s3M0 s3R1 true 0 ⟨rfl, Or.inl rfl⟩ rfl
+  s3TRun_verifyTrace 81 s3M0 s3R1 true 0 ⟨rfl, Or.inl rfl⟩ rfl
 
 private theorem s3_enterA_step (p2 p4 pD : Nat → BitVec 8) :
     stepStage3 (s3BootState (s3PagesBoot p2 p4 pD)).toStage3State =
@@ -5367,7 +5518,7 @@ private theorem s3_u1 :
 set_option maxRecDepth 32768 in
 private theorem s3_block_m2 :
     verifyStage3Trace 83 s3T1.toStage3State true 1 = (true, 1, s3R2.toStage3State) :=
-  s3FastRun_verifyTrace 83 s3T1 s3R2 true 1 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+  s3TRun_verifyTrace 83 s3T1 s3R2 true 1 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret2 :
     verifyStage3Trace 1 s3R2.toStage3State true 1 = (true, 2, s3U2.toStage3State) :=
@@ -5381,7 +5532,7 @@ private theorem s3_u2 :
 set_option maxRecDepth 32768 in
 private theorem s3_block_m3 :
     verifyStage3Trace 54 s3T2.toStage3State true 2 = (true, 2, s3R3.toStage3State) :=
-  s3FastRun_verifyTrace 54 s3T2 s3R3 true 2 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+  s3TRun_verifyTrace 54 s3T2 s3R3 true 2 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret3 :
     verifyStage3Trace 1 s3R3.toStage3State true 2 = (true, 3, s3U3.toStage3State) :=
@@ -5395,7 +5546,7 @@ private theorem s3_u3 :
 set_option maxRecDepth 32768 in
 private theorem s3_block_m4 :
     verifyStage3Trace 53 s3T3.toStage3State true 3 = (true, 3, s3R4.toStage3State) :=
-  s3FastRun_verifyTrace 53 s3T3 s3R4 true 3 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+  s3TRun_verifyTrace 53 s3T3 s3R4 true 3 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret4 :
     verifyStage3Trace 1 s3R4.toStage3State true 3 = (true, 4, s3U4.toStage3State) :=
@@ -5409,7 +5560,7 @@ private theorem s3_u4 :
 set_option maxRecDepth 16384 in
 private theorem s3_block_m5 :
     verifyStage3Trace 21 s3T4.toStage3State true 4 = (true, 4, s3R5.toStage3State) :=
-  s3FastRun_verifyTrace 21 s3T4 s3R5 true 4 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+  s3TRun_verifyTrace 21 s3T4 s3R5 true 4 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret5 :
     verifyStage3Trace 1 s3R5.toStage3State true 4 = (true, 5, s3U5.toStage3State) :=
@@ -5423,7 +5574,7 @@ private theorem s3_u5 :
 set_option maxRecDepth 16384 in
 private theorem s3_block_m6 :
     verifyStage3Trace 15 s3T5.toStage3State true 5 = (true, 5, s3End.toStage3State) :=
-  s3FastRun_verifyTrace 15 s3T5 s3End true 5 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+  s3TRun_verifyTrace 15 s3T5 s3End true 5 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_chain {m n : Nat} {s0 s1 s2 : Stage3State} {ok0 ok1 ok2 : Bool} {c0 c1 c2 : Nat}
     (h1 : verifyStage3Trace m s0 ok0 c0 = (ok1, c1, s1))
@@ -5661,6 +5812,43 @@ private def s3ProbeRun (tA tB : WordTree) : Nat → S3Probe → Option S3Probe
       | some u => s3ProbeRun tA tB n (seen ++ [observeStage3Return u.toStage3State], .inl u)
       | none => none
 
+/-- `s3ProbeRun` with the cheaper M-mode step. -/
+private def s3TProbeRun (tA tB : WordTree) : Nat → S3Probe → Option S3Probe
+  | 0, r => some r
+  | n + 1, (seen, .inl u) =>
+    match s3UStep tA tB u with
+    | some s => s3TProbeRun tA tB n (seen, s)
+    | none => none
+  | n + 1, (seen, .inr f) =>
+    match s3TStep f with
+    | some f' => s3TProbeRun tA tB n (seen, .inr f')
+    | none =>
+      match s3Enter f with
+      | some u => s3TProbeRun tA tB n (seen ++ [observeStage3Return u.toStage3State], .inl u)
+      | none => none
+
+private theorem s3TProbeRun_eq (tA tB : WordTree) :
+    ∀ (n : Nat) (r : S3Probe), s3TProbeRun tA tB n r = s3ProbeRun tA tB n r
+  | 0, _ => rfl
+  | n + 1, (seen, .inl u) => by
+    unfold s3TProbeRun s3ProbeRun
+    cases s3UStep tA tB u with
+    | none => rfl
+    | some s => exact s3TProbeRun_eq tA tB n _
+  | n + 1, (seen, .inr f) => by
+    unfold s3TProbeRun s3ProbeRun
+    rw [s3TStep_eq]
+    cases s3FastStep f with
+    | some f' => exact s3TProbeRun_eq tA tB n _
+    | none =>
+      cases s3Enter f with
+      | none => rfl
+      | some u => exact s3TProbeRun_eq tA tB n _
+
+private theorem s3ProbeRun_of_table {tA tB : WordTree} {n : Nat} {r : S3Probe} {r' : Option S3Probe}
+    (h : s3TProbeRun tA tB n r = r') : s3ProbeRun tA tB n r = r' :=
+  (s3TProbeRun_eq tA tB n r).symm.trans h
+
 private def s3ProbeInv (tA tB : WordTree) : Sum S3UState S3FastState → Prop
   | .inl u => S3UInv tA tB u ∧ u.pages.p0 = fastRomPage s3RomTree
   | .inr f => S3FastInv f ∧ f.pmpcfg0 ≠ 0#64 ∧ f.pages.p2 = fastRomPage tA ∧ f.pages.p4 = fastRomPage tB ∧
@@ -5773,7 +5961,7 @@ set_option maxRecDepth 32768 in
 private theorem s3_probe_boot :
     verifyStage3Trace 81 (s3ResetState s3ProbePages0).toStage3State true 0 =
       (true, 0, (s3BootState s3ProbePages).toStage3State) :=
-  s3FastRun_verifyTrace 81 _ _ true 0 ⟨rfl, Or.inl rfl⟩ rfl
+  s3TRun_verifyTrace 81 _ _ true 0 ⟨rfl, Or.inl rfl⟩ rfl
 
 private theorem s3_probe_enter :
     traceStage3Returns 1 (s3BootState s3ProbePages).toStage3State [] =
@@ -5865,42 +6053,50 @@ private def s3P7 : S3FastState :=
 set_option maxRecDepth 32768 in
 private theorem s3_probe_1 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 44 (expectedProbeReturns.take 1, .inl (s3EnterA s3ProbePages)) =
-      some (expectedProbeReturns.take 2, .inl s3P1) := rfl
+      some (expectedProbeReturns.take 2, .inl s3P1) :=
+  s3ProbeRun_of_table rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_2 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 18 (expectedProbeReturns.take 2, .inl s3P1) =
-      some (expectedProbeReturns.take 2, .inr s3P2T) := rfl
+      some (expectedProbeReturns.take 2, .inr s3P2T) :=
+  s3ProbeRun_of_table rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_3 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 85 (expectedProbeReturns.take 2, .inr s3P2T) =
-      some (expectedProbeReturns.take 3, .inl s3P2) := rfl
+      some (expectedProbeReturns.take 3, .inl s3P2) :=
+  s3ProbeRun_of_table rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_4 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 24 (expectedProbeReturns.take 3, .inl s3P2) =
-      some (expectedProbeReturns.take 4, .inl s3P3) := rfl
+      some (expectedProbeReturns.take 4, .inl s3P3) :=
+  s3ProbeRun_of_table rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_5 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 23 (expectedProbeReturns.take 4, .inl s3P3) =
-      some (expectedProbeReturns.take 5, .inl s3P4) := rfl
+      some (expectedProbeReturns.take 5, .inl s3P4) :=
+  s3ProbeRun_of_table rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_6 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 59 (expectedProbeReturns.take 5, .inl s3P4) =
-      some (expectedProbeReturns.take 6, .inl s3P5) := rfl
+      some (expectedProbeReturns.take 6, .inl s3P5) :=
+  s3ProbeRun_of_table rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_7 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 56 (expectedProbeReturns.take 6, .inl s3P5) =
-      some (expectedProbeReturns.take 7, .inl s3P6) := rfl
+      some (expectedProbeReturns.take 7, .inl s3P6) :=
+  s3ProbeRun_of_table rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_8 :
     s3ProbeRun s3ProbeATree s3ProbeBTree 19 (expectedProbeReturns.take 7, .inl s3P6) =
-      some (expectedProbeReturns.take 7, .inr s3P7) := rfl
+      some (expectedProbeReturns.take 7, .inr s3P7) :=
+  s3ProbeRun_of_table rfl
 
 private theorem s3_probe_trace :
     traceStage3Returns (44 + (18 + (85 + (24 + (23 + (59 + (56 + (19 + 0))))))))

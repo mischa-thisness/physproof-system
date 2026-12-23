@@ -232,7 +232,7 @@ CHECKS: list[Check] = [
         (
             run("node", "scripts/build_stage0.mjs", "--rv64", cwd="metal"),
             run(
-                "cargo", "build", "--manifest-path", "tcb/vm-stage0/Cargo.toml", "--target", RV64, "--release",
+                "cargo", "build", "--manifest-path", "integration/vm-stage0-bins/Cargo.toml", "--target", RV64, "--release",
                 "--bin", "vm-stage0-flight", "--bin", "noetheron-rv64-self-verify",
                 cwd="metal",
             ),

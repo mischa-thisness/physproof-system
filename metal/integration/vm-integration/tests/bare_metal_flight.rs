@@ -332,3 +332,46 @@ fn quadrotor6d_dual_isa_rv64im_and_aarch64_stage0_flight_parity_and_tamper_diver
     assert!(a64_div.v_final > QUADROTOR6D_SUBLEVEL_C_Q20 * 100);
     assert_eq!(a64_div.v_final, 5_193_107);
 }
+
+#[test]
+fn flight_pcbm_bundles_authenticate_under_wc_p61_and_reject_tamper() {
+    use vm_pcbm_auth::{
+        ENGINE_ATTEST_PUBKEY, PCA1_BASE_LEN, PCA1_DUAL_LEN, PcbmAuthError, WcP61Key,
+        encode_dual_envelope_into, encode_wc61_envelope_into, verify_authenticated_pcbm,
+        verify_wc61_pcbm,
+    };
+
+    let key = WcP61Key {
+        key_id: 0x464c_4947_4854_3031,
+        k1_a: 0x1234_5678_9abc_def1,
+        k2_a: 0x0fed_cba9_8765_4321,
+        k1_b: 0x1b7e_1516_28ae_d2a6,
+        k2_b: 0x0abf_7158_809c_f4f3,
+    };
+
+    for raw in [CARTPOLE4D_RV64IM_PCBM.as_slice(), QUADROTOR6D_RV64IM_PCBM.as_slice()] {
+        let mut env = vec![0u8; raw.len() + PCA1_BASE_LEN];
+        let n = encode_wc61_envelope_into(raw, &key, &mut env).expect("encode WC-P61 envelope");
+        assert_eq!(n, raw.len() + PCA1_BASE_LEN);
+        let auth = verify_wc61_pcbm(&env, &key).expect("verify WC-P61 flight envelope");
+        assert_eq!(auth.raw_pcbm, raw);
+
+        // Single-bit flip in .text fails MAC before VCG/LRAT
+        let mut bad = env.clone();
+        bad[PCBM_HEADER_SIZE + 8] ^= 0x01;
+        assert_eq!(verify_wc61_pcbm(&bad, &key), Err(PcbmAuthError::MacMismatch));
+
+        // Dual WC-P61 + detached Ed25519 envelope pins ENGINE_ATTEST_PUBKEY
+        let sig = [0xA5u8; 64];
+        let mut dual = vec![0u8; raw.len() + PCA1_DUAL_LEN];
+        encode_dual_envelope_into(raw, &key, &ENGINE_ATTEST_PUBKEY, &sig, &mut dual).unwrap();
+        let ok = verify_authenticated_pcbm(
+            &dual,
+            &key,
+            true,
+            &ENGINE_ATTEST_PUBKEY,
+            Some(|pk: &[u8; 32], msg: &[u8], s: &[u8; 64]| pk == &ENGINE_ATTEST_PUBKEY && msg == raw && s == &sig),
+        );
+        assert!(ok.is_ok());
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "vm-stage0-bins"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Bare-metal RV64GC QEMU integration harnesses (100-tick flight controller and Noetheron self-verifier) separated outside metal/tcb/."
+
+[[bin]]
+name = "vm-stage0-flight"
+path = "src/bin/vm_stage0_flight.rs"
+
+[[bin]]
+name = "noetheron-rv64-self-verify"
+path = "src/bin/noetheron_rv64_self_verify.rs"
+
+[dependencies]
+vm-pcbm-format = { path = "../../tcb/vm-pcbm-format" }
+vm-isa-rv64 = { path = "../../tcb/vm-isa-rv64" }
+stage0-lrat-check = { path = "../../tcb/stage0-lrat-check" }
+noetheron-core-bdag = { path = "../../tcb/noetheron-core-bdag", default-features = false }
+noetheron-ext-edag = { path = "../../tcb/noetheron-ext-edag" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

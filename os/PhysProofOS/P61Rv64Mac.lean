@@ -223,30 +223,20 @@ private theorem bv64_or_shift3_toNat (hi lo3 : BitVec 64)
 theorem p61CondSub_exact (x : BitVec 64) (hx : x.toNat < 2 * P61) :
     p61CondSub x = BitVec.ofNat 64 (x.toNat % P61) := by
   unfold p61CondSub
-  have hlt_iff : BitVec.ult x P61_BV = decide (x.toNat < P61) := by
-    rw [BitVec.ult, p61_bv_toNat]
+  have hlt_iff : BitVec.ult x P61_BV = decide (x.toNat < P61) := rfl
   rw [hlt_iff]
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mod_lt _ (by decide)) (by decide : P61 < 2 ^ 64))]
   by_cases h : x.toNat < P61
   · simp only [h, decide_true, ite_true]
     have hm0 : ((1#64 + (-1#12).signExtend 64) &&& P61_BV) = 0#64 := by decide
     rw [hm0, BitVec.sub_zero, Nat.mod_eq_of_lt h]
-    apply BitVec.eq_of_toNat_eq
-    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt x.isLt]
   · simp only [h, decide_false, Bool.false_eq_true, ite_false]
     have hm1 : ((0#64 + (-1#12).signExtend 64) &&& P61_BV) = P61_BV := by decide
-    rw [hm1]
-    apply BitVec.eq_of_toNat_eq
-    rw [BitVec.toNat_sub, BitVec.toNat_ofNat, p61_bv_toNat]
-    have hmod : x.toNat % P61 = x.toNat - P61 := by
-      have h1 : x.toNat = (x.toNat - P61) + P61 := by omega
-      conv => lhs; rw [h1]
-      rw [Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-    rw [hmod]
-    have hlt64 : x.toNat < 2 ^ 64 := x.isLt
-    have hsub64 : (2 ^ 64 - P61 + x.toNat) % 2 ^ 64 = x.toNat - P61 := by
-      have h1 : 2 ^ 64 - P61 + x.toNat = (x.toNat - P61) + 2 ^ 64 := by omega
-      rw [h1, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-    rw [hsub64, Nat.mod_eq_of_lt (by omega)]
+    obtain ⟨j, hj⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_lt h)
+    have hjlt : j < P61 := Nat.lt_of_add_lt_add_left (Nat.two_mul P61 ▸ hj ▸ hx)
+    rw [hm1, BitVec.toNat_sub, show P61_BV.toNat = P61 from rfl, hj, ← Nat.add_assoc, show 2 ^ 64 - P61 + P61 = 2 ^ 64 from rfl,
+      Nat.add_mod_left, Nat.add_mod_left, Nat.mod_eq_of_lt hjlt, Nat.mod_eq_of_lt (Nat.lt_trans hjlt (by decide))]
 
 /-- Stronger helper: `p61MulBv` is bit-exact for ALL `a.toNat ≤ P61` and `b.toNat ≤ P61`. -/
 theorem p61Mul_math_exact_le (a b : BitVec 64) (ha : a.toNat ≤ P61) (hb : b.toNat ≤ P61) :
@@ -372,16 +362,17 @@ theorem ct_eq_check_exact (x y : BitVec 64) :
   rw [h1]
   by_cases h : x = y
   · subst h
-    simp [BitVec.xor_self, BitVec.ult]
-  · have hne : x ^^^ y ≠ 0#64 := fun hz => h (BitVec.xor_eq_zero_iff.mp hz)
+    rw [show x ^^^ x = 0#64 from BitVec.eq_of_toNat_eq (Nat.xor_self _), beq_self_eq_true]
+    rfl
+  · have hne : x ^^^ y ≠ 0#64 := fun hz => h <| BitVec.eq_of_toNat_eq <| by
+      rw [← Nat.xor_zero x.toNat, ← Nat.xor_self y.toNat, ← Nat.xor_assoc, ← BitVec.toNat_xor, hz]
+      exact Nat.zero_xor _
     have hpos : 0 < (x ^^^ y).toNat := by
       cases hz : (x ^^^ y).toNat with
       | zero => exact absurd (BitVec.eq_of_toNat_eq hz) hne
       | succ _ => exact Nat.succ_pos _
     have hult : BitVec.ult (x ^^^ y) 1#64 = false := by
-      rw [BitVec.ult]
-      simp only [BitVec.toNat_ofNat]
-      exact decide_eq_false (by omega)
+      exact decide_eq_false (Nat.not_lt.mpr hpos)
     have hbeq : (x == y) = false := beq_false_of_ne h
     rw [hult, hbeq]
 
@@ -496,69 +487,62 @@ theorem pmpAllowsMModeRom_of_stage3PmpActive (st : Stage3State) (hPmp : stage3Pm
 theorem pmpAllowsMModeRom_of_pmpOff (st : Stage3State) (hOff : st.pmpcfg0 = 0#64) :
     ∀ a, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true := by
   intro a _
-  unfold pmpAllow8 pmpAllow8Raw
+  unfold pmpAllow8
   rw [hOff]
-  simp [pmpEntryMatch, PRIV_M]
+  rfl
+
+/-- When the low `n` bits of the left operand are zero, `|||` is addition. -/
+private theorem mul_two_pow_or_eq_add (a : Nat) {b n : Nat} (hb : b < 2 ^ n) : a * 2 ^ n ||| b = a * 2 ^ n + b := by
+  rw [← Nat.div_add_mod (a * 2 ^ n ||| b) (2 ^ n), Nat.or_div_two_pow, Nat.or_mod_two_pow,
+    Nat.mul_div_cancel _ (Nat.two_pow_pos n), Nat.div_eq_of_lt hb, Nat.or_zero, Nat.mul_mod_left, Nat.zero_or,
+    Nat.mod_eq_of_lt hb, Nat.mul_comm]
 
 /-- Reassembling the 4 little-endian bytes of a 32-bit word recovers the exact word. -/
 private theorem byte_pack32 (w : BitVec 32) :
     w.extractLsb' 24 8 ++ w.extractLsb' 16 8 ++ w.extractLsb' 8 8 ++ w.extractLsb' 0 8 = w := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro k hk
-  simp only [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
-  split
-  · simp_all
-  · split
-    · have : k - 8 < 8 := by omega
-      simp_all [show 8 + (k - 8) = k by omega]
-    · split
-      · have : k - 8 - 8 < 8 := by omega
-        simp_all [show 16 + (k - 8 - 8) = k by omega]
-      · have : k - 8 - 8 - 8 < 8 := by omega
-        simp_all [show 24 + (k - 8 - 8 - 8) = k by omega]
+  have h : ∀ s, (w.toNat >>> (s + 8)) <<< 8 ||| w.toNat >>> s % 2 ^ 8 = w.toNat >>> s := fun s => by
+    rw [Nat.shiftRight_add, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow _ 8,
+      mul_two_pow_or_eq_add _ (Nat.mod_lt _ (by decide)), Nat.div_add_mod']
+  have h24 : w.toNat >>> 24 % 2 ^ 8 = w.toNat >>> 24 := by
+    rw [Nat.shiftRight_eq_div_pow]
+    exact Nat.mod_eq_of_lt ((Nat.div_lt_iff_lt_mul (by decide)).mpr w.isLt)
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_append, BitVec.toNat_append, BitVec.toNat_append, BitVec.extractLsb'_toNat, BitVec.extractLsb'_toNat,
+    BitVec.extractLsb'_toNat, BitVec.extractLsb'_toNat, h24, h 16, h 8]
+  exact h 0
 
 /-- `initStage3Mem` loads `mRom` contiguously at `MROM_BASE = 0x8000_0000`. -/
 theorem codeLoadedAt_initStage3Mem (mRom domACode domBCode : List (BitVec 32))
     (hlen : 4 * mRom.length ≤ 0x1000) :
     codeLoadedAt (initStage3Mem mRom domACode domBCode) MROM_BASE mRom := by
   intro i w hw
-  have hi_lt : i < mRom.length := by
-    cases h : mRom[i]? with
-    | none => rw [h] at hw; cases hw
-    | some _ =>
-      exact Nat.lt_of_not_le fun hge => by
-        rw [List.getElem?_eq_none hge] at h; cases h
+  have hi_lt : i < mRom.length := Nat.lt_of_not_le fun hge => by
+    rw [List.getElem?_eq_none hge] at hw; cases hw
   have hbyte : ∀ k : Nat, k < 4 →
       initStage3Mem mRom domACode domBCode
         (MROM_BASE + BitVec.ofNat 64 (4 * i) + BitVec.ofNat 64 k) =
       w.extractLsb' (k * 8) 8 := by
     intro k hk
-    let addr : BitVec 64 := MROM_BASE + BitVec.ofNat 64 (4 * i) + BitVec.ofNat 64 k
-    have haddr_toNat : addr.toNat = 0x80000000 + 4 * i + k := by
-      show (MROM_BASE + BitVec.ofNat 64 (4 * i) + BitVec.ofNat 64 k).toNat = _
-      simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]
-      omega
-    have hnotlt : ¬ (addr < MROM_BASE) := by
-      simp only [BitVec.lt_def, MROM_BASE, BitVec.toNat_ofNat]
-      omega
-    have hdelta : (addr - MROM_BASE).toNat = 4 * i + k := by
-      rw [BitVec.toNat_sub, haddr_toNat]
-      simp only [MROM_BASE, BitVec.toNat_ofNat]
-      have h1 : 2 ^ 64 - 0x80000000 % 2 ^ 64 + (0x80000000 + 4 * i + k) =
-                (4 * i + k) + 2 ^ 64 := by omega
-      rw [h1, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
-    have hdiv : (4 * i + k) / 4 = i := by omega
-    have hmod : (4 * i + k) % 4 = k := by omega
-    show initStage3Mem mRom domACode domBCode addr = w.extractLsb' (k * 8) 8
+    have hoff : 4 * i + k < 0x1000 :=
+      Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk (4 * i)) (Nat.le_trans (Nat.mul_le_mul_left 4 hi_lt) hlen)
+    have hoffN : (BitVec.ofNat 64 (4 * i + k)).toNat = 4 * i + k :=
+      BitVec.toNat_ofNat _ _ ▸ Nat.mod_eq_of_lt (Nat.lt_trans hoff (by decide))
+    rw [BitVec.add_assoc, ← BitVec.ofNat_add]
+    have haddr : (MROM_BASE + BitVec.ofNat 64 (4 * i + k)).toNat = 0x80000000 + (4 * i + k) := by
+      rw [BitVec.toNat_add, hoffN]
+      exact Nat.mod_eq_of_lt (Nat.lt_trans (Nat.add_lt_add_left hoff _) (by decide))
+    have hnotlt : ¬ (MROM_BASE + BitVec.ofNat 64 (4 * i + k) < MROM_BASE) := by
+      rw [BitVec.lt_def, haddr]; exact Nat.not_lt.mpr (Nat.le_add_right _ _)
+    have hdelta : (MROM_BASE + BitVec.ofNat 64 (4 * i + k) - MROM_BASE).toNat = 4 * i + k := by
+      rw [BitVec.add_comm, BitVec.add_sub_cancel, hoffN]
+    have hdiv : (4 * i + k) / 4 = i := by rw [Nat.mul_add_div (by decide), Nat.div_eq_of_lt hk, Nat.add_zero]
+    have hmod : (4 * i + k) % 4 = k := by rw [Nat.mul_add_mod_self_left, Nat.mod_eq_of_lt hk]
     unfold initStage3Mem loadWordListByte
     simp only [hnotlt, ↓reduceIte, hdelta, hdiv, hmod, hw]
   unfold readU32
-  have hb0 := hbyte 0 (by omega)
-  have hb1 := hbyte 1 (by omega)
-  have hb2 := hbyte 2 (by omega)
-  have hb3 := hbyte 3 (by omega)
-  simp only [BitVec.add_zero] at hb0
-  rw [hb0, hb1, hb2, hb3]
+  have hb0 := hbyte 0 (by decide)
+  rw [BitVec.add_zero] at hb0
+  rw [hb0, hbyte 1 (by decide), hbyte 2 (by decide), hbyte 3 (by decide)]
   exact byte_pack32 w
 
 /-- `mkStage3State` immediately satisfies `MModeRomExecReady` for any M-mode ROM fitting in 4 KB. -/

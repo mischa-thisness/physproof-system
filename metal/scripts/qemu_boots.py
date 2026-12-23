@@ -5,7 +5,7 @@ Writes `build/evidence/qemu-boots.json` for `build_metal_status.py`. Exits with 
 printed all its tokens and no failure message; a missing emulator or image is an error, not a pass.
 
     node scripts/build_stage0.mjs --rv64
-    cargo build --manifest-path tcb/vm-stage0/Cargo.toml --target riscv64gc-unknown-none-elf --release \\
+    cargo build --manifest-path integration/vm-stage0-bins/Cargo.toml --target riscv64gc-unknown-none-elf --release \\
         --bin vm-stage0-flight --bin noetheron-rv64-self-verify
     python3 scripts/qemu_boots.py
 
@@ -24,13 +24,14 @@ from record_evidence import EVIDENCE_DIR, METAL_ROOT, discard_evidence, write_ev
 
 EVIDENCE_NAME = "qemu-boots"
 QEMU = "qemu-system-riscv64"
-IMAGE_DIR = METAL_ROOT / "tcb/vm-stage0/target/riscv64gc-unknown-none-elf/release"
+TARGET_DIR = "target/riscv64gc-unknown-none-elf/release"
 TIMEOUT_S = 10.0
 
 # Image name -> text it must print on the UART. Not every image stops QEMU, so a boot may run until the
 # time limit; what was printed by then decides.
 RV64_BOOTS: dict[str, tuple[str, ...]] = {
     "vm-stage0": (
+        "STAGE0_AUTH_OK",
         "STAGE0_VCG_OK",
         "STAGE0_LRAT_OK",
         "STAGE0_VERIFIED_BOOT",
@@ -55,6 +56,13 @@ RV64_BOOTS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+CRATES = {
+    "vm-stage0": "tcb/vm-stage0",
+    "vm-stage0-flight": "integration/vm-stage0-bins",
+    "noetheron-rv64-self-verify": "integration/vm-stage0-bins",
+}
+IMAGES = {name: METAL_ROOT / crate / TARGET_DIR / name for name, crate in CRATES.items()}
+
 
 def boot(qemu: str, image: pathlib.Path, timeout_s: float = TIMEOUT_S) -> str:
     """UART output of `image` until QEMU exits or the time limit."""
@@ -75,19 +83,21 @@ def check_boot(name: str, uart: str) -> dict[str, Any]:
     return {"status": "fail" if missing or errors else "pass", "missing": missing, "errors": errors}
 
 
-def main(image_dir: pathlib.Path = IMAGE_DIR, evidence_dir: pathlib.Path = EVIDENCE_DIR, timeout_s: float = TIMEOUT_S) -> int:
+def main(
+    images: dict[str, pathlib.Path] = IMAGES, evidence_dir: pathlib.Path = EVIDENCE_DIR, timeout_s: float = TIMEOUT_S
+) -> int:
     discard_evidence(EVIDENCE_NAME, evidence_dir)
     qemu = shutil.which(QEMU)
     if not qemu:
         print(f"ERROR: {QEMU} not found in PATH; no image was booted", file=sys.stderr)
         return 1
-    absent = [name for name in RV64_BOOTS if not (image_dir / name).is_file()]
+    absent = [name for name in RV64_BOOTS if not images[name].is_file()]
     if absent:
         print(f"ERROR: image not built: {', '.join(absent)}; no image was booted", file=sys.stderr)
         return 1
     boots = {}
     for name in RV64_BOOTS:
-        uart = boot(qemu, image_dir / name, timeout_s)
+        uart = boot(qemu, images[name], timeout_s)
         print(uart)
         boots[name] = check_boot(name, uart)
         print(f"[{name}] {boots[name]}")

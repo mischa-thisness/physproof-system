@@ -5,13 +5,13 @@
 //! check that the gate rejects it. The positive controls keep the gates from getting
 //! stricter than needed.
 
-use vm_isa_rv64::decode::{Instruction as I, encode_const, reg::*};
-use vm_isa_rv64::exec::{HaltReason, Rv64Emulator, TrapCause};
-use vm_isa_rv64::kernel::*;
-use vm_isa_rv64::stage0_vcg::{
+use vm_rv64_emu::decode::{Instruction as I, encode_const, reg::*};
+use vm_rv64_emu::exec::{HaltReason, Rv64Emulator, TrapCause};
+use vm_rv64_emu::kernel::*;
+use vm_rv64_emu::stage0_vcg::{
     STAGE0_VCG_PACKED_CNF_LEN, Stage0VcgError, emit_rv64_stage0_vcg_packed_cnf,
 };
-use vm_isa_rv64::verify::{VerificationReport, VerifyConfig, VerifyError, verify_bundle};
+use vm_rv64_emu::verify::{VerificationReport, VerifyConfig, VerifyError, verify_bundle};
 use vm_pcbm_format::{PcbmBundle, PcbmSpec, encode_pcbm};
 
 fn text(program: &[I]) -> Vec<u8> {

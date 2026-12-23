@@ -40,7 +40,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 OUT = REPO / "build" / "check" / "lockstep"
 DEVIATIONS = REPO / "isa" / "DEVIATIONS.md"
-CRATES = ("scripts/lockstep/twins", "silicon/crates/soc-wasm", "metal/tcb/vm-isa-rv64", "metal/tcb/vm-pcbm-format")
+CRATES = ("scripts/lockstep/twins", "silicon/crates/soc-wasm", "metal/synth/vm-rv64-emu", "metal/tcb/vm-isa-rv64", "metal/tcb/vm-pcbm-format")
 
 CI_SEED = 1
 CI_PROGRAMS = 1500

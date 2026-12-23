@@ -480,40 +480,6 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
     },
 ]
 
-# Fallback static Layer-6 PhysProof entries if live /proofs.json is unreachable.
-DEFAULT_PHYSPROOF_ENTRIES: list[dict[str, Any]] = [
-    {
-        "key": "grid_exists_flip",
-        "tier": "PhysProof · Tier 1 (<1s)",
-        "module": "PhysProof.Targets.GridIsoperimetry.Core",
-        "decl": "PhysProof.GridAreaLaw.exists_flip",
-        "summary": "Discrete intermediate-value theorem on open grids underlying area-law boundary entropy bounds.",
-        "url": "/proof-grid_exists_flip.ndjson.gz",
-        "gz_bytes": 735462,
-        "raw_bytes": 4598142,
-    },
-    {
-        "key": "it_from_bit_gap",
-        "tier": "PhysProof · Tier 2",
-        "module": "PhysProof.Foundations.ItFromBit.GapCorrectness",
-        "decl": "PhysProof.gapDetectorDirect_eq_hasGap",
-        "summary": "Wheeler It-from-Bit gap detector soundness & equivalence theorem.",
-        "url": "/proof-it_from_bit_gap.ndjson.gz",
-        "gz_bytes": 864469,
-        "raw_bytes": 5391067,
-    },
-    {
-        "key": "digital_bootstrap",
-        "tier": "PhysProof · Tier 2",
-        "module": "PhysProof.Targets.DigitalPhysicsBootstrap",
-        "decl": "PhysProof.kernel_simulable_by_bf",
-        "summary": "Digital Physics Bootstrap: kernel dynamics simulated cleanly by a minimal BF automaton.",
-        "url": "/proof-digital_bootstrap.ndjson.gz",
-        "gz_bytes": 908880,
-        "raw_bytes": 5703385,
-    },
-]
-
 
 def find_bin(name: str, extra_dirs: list[pathlib.Path] | None = None) -> str:
     found = shutil.which(name)
@@ -785,6 +751,10 @@ def canonicalize_merged_proofs(
 
 
 def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: str) -> list[dict[str, Any]]:
+    """The PhysProof entries of `merge_manifest`, or else of the public list.
+
+    Raises if there are none: publishing replaces the public list, and what is missing here would vanish from it.
+    """
     if merge_manifest and merge_manifest.is_file():
         doc = json.loads(merge_manifest.read_text(encoding="utf-8"))
         entries = [p for p in doc.get("proofs", []) if p.get("key") not in SYSTEM_EXPORTED_KEYS]
@@ -800,9 +770,14 @@ def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: s
         entries = [p for p in doc.get("proofs", []) if p.get("key") not in SYSTEM_EXPORTED_KEYS]
         if entries:
             return entries
+        reason = "it has no PhysProof entries"
     except Exception as exc:
-        print(f"[warn] Could not fetch live /proofs.json ({exc}); using fallback PhysProof entries", file=sys.stderr)
-    return list(DEFAULT_PHYSPROOF_ENTRIES)
+        reason = repr(exc)
+    raise RuntimeError(
+        f"Could not load the public list of proofs from {endpoint.rstrip('/')}/proofs.json: {reason}. "
+        "Without it, publishing would take the PhysProof proofs off the site. "
+        "Export again later, or pass a copy of the list with --merge-manifest"
+    )
 
 
 def verify_export_dir(out_dir: pathlib.Path, keys: list[str]) -> dict[str, Any]:
@@ -980,6 +955,9 @@ def main() -> int:
     import ndjson_signature_gate as nsg  # noqa: E402
 
     nsg.run_self_test()
+    ag.check_build("nanoda-verify", nanoda_bin)
+    if node_bin and wasm_bin:
+        ag.check_build("kernel.wasm", node_bin, wasm_runner, "--wasm", wasm_bin)
     sig_pins = json.loads(args.signature_pins.read_text(encoding="utf-8"))["proofs"]
     unpinned = [spec["key"] for spec in selected if spec["key"] not in sig_pins]
     if unpinned and not args.no_pin_check:
@@ -1172,7 +1150,12 @@ def main() -> int:
     # Build merged manifest when all system closures were exported.
     merged_manifest: dict[str, Any] | None = None
     if len(exported_entries) == len(SYSTEM_PROOFS) and not args.no_merge:
-        base_entries = load_base_physproof_entries(args.merge_manifest, args.endpoint)
+        try:
+            base_entries = load_base_physproof_entries(args.merge_manifest, args.endpoint)
+        except RuntimeError as exc:
+            # A list from an earlier export must not be published with the closures of this one.
+            (args.out_dir / "proofs.json").unlink(missing_ok=True)
+            raise SystemExit(f"ERROR: {exc}") from exc
         merged_manifest = {
             "schema": "ppl-proofs-v1",
             "engine": "nanoda_lib 0.4.33 (wasm32)",

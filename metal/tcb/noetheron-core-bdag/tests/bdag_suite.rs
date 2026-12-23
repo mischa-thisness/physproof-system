@@ -743,11 +743,11 @@ fn shipped_fixtures_give_the_same_verdicts_with_the_rv64_buffer_sizes() {
         };
         verify_bdag_with_scratch(blob, VerifyPolicy::default(), &mut scratch)
     };
-    let valid = include_bytes!("../../vm-stage0/fixtures/cic0_dual_p61_lrat.bdag");
+    let valid = include_bytes!("../../../integration/vm-stage0-bins/fixtures/cic0_dual_p61_lrat.bdag");
     let rec = verify(valid).unwrap();
     assert!(rec.is_pure_cic0() && rec.lrat_checked);
     assert_eq!(rec.h_sig[..8], [0x06, 0xda, 0x6b, 0x77, 0x39, 0xd9, 0xcb, 0x7f]);
-    let spoof = include_bytes!("../../vm-stage0/fixtures/spoof94_mutant.bdag");
+    let spoof = include_bytes!("../../../integration/vm-stage0-bins/fixtures/spoof94_mutant.bdag");
     assert!(matches!(verify(spoof), Err(BdagError::SpoofedSingleComponentAxiom { .. })));
 }
 

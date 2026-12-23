@@ -4,26 +4,17 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 default-run = "vm-stage0"
-description = "Bare-metal #![no_std] RV64GC Stage-0 Resident Firmware Monitor for Proof-Carrying Bare-Metal (.pcbm) boot."
+description = "Bare-metal #![no_std] RV64GC Stage-0 Resident Firmware Monitor for authenticated Proof-Carrying Bare-Metal (.pcbm) boot."
 
 [[bin]]
 name = "vm-stage0"
 path = "src/main.rs"
 
-[[bin]]
-name = "vm-stage0-flight"
-path = "src/bin/vm_stage0_flight.rs"
-
-[[bin]]
-name = "noetheron-rv64-self-verify"
-path = "src/bin/noetheron_rv64_self_verify.rs"
-
 [dependencies]
 vm-pcbm-format = { path = "../vm-pcbm-format" }
-vm-isa-rv64 = { path = "../vm-isa-rv64", default-features = false }
+vm-pcbm-auth = { path = "../vm-pcbm-auth" }
+vm-isa-rv64 = { path = "../vm-isa-rv64" }
 stage0-lrat-check = { path = "../stage0-lrat-check" }
-noetheron-core-bdag = { path = "../noetheron-core-bdag", default-features = false }
-noetheron-ext-edag = { path = "../noetheron-ext-edag" }
 
 [profile.release]
 opt-level = "s"

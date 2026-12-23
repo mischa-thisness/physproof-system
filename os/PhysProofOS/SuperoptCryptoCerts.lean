@@ -268,15 +268,29 @@ private theorem runReg8C_refines (ws : List (BitVec 32)) :
 private theorem ite_false_eq_trueC {α : Type} (a b : α) :
     (if (false = true) then a else b) = b := rfl
 
+private theorem mrom_addC {p : BitVec 64} {n : Nat} (h : p.toNat + n ≤ 0x80001000) :
+    (p + BitVec.ofNat 64 n).toNat = p.toNat + n := by
+  rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.add_mod_mod, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt h (by decide))]
+
+private theorem mrom_range4C {p : BitVec 64} (hLo : 0x80000000 ≤ p.toNat) (hHi : p.toNat + 4 ≤ 0x80001000)
+    {k : Nat} (hk : k < 4) :
+    inMModeRom (p + BitVec.ofNat 64 k) = true ∧ inDram (p + BitVec.ofNat 64 k) = true := by
+  have hle : p.toNat + k ≤ 0x80000FFF := Nat.le_of_lt_succ (Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk _) hHi)
+  have h := mrom_addC (Nat.le_succ_of_le hle)
+  have h1 : 0x80000000#64 ≤ p + BitVec.ofNat 64 k := by
+    rw [BitVec.le_def, h]; exact Nat.le_trans hLo (Nat.le_add_right _ _)
+  have h2 : p + BitVec.ofNat 64 k ≤ 0x80000FFF#64 := by rw [BitVec.le_def, h]; exact hle
+  have h3 : p + BitVec.ofNat 64 k < DRAM_BASE + DRAM_SIZE := Nat.lt_of_le_of_lt h2 (by decide)
+  exact ⟨Bool.and_eq_true_iff.mpr ⟨decide_eq_true h1, decide_eq_true h2⟩,
+    Bool.and_eq_true_iff.mpr ⟨decide_eq_true h1, decide_eq_true h3⟩⟩
+
 private theorem inDramRange_mromC (p : BitVec 64)
     (hLo : 0x80000000 ≤ p.toNat) (hHi : p.toNat + 4 ≤ 0x80001000) :
     inDramRange p 4 = true := by
-  have hb : ∀ k < 4, inDram (p + BitVec.ofNat 64 k) = true := fun k hk => by
-    unfold inDram DRAM_BASE RESET_PC DRAM_SIZE
-    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.lt_def, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hb : ∀ k < 4, inDram (p + BitVec.ofNat 64 k) = true := fun k hk => (mrom_range4C hLo hHi hk).2
   unfold inDramRange
-  have h0 := hb 0 (by omega); simp only [BitVec.add_zero] at h0
-  simp only [h0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega), Bool.and_self]
+  have h0 := hb 0 (by decide); simp only [BitVec.add_zero] at h0
+  simp only [h0, hb 1 (by decide), hb 2 (by decide), hb 3 (by decide), Bool.and_self]
 
 private theorem stepStage3_fetch_okC (st : Stage3State)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
@@ -289,13 +303,13 @@ private theorem stepStage3_fetch_okC (st : Stage3State)
   have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpWalk; simp [hPriv]
-  have hbyteRom : ∀ k : Nat, k < 4 → inMModeRom (st.pc + BitVec.ofNat 64 k) = true := fun k hk => by
-    unfold inMModeRom; simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-  have hr0 : inMModeRom st.pc = true := by simpa using hbyteRom 0 (by omega)
+  have hbyteRom : ∀ k : Nat, k < 4 → inMModeRom (st.pc + BitVec.ofNat 64 k) = true :=
+    fun k hk => (mrom_range4C hLo hHi hk).1
+  have hr0 : inMModeRom st.pc = true := by have h := hbyteRom 0 (by decide); rwa [BitVec.add_zero] at h
   have hpmp4 : pmpAllow8Range { st with mcycle := st.mcycle + 1 } PRIV_M st.pc 4 PMP_X = true := by
     unfold pmpAllow8Range
     have heq : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = pmpAllow8 st PRIV_M a PMP_X := fun _ => rfl
-    simp only [heq, hPmp _ hr0, hPmp _ (hbyteRom 1 (by omega)), hPmp _ (hbyteRom 2 (by omega)), hPmp _ (hbyteRom 3 (by omega)), Bool.and_self]
+    simp only [heq, hPmp _ hr0, hPmp _ (hbyteRom 1 (by decide)), hPmp _ (hbyteRom 2 (by decide)), hPmp _ (hbyteRom 3 (by decide)), Bool.and_self]
   have htrans : translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc := by
     cases st with
     | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
@@ -421,7 +435,7 @@ private theorem runStage3_aluC (words : List (BitVec 32)) (st : Stage3State) (re
         rw [← BitVec.ofNat_add]; congr 1; omega
       rw [hcyc, hpcF]
 
-private theorem dec_retC : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+private theorem dec_retC : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
 
 private theorem stepStage3_retC {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat}
@@ -436,6 +450,10 @@ private theorem stepStage3_retC {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     unfold stepTargetC stepAluC; rw [dec_retC]; rfl
   exact stepStage3_of_stepTargetC_aux st { st with mcycle := c + 1 } 0x00008067#32 _ r hcond hbump htrans hdram hW hT (fun _ => hAl)
 
+private theorem pc_add_wordC (p : BitVec 64) (n : Nat) :
+    p + 4#64 + BitVec.ofNat 64 (4 * n) = p + BitVec.ofNat 64 (4 * (n + 1)) := by
+  rw [BitVec.add_assoc, ← BitVec.ofNat_add, Nat.mul_succ, Nat.add_comm 4]
+
 private theorem execRv64Func_body_retC (body : List (BitVec 32)) (extraFuel : Nat)
     (regs regs' : BitVec 5 → BitVec 64)
     (hLen : 4 * (body.length + 1) ≤ 0x0E00)
@@ -446,7 +464,7 @@ private theorem execRv64Func_body_retC (body : List (BitVec 32)) (extraFuel : Na
     let st' := execRv64Func (body.length + 1 + extraFuel) init
     st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
     st'.regs = regs' ∧ st'.mem = init.mem ∧ UartAndPrivCsrPreserved init st' := by
-  have hLoaded := codeLoadedAt_initStage3Mem (body ++ [0x00008067#32]) [] [] (by simp; omega)
+  have hLoaded := codeLoadedAt_initStage3Mem (body ++ [0x00008067#32]) [] [] (by rw [List.length_append]; exact Nat.le_trans hLen (by decide))
   have hRunBody : ∀ (ws : List (BitVec 32)) (st : Stage3State) (rOut : BitVec 5 → BitVec 64) (rem : Nat),
       st.privMode = PRIV_M → st.halted = false → st.trapped = false → st.pmpcfg0 = 0#64 →
       0x80000000 ≤ st.pc.toNat → st.pc.toNat + 4 * ws.length < 0x80000F00 →
@@ -464,24 +482,25 @@ private theorem execRv64Func_body_retC (body : List (BitVec 32)) (extraFuel : Na
       | none => rw [hs] at hA; cases hA
       | some r1 =>
         rw [hs] at hA
-        have hNotRet : (st.pc == RustcValidation.RET_ADDR) = false := by
-          apply beq_false_of_ne; intro heq
-          have := congrArg BitVec.toNat heq; simp only [RustcValidation.RET_ADDR, BitVec.toNat_ofNat] at this; omega
-        have hStep := stepStage3_of_stepAluC_pmp st w r1 hP hH hT hLo (by simp at hHi; omega)
+        have hNotRet : (st.pc == RustcValidation.RET_ADDR) = false := beq_false_of_ne fun heq =>
+          Nat.ne_of_lt (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hHi) (congrArg BitVec.toNat heq)
+        rw [List.length_cons, Nat.mul_succ, Nat.add_comm (4 * rest.length), ← Nat.add_assoc] at hHi
+        have hHi4 : st.pc.toNat + 4 ≤ 0x80001000 :=
+          Nat.le_trans (Nat.le_add_right _ _) (Nat.le_trans (Nat.le_of_lt hHi) (by decide))
+        have hStep := stepStage3_of_stepAluC_pmp st w r1 hP hH hT hLo hHi4
           (pmpAllowsMModeRom_of_pmpOff st hPmp) (by simpa using hCode 0 w rfl) hs
         have hCodeRest : codeLoadedAt st.mem (st.pc + 4#64) rest := by
-          intro i wi hwi
-          have haddr : st.pc + 4#64 + BitVec.ofNat 64 (4 * i) = st.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
-            apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-          rw [haddr]; exact hCode (i + 1) wi hwi
-        have hStepLen : (w :: rest).length + rem = (rest.length + rem) + 1 := by simp; omega
+          intro i wi hwi; rw [pc_add_wordC]; exact hCode (i + 1) wi hwi
+        have hStepLen : (w :: rest).length + rem = (rest.length + rem) + 1 := Nat.add_right_comm _ _ _
         rw [hStepLen]; conv => lhs; unfold execRv64Func
         simp only [hNotRet, Bool.false_eq_true, ↓reduceIte, hStep]
-        have hPc1 : (st.pc + 4#64).toNat = st.pc.toNat + 4 := by simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-        have hpcEq : st.pc + 4#64 + BitVec.ofNat 64 (4 * rest.length) = st.pc + BitVec.ofNat 64 (4 * (w :: rest).length) := by
-          apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat, List.length_cons]; omega
-        have hcycEq : st.mcycle + 1 + rest.length = st.mcycle + (w :: rest).length := by simp only [List.length_cons]; omega
-        rw [ih { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := r1 } rOut rem hP hH hT hPmp (by dsimp only; omega) (by dsimp only; simp at hHi; omega) hCodeRest hA]
+        have hPc1 : (st.pc + 4#64).toNat = st.pc.toNat + 4 := mrom_addC hHi4
+        have hpcEq : st.pc + 4#64 + BitVec.ofNat 64 (4 * rest.length) = st.pc + BitVec.ofNat 64 (4 * (w :: rest).length) :=
+          pc_add_wordC _ _
+        have hcycEq : st.mcycle + 1 + rest.length = st.mcycle + (w :: rest).length := by
+          rw [List.length_cons, Nat.add_assoc, Nat.add_comm 1]
+        rw [ih { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := r1 } rOut rem hP hH hT hPmp
+          (hPc1 ▸ Nat.le_trans hLo (Nat.le_add_right _ _)) (hPc1 ▸ hHi) hCodeRest hA]
         change execRv64Func rem { st with mcycle := st.mcycle + 1 + rest.length, pc := st.pc + 4#64 + BitVec.ofNat 64 (4 * rest.length), regs := rOut } = _
         rw [hpcEq, hcycEq]
   have hCodeBody : codeLoadedAt (initStage3Mem (body ++ [0x00008067#32]) [] []) MROM_BASE body := by
@@ -491,29 +510,33 @@ private theorem execRv64Func_body_retC (body : List (BitVec 32)) (extraFuel : Na
       | none => rw [h] at hw; cases hw
       | some _ => exact Nat.lt_of_not_le (fun hge => by rw [List.getElem?_eq_none hge] at h; cases h)
     exact hLoaded i w (by rw [List.getElem?_append_left hi]; exact hw)
-  have hFuelEq : body.length + 1 + extraFuel = body.length + (1 + extraFuel) := by omega
+  have hFuelEq : body.length + 1 + extraFuel = body.length + (1 + extraFuel) := Nat.add_assoc _ _ _
+  have hOff : 4 * body.length + 4 ≤ 0x0E00 := hLen
   dsimp only
   rw [hFuelEq, hRunBody body (mkRv64CallState (body ++ [0x00008067#32]) regs) regs' (1 + extraFuel)
-    rfl rfl rfl rfl (by simp [mkRv64CallState, MROM_BASE]) (by simp only [mkRv64CallState, MROM_BASE, BitVec.toNat_ofNat]; omega) hCodeBody hAlu]
+    rfl rfl rfl rfl (Nat.le_refl 0x80000000)
+    (Nat.lt_of_le_of_lt (Nat.add_le_add_left (Nat.le_trans (Nat.le_add_right _ 4) hOff) 0x80000000) (by decide)) hCodeBody hAlu]
   let stMid : Stage3State :=
     { mem := initStage3Mem (body ++ [0x00008067#32]) [] [],
        pc := MROM_BASE + BitVec.ofNat 64 (4 * body.length),
        regs := regs',
        mcycle := 0 + body.length }
-  have hNotRetMid : (stMid.pc == RustcValidation.RET_ADDR) = false := by
-    apply beq_false_of_ne; intro heq
-    have := congrArg BitVec.toNat heq; simp only [stMid, MROM_BASE, RustcValidation.RET_ADDR, BitVec.toNat_add, BitVec.toNat_ofNat] at this; omega
-  have hRetWord : readU32 stMid.mem stMid.pc = 0x00008067#32 := hLoaded body.length 0x00008067#32 (by simp)
+  have hPcHi : 0x80000000 + 4 * body.length + 4 ≤ 0x80000E00 := Nat.add_le_add_left hOff 0x80000000
+  have hPcMid : stMid.pc.toNat = 0x80000000 + 4 * body.length :=
+    mrom_addC (p := MROM_BASE) (Nat.le_trans (Nat.le_add_right _ 4) (Nat.le_trans hPcHi (by decide)))
+  have hNotRetMid : (stMid.pc == RustcValidation.RET_ADDR) = false := beq_false_of_ne fun heq =>
+    Nat.ne_of_lt (Nat.lt_of_le_of_lt (hPcMid ▸ Nat.le_trans (Nat.le_add_right _ 4) hPcHi) (by decide)) (congrArg BitVec.toNat heq)
+  have hRetWord : readU32 stMid.mem stMid.pc = 0x00008067#32 := hLoaded body.length 0x00008067#32 (by rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl)
   have hRaMid : readReg3 stMid 1#5 = RustcValidation.RET_ADDR := by
     change regGetC regs' 1#5 = RustcValidation.RET_ADDR; rw [hRaKeep]; exact hRa
   have hRetStep : stepStage3 stMid =
       { mem := initStage3Mem (body ++ [0x00008067#32]) [] [],
          regs := regs', mcycle := 0 + body.length + 1,
          pc := (readReg3 stMid 1#5 + 0#64) &&& (~~~1#64) } :=
-    stepStage3_retC (by simp [MROM_BASE]; omega) (by simp [MROM_BASE]; omega) hRetWord
+    stepStage3_retC (hPcMid ▸ Nat.le_add_right _ _) (hPcMid ▸ Nat.le_trans hPcHi (by decide)) hRetWord
       (by rw [hRaMid]; decide)
   have hMaskRet : (RustcValidation.RET_ADDR + 0#64) &&& (~~~1#64) = RustcValidation.RET_ADDR := by decide
-  have hStep1 : 1 + extraFuel = extraFuel + 1 := by omega
+  have hStep1 : 1 + extraFuel = extraFuel + 1 := Nat.add_comm _ _
   change let st' := execRv64Func (1 + extraFuel) stMid
          st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
          st'.regs = regs' ∧ st'.mem = (mkRv64CallState (body ++ [0x00008067#32]) regs).mem ∧
@@ -535,9 +558,14 @@ private theorem execCryptoFunc_eq_execRv64FuncC (n : Nat) (st : Stage3State) :
     · rfl
     · exact ih (stepStage3 st)
 
+private theorem calleeSaved_neC {r c : BitVec 5} (hr : isCalleeSavedReg r = true) (hc : isCalleeSavedReg c = false) :
+    r ≠ c := fun h => by rw [h, hc] at hr; cases hr
+
 private theorem calleeSaved_not_aregC (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
     isAregC r = false := by
-  revert r hr; decide
+  have h : ∀ c, isCalleeSavedReg c = false → (r == c) = false := fun c hc => beq_false_of_ne (calleeSaved_neC hr hc)
+  unfold isAregC
+  rw [h 10#5 rfl, h 11#5 rfl, h 12#5 rfl, h 13#5 rfl, h 14#5 rfl, h 15#5 rfl, h 16#5 rfl, h 17#5 rfl]; rfl
 
 private theorem calleeSaved_not_argRange (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
     r < 10#5 ∨ 17#5 < r := by
@@ -555,11 +583,33 @@ private theorem p61_bv_eq_const : ((-1#12).signExtend 64 >>> 3) = P61_BV := by d
 private theorem p61_bv_toNatC : P61_BV.toNat = P61 := by decide
 private theorem p61_lt_2p64C : P61 < 2 ^ 64 := by decide
 
+private theorem div_ltC {a b c : Nat} (hb : 0 < b) (h : a < b * c) : a / b < c :=
+  (Nat.div_lt_iff_lt_mul hb).mpr (Nat.mul_comm b c ▸ h)
+
+/-- Bits of `2 ^ n - 1`. (The library proof goes through costly `omega` lemmas.) -/
+private theorem testBit_maskC : ∀ n i : Nat, (2 ^ n - 1).testBit i = decide (i < n)
+  | 0, i => Nat.zero_testBit i
+  | n + 1, i => by
+    obtain ⟨j, hj⟩ : ∃ j, 2 ^ n = j + 1 := ⟨2 ^ n - 1, (Nat.sub_add_cancel (Nat.two_pow_pos n)).symm⟩
+    have h : 2 ^ (n + 1) - 1 = 2 * j + 1 := by rw [Nat.pow_succ, hj, Nat.mul_comm]; rfl
+    have ih := testBit_maskC n
+    rw [hj, Nat.add_sub_cancel] at ih
+    rw [h]
+    cases i with
+    | zero => rw [Nat.testBit_zero, Nat.mul_add_mod_self_left]; rfl
+    | succ i =>
+      rw [Nat.testBit_succ, Nat.mul_add_div (by decide), show 1 / 2 = 0 from rfl, Nat.add_zero, ih]
+      exact decide_eq_decide.mpr Nat.succ_lt_succ_iff.symm
+
 private theorem bv64_and_P61_toNatC (x : BitVec 64) : (x &&& P61_BV).toNat = x.toNat % 2 ^ 61 := by
   rw [BitVec.toNat_and, p61_bv_toNatC]
   apply Nat.eq_of_testBit_eq; intro i
-  rw [Nat.testBit_and, show P61 = 2 ^ 61 - 1 from rfl, Nat.testBit_two_pow_sub_one, Nat.testBit_mod_two_pow]
-  by_cases hi : i < 61 <;> simp [hi]
+  rw [Nat.testBit_and, show P61 = 2 ^ 61 - 1 from rfl, testBit_maskC, Nat.testBit_mod_two_pow, Bool.and_comm]
+
+private theorem mul_two_pow_or_eq_addC (a : Nat) {b n : Nat} (hb : b < 2 ^ n) : a * 2 ^ n ||| b = a * 2 ^ n + b := by
+  rw [← Nat.div_add_mod (a * 2 ^ n ||| b) (2 ^ n), Nat.or_div_two_pow, Nat.or_mod_two_pow,
+    Nat.mul_div_cancel _ (Nat.two_pow_pos n), Nat.div_eq_of_lt hb, Nat.or_zero, Nat.mul_mod_left, Nat.zero_or,
+    Nat.mod_eq_of_lt hb, Nat.mul_comm]
 
 private theorem bv64_or_shift3_toNatC (hi lo3 : BitVec 64)
     (hhi : hi.toNat < 2 ^ 58) (hlo : lo3.toNat < 8) :
@@ -567,39 +617,21 @@ private theorem bv64_or_shift3_toNatC (hi lo3 : BitVec 64)
   have hlt64 : hi.toNat * 2 ^ 3 < 2 ^ 64 :=
     Nat.lt_trans (Nat.mul_lt_mul_of_pos_right hhi (by decide)) (by decide)
   rw [BitVec.toNat_or, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, Nat.mod_eq_of_lt hlt64]
-  show (hi.toNat * 8) ||| lo3.toNat = hi.toNat * 8 + lo3.toNat
-  apply Nat.eq_of_testBit_eq; intro i
-  rw [Nat.testBit_or]
-  cases i with
-  | zero =>
-    rw [Nat.testBit_zero, Nat.testBit_zero, Nat.testBit_zero]
-    rw [show (8 : Nat) = 4 * 2 from rfl, ← Nat.mul_assoc, Nat.mul_mod_left, Nat.mul_add_mod_self_right]
-    simp
-  | succ i1 =>
-    cases i1 with
-    | zero =>
-      simp only [Nat.testBit_succ, Nat.testBit_zero]
-      have h8 : hi.toNat * 8 = 2 * (hi.toNat * 4) := by rw [Nat.mul_comm 2, Nat.mul_assoc]
-      rw [h8, Nat.mul_div_cancel_left _ (by decide), Nat.mul_add_div (by decide)]
-      have h4 : hi.toNat * 4 = (hi.toNat * 2) * 2 := by rw [Nat.mul_assoc]
-      rw [h4, Nat.mul_mod_left, Nat.mul_add_mod_self_right]; simp
-    | succ i2 =>
-      cases i2 with
-      | zero =>
-        simp only [Nat.testBit_succ, Nat.testBit_zero, Nat.div_div_eq_div_mul]
-        have h8 : hi.toNat * 8 = 4 * (hi.toNat * 2) := by rw [Nat.mul_comm 4, Nat.mul_assoc]
-        rw [h8, show (2 : Nat) * 2 = 4 from rfl, Nat.mul_div_cancel_left _ (by decide), Nat.mul_add_div (by decide)]
-        rw [Nat.mul_mod_left, Nat.mul_add_mod_self_right]; simp
-      | succ k =>
-        have hpow : 2 ^ (k + 3) = 8 * 2 ^ k := by rw [Nat.pow_add, Nat.mul_comm]
-        have hrb : lo3.toNat.testBit (k + 3) = false :=
-          Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hlo (by rw [hpow]; exact Nat.le_mul_of_pos_right 8 (Nat.pow_pos (by decide))))
-        rw [hrb, Bool.or_false]
-        simp only [Nat.testBit, Nat.shiftRight_eq_div_pow, hpow, ← Nat.div_div_eq_div_mul]
-        have hdiv1 : hi.toNat * 8 / 8 = hi.toNat := Nat.mul_div_cancel _ (by decide)
-        have hdiv2 : (hi.toNat * 8 + lo3.toNat) / 8 = hi.toNat := by
-          rw [Nat.mul_comm hi.toNat 8, Nat.mul_add_div (by decide), Nat.div_eq_of_lt hlo, Nat.add_zero]
-        rw [hdiv1, hdiv2]
+  exact mul_two_pow_or_eq_addC _ hlo
+
+private theorem shl3_shr3_toNatC (x : BitVec 64) : ((x <<< 3) >>> 3).toNat = x.toNat % 2 ^ 61 := by
+  rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq,
+    show (2 : Nat) ^ 64 = 2 ^ 61 * 2 ^ 3 from rfl, Nat.mul_mod_mul_right, Nat.mul_div_cancel _ (by decide)]
+
+/-- Folding at bit 61 keeps the residue modulo `2^61 - 1`. -/
+private theorem p61_foldC (n : Nat) : n % P61 = (n % 2 ^ 61 + n / 2 ^ 61) % P61 := by
+  have h : n = P61 * (n / 2 ^ 61) + (n % 2 ^ 61 + n / 2 ^ 61) := by
+    rw [Nat.add_comm (n % 2 ^ 61), ← Nat.add_assoc, ← Nat.succ_mul]; exact (Nat.div_add_mod n (2 ^ 61)).symm
+  conv => lhs; rw [h]
+  exact Nat.mul_add_mod_self_left _ _ _
+
+private theorem p61_prod_div_ltC {a b : Nat} (ha : a < P61) (hb : b < P61) : a * b / 2 ^ 61 < 2 ^ 61 :=
+  (Nat.div_lt_iff_lt_mul (by decide)).mpr (Nat.lt_of_le_of_lt (Nat.mul_le_mul (Nat.le_of_lt ha) (Nat.le_of_lt hb)) (by decide))
 
 /-! ### Target 1: `wc_mac_block_p61`: live `rustc 1.100.0` `48 → 14` insns (fused MAC modulo `2^61 - 1` on `8 * k1`) -/
 
@@ -625,16 +657,16 @@ def opt_wc_mac_block_body : List (BitVec 32) := opt_wc_mac_block_words.take 13
 private theorem opt_wc_mac_block_words_eq :
     opt_wc_mac_block_words = opt_wc_mac_block_body ++ [0x00008067#32] := rfl
 
-private theorem dec_mac00 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := by decide
-private theorem dec_mac01 : decodeStage3 0x02C536B3#32 = .mulhu 13#5 10#5 12#5 := by decide
-private theorem dec_mac02 : decodeStage3 0x02C50533#32 = .mul 10#5 10#5 12#5 := by decide
-private theorem dec_mac03 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := by decide
-private theorem dec_mac04 : decodeStage3 0x00D50533#32 = .base (.add 10#5 10#5 13#5) := by decide
-private theorem dec_mac05 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
-private theorem dec_mac06 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := by decide
-private theorem dec_mac07 : decodeStage3 0x00A585B3#32 = .base (.add 11#5 11#5 10#5) := by decide
-private theorem dec_mac08 : decodeStage3 0x00158593#32 = .base (.addi 11#5 11#5 1#12) := by decide
-private theorem dec_mac09 : decodeStage3 0x03D5D593#32 = .base (.srli 11#5 11#5 61#6) := by decide
+private theorem dec_mac00 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := rfl
+private theorem dec_mac01 : decodeStage3 0x02C536B3#32 = .mulhu 13#5 10#5 12#5 := rfl
+private theorem dec_mac02 : decodeStage3 0x02C50533#32 = .mul 10#5 10#5 12#5 := rfl
+private theorem dec_mac03 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := rfl
+private theorem dec_mac04 : decodeStage3 0x00D50533#32 = .base (.add 10#5 10#5 13#5) := rfl
+private theorem dec_mac05 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := rfl
+private theorem dec_mac06 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := rfl
+private theorem dec_mac07 : decodeStage3 0x00A585B3#32 = .base (.add 11#5 11#5 10#5) := rfl
+private theorem dec_mac08 : decodeStage3 0x00158593#32 = .base (.addi 11#5 11#5 1#12) := rfl
+private theorem dec_mac09 : decodeStage3 0x03D5D593#32 = .base (.srli 11#5 11#5 61#6) := rfl
 
 /-- Dataflow of `opt_wc_mac_block_words`. With `P = k1 * msg`, the high word of `(8 * k1) * msg` is
     `P / 2^61` and the low word is `8 * (P % 2^61)`, so `s = P % 2^61 + P / 2^61 + k2` needs no mask
@@ -650,16 +682,28 @@ private def shl3WcMac61Bv (k1 k2 msg : BitVec 64) : BitVec 64 :=
     the two halves of the 128-bit product `(8 * a) * b` are `a * b / 2^61` and `8 * (a * b % 2^61)`. -/
 private theorem p61_shl3_prodC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
     (BitVec.ofNat 64 (((a <<< 3).toNat * b.toNat) >>> 64)).toNat = a.toNat * b.toNat / 2 ^ 61 ∧
-    ((a <<< 3) * b).toNat = 8 * (a.toNat * b.toNat % 2 ^ 61) ∧
-    a.toNat * b.toNat ≤ (2 ^ 61 - 2) * (2 ^ 61 - 2) := by
-  have hPle : a.toNat * b.toNat ≤ (2 ^ 61 - 2) * (2 ^ 61 - 2) :=
-    Nat.mul_le_mul (by simp only [P61] at *; omega) (by simp only [P61] at *; omega)
-  have ha8 : (a <<< 3).toNat = 8 * a.toNat := by
-    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]; simp only [P61] at *; omega
-  have hprod : (a <<< 3).toNat * b.toNat = 8 * (a.toNat * b.toNat) := by rw [ha8, Nat.mul_assoc]
-  refine ⟨?_, ?_, hPle⟩
-  · rw [hprod, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
-  · rw [BitVec.toNat_mul, hprod]; omega
+    ((a <<< 3) * b).toNat = 8 * (a.toNat * b.toNat % 2 ^ 61) := by
+  have ha8 : (a <<< 3).toNat * b.toNat = 8 * (a.toNat * b.toNat) := by
+    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq,
+      Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mul_lt_mul_of_pos_right ha (by decide)) (by decide)),
+      Nat.mul_comm a.toNat, Nat.mul_assoc]
+  refine ⟨?_, ?_⟩
+  · rw [ha8, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow, show (2 : Nat) ^ 64 = 8 * 2 ^ 61 from rfl,
+      Nat.mul_div_mul_left _ _ (by decide)]
+    exact Nat.mod_eq_of_lt (Nat.lt_trans (p61_prod_div_ltC ha hb) (by decide))
+  · rw [BitVec.toNat_mul, ha8]; exact Nat.mul_mod_mul_left 8 _ (2 ^ 61)
+
+/-- Adding the carry of `t + 1` out of bit 61 reduces `t` modulo `2^61 - 1`. -/
+private theorem p61_carryC (t : Nat) (h : t + 1 < 2 ^ 61 + P61) : (t + (t + 1) / 2 ^ 61) % 2 ^ 61 = t % P61 := by
+  rcases Nat.lt_or_ge (t + 1) (2 ^ 61) with hlt | hge
+  · rw [Nat.div_eq_of_lt hlt, Nat.add_zero, Nat.mod_eq_of_lt (Nat.lt_of_succ_lt hlt),
+      Nat.mod_eq_of_lt (Nat.lt_of_succ_lt_succ hlt : t < P61)]
+  · obtain ⟨j, hj⟩ := Nat.exists_eq_add_of_le hge
+    have hjlt : j < P61 := Nat.lt_of_add_lt_add_left (hj ▸ h)
+    have ht : t = P61 + j := Nat.succ.inj (hj.trans (Nat.succ_add P61 j))
+    have hj2 : j < 2 ^ 61 := Nat.lt_succ_of_lt hjlt
+    rw [hj, Nat.add_div_left _ (by decide), Nat.div_eq_of_lt hj2, show t + Nat.succ 0 = t + 1 from rfl, hj,
+      Nat.add_mod_left, Nat.mod_eq_of_lt hj2, ht, Nat.add_mod_left, Nat.mod_eq_of_lt hjlt]
 
 /-- For all `k1, k2, msg < P61`, `shl3WcMac61Bv` equals `PhysProofISA.ItsCrypto.wcMac61`. -/
 theorem shl3WcMac61Bv_exact (k1 k2 msg : BitVec 64)
@@ -668,50 +712,33 @@ theorem shl3WcMac61Bv_exact (k1 k2 msg : BitVec 64)
       BitVec.ofNat 64 (PhysProofISA.ItsCrypto.wcMac61 ⟨k1.toNat, hk1⟩ ⟨k2.toNat, hk2⟩ ⟨msg.toNat, hmsg⟩).val := by
   change _ = BitVec.ofNat 64 (((k1.toNat * msg.toNat) % P61 + k2.toNat) % P61)
   apply BitVec.eq_of_toNat_eq
-  obtain ⟨hhi, hlo, hPle⟩ := p61_shl3_prodC k1 msg hk1 hmsg
+  obtain ⟨hhi, hlo⟩ := p61_shl3_prodC k1 msg hk1 hmsg
+  have hv := p61_prod_div_ltC hk1 hmsg
   simp only [shl3WcMac61Bv]
   generalize k1.toNat * msg.toNat = P at *
   generalize BitVec.ofNat 64 (((k1 <<< 3).toNat * msg.toNat) >>> 64) = hi at *
   generalize (k1 <<< 3) * msg = lo at *
-  have hl3 : (lo >>> 3).toNat = P % 2 ^ 61 := by
-    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hlo]; omega
-  generalize lo >>> 3 = l3 at *
-  have hone : ((1#12).signExtend 64).toNat = 1 := by decide
-  generalize (1#12).signExtend 64 = one at *
-  have hs : (l3 + hi + k2).toNat = P % 2 ^ 61 + P / 2 ^ 61 + k2.toNat := by
-    rw [BitVec.toNat_add, BitVec.toNat_add, hl3, hhi]; simp only [P61] at *; omega
-  generalize l3 + hi + k2 = s at *
-  have hsle : s.toNat < 3 * 2 ^ 61 := by simp only [P61] at *; omega
-  have hq : ((s >>> 61) + s + one).toNat = s.toNat / 2 ^ 61 + s.toNat + 1 := by
-    rw [BitVec.toNat_add, BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hone]; omega
-  generalize (s >>> 61) + s + one = q3 at *
-  have hr : (s + q3 >>> 61).toNat = s.toNat + (s.toNat / 2 ^ 61 + s.toNat + 1) / 2 ^ 61 := by
-    rw [BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hq]; omega
-  generalize s + q3 >>> 61 = r at *
-  have hcong : (P + k2.toNat) % P61 = s.toNat % P61 := by rw [hs]; simp only [P61] at *; clear hr hq; omega
-  rw [BitVec.toNat_ushiftRight, BitVec.toNat_shiftLeft, Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq,
-    BitVec.toNat_ofNat, hr, Nat.mod_add_mod, hcong]
-  generalize s.toNat = n at *
-  simp only [P61] at *
-  clear hs hcong hhi hl3 hlo hr hq
-  -- `q` is the quotient of `n` by `2^61 - 1`, so `n + q` is the remainder plus `q * 2^61`.
-  have key : ∀ q m : Nat, q < 4 → m < 2 ^ 61 - 1 → n = m + (2 ^ 61 - 1) * q → (n / 2 ^ 61 + n + 1) / 2 ^ 61 = q →
-      ((n + (n / 2 ^ 61 + n + 1) / 2 ^ 61) * 2 ^ 3 % 2 ^ 64) / 2 ^ 3 = (n % (2 ^ 61 - 1)) % 2 ^ 64 := by
-    intro q m hq hm hn hdiv
-    have hmod : n % (2 ^ 61 - 1) = m := by rw [hn, Nat.add_mul_mod_self_left]; exact Nat.mod_eq_of_lt hm
-    have hsum : n + q = m + 2 ^ 61 * q := by omega
-    rw [hdiv, hmod, hsum, Nat.mul_comm, show (2 : Nat) ^ 64 = 2 ^ 3 * 2 ^ 61 from rfl, Nat.mul_mod_mul_left,
-      Nat.mul_div_cancel_left _ (by decide), Nat.add_mul_mod_self_left]
-    omega
-  obtain ⟨d, hd⟩ : ∃ d, n / 2 ^ 61 = d := ⟨_, rfl⟩
-  have hd1 : d * 2 ^ 61 ≤ n := hd ▸ Nat.div_mul_le_self n _
-  have hd2 : n < d * 2 ^ 61 + 2 ^ 61 := by omega
-  rw [hd] at key ⊢
-  clear hd
-  obtain ⟨q, hq⟩ : ∃ q, (d + n + 1) / 2 ^ 61 = q := ⟨_, rfl⟩
-  have hq1 : q * 2 ^ 61 ≤ d + n + 1 := hq ▸ Nat.div_mul_le_self _ _
-  have hq2 : d + n + 1 < q * 2 ^ 61 + 2 ^ 61 := by omega
-  exact key q (n - (2 ^ 61 - 1) * q) (by omega) (by omega) (by omega) hq
+  have hu : P % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
+  have hs3 : P % 2 ^ 61 + P / 2 ^ 61 + k2.toNat < 2 ^ 61 + 2 ^ 61 + P61 := Nat.add_lt_add (Nat.add_lt_add hu hv) hk2
+  have hs : (lo >>> 3 + hi + k2).toNat = P % 2 ^ 61 + P / 2 ^ 61 + k2.toNat := by
+    rw [BitVec.toNat_add, BitVec.toNat_add, Nat.mod_add_mod, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hlo, hhi,
+      show (2 : Nat) ^ 3 = 8 from rfl, Nat.mul_div_cancel_left _ (by decide)]
+    exact Nat.mod_eq_of_lt (Nat.lt_trans hs3 (by decide))
+  rw [p61_foldC P, Nat.mod_add_mod, ← hs]
+  rw [← hs] at hs3
+  generalize lo >>> 3 + hi + k2 = s at *
+  clear hs hv hu hhi hlo
+  have hd : s.toNat / 2 ^ 61 < 3 := (Nat.div_lt_iff_lt_mul (by decide)).mpr (Nat.lt_trans hs3 (by decide))
+  have hq : ((s >>> 61) + s + (1#12).signExtend 64).toNat = 2 ^ 61 * (s.toNat / 2 ^ 61) + (s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61 + 1) := by
+    rw [BitVec.toNat_add, BitVec.toNat_add, Nat.mod_add_mod, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow,
+      show ((1#12).signExtend 64).toNat = 1 by decide,
+      Nat.mod_eq_of_lt (Nat.lt_trans (Nat.add_lt_add_right (Nat.add_lt_add hd hs3) 1) (by decide)),
+      ← Nat.add_assoc, ← Nat.add_assoc, Nat.div_add_mod, Nat.add_comm s.toNat]
+  rw [shl3_shr3_toNatC, BitVec.toNat_add, Nat.mod_mod_of_dvd _ (by decide), BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hq,
+    Nat.mul_add_div (by decide), BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mod_lt _ (by decide)) p61_lt_2p64C),
+    p61_foldC s.toNat, ← p61_carryC _ (Nat.lt_trans (Nat.succ_lt_succ (Nat.add_lt_add (Nat.mod_lt _ (by decide)) hd)) (by decide))]
+  generalize (s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61 + 1) / 2 ^ 61 = c
+  rw [Nat.add_assoc (s.toNat % 2 ^ 61), Nat.mod_add_mod]
 
 private theorem runReg8C_opt_wc_mac_block (r0 : Reg8C) :
     ∃ r', runReg8C opt_wc_mac_block_body r0 = some r' ∧ r'.a0 = shl3WcMac61Bv r0.a0 r0.a1 r0.a2 := by
@@ -929,11 +956,11 @@ def opt_p61_mul_body : List (BitVec 32) := [
 private theorem opt_p61_mul_words_eq :
     opt_p61_mul_words = opt_p61_mul_body ++ [0x00008067#32] := rfl
 
-private theorem dec_mul01 : decodeStage3 0x02B53633#32 = .mulhu 12#5 10#5 11#5 := by decide
-private theorem dec_mul02 : decodeStage3 0x02B50533#32 = .mul 10#5 10#5 11#5 := by decide
-private theorem dec_mul03 : decodeStage3 0x00361613#32 = .base (.slli 12#5 12#5 3#6) := by decide
-private theorem dec_mul04 : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := by decide
-private theorem dec_mul05 : decodeStage3 0x00C53633#32 = .base (.sltu 12#5 10#5 12#5) := by decide
+private theorem dec_mul01 : decodeStage3 0x02B53633#32 = .mulhu 12#5 10#5 11#5 := rfl
+private theorem dec_mul02 : decodeStage3 0x02B50533#32 = .mul 10#5 10#5 11#5 := rfl
+private theorem dec_mul03 : decodeStage3 0x00361613#32 = .base (.slli 12#5 12#5 3#6) := rfl
+private theorem dec_mul04 : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := rfl
+private theorem dec_mul05 : decodeStage3 0x00C53633#32 = .base (.sltu 12#5 10#5 12#5) := rfl
 
 /-- The arithmetic of `P61Rv64Mac.p61MulRoutine` without its final conditional subtraction. -/
 private def p61MulNoSubBv (a b : BitVec 64) : BitVec 64 :=
@@ -944,50 +971,39 @@ private def p61MulNoSubBv (a b : BitVec 64) : BitVec 64 :=
   let s  := r0 + r1
   (s &&& P61_BV) + (s >>> 61)
 
-/-- Mersenne-61 product decomposition used by `p61MulNoSubBv_exact`. -/
 private theorem p61_prod_decompC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
-    let P  : Nat := a.toNat * b.toNat
-    let lo : BitVec 64 := a * b
-    let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
-    let r0 : BitVec 64 := lo &&& P61_BV
-    let r1 : BitVec 64 := (hi <<< 3) ||| (lo >>> 61)
-    P = r1.toNat * 2 ^ 61 + r0.toNat ∧ r0.toNat ≤ 2 ^ 61 - 1 ∧ r1.toNat ≤ 2 ^ 61 - 4 := by
-  let P  : Nat := a.toNat * b.toNat
-  let lo : BitVec 64 := a * b
-  let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
-  let r0 : BitVec 64 := lo &&& P61_BV
-  let lo3 : BitVec 64 := lo >>> 61
-  let r1 : BitVec 64 := (hi <<< 3) ||| lo3
-  have hP_le : P ≤ (P61 - 1) * (P61 - 1) := Nat.mul_le_mul (by omega) (by omega)
-  have hsq : (P61 - 1) * (P61 - 1) = (2 ^ 61 - 4) * 2 ^ 61 + 4 := by decide
-  have hP_lt122 : P < 2 ^ 122 := by
-    have hconst : (P61 - 1) * (P61 - 1) < 2 ^ 122 := by decide
-    omega
-  have hlo_toNat : lo.toNat = P % 2 ^ 64 := BitVec.toNat_mul a b
-  have hhi_lt58 : P / 2 ^ 64 < 2 ^ 58 := by
-    have : 2 ^ 122 = 2 ^ 58 * 2 ^ 64 := by decide
-    omega
-  have hhi_toNat : hi.toNat = P / 2 ^ 64 := by
-    show (BitVec.ofNat 64 (P >>> 64)).toNat = P / 2 ^ 64
-    rw [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; exact Nat.mod_eq_of_lt (by omega)
-  have hlo3_toNat : lo3.toNat = lo.toNat / 2 ^ 61 := by
-    show (lo >>> 61).toNat = lo.toNat / 2 ^ 61
-    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-  have hlo3_lt8 : lo3.toNat < 8 := by have := lo.isLt; omega
-  have hr0_toNat : r0.toNat = lo.toNat % 2 ^ 61 := bv64_and_P61_toNatC lo
-  have hr1_toNat : r1.toNat = hi.toNat * 8 + lo3.toNat :=
-    bv64_or_shift3_toNatC hi lo3 (by omega) hlo3_lt8
-  have hP_decomp : P = r1.toNat * 2 ^ 61 + r0.toNat := by
-    have hdiv64 : P = (P / 2 ^ 64) * 2 ^ 64 + P % 2 ^ 64 := by
-      rw [Nat.mul_comm]; exact (Nat.div_add_mod P (2 ^ 64)).symm
-    have hdiv61 : lo.toNat = (lo.toNat / 2 ^ 61) * 2 ^ 61 + lo.toNat % 2 ^ 61 := by
-      rw [Nat.mul_comm]; exact (Nat.div_add_mod lo.toNat (2 ^ 61)).symm
-    have h64 : (2 : Nat) ^ 64 = 8 * 2 ^ 61 := by decide
-    rw [hr1_toNat, hr0_toNat, hhi_toNat, hlo3_toNat, Nat.add_mul, Nat.mul_assoc, ← h64,
-        Nat.add_assoc, ← hdiv61, hlo_toNat, ← hdiv64]
-  have hr0_le : r0.toNat ≤ 2 ^ 61 - 1 := by have : lo.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide); omega
-  have hr1_le : r1.toNat ≤ 2 ^ 61 - 4 := by omega
-  exact ⟨hP_decomp, hr0_le, hr1_le⟩
+    ((a * b) &&& P61_BV).toNat = a.toNat * b.toNat % 2 ^ 61 ∧
+    ((BitVec.ofNat 64 ((a.toNat * b.toNat) >>> 64) <<< 3) ||| ((a * b) >>> 61)).toNat = a.toNat * b.toNat / 2 ^ 61 := by
+  have hlo : (a * b).toNat = a.toNat * b.toNat % 2 ^ 64 := BitVec.toNat_mul a b
+  have hv := p61_prod_div_ltC ha hb
+  generalize a * b = lo at *
+  generalize a.toNat * b.toNat = P at *
+  refine ⟨by rw [bv64_and_P61_toNatC, hlo, Nat.mod_mod_of_dvd _ (by decide)], ?_⟩
+  have hdiv : P / 2 ^ 64 = P / 2 ^ 61 / 8 := (Nat.div_div_eq_div_mul P (2 ^ 61) 8).symm
+  have hhi : P / 2 ^ 61 / 8 < 2 ^ 58 := (Nat.div_lt_iff_lt_mul (by decide)).mpr hv
+  have hhiN : (BitVec.ofNat 64 (P >>> 64)).toNat = P / 2 ^ 61 / 8 := by
+    rw [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow, hdiv]; exact Nat.mod_eq_of_lt (Nat.lt_trans hhi (by decide))
+  have hlo3 : (lo >>> 61).toNat = P / 2 ^ 61 % 8 := by
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hlo]
+    conv => rhs; rw [← Nat.div_add_mod P (2 ^ 61 * 8), Nat.mul_assoc, Nat.mul_add_div (by decide), Nat.mul_add_mod_self_left]
+    exact (Nat.mod_eq_of_lt (div_ltC (by decide) (Nat.mod_lt P (by decide : 0 < 2 ^ 61 * 8)))).symm
+  rw [bv64_or_shift3_toNatC _ _ (hhiN ▸ hhi) (hlo3 ▸ Nat.mod_lt _ (by decide)), hhiN, hlo3, Nat.div_add_mod']
+
+private theorem p61MulNoSubBv_toNat (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
+    (p61MulNoSubBv a b).toNat =
+      (let s := a.toNat * b.toNat % 2 ^ 61 + a.toNat * b.toNat / 2 ^ 61; s % 2 ^ 61 + s / 2 ^ 61) := by
+  obtain ⟨h0, h1⟩ := p61_prod_decompC a b ha hb
+  have hv := p61_prod_div_ltC ha hb
+  simp only [p61MulNoSubBv]
+  generalize a.toNat * b.toNat = P at *
+  generalize (a * b) &&& P61_BV = r0 at *
+  generalize (BitVec.ofNat 64 (P >>> 64)) <<< 3 ||| (a * b) >>> 61 = r1 at *
+  have hs : (r0 + r1).toNat = P % 2 ^ 61 + P / 2 ^ 61 := by
+    rw [BitVec.toNat_add, h0, h1]
+    exact Nat.mod_eq_of_lt (Nat.lt_trans (Nat.add_lt_add (Nat.mod_lt _ (by decide)) hv) (by decide))
+  rw [BitVec.toNat_add, bv64_and_P61_toNatC, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hs]
+  refine Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le (Nat.mod_lt _ (by decide))
+    (Nat.div_le_div_right (Nat.le_of_lt (Nat.add_lt_add (Nat.mod_lt _ (by decide)) hv)))) (by decide))
 
 /-- Because `P61 = 2^61 - 1` is prime (`PhysProofISA.ItsCrypto.p61_prime`), for all canonical field
     elements `a, b < P61` the double-folded sum `t = (s & P61) + (s >>> 61)` is never `P61`: `t = P61`
@@ -996,84 +1012,35 @@ private theorem p61_prod_decompC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.
     reference routine (`p61MulBv_exactC`) and for `opt_p61_mul_words` (`shl3P61MulBv_exact`). -/
 theorem p61MulNoSubBv_exact (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
     p61MulNoSubBv a b = BitVec.ofNat 64 (PhysProofISA.ItsCrypto.fpMul P61 ⟨a.toNat, ha⟩ ⟨b.toNat, hb⟩).val := by
-  unfold p61MulNoSubBv
-  let P : Nat := a.toNat * b.toNat
-  let lo : BitVec 64 := a * b
-  let hi : BitVec 64 := BitVec.ofNat 64 (P >>> 64)
-  let r0 : BitVec 64 := lo &&& P61_BV
-  let r1 : BitVec 64 := (hi <<< 3) ||| (lo >>> 61)
-  let s : BitVec 64 := r0 + r1
-  let t : BitVec 64 := (s &&& P61_BV) + (s >>> 61)
-  change t = BitVec.ofNat 64 (P % P61)
-  have hpd := p61_prod_decompC a b ha hb
-  have hP_decomp : P = r1.toNat * 2 ^ 61 + r0.toNat := hpd.1
-  have hr0_le : r0.toNat ≤ 2 ^ 61 - 1 := hpd.2.1
-  have hr1_le : r1.toNat ≤ 2 ^ 61 - 4 := hpd.2.2
-  have hs_toNat : s.toNat = r0.toNat + r1.toNat := by
-    show (r0 + r1).toNat = _
-    rw [BitVec.toNat_add, Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add hr0_le hr1_le) (by decide))]
-  have hs_le : s.toNat ≤ 2 ^ 62 - 3 := by
-    rw [hs_toNat]; exact Nat.le_trans (Nat.add_le_add hr0_le hr1_le) (by decide)
-  have hmod_lt : s.toNat % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
-  have hdiv_le : s.toNat / 2 ^ 61 ≤ 1 :=
-    Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.lt_of_le_of_lt hs_le (by decide)))
-  have ht_toNat : t.toNat = s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61 := by
-    show ((s &&& P61_BV) + (s >>> 61)).toNat = _
-    rw [BitVec.toNat_add, bv64_and_P61_toNatC, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-    exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_sub_one_of_lt hmod_lt) hdiv_le) (by decide))
-  have ht_le_P61 : t.toNat ≤ P61 := by
-    by_cases hlt : s.toNat < 2 ^ 61
-    · rw [ht_toNat, Nat.div_eq_of_lt hlt, Nat.mod_eq_of_lt hlt, Nat.add_zero]
-      exact Nat.le_sub_one_of_lt hlt
-    · have hge : 2 ^ 61 ≤ s.toNat := Nat.le_of_not_lt hlt
-      have hdiv1 : s.toNat / 2 ^ 61 = 1 :=
-        Nat.le_antisymm hdiv_le ((Nat.le_div_iff_mul_le (by decide)).mpr (by rw [Nat.one_mul]; exact hge))
-      have hsub_lt : s.toNat - 2 ^ 61 < 2 ^ 61 :=
-        Nat.sub_lt_left_of_lt_add hge (Nat.lt_of_le_of_lt hs_le (by decide))
-      have hmod1 : s.toNat % 2 ^ 61 = s.toNat - 2 ^ 61 := by
-        have h1 : s.toNat = (s.toNat - 2 ^ 61) + 2 ^ 61 := (Nat.sub_add_cancel hge).symm
-        conv => lhs; rw [h1]
-        rw [Nat.add_mod_right, Nat.mod_eq_of_lt hsub_lt]
-      have hsub_le : s.toNat - 2 ^ 61 ≤ 2 ^ 61 - 3 :=
-        Nat.sub_le_of_le_add (Nat.le_trans hs_le (by decide))
-      rw [ht_toNat, hdiv1, hmod1]
-      exact Nat.le_trans (Nat.add_le_add_right hsub_le 1) (by decide)
-  have hP_eq : P = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
-    have h261 : 2 ^ 61 = P61 + 1 := rfl
-    have hs_decomp : s.toNat = (s.toNat / 2 ^ 61) * 2 ^ 61 + s.toNat % 2 ^ 61 := by
-      rw [Nat.mul_comm]; exact (Nat.div_add_mod s.toNat (2 ^ 61)).symm
-    have h1 : r1.toNat * 2 ^ 61 = r1.toNat * P61 + r1.toNat := by rw [h261, Nat.mul_add, Nat.mul_one]
-    have h2 : (s.toNat / 2 ^ 61) * 2 ^ 61 = (s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 := by
-      rw [h261, Nat.mul_add, Nat.mul_one]
-    calc P = r1.toNat * 2 ^ 61 + r0.toNat := hP_decomp
-      _ = r1.toNat * P61 + (r0.toNat + r1.toNat) := by rw [h1, Nat.add_assoc, Nat.add_comm r1.toNat r0.toNat]
-      _ = r1.toNat * P61 + s.toNat := by rw [hs_toNat]
-      _ = r1.toNat * P61 + ((s.toNat / 2 ^ 61) * P61 + s.toNat / 2 ^ 61 + s.toNat % 2 ^ 61) := by
-            conv => lhs; rw [hs_decomp, h2]
-      _ = (s.toNat % 2 ^ 61 + s.toNat / 2 ^ 61) + (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61) := by
-            rw [Nat.add_assoc ((s.toNat / 2 ^ 61) * P61), ← Nat.add_assoc (r1.toNat * P61),
-                Nat.add_comm (r1.toNat * P61 + (s.toNat / 2 ^ 61) * P61), Nat.add_comm (s.toNat / 2 ^ 61) (s.toNat % 2 ^ 61)]
-      _ = t.toNat + P61 * (r1.toNat + s.toNat / 2 ^ 61) := by
-            rw [← ht_toNat, ← Nat.add_mul, Nat.mul_comm _ P61]
-  have hP_mod : P % P61 = t.toNat % P61 := by
-    rw [hP_eq, Nat.add_mul_mod_self_left]
-  -- Primality eliminates the `t.toNat = P61` corner case!
-  have ht_ne_P61 : t.toNat ≠ P61 := by
+  change _ = BitVec.ofNat 64 (a.toNat * b.toNat % P61)
+  have ht := p61MulNoSubBv_toNat a b ha hb
+  dsimp only at ht
+  have hv := p61_prod_div_ltC ha hb
+  have hmod := (p61_foldC (a.toNat * b.toNat)).trans (p61_foldC _)
+  rw [← ht] at hmod
+  have hle : (p61MulNoSubBv a b).toNat ≤ P61 := by
+    rw [ht]
+    have hslt := Nat.add_lt_add_of_lt_of_le (Nat.mod_lt (a.toNat * b.toNat) (by decide : 2 ^ 61 > 0)) (Nat.le_of_lt_succ hv : _ ≤ P61)
+    generalize a.toNat * b.toNat % 2 ^ 61 + a.toNat * b.toNat / 2 ^ 61 = s at *
+    rcases Nat.lt_or_ge s (2 ^ 61) with hlt | hge
+    · rw [Nat.div_eq_of_lt hlt, Nat.mod_eq_of_lt hlt]; exact Nat.le_of_lt_succ hlt
+    · obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le hge
+      have hj : j < P61 := Nat.lt_of_add_lt_add_left hslt
+      have hj2 : j < 2 ^ 61 := Nat.lt_succ_of_lt hj
+      rw [Nat.add_mod_left, Nat.add_div_left _ (by decide), Nat.mod_eq_of_lt hj2, Nat.div_eq_of_lt hj2]
+      exact hj
+  -- Primality eliminates the corner case `P61`.
+  have hne : (p61MulNoSubBv a b).toNat ≠ P61 := by
     intro hEq
-    have hZero : (a.toNat * b.toNat) % P61 = 0 := by
-      change P % P61 = 0; rw [hP_mod, hEq, Nat.mod_self]
-    have hPpos : 0 < P := by
-      rw [hP_eq, hEq]; exact Nat.lt_of_lt_of_le (by decide : 0 < P61) (Nat.le_add_right _ _)
-    rcases (PhysProofISA.ItsCrypto.mul_mod_prime_eq_zero_iff PhysProofISA.ItsCrypto.p61_prime a.toNat b.toNat).mp hZero with ha0 | hb0
-    · rw [Nat.mod_eq_of_lt ha] at ha0
-      have hP0 : P = 0 := by show a.toNat * b.toNat = 0; rw [ha0, Nat.zero_mul]
-      exact Nat.ne_of_gt hPpos hP0
-    · rw [Nat.mod_eq_of_lt hb] at hb0
-      have hP0 : P = 0 := by show a.toNat * b.toNat = 0; rw [hb0, Nat.mul_zero]
-      exact Nat.ne_of_gt hPpos hP0
-  have ht_lt : t.toNat < P61 := Nat.lt_of_le_of_ne ht_le_P61 ht_ne_P61
+    have h0 : a.toNat * b.toNat = 0 := by
+      rw [hEq, Nat.mod_self] at hmod
+      rcases (PhysProofISA.ItsCrypto.mul_mod_prime_eq_zero_iff PhysProofISA.ItsCrypto.p61_prime a.toNat b.toNat).mp hmod with h | h
+      · rw [Nat.mod_eq_of_lt ha] at h; rw [h, Nat.zero_mul]
+      · rw [Nat.mod_eq_of_lt hb] at h; rw [h, Nat.mul_zero]
+    rw [ht, h0] at hEq; exact absurd hEq (by decide)
+  have hlt := Nat.lt_of_le_of_ne hle hne
   apply BitVec.eq_of_toNat_eq
-  rw [BitVec.toNat_ofNat, hP_mod, Nat.mod_eq_of_lt ht_lt, Nat.mod_eq_of_lt (Nat.lt_trans ht_lt p61_lt_2p64C)]
+  rw [BitVec.toNat_ofNat, hmod, Nat.mod_eq_of_lt hlt, Nat.mod_eq_of_lt (Nat.lt_trans hlt p61_lt_2p64C)]
 
 /-- Dataflow of `opt_p61_mul_words`. The product of `8 * a` and `b` has high word `a * b / 2^61`, and
     in the sum of the low word and `8 * hi` the carry out of bit 63 is the end-around carry of the
@@ -1086,47 +1053,38 @@ private def shl3P61MulBv (a b : BitVec 64) : BitVec 64 :=
   let c  : BitVec 64 := if BitVec.ult s h3 then 1#64 else 0#64
   (s >>> 3) + c
 
+/-- The carry out of bit 61 shows as a sum below the second summand. -/
+private theorem p61_wrapC {u v : Nat} (hu : u < 2 ^ 61) (hv : v < 2 ^ 61) :
+    (if 8 * ((u + v) % 2 ^ 61) < 8 * v then 1 else 0) = (u + v) / 2 ^ 61 := by
+  rcases Nat.lt_or_ge (u + v) (2 ^ 61) with h | h
+  · rw [Nat.mod_eq_of_lt h, Nat.div_eq_of_lt h, ite_eq_right (Nat.not_lt.mpr (Nat.mul_le_mul_left 8 (Nat.le_add_left v u)))]
+  · obtain ⟨j, hj⟩ := Nat.exists_eq_add_of_le h
+    have hjv : j < v := Nat.lt_of_add_lt_add_left (hj ▸ Nat.add_lt_add_right hu v)
+    have hj2 := Nat.lt_trans hjv hv
+    rw [hj, Nat.add_mod_left, Nat.add_div_left _ (by decide), Nat.mod_eq_of_lt hj2, Nat.div_eq_of_lt hj2,
+      ite_eq_left (Nat.mul_lt_mul_of_pos_left hjv (by decide))]
+
 private theorem shl3P61MulBv_toNat (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
     (shl3P61MulBv a b).toNat =
       (let s := a.toNat * b.toNat % 2 ^ 61 + a.toNat * b.toNat / 2 ^ 61; s % 2 ^ 61 + s / 2 ^ 61) := by
-  obtain ⟨hhi, hlo, hPle⟩ := p61_shl3_prodC a b ha hb
+  obtain ⟨hhi, hlo⟩ := p61_shl3_prodC a b ha hb
+  have hv := p61_prod_div_ltC ha hb
   simp only [shl3P61MulBv]
   generalize a.toNat * b.toNat = P at *
   generalize BitVec.ofNat 64 (((a <<< 3).toNat * b.toNat) >>> 64) = hi at *
   generalize (a <<< 3) * b = lo at *
-  have hh3 : (hi <<< 3).toNat = 8 * (P / 2 ^ 61) := by
-    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, hhi]; omega
-  generalize hi <<< 3 = h3 at *
-  have hs : (lo + h3).toNat = (8 * (P % 2 ^ 61) + 8 * (P / 2 ^ 61)) % 2 ^ 64 := by
-    rw [BitVec.toNat_add, hlo, hh3]
-  generalize lo + h3 = s at *
-  have hc : (if BitVec.ult s h3 then 1#64 else 0#64 : BitVec 64).toNat = if s.toNat < h3.toNat then 1 else 0 := by
-    simp only [BitVec.ult, decide_eq_true_eq]; split <;> rfl
   have hu : P % 2 ^ 61 < 2 ^ 61 := Nat.mod_lt _ (by decide)
-  have hv : P / 2 ^ 61 < 2 ^ 61 := by omega
-  have h8 : ∀ t : Nat, 8 * t % 2 ^ 64 = 8 * (t % 2 ^ 61) := fun t => Nat.mul_mod_mul_left 8 t (2 ^ 61)
-  rw [BitVec.toNat_add, hc, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hs, hh3, ← Nat.mul_add, h8]
-  clear hhi hlo hPle hh3 hs hc h8
-  generalize P % 2 ^ 61 = u at *
-  generalize P / 2 ^ 61 = v at *
-  rcases Nat.lt_or_ge (u + v) (2 ^ 61) with h | h
-  · rw [Nat.mod_eq_of_lt h, ite_eq_right (by omega)]; omega
-  · rw [Nat.mod_eq_sub_mod h, Nat.mod_eq_of_lt (by omega : u + v - 2 ^ 61 < 2 ^ 61), ite_eq_left (by omega)]; omega
-
-private theorem p61MulNoSubBv_toNat (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.toNat < P61) :
-    (p61MulNoSubBv a b).toNat =
-      (let s := a.toNat * b.toNat % 2 ^ 61 + a.toNat * b.toNat / 2 ^ 61; s % 2 ^ 61 + s / 2 ^ 61) := by
-  have hpd := p61_prod_decompC a b ha hb
-  dsimp only at hpd
-  simp only [p61MulNoSubBv]
-  generalize a.toNat * b.toNat = P at *
-  generalize (a * b) &&& P61_BV = r0 at *
-  generalize (BitVec.ofNat 64 (P >>> 64)) <<< 3 ||| (a * b) >>> 61 = r1 at *
-  have hs : (r0 + r1).toNat = r0.toNat + r1.toNat := by rw [BitVec.toNat_add]; omega
-  have h0 : r0.toNat = P % 2 ^ 61 := by omega
-  have h1 : r1.toNat = P / 2 ^ 61 := by omega
-  rw [BitVec.toNat_add, bv64_and_P61_toNatC, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hs, h0, h1]
-  omega
+  have hh3 : (hi <<< 3).toNat = 8 * (P / 2 ^ 61) := by
+    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, hhi, Nat.mul_comm]
+    exact Nat.mod_eq_of_lt (Nat.mul_lt_mul_of_pos_left hv (by decide))
+  have hs : (lo + hi <<< 3).toNat = 8 * ((P % 2 ^ 61 + P / 2 ^ 61) % 2 ^ 61) := by
+    rw [BitVec.toNat_add, hlo, hh3, ← Nat.mul_add]; exact Nat.mul_mod_mul_left 8 _ (2 ^ 61)
+  have hc : (if BitVec.ult (lo + hi <<< 3) (hi <<< 3) then 1#64 else 0#64 : BitVec 64).toNat = (P % 2 ^ 61 + P / 2 ^ 61) / 2 ^ 61 := by
+    rw [← p61_wrapC hu hv, ← hs, ← hh3]; simp only [BitVec.ult, decide_eq_true_eq]; split <;> rfl
+  rw [BitVec.toNat_add, hc, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hs, show (2 : Nat) ^ 3 = 8 from rfl,
+    Nat.mul_div_cancel_left _ (by decide)]
+  exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.add_lt_add_of_lt_of_le (Nat.mod_lt _ (by decide))
+    (Nat.div_le_div_right (Nat.le_of_lt (Nat.add_lt_add hu hv)))) (by decide))
 
 /-- For all `a, b < P61`, `shl3P61MulBv` is the canonical product in the field with `2^61 - 1`
     elements. It equals the double fold of `p61MulNoSubBv`, so primality of `P61` again rules out the
@@ -1189,8 +1147,8 @@ theorem opt_p61_mul_body_valid_frame (st : Stage3State) (a b : BitVec 64)
   · intro r hr; change regGetC regs' r = regGetC st.regs r; exact hFr r (calleeSaved_not_aregC r hr)
 
 private theorem calleeSaved_not_p61_scratchC (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
-    r ≠ 5#5 ∧ r ≠ 6#5 ∧ r ≠ 7#5 ∧ r ≠ 10#5 ∧ r ≠ 28#5 := by
-  revert r hr; decide
+    r ≠ 5#5 ∧ r ≠ 6#5 ∧ r ≠ 7#5 ∧ r ≠ 10#5 ∧ r ≠ 28#5 :=
+  ⟨calleeSaved_neC hr rfl, calleeSaved_neC hr rfl, calleeSaved_neC hr rfl, calleeSaved_neC hr rfl, calleeSaved_neC hr rfl⟩
 
 private theorem regGetC_regSetC_eq (regs : BitVec 5 → BitVec 64) (rd : BitVec 5) (v : BitVec 64)
     (hrd : rd ≠ 0#5) : regGetC (regSetC regs rd v) rd = v := by
@@ -1214,21 +1172,21 @@ private theorem runAluC_p61MulRoutine (regs : BitVec 5 → BitVec 64) :
       regGetC regs' 10#5 = p61MulBv (regGetC regs 10#5) (regGetC regs 11#5) ∧
       ∀ r, r ≠ 5#5 → r ≠ 6#5 → r ≠ 7#5 → r ≠ 10#5 → r ≠ 28#5 →
         regGetC regs' r = regGetC regs r := by
-  have d0  : decodeStage3 (encAddi  REG_T3 REG_X0 (-1#12)) = .base (.addi REG_T3 REG_X0 (-1#12)) := by decide
-  have d1  : decodeStage3 (encSrli  REG_T3 REG_T3 3#6)     = .base (.srli REG_T3 REG_T3 3#6)     := by decide
-  have d2  : decodeStage3 (encMul   REG_T0 REG_A0 REG_A1)  = .mul REG_T0 REG_A0 REG_A1           := by decide
-  have d3  : decodeStage3 (encMulhu REG_T1 REG_A0 REG_A1)  = .mulhu REG_T1 REG_A0 REG_A1         := by decide
-  have d4  : decodeStage3 (encAnd   REG_T2 REG_T0 REG_T3)  = .base (.and REG_T2 REG_T0 REG_T3)   := by decide
-  have d5  : decodeStage3 (encSrli  REG_T0 REG_T0 61#6)    = .base (.srli REG_T0 REG_T0 61#6)    := by decide
-  have d6  : decodeStage3 (encSlli  REG_T1 REG_T1 3#6)     = .base (.slli REG_T1 REG_T1 3#6)     := by decide
-  have d7  : decodeStage3 (encOr    REG_T1 REG_T1 REG_T0)  = .base (.or REG_T1 REG_T1 REG_T0)    := by decide
-  have d8  : decodeStage3 (encAdd   REG_T0 REG_T2 REG_T1)  = .base (.add REG_T0 REG_T2 REG_T1)   := by decide
-  have d9  : decodeStage3 (encAnd   REG_T1 REG_T0 REG_T3)  = .base (.and REG_T1 REG_T0 REG_T3)   := by decide
-  have d10 : decodeStage3 (encAdd   REG_A0 REG_T1 REG_T0)  = .base (.add REG_A0 REG_T1 REG_T0)   := by decide
-  have d11 : decodeStage3 (encSltu  REG_T0 REG_A0 REG_T3)  = .base (.sltu REG_T0 REG_A0 REG_T3)  := by decide
-  have d12 : decodeStage3 (encAddi  REG_T0 REG_T0 (-1#12)) = .base (.addi REG_T0 REG_T0 (-1#12)) := by decide
-  have d13 : decodeStage3 (encAnd   REG_T0 REG_T0 REG_T3)  = .base (.and REG_T0 REG_T0 REG_T3)   := by decide
-  have d14 : decodeStage3 (encSub   REG_A0 REG_A0 REG_T0)  = .base (.sub REG_A0 REG_A0 REG_T0)   := by decide
+  have d0  : decodeStage3 (encAddi  REG_T3 REG_X0 (-1#12)) = .base (.addi REG_T3 REG_X0 (-1#12)) := rfl
+  have d1  : decodeStage3 (encSrli  REG_T3 REG_T3 3#6)     = .base (.srli REG_T3 REG_T3 3#6)     := rfl
+  have d2  : decodeStage3 (encMul   REG_T0 REG_A0 REG_A1)  = .mul REG_T0 REG_A0 REG_A1           := rfl
+  have d3  : decodeStage3 (encMulhu REG_T1 REG_A0 REG_A1)  = .mulhu REG_T1 REG_A0 REG_A1         := rfl
+  have d4  : decodeStage3 (encAnd   REG_T2 REG_T0 REG_T3)  = .base (.and REG_T2 REG_T0 REG_T3)   := rfl
+  have d5  : decodeStage3 (encSrli  REG_T0 REG_T0 61#6)    = .base (.srli REG_T0 REG_T0 61#6)    := rfl
+  have d6  : decodeStage3 (encSlli  REG_T1 REG_T1 3#6)     = .base (.slli REG_T1 REG_T1 3#6)     := rfl
+  have d7  : decodeStage3 (encOr    REG_T1 REG_T1 REG_T0)  = .base (.or REG_T1 REG_T1 REG_T0)    := rfl
+  have d8  : decodeStage3 (encAdd   REG_T0 REG_T2 REG_T1)  = .base (.add REG_T0 REG_T2 REG_T1)   := rfl
+  have d9  : decodeStage3 (encAnd   REG_T1 REG_T0 REG_T3)  = .base (.and REG_T1 REG_T0 REG_T3)   := rfl
+  have d10 : decodeStage3 (encAdd   REG_A0 REG_T1 REG_T0)  = .base (.add REG_A0 REG_T1 REG_T0)   := rfl
+  have d11 : decodeStage3 (encSltu  REG_T0 REG_A0 REG_T3)  = .base (.sltu REG_T0 REG_A0 REG_T3)  := rfl
+  have d12 : decodeStage3 (encAddi  REG_T0 REG_T0 (-1#12)) = .base (.addi REG_T0 REG_T0 (-1#12)) := rfl
+  have d13 : decodeStage3 (encAnd   REG_T0 REG_T0 REG_T3)  = .base (.and REG_T0 REG_T0 REG_T3)   := rfl
+  have d14 : decodeStage3 (encSub   REG_A0 REG_A0 REG_T0)  = .base (.sub REG_A0 REG_A0 REG_T0)   := rfl
   let a    : BitVec 64 := regGetC regs REG_A0
   let b    : BitVec 64 := regGetC regs REG_A1
   let all1 : BitVec 64 := (-1#12).signExtend 64
@@ -1412,8 +1370,7 @@ private theorem p61MulBv_exactC (a b : BitVec 64) (ha : a.toNat < P61) (hb : b.t
   have hv := (PhysProofISA.ItsCrypto.fpMul P61 ⟨a.toNat, ha⟩ ⟨b.toNat, hb⟩).isLt
   have hlt : (BitVec.ofNat 64 (PhysProofISA.ItsCrypto.fpMul P61 ⟨a.toNat, ha⟩ ⟨b.toNat, hb⟩).val).toNat < 2 * P61 := by
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans hv p61_lt_2p64C)]
-    have : 0 < P61 := by decide
-    omega
+    exact Nat.lt_of_lt_of_le hv (by decide)
   rw [p61CondSub_exact _ hlt]
   congr 1
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans hv p61_lt_2p64C), Nat.mod_eq_of_lt hv]
@@ -1498,23 +1455,23 @@ private theorem ref_p61_mod_reduce_words_eq :
 private theorem opt_p61_mod_reduce_words_eq :
     opt_p61_mod_reduce_words = opt_p61_mod_reduce_body ++ [0x00008067#32] := rfl
 
-private theorem dec_gm0 : decodeStage3 0x00900693#32 = .base (.addi 13#5 0#5 9#12) := by decide
-private theorem dec_gm1 : decodeStage3 0x02D53733#32 = .mulhu 14#5 10#5 13#5 := by decide
-private theorem dec_gm2 : decodeStage3 0x40E50833#32 = .base (.sub 16#5 10#5 14#5) := by decide
-private theorem dec_gm3 : decodeStage3 0x00185813#32 = .base (.srli 16#5 16#5 1#6) := by decide
-private theorem dec_gm4 : decodeStage3 0x00E80733#32 = .base (.add 14#5 16#5 14#5) := by decide
-private theorem dec_gm5 : decodeStage3 0x03C75713#32 = .base (.srli 14#5 14#5 60#6) := by decide
-private theorem dec_gm6 : decodeStage3 0x00E50533#32 = .base (.add 10#5 10#5 14#5) := by decide
-private theorem dec_gm7 : decodeStage3 0x03D71713#32 = .base (.slli 14#5 14#5 61#6) := by decide
-private theorem dec_gm8 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := by decide
+private theorem dec_gm0 : decodeStage3 0x00900693#32 = .base (.addi 13#5 0#5 9#12) := rfl
+private theorem dec_gm1 : decodeStage3 0x02D53733#32 = .mulhu 14#5 10#5 13#5 := rfl
+private theorem dec_gm2 : decodeStage3 0x40E50833#32 = .base (.sub 16#5 10#5 14#5) := rfl
+private theorem dec_gm3 : decodeStage3 0x00185813#32 = .base (.srli 16#5 16#5 1#6) := rfl
+private theorem dec_gm4 : decodeStage3 0x00E80733#32 = .base (.add 14#5 16#5 14#5) := rfl
+private theorem dec_gm5 : decodeStage3 0x03C75713#32 = .base (.srli 14#5 14#5 60#6) := rfl
+private theorem dec_gm6 : decodeStage3 0x00E50533#32 = .base (.add 10#5 10#5 14#5) := rfl
+private theorem dec_gm7 : decodeStage3 0x03D71713#32 = .base (.slli 14#5 14#5 61#6) := rfl
+private theorem dec_gm8 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := rfl
 
-private theorem dec_mod0 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := by decide
-private theorem dec_mod1 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
-private theorem dec_mod2 : decodeStage3 0x00150513#32 = .base (.addi 10#5 10#5 1#12) := by decide
-private theorem dec_mod3 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := by decide
-private theorem dec_mod4 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := by decide
-private theorem dec_mod5 : decodeStage3 0x00A5B5B3#32 = .base (.sltu 11#5 11#5 10#5) := by decide
-private theorem dec_mod6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := by decide
+private theorem dec_mod0 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := dec_mac06
+private theorem dec_mod1 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := dec_mac05
+private theorem dec_mod2 : decodeStage3 0x00150513#32 = .base (.addi 10#5 10#5 1#12) := rfl
+private theorem dec_mod3 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := dec_mac00
+private theorem dec_mod4 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := dec_mac03
+private theorem dec_mod5 : decodeStage3 0x00A5B5B3#32 = .base (.sltu 11#5 11#5 10#5) := rfl
+private theorem dec_mod6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := rfl
 
 private def gmRed64C (x : BitVec 64) : BitVec 64 :=
   let t1 := BitVec.ofNat 64 ((x.toNat * 9) >>> 64)
@@ -1532,7 +1489,7 @@ private theorem gmRed64C_exact (x : BitVec 64) :
   unfold gmRed64C
   have hx : x.toNat < 2 ^ 64 := x.isLt
   have ht1_lt9 : (x.toNat * 9) / 2 ^ 64 < 9 :=
-    Nat.div_lt_of_lt_mul (Nat.mul_lt_mul_of_pos_right hx (by decide))
+    div_ltC (by decide) (Nat.mul_lt_mul_of_pos_right hx (by decide))
   have ht1 : (BitVec.ofNat 64 ((x.toNat * 9) >>> 64)).toNat = (x.toNat * 9) / 2 ^ 64 := by
     simp only [BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
     exact Nat.mod_eq_of_lt (Nat.lt_trans ht1_lt9 (by decide))
@@ -1550,7 +1507,7 @@ private theorem gmRed64C_exact (x : BitVec 64) :
       rw [Nat.two_mul, ← Nat.add_assoc, Nat.sub_add_cancel ht1_le_x]
     rw [hxt, Nat.add_mul_div_left _ _ (by decide)]
   have ht2_lt64 : (x.toNat + (x.toNat * 9) / 2 ^ 64) / 2 < 2 ^ 64 :=
-    Nat.div_lt_of_lt_mul (Nat.lt_trans (Nat.add_lt_add hx ht1_lt9) (by decide : 2 ^ 64 + 9 < 2 * 2 ^ 64))
+    div_ltC (by decide) (Nat.lt_trans (Nat.add_lt_add hx ht1_lt9) (by decide : 2 ^ 64 + 9 < 2 * 2 ^ 64))
   have ht2 : (((x - BitVec.ofNat 64 ((x.toNat * 9) >>> 64)) >>> 1) + BitVec.ofNat 64 ((x.toNat * 9) >>> 64)).toNat =
       (x.toNat + (x.toNat * 9) / 2 ^ 64) / 2 := by
     rw [BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, hsub, ht1,
@@ -1561,7 +1518,7 @@ private theorem gmRed64C_exact (x : BitVec 64) :
   have hx_eq : x.toNat = q * P61 + r := by rw [Nat.mul_comm]; exact (Nat.div_add_mod x.toNat P61).symm
   have hr_lt : r < P61 := Nat.mod_lt _ (by decide)
   have hq_le8 : q ≤ 8 :=
-    Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.lt_trans hx (by decide : 2 ^ 64 < P61 * 9)))
+    Nat.le_of_lt_succ (div_ltC (by decide) (Nat.lt_trans hx (by decide : 2 ^ 64 < P61 * 9)))
   have hq_le_t1 : q ≤ (x.toNat * 9) / 2 ^ 64 := by
     have h1 : q * 2 ^ 64 ≤ q * (P61 * 9) := Nat.mul_le_mul_left q (by decide)
     have h2 : q * (P61 * 9) ≤ x.toNat * 9 := by
@@ -1584,7 +1541,7 @@ private theorem gmRed64C_exact (x : BitVec 64) :
           Nat.add_le_add_left hB _
         rw [show (q + 2) * 2 ^ 64 = (q + 1) * 2 ^ 64 + 2 ^ 64 by rw [show q + 2 = (q + 1) + 1 from rfl, Nat.add_mul, Nat.one_mul]]
         exact Nat.le_trans hA hC
-      exact Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.mul_comm (q + 2) (2 ^ 64) ▸ Nat.lt_of_lt_of_le h9 hbd))
+      exact Nat.le_of_lt_succ (div_ltC (by decide) (Nat.mul_comm (q + 2) (2 ^ 64) ▸ Nat.lt_of_lt_of_le h9 hbd))
   have hqv : qv.toNat = q := by
     dsimp only [qv]
     rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, ht2, Nat.div_div_eq_div_mul,
@@ -1608,7 +1565,7 @@ private theorem gmRed64C_exact (x : BitVec 64) :
         _ < q * P61 + (P61 + (q + 1)) := h2
         _ = (q + 1) * 2 ^ 61 := h3
     exact Nat.le_antisymm
-      (Nat.le_of_lt_succ (Nat.div_lt_of_lt_mul (Nat.mul_comm (q + 1) (2 ^ 61) ▸ hHi)))
+      (Nat.le_of_lt_succ (div_ltC (by decide) (Nat.mul_comm (q + 1) (2 ^ 61) ▸ hHi)))
       ((Nat.le_div_iff_mul_le (by decide)).mpr hLo)
   have hAddOfNat : ∀ m n : Nat, BitVec.ofNat 64 (m + n) = BitVec.ofNat 64 m + BitVec.ofNat 64 n := fun m n => by
     apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.add_mod]
@@ -1639,7 +1596,7 @@ theorem shiftedModP61Bv_exact (x : BitVec 64) :
   have hdecomp : x.toNat = hi * 2 ^ 61 + lo := by
     rw [Nat.mul_comm]; exact (Nat.div_add_mod x.toNat (2 ^ 61)).symm
   have hlo_lt : lo < 2 ^ 61 := Nat.mod_lt _ (by decide)
-  have hhi_lt : hi < 8 := Nat.div_lt_of_lt_mul (by show x.toNat < 2 ^ 61 * 8; exact x.isLt)
+  have hhi_lt : hi < 8 := div_ltC (by decide) (by show x.toNat < 2 ^ 61 * 8; exact x.isLt)
   have hhiBv : (x >>> 61).toNat = hi := by
     rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
   have hs : ((x + x >>> 61 + 1#64) <<< 3 >>> 3).toNat = (lo + hi + 1) % 2 ^ 61 := by
@@ -1830,16 +1787,16 @@ private theorem ref_p61_add_mod_words_eq :
 private theorem opt_p61_add_mod_words_eq :
     opt_p61_add_mod_words = opt_p61_add_mod_body ++ [0x00008067#32] := rfl
 
-private theorem dec_add_r0 : decodeStage3 0xFFF00613#32 = .base (.addi 12#5 0#5 (-1#12)) := by decide
-private theorem dec_add_r1 : decodeStage3 0x00365613#32 = .base (.srli 12#5 12#5 3#6) := by decide
-private theorem dec_add_r3 : decodeStage3 0x00C535B3#32 = .base (.sltu 11#5 10#5 12#5) := by decide
-private theorem dec_add_r4 : decodeStage3 0xFFF58593#32 = .base (.addi 11#5 11#5 (-1#12)) := by decide
-private theorem dec_add_r5 : decodeStage3 0x00C5F5B3#32 = .base (.and 11#5 11#5 12#5) := by decide
-private theorem dec_add_r6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := by decide
+private theorem dec_add_r0 : decodeStage3 0xFFF00613#32 = .base (.addi 12#5 0#5 (-1#12)) := rfl
+private theorem dec_add_r1 : decodeStage3 0x00365613#32 = .base (.srli 12#5 12#5 3#6) := rfl
+private theorem dec_add_r3 : decodeStage3 0x00C535B3#32 = .base (.sltu 11#5 10#5 12#5) := rfl
+private theorem dec_add_r4 : decodeStage3 0xFFF58593#32 = .base (.addi 11#5 11#5 (-1#12)) := rfl
+private theorem dec_add_r5 : decodeStage3 0x00C5F5B3#32 = .base (.and 11#5 11#5 12#5) := rfl
+private theorem dec_add_r6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := dec_mod6
 
-private theorem dec_add_o1 : decodeStage3 0x00150593#32 = .base (.addi 11#5 10#5 1#12) := by decide
-private theorem dec_add_o2 : decodeStage3 0x03D5D593#32 = .base (.srli 11#5 11#5 61#6) := by decide
-private theorem dec_add_o5 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := by decide
+private theorem dec_add_o1 : decodeStage3 0x00150593#32 = .base (.addi 11#5 10#5 1#12) := rfl
+private theorem dec_add_o2 : decodeStage3 0x03D5D593#32 = .base (.srli 11#5 11#5 61#6) := dec_mac09
+private theorem dec_add_o5 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := dec_mac03
 
 private def p61AddShiftBv (a b : BitVec 64) : BitVec 64 :=
   let s := a + b
@@ -2048,17 +2005,17 @@ private theorem ref_ct_select64_words_eq :
 private theorem opt_ct_select64_words_eq :
     opt_ct_select64_words = opt_ct_select64_body ++ [0x00008067#32] := rfl
 
-private theorem dec_sel0 : decodeStage3 0x00A03533#32 = .base (.sltu 10#5 0#5 10#5) := by decide
-private theorem dec_sel1 : decodeStage3 0x40A00533#32 = .base (.sub 10#5 0#5 10#5) := by decide
-private theorem dec_sel_o0 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1#12) := by decide
-private theorem dec_sel_o1 : decodeStage3 0xFFF50513#32 = .base (.addi 10#5 10#5 (-1#12)) := by decide
-private theorem dec_sel_r2 : decodeStage3 0x00A5F5B3#32 = .base (.and 11#5 11#5 10#5) := by decide
-private theorem dec_sel_r3 : decodeStage3 0xFFF54513#32 = .base (.xori 10#5 10#5 (-1#12)) := by decide
-private theorem dec_sel_r4 : decodeStage3 0x00A67633#32 = .base (.and 12#5 12#5 10#5) := by decide
-private theorem dec_sel_r5 : decodeStage3 0x00C5E533#32 = .base (.or 10#5 11#5 12#5) := by decide
-private theorem dec_sel_o2 : decodeStage3 0x00C5C5B3#32 = .base (.xor 11#5 11#5 12#5) := by decide
-private theorem dec_sel_o3 : decodeStage3 0x00B57533#32 = .base (.and 10#5 10#5 11#5) := by decide
-private theorem dec_sel_o4 : decodeStage3 0x00C54533#32 = .base (.xor 10#5 10#5 12#5) := by decide
+private theorem dec_sel0 : decodeStage3 0x00A03533#32 = .base (.sltu 10#5 0#5 10#5) := rfl
+private theorem dec_sel1 : decodeStage3 0x40A00533#32 = .base (.sub 10#5 0#5 10#5) := rfl
+private theorem dec_sel_o0 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1#12) := rfl
+private theorem dec_sel_o1 : decodeStage3 0xFFF50513#32 = .base (.addi 10#5 10#5 (-1#12)) := rfl
+private theorem dec_sel_r2 : decodeStage3 0x00A5F5B3#32 = .base (.and 11#5 11#5 10#5) := rfl
+private theorem dec_sel_r3 : decodeStage3 0xFFF54513#32 = .base (.xori 10#5 10#5 (-1#12)) := rfl
+private theorem dec_sel_r4 : decodeStage3 0x00A67633#32 = .base (.and 12#5 12#5 10#5) := rfl
+private theorem dec_sel_r5 : decodeStage3 0x00C5E533#32 = .base (.or 10#5 11#5 12#5) := rfl
+private theorem dec_sel_o2 : decodeStage3 0x00C5C5B3#32 = .base (.xor 11#5 11#5 12#5) := rfl
+private theorem dec_sel_o3 : decodeStage3 0x00B57533#32 = .base (.and 10#5 10#5 11#5) := rfl
+private theorem dec_sel_o4 : decodeStage3 0x00C54533#32 = .base (.xor 10#5 10#5 12#5) := rfl
 
 private theorem ct_mask_of_nonzero (c : BitVec 64) :
     (0#64 - (if BitVec.ult 0#64 c then 1#64 else 0#64)) = if c != 0#64 then -1#64 else 0#64 := by
@@ -2068,7 +2025,7 @@ private theorem ct_mask_of_nonzero (c : BitVec 64) :
       cases hz : c.toNat with
       | zero => exact absurd (BitVec.eq_of_toNat_eq hz) hc
       | succ _ => exact Nat.succ_pos _
-    have hult : BitVec.ult 0#64 c = true := by unfold BitVec.ult; simp only [BitVec.toNat_ofNat]; exact decide_eq_true (by omega)
+    have hult : BitVec.ult 0#64 c = true := by unfold BitVec.ult; exact decide_eq_true hpos
     have hne : (c != 0#64) = true := bne_iff_ne.mpr hc
     rw [hult, hne]; decide
 
@@ -2083,9 +2040,18 @@ private theorem ct_mask_sltiu_addi (c : BitVec 64) :
       | succ _ => exact Nat.succ_pos _
     have h1s : (1#12).signExtend 64 = 1#64 := by decide
     have hult : BitVec.ult c ((1#12).signExtend 64) = false := by
-      rw [h1s]; unfold BitVec.ult; simp only [BitVec.toNat_ofNat]; exact decide_eq_false (by omega)
+      rw [h1s]; exact decide_eq_false (Nat.not_lt.mpr hpos)
     have hne : (c != 0#64) = true := bne_iff_ne.mpr hc
     rw [hult, hne]; decide
+
+private theorem and_neg_oneC (x : BitVec 64) : x &&& -1#64 = x := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_and, show (-1#64).toNat = 2 ^ 64 - 1 by decide]
+  apply Nat.eq_of_testBit_eq; intro i
+  rw [Nat.testBit_and, testBit_maskC]
+  by_cases hi : i < 64
+  · rw [decide_eq_true hi, Bool.and_true]
+  · rw [decide_eq_false hi, Bool.and_false, Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by decide) (Nat.le_of_not_lt hi)))]
 
 theorem ct_select64_xor_blend_exact (c x y : BitVec 64) :
     ((((if BitVec.ult c ((1#12).signExtend 64) then 1#64 else 0#64) + (-1#12).signExtend 64) &&& (x ^^^ y)) ^^^ y) =
@@ -2093,15 +2059,12 @@ theorem ct_select64_xor_blend_exact (c x y : BitVec 64) :
   rw [ct_mask_sltiu_addi]
   by_cases h : (c != 0#64) = true
   · simp only [h, ↓reduceIte]
-    have hm : (-1#64 &&& (x ^^^ y)) = (x ^^^ y) := by
-      apply BitVec.eq_of_getLsbD_eq; intro i hi
-      have h1 : (-1#64).getLsbD i = true := by
-        rw [BitVec.getLsbD_eq_getElem hi, BitVec.getElem_eq_testBit_toNat]
-        have hv : (-1#64).toNat = 2 ^ 64 - 1 := by decide
-        rw [hv, Nat.testBit_two_pow_sub_one]; exact decide_eq_true hi
-      rw [BitVec.getLsbD_and, h1, Bool.true_and]
-    rw [hm, BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
-  · simp [h]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_xor, BitVec.toNat_and, Nat.and_comm, ← BitVec.toNat_and, and_neg_oneC, BitVec.toNat_xor, Nat.xor_assoc,
+      Nat.xor_self, Nat.xor_zero]
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_xor, BitVec.toNat_and, show (0#64).toNat = 0 from rfl, Nat.zero_and, Nat.zero_xor]
 
 private theorem ct_select64_or_mask_exact (c x y : BitVec 64) :
     ((x &&& (0#64 - (if BitVec.ult 0#64 c then 1#64 else 0#64))) |||
@@ -2110,16 +2073,15 @@ private theorem ct_select64_or_mask_exact (c x y : BitVec 64) :
   rw [ct_mask_of_nonzero]
   have hm1 : (-1#12).signExtend 64 = -1#64 := by decide
   rw [hm1]
-  have hand1 : ∀ z : BitVec 64, (z &&& -1#64) = z := fun z => by
-    apply BitVec.eq_of_getLsbD_eq; intro i hi
-    have h1 : (-1#64).getLsbD i = true := by
-      rw [BitVec.getLsbD_eq_getElem hi, BitVec.getElem_eq_testBit_toNat]
-      have hv : (-1#64).toNat = 2 ^ 64 - 1 := by decide
-      rw [hv, Nat.testBit_two_pow_sub_one]; exact decide_eq_true hi
-    rw [BitVec.getLsbD_and, h1, Bool.and_true]
   by_cases h : (c != 0#64) = true
-  · simp only [h, ↓reduceIte, BitVec.xor_self, BitVec.and_zero, BitVec.or_zero, hand1]
-  · simp only [h, Bool.false_eq_true, ↓reduceIte, BitVec.and_zero, BitVec.zero_xor, BitVec.zero_or, hand1]
+  · simp only [h, ↓reduceIte, and_neg_oneC]
+    apply BitVec.eq_of_toNat_eq
+    rw [show -1#64 ^^^ -1#64 = 0#64 by decide, BitVec.toNat_or, BitVec.toNat_and, show (0#64).toNat = 0 from rfl,
+      Nat.and_zero, Nat.or_zero]
+  · simp only [h, Bool.false_eq_true, ↓reduceIte]
+    apply BitVec.eq_of_toNat_eq
+    rw [show 0#64 ^^^ -1#64 = -1#64 by decide, and_neg_oneC, BitVec.toNat_or, BitVec.toNat_and, show (0#64).toNat = 0 from rfl,
+      Nat.and_zero, Nat.zero_or]
 
 private theorem runReg8C_ref_ct_select (r0 : Reg8C) :
     ∃ r', runReg8C ref_ct_select64_body r0 = some r' ∧
@@ -2264,8 +2226,8 @@ private def opt_ct_is_zero64_body : List (BitVec 32) := opt_ct_is_zero64_words.t
 private theorem opt_ct_eq64_words_eq : opt_ct_eq64_words = opt_ct_eq64_body ++ [0x00008067#32] := rfl
 private theorem opt_ct_is_zero64_words_eq : opt_ct_is_zero64_words = opt_ct_is_zero64_body ++ [0x00008067#32] := rfl
 
-private theorem dec_eq0 : decodeStage3 0x00B54533#32 = .base (.xor 10#5 10#5 11#5) := by decide
-private theorem dec_eq1 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1#12) := by decide
+private theorem dec_eq0 : decodeStage3 0x00B54533#32 = .base (.xor 10#5 10#5 11#5) := rfl
+private theorem dec_eq1 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1#12) := dec_sel_o0
 
 private theorem stepStage3_branch_eqC (st : Stage3State) (w : BitVec 32) (rs1 rs2 : BitVec 5) (off : BitVec 13)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
@@ -2298,8 +2260,8 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
   have hW2 : readU32 (initStage3Mem prog [] []) (MROM_BASE + 8#64) = 0x00008067#32 := hCode 2 _ rfl
   have hW3 : readU32 (initStage3Mem prog [] []) (MROM_BASE + 12#64) = 0x00100513#32 := hCode 3 _ rfl
   have hW4 : readU32 (initStage3Mem prog [] []) (MROM_BASE + 16#64) = 0x00008067#32 := hCode 4 _ rfl
-  have hD1 : decodeStage3 0x00000513#32 = .base (.addi 10#5 0#5 0#12) := by decide
-  have hD3 : decodeStage3 0x00100513#32 = .base (.addi 10#5 0#5 1#12) := by decide
+  have hD1 : decodeStage3 0x00000513#32 = .base (.addi 10#5 0#5 0#12) := rfl
+  have hD3 : decodeStage3 0x00100513#32 = .base (.addi 10#5 0#5 1#12) := rfl
   have hMaskRet : (RustcValidation.RET_ADDR + 0#64) &&& (~~~1#64) = RustcValidation.RET_ADDR := by decide
   have hOff12 : (12#13).signExtend 64 = 12#64 := by decide
   dsimp only [mkRv64CallState]
@@ -2346,7 +2308,7 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
     rw [hRun, hEq]
     refine ⟨rfl, rfl, rfl, by unfold readReg3 regSetC; simp, rfl, ?_, rfl, rfl, rfl, rfl, rfl⟩
     intro r hr; unfold readReg3 regSetC
-    have hne : (r == 10#5) = false := by revert r hr; decide
+    have hne : (r == 10#5) = false := beq_false_of_ne (calleeSaved_neC hr rfl)
     simp [hne]
   · have hEqF : (regGetC regs rs1 == regGetC regs rs2) = false := Bool.eq_false_iff.mpr hEq
     have hEqR : (readReg3 { mem := initStage3Mem prog [] [], pc := MROM_BASE, regs := regs } rs1 ==
@@ -2379,7 +2341,7 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
     rw [hRun, hEqF]
     refine ⟨rfl, rfl, rfl, by unfold readReg3 regSetC; simp, rfl, ?_, rfl, rfl, rfl, rfl, rfl⟩
     intro r hr; unfold readReg3 regSetC
-    have hne : (r == 10#5) = false := by revert r hr; decide
+    have hne : (r == 10#5) = false := beq_false_of_ne (calleeSaved_neC hr rfl)
     simp [hne]
 
 theorem opt_ct_eq64_valid_frame (regs : BitVec 5 → BitVec 64) (x y : BitVec 64)
@@ -2413,7 +2375,7 @@ theorem opt_ct_eq64_abi_equiv :
     LeafFuncEquiv ref_ct_eq64_words opt_ct_eq64_words 6 6 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR) := by
   intro regs hRa
-  have hA := ref_beq_pattern_valid_frame 0x00B50663#32 10#5 11#5 (by decide) regs hRa
+  have hA := ref_beq_pattern_valid_frame 0x00B50663#32 10#5 11#5 rfl regs hRa
   have hB := opt_ct_eq64_valid_frame regs (regs 10#5) (regs 11#5) hRa rfl rfl
   dsimp only at hA hB ⊢
   exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
@@ -2460,7 +2422,7 @@ theorem opt_ct_is_zero64_valid_frame (regs : BitVec 5 → BitVec 64) (x : BitVec
     rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]; change r1.a0 = _
     simp only [r1, r0, hA0]
     have h0 := ct_eq_check_exact x 0#64
-    rwa [BitVec.xor_zero] at h0
+    rwa [show x ^^^ 0#64 = x from BitVec.eq_of_toNat_eq (Nat.xor_zero _)] at h0
   · intro r hr; change regGetC (execRv64Func 6 _).regs r = regGetC regs r
     rw [hEx.2.2.2.1]; exact hFr r (calleeSaved_not_aregC r hr)
 
@@ -2468,7 +2430,7 @@ theorem opt_ct_is_zero64_abi_equiv :
     LeafFuncEquiv ref_ct_is_zero64_words opt_ct_is_zero64_words 6 6 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR) := by
   intro regs hRa
-  have hA := ref_beq_pattern_valid_frame 0x00050663#32 10#5 0#5 (by decide) regs hRa
+  have hA := ref_beq_pattern_valid_frame 0x00050663#32 10#5 0#5 rfl regs hRa
   have hB := opt_ct_is_zero64_valid_frame regs (regs 10#5) hRa rfl
   dsimp only at hA hB ⊢
   exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
