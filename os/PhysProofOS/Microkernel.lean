@@ -162,7 +162,7 @@ def ecallPending (st : SecureState) : Bool :=
   st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U && !st.halted && !st.trapped
 
 /-- Single round-trip microkernel transition:
-    - In `PRIV_U`: executes one real hardware RV64GC instruction via `stepSecure`.
+    - In `PRIV_U`: executes one RV64I instruction via `stepSecure`.
     - On a pending `ECALL`: services the syscall via `handleEcallModel` in one step.
     - Otherwise (another trap, or halted): stays at the fault boundary. The handler's fault path is
       not modelled. -/

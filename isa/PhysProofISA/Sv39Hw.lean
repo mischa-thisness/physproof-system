@@ -3,9 +3,9 @@ import PhysProofISA.Stage3Isa
 /-!
 # PhysProofISA.Sv39Hw — Sv39 translation with every check of the page-table entry
 
-`Sv39Mmu.translateSv39` does not look at `A` and `D` in the entry that maps the page, nor at `mstatus.MXR`. It
-accepts more than hardware, so a statement about all accepted translations is stronger for it. `translateSv39Hw`
-is the same walk of the same machine with the whole check of the entry (`Stage3Isa.pteAllowsHw`).
+`Sv39Mmu.translateSv39` does not look at `A` and `D` in the entry that maps the page, nor at `mstatus.MXR`. With
+`MXR = 0` it accepts more than hardware, so a statement about all accepted translations is stronger for it.
+`translateSv39Hw` is the same walk of the same machine with the whole check of the entry (`Stage3Isa.pteAllowsHw`).
 
 - `translateSv39Hw_to_translateSv39`: with `MXR = 0` every address that the strict translation accepts is accepted
   by `translateSv39`, with the same physical address. For stores and fetches `MXR` does not matter. For loads the

@@ -1,6 +1,6 @@
 import PhysProofISA.Bits
 /-!
-# PhysProofISA.Rv64Isa — Formal RISC-V `rv64gc` (RV64I + Zicsr + 4-Entry Locked PMP + NS16550A UART)
+# PhysProofISA.Rv64Isa — Formal RISC-V RV64I (without `fence` and the `*w` instructions) + Zicsr + 4-Entry Locked PMP + NS16550A UART
 
 Bit-precise operational semantics over `BitVec 64` registers, CSRs (`pmpcfg0`, `pmpaddr0..3`,
 `mstatus`, `misa`, `mtvec`, `mepc`, `mcause`, `mtval`, `mcycle`, `minstret`, `satp`, `sstatus` and those of
@@ -49,7 +49,8 @@ def CSR_MINSTRET : BitVec 12 := 0xB02#12
 
 /-- `misa`, read-only here: `MXL = 2` (RV64) and the letters I (bit 8), M (12), S (18) and U (20). A, C, D
     and F are absent. All models share this constant. `Stage3Isa` and `SocCore` have the whole M extension;
-    `stepSecure` reports M too, but every instruction of M is illegal there. -/
+    `stepSecure` reports M too, but every instruction of M is illegal there. `SocCore` also has non-standard
+    instructions (`custom-0`) and does not report them: X (bit 23) is 0. -/
 def MISA_VALUE : BitVec 64 := 0x8000000000141100#64
 
 /-- RISC-V Privilege Modes (`mstatus.MPP` encoding). -/
@@ -484,7 +485,7 @@ def run (rom : List (BitVec 32)) : Nat → MachineState → MachineState
 
 /-! ### Stage-1 Hardware-Enforced 4-Entry Locked PMP & M/U Isolation Machine Model -/
 
-/-- The CSRs that no other part of the machine depends on, and the offsets of the two counters. -/
+/-- CSRs that only CSR instructions use, except `sepc`, to which `sret` returns, and the offsets of the two counters. -/
 structure Stage3Aux where
   mscratch   : BitVec 64 := 0#64
   menvcfg    : BitVec 64 := 0#64

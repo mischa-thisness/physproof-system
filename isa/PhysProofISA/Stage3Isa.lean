@@ -19,8 +19,10 @@ Phase-1 / Stage-1 / Stage-2 definitions or proofs:
   `mstatus`. All traps go to M-mode.
 - **Live 3-Level Sv39 Virtual-to-Physical Translation (`translateStage3`)** inside `stepStage3`:
   separates Sv39 Page Faults (`mcause = 12/13/15`) from hardware PMP Access Faults
-  (`mcause = 1/5/7`), matching QEMU `virt` and `physproof-live/crates/physproof-riscv/src/lib.rs`
-  byte-for-byte.
+  (`mcause = 1/5/7`).
+
+The test in `scripts/lockstep/` compares `stepStage3` step by step with the core `PhysProofSoC.SocCore`, the core with
+its Rust version `soc-wasm`, and both with the simulator of the official Sail model.
 -/
 
 namespace PhysProofISA.Stage3Isa
@@ -1566,11 +1568,23 @@ theorem stage3_pt_arena_read_ok (st : Stage3State) (priv : BitVec 2)
 /-! ### CSRs hold only legal values, and reserved encodings are refused
 
 The specification gives every WARL field a set of legal values. `CsrLegal` says that the CSRs of the model
-hold such values. It is true after reset, and no step makes it false. -/
+hold such values, those in `aux` included. It is true after reset, and no step makes it false. `mscratch`, `sscratch`,
+`mcause`, `scause`, `mtval`, `stval` and the counters have no clause, because they may hold every value here. -/
+
+/-- Values that the registers in `aux` can hold. -/
+structure AuxValuesLegal (a : Stage3Aux) : Prop where
+  /-- `stvec` has the mode Direct or Vectored. -/
+  stvec : a.stvec.getLsbD 1 = false
+  /-- `sepc` is a multiple of 4. -/
+  sepc : jumpMisaligned a.sepc = false
+  /-- `menvcfg` has no bit except `FIOM` set. -/
+  menvcfg : a.menvcfg &&& ~~~ENVCFG_MASK = 0#64
+  /-- Nor has `senvcfg`. -/
+  senvcfg : a.senvcfg &&& ~~~ENVCFG_MASK = 0#64
 
 /-- Values that the registers of a machine with M, S and U-mode, Sv39 and without the C extension can hold. -/
 structure CsrValuesLegal (priv : BitVec 2) (mstatus mtvec mepc satp pmpcfg0 : BitVec 64)
-    (pmpaddrs : List (BitVec 64)) : Prop where
+    (pmpaddrs : List (BitVec 64)) (regs : Stage3Aux) : Prop where
   /-- The privilege mode is U, S or M. -/
   priv : priv ≠ 2#2
   /-- So is the mode to which `mret` returns. -/
@@ -1587,18 +1601,21 @@ structure CsrValuesLegal (priv : BitVec 2) (mstatus mtvec mepc satp pmpcfg0 : Bi
   pmpcfg : ∀ i : Fin 8, legalPmpCfg (pmpCfgByte8 pmpcfg0 i) = pmpCfgByte8 pmpcfg0 i
   /-- The bits `[63:54]` of every `pmpaddr` register are 0. -/
   pmpaddr : ∀ a ∈ pmpaddrs, a.extractLsb' 54 10 = 0#10
+  /-- `stvec`, `sepc`, `menvcfg` and `senvcfg` have legal values. -/
+  aux : AuxValuesLegal regs
 
-/-- The CSRs and the privilege mode of `st` have legal values. -/
+/-- The CSRs and the privilege mode of `st` have legal values. This covers every CSR that has a register and cannot
+    hold all values. -/
 def CsrLegal (st : Stage3State) : Prop :=
   CsrValuesLegal st.privMode st.mstatus st.mtvec st.mepc st.satp st.pmpcfg0
-    [st.pmpaddr0, st.pmpaddr1, st.pmpaddr2, st.pmpaddr3, st.pmpaddr4, st.pmpaddr5, st.pmpaddr6, st.pmpaddr7]
+    [st.pmpaddr0, st.pmpaddr1, st.pmpaddr2, st.pmpaddr3, st.pmpaddr4, st.pmpaddr5, st.pmpaddr6, st.pmpaddr7] st.aux
 
 /-- The machine starts with legal values. -/
 theorem csrLegal_reset (mRom domACode domBCode : List (BitVec 32)) :
     CsrLegal (mkStage3State mRom domACode domBCode) :=
-  show CsrValuesLegal PRIV_M 0x0000000A00001800#64 0#64 0#64 0#64 0#64 (List.replicate 8 0#64) from
+  show CsrValuesLegal PRIV_M 0x0000000A00001800#64 0#64 0#64 0#64 0#64 (List.replicate 8 0#64) {} from
     ⟨by decide, by decide, by decide, by decide, by decide, Or.inl (by decide), by decide,
-      fun _ ha => List.eq_of_mem_replicate ha ▸ rfl⟩
+      fun _ ha => List.eq_of_mem_replicate ha ▸ rfl, ⟨by decide, by decide, by decide, by decide⟩⟩
 
 private theorem legalPmpCfg_idem (b : BitVec 8) : legalPmpCfg (legalPmpCfg b) = legalPmpCfg b := by
   revert b; decide
@@ -1760,27 +1777,43 @@ private theorem writeReg3_csrLegal {st : Stage3State} (r : BitVec 5) (v : BitVec
     CsrLegal (writeReg3 st r v) :=
   ite_pred h h
 
+private theorem writeAux_legal {a : Stage3Aux} (cnt : BitVec 64) (csr : BitVec 12) (v : BitVec 64)
+    (h : AuxValuesLegal a) : AuxValuesLegal (writeAux a cnt csr v) := by
+  have hf : v &&& ENVCFG_MASK &&& ~~~ENVCFG_MASK = 0#64 := by
+    rw [BitVec.and_assoc, show ENVCFG_MASK &&& ~~~ENVCFG_MASK = 0#64 by decide, BitVec.and_zero]
+  unfold writeAux
+  repeat' split
+  all_goals first
+    | exact h
+    | exact ⟨h.stvec, h.sepc, h.menvcfg, h.senvcfg⟩
+    | exact ⟨h.stvec, h.sepc, hf, h.senvcfg⟩
+    | exact ⟨h.stvec, h.sepc, h.menvcfg, hf⟩
+    | exact ⟨legalTvec_mode _ h.stvec, h.sepc, h.menvcfg, h.senvcfg⟩
+    | exact ⟨h.stvec, jumpMisaligned_mask _, h.menvcfg, h.senvcfg⟩
+
 private theorem writeCsr3_csrLegal {st : Stage3State} (csr : BitVec 12) (v : BitVec 64) (h : CsrLegal st) :
     CsrLegal (writeCsr3 st csr v) := by
   have ha := fun k => mem_set_legal k h.pmpaddr (pmpaddr_mask v)
   unfold writeCsr3
   refine ite_pred ⟨h.priv, legalMstatus_mpp _ _, (legalMstatus_fixed _ _).trans h.mstatus, h.mtvec, h.mepc, h.satp,
-    h.pmpcfg, h.pmpaddr⟩ ?_
-  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, legalTvec_mode _ h.mtvec, h.mepc, h.satp, h.pmpcfg, h.pmpaddr⟩ ?_
-  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, jumpMisaligned_mask _, h.satp, h.pmpcfg, h.pmpaddr⟩ ?_
+    h.pmpcfg, h.pmpaddr, h.aux⟩ ?_
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, legalTvec_mode _ h.mtvec, h.mepc, h.satp, h.pmpcfg, h.pmpaddr, h.aux⟩ ?_
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, jumpMisaligned_mask _, h.satp, h.pmpcfg, h.pmpaddr, h.aux⟩ ?_
   refine ite_pred h (ite_pred h ?_)
-  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, writePmpCfg0Locked_legal _ h.pmpcfg, h.pmpaddr⟩ ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 0⟩) ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 1⟩) ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 2⟩) ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 3⟩) ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 4⟩) ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 5⟩) ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 6⟩) ?_
-  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 7⟩) ?_
-  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, legalSatp_mode _ h.satp, h.pmpcfg, h.pmpaddr⟩ ?_
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, writePmpCfg0Locked_legal _ h.pmpcfg, h.pmpaddr,
+    h.aux⟩ ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 0, h.aux⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 1, h.aux⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 2, h.aux⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 3, h.aux⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 4, h.aux⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 5, h.aux⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 6, h.aux⟩) ?_
+  refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 7, h.aux⟩) ?_
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, legalSatp_mode _ h.satp, h.pmpcfg, h.pmpaddr, h.aux⟩ ?_
   exact ite_pred ⟨h.priv, legalMstatus_mpp _ _, (legalMstatus_fixed _ _).trans h.mstatus, h.mtvec, h.mepc, h.satp,
-    h.pmpcfg, h.pmpaddr⟩ h
+    h.pmpcfg, h.pmpaddr, h.aux⟩
+    ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, h.pmpaddr, writeAux_legal _ _ _ h.aux⟩
 
 private theorem trap3_csrLegal {st : Stage3State} (cause tval : BitVec 64) (h : CsrLegal st)
     (hpc : jumpMisaligned st.pc = false) : CsrLegal (trap3 st cause tval) := by
@@ -1788,8 +1821,10 @@ private theorem trap3_csrLegal {st : Stage3State} (cause tval : BitVec 64) (h : 
   have hm : (mstatusTrap st.mstatus st.privMode).extractLsb' 11 2 ≠ 2#2 := by
     rw [mstatusTrap_mpp]; exact h.priv
   exact ite_pred
-    ⟨(by decide : PRIV_M ≠ 2#2), hm, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr⟩
-    ⟨(by decide : PRIV_M ≠ 2#2), hm, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr⟩
+    ⟨(by decide : PRIV_M ≠ 2#2), hm, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr,
+      ⟨h.aux.stvec, h.aux.sepc, h.aux.menvcfg, h.aux.senvcfg⟩⟩
+    ⟨(by decide : PRIV_M ≠ 2#2), hm, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr,
+      ⟨h.aux.stvec, h.aux.sepc, h.aux.menvcfg, h.aux.senvcfg⟩⟩
 
 private theorem bumpWalk_csrLegal {st : Stage3State} (h : CsrLegal st) : CsrLegal (bumpWalk st) :=
   ite_pred h h
@@ -1850,7 +1885,7 @@ theorem stepStage3_csrLegal (st : Stage3State) (h : CsrLegal st) (hpc : jumpMisa
         | sfenceVma _ _ => exact ite_pred (ht _ _) hc
         | sret =>
           refine ite_pred (ht _ _) ⟨?_, (mstatusSret_mpp _).symm ▸ hc.mpp, (mstatusSret_fixed _).trans hc.mstatus, hc.mtvec,
-            hc.mepc, hc.satp, hc.pmpcfg, hc.pmpaddr⟩
+            hc.mepc, hc.satp, hc.pmpcfg, hc.pmpaddr, hc.aux⟩
           dsimp only
           split <;> decide
         | base insn =>
@@ -1869,7 +1904,7 @@ theorem stepStage3_csrLegal (st : Stage3State) (h : CsrLegal st) (hpc : jumpMisa
           | ecall | ebreak | illegal _ => exact ht _ _
           | mret =>
             exact ite_pred (ht _ _) ⟨hc.mpp, mstatusMret_mpp _, (mstatusMret_fixed _).trans hc.mstatus, hc.mtvec, hc.mepc,
-              hc.satp, hc.pmpcfg, hc.pmpaddr⟩
+              hc.satp, hc.pmpcfg, hc.pmpaddr, hc.aux⟩
           | _ => exact writeReg3_csrLegal _ _ hc
         | _ => exact writeReg3_csrLegal _ _ hc
 

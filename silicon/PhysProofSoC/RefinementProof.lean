@@ -45,7 +45,8 @@ stack with **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
    Noninterference** — across ANY `k : Nat` clock cycles of ANY untrusted U-mode binary (including
    live 3-level Sv39 walks, RV64M/W, and `custom-0`), two `SocState`s agreeing outside the 4 KB
    Secret Vault produce bit-for-bit identical architectural state, FSM latches, `merasure`/`mtoggle`,
-   and observable `RtlSignals` wires.
+   and observable `RtlSignals` wires. `rtl_cycle_vault_noninterference_any_aux` is the same for two
+   machines that also differ in the registers of `Stage3Aux`, for example in `mscratch`.
 -/
 
 namespace PhysProofSoC.RefinementProof
@@ -2748,7 +2749,11 @@ theorem rtl_mac61_mmio_refines_itscrypto (s : SocState) (stw : Stage3State)
 
 /-- Architectural low-equivalence on `Stage3State`: all registers, all 8 PMP entries, `satp`,
     `mmuWalks`, trap CSRs, UART0 output, and ALL non-Vault memory bytes agree bit-for-bit,
-    while the 4 KB Secret Vault (`0x8000_1000..0x8000_1FFF`) may hold arbitrary distinct secrets. -/
+    while the 4 KB Secret Vault (`0x8000_1000..0x8000_1FFF`) may hold arbitrary distinct secrets.
+
+    Every CSR counts as public. That includes the ones in `aux`: `mscratch`, `menvcfg`, `senvcfg`,
+    the S-mode trap CSRs and the offsets of the two counters. `rtl_cycle_vault_noninterference_any_aux`
+    shows that user mode does not see the ones in `aux`. -/
 structure LowEquiv3 (a b : Stage3State) : Prop where
   pc          : a.pc = b.pc
   regs        : a.regs = b.regs
@@ -3918,6 +3923,238 @@ theorem rtl_cycle_vault_noninterference (k : Nat) (s1 s2 : SocState)
   have hFin := hInd k s1 s2 hInv0 hEq
   exact ⟨hFin, hFin.lastSignals, hFin.merasure, hFin.mtoggle⟩
 
+/-! #### U-mode does not see the registers in `aux` -/
+
+/-- `s` with the registers in `aux` of `t`, in the architectural state and in the one that waits for write-back. -/
+def withAuxOf (t s : SocState) : SocState :=
+  { s with
+      arch := { s.arch with aux := t.arch.aux }
+      pendingArch := { s.pendingArch with aux := t.pendingArch.aux } }
+
+private def setAux (s : SocState) (a p : Stage3Aux) : SocState :=
+  { s with arch := { s.arch with aux := a }, pendingArch := { s.pendingArch with aux := p } }
+
+/-- `x'` is `x` with other contents of `aux`. -/
+private def AuxArch (x' x : Stage3State) : Prop := ∃ a, x' = { x with aux := a }
+
+private def AuxOut (o' o : ExecOutcome) : Prop := ∃ a, o' = { o with nextArch := { o.nextArch with aux := a } }
+
+private theorem mkOutcome_aux {s : SocState} {a p : Stage3Aux} {x' x : Stage3State} {rd : BitVec 5}
+    {vce vwe : Bool} {vr : BitVec 64} {vz ma c0 uv : Bool} {ub : BitVec 8} {k1 k2 m e : BitVec 64} {eE eT : Nat}
+    (h : AuxArch x' x) :
+    AuxOut (mkOutcome (setAux s a p) x' rd vce vwe vr vz ma c0 uv ub k1 k2 m e eE eT)
+      (mkOutcome s x rd vce vwe vr vz ma c0 uv ub k1 k2 m e eE eT) := by
+  obtain ⟨b, rfl⟩ := h
+  exact ⟨b, rfl⟩
+
+private theorem AuxOut.ite {c : Prop} [Decidable c] {x y x' y' : ExecOutcome}
+    (hx : AuxOut x' x) (hy : AuxOut y' y) : AuxOut (if c then x' else y') (if c then x else y) := by
+  split <;> assumption
+
+private theorem trap3_aux (x : Stage3State) (a : Stage3Aux) (c t : BitVec 64) :
+    AuxArch (trap3 { x with aux := a } c t) (trap3 x c t) := by
+  refine ⟨{ a with instretOff := a.instretOff - 1#64 }, ?_⟩
+  unfold trap3; dsimp only; split <;> rfl
+
+private theorem writeReg3_aux (x : Stage3State) (a : Stage3Aux) (r : BitVec 5) (v pc : BitVec 64) :
+    AuxArch { writeReg3 { x with aux := a } r v with pc := pc } { writeReg3 x r v with pc := pc } := by
+  refine ⟨a, ?_⟩
+  unfold writeReg3; dsimp only; split <;> rfl
+
+private theorem bumpWalk_aux (x : Stage3State) (a : Stage3Aux) :
+    bumpWalk { x with aux := a } = { bumpWalk x with aux := a } := by
+  unfold bumpWalk; dsimp only; split <;> rfl
+
+private theorem bumpDataWalk_aux (x : Stage3State) (a : Stage3Aux) :
+    bumpDataWalk { x with aux := a } = { bumpDataWalk x with aux := a } := by
+  unfold bumpDataWalk; dsimp only; split <;> rfl
+
+private theorem hwDoLoad_aux (s : SocState) (a p : Stage3Aux) (x : Stage3State) (b : Stage3Aux) (nextPc : BitVec 64)
+    (rd : BitVec 5) (va : BitVec 64) (w : Nat) (sg : Bool) :
+    AuxOut (hwDoLoad (setAux s a p) { x with aux := b } nextPc rd va w sg) (hwDoLoad s x nextPc rd va w sg) := by
+  unfold hwDoLoad
+  rw [bumpDataWalk_aux]
+  generalize bumpDataWalk x = y
+  dsimp only
+  rw [show translateStage3 ({ y with aux := b } : Stage3State).dataView va w .read =
+    translateStage3 y.dataView va w .read from rfl]
+  have ht : ∀ c t, AuxOut (mkOutcome (setAux s a p) (trap3 { y with aux := b } c t)) (mkOutcome s (trap3 y c t)) :=
+    fun c t => mkOutcome_aux (trap3_aux _ _ _ _)
+  cases translateStage3 y.dataView va w .read with
+  | ok pa =>
+    dsimp only
+    split
+    · exact .ite (mkOutcome_aux (writeReg3_aux _ _ _ _ _))
+        (.ite (mkOutcome_aux (writeReg3_aux _ _ _ _ _)) (ht _ _))
+    · exact .ite (mkOutcome_aux (writeReg3_aux _ _ _ _ _)) (ht _ _)
+    · exact .ite (mkOutcome_aux (writeReg3_aux _ _ _ _ _)) (ht _ _)
+    · rw [show hwLoad64Phys (setAux s a p) { y with aux := b } pa = hwLoad64Phys s y pa from rfl]
+      cases (hwLoad64Phys s y pa).1 with
+      | some v => exact mkOutcome_aux (writeReg3_aux _ _ _ _ _)
+      | none => exact ht _ _
+    · exact ht _ _
+  | _ => exact ht _ _
+
+private theorem hwDoStore_aux (s : SocState) (a p : Stage3Aux) (x : Stage3State) (b : Stage3Aux) (nextPc : BitVec 64)
+    (va v : BitVec 64) (w : Nat) :
+    AuxOut (hwDoStore (setAux s a p) { x with aux := b } nextPc va v w) (hwDoStore s x nextPc va v w) := by
+  unfold hwDoStore
+  rw [bumpDataWalk_aux]
+  generalize bumpDataWalk x = y
+  dsimp only
+  rw [show translateStage3 ({ y with aux := b } : Stage3State).dataView va w .write =
+    translateStage3 y.dataView va w .write from rfl]
+  have ht : ∀ c t, AuxOut (mkOutcome (setAux s a p) (trap3 { y with aux := b } c t)) (mkOutcome s (trap3 y c t)) :=
+    fun c t => mkOutcome_aux (trap3_aux _ _ _ _)
+  cases translateStage3 y.dataView va w .write with
+  | ok pa =>
+    dsimp only
+    split
+    · exact .ite (mkOutcome_aux ⟨b, rfl⟩) (.ite (mkOutcome_aux ⟨b, rfl⟩) (.ite (mkOutcome_aux ⟨b, rfl⟩) (ht _ _)))
+    · exact .ite (mkOutcome_aux ⟨b, rfl⟩) (ht _ _)
+    · exact .ite (mkOutcome_aux ⟨b, rfl⟩) (ht _ _)
+    · exact .ite (mkOutcome_aux ⟨b, rfl⟩) (.ite (mkOutcome_aux ⟨b, rfl⟩) (.ite (mkOutcome_aux ⟨b, rfl⟩) (ht _ _)))
+    · exact ht _ _
+  | _ => exact ht _ _
+
+/-- U-mode may access no CSR of the core. -/
+private theorem umode_csr_refused {x : Stage3State} (hU : x.privMode = PRIV_U) (csr : BitVec 12) (b : Bool) :
+    (decide (x.privMode < csrPriv x.mstatus csr) || b || !socCsrExists csr) = true := by
+  cases he : socCsrExists csr with
+  | false => exact Bool.or_true _
+  | true =>
+    have hp : PRIV_U < csrMinPriv csr := by
+      rcases (Bool.or_eq_true _ _).mp he with h | h
+      · exact csrExists_not_umode csr h
+      · rcases (Bool.or_eq_true _ _).mp h with h | h <;> rw [beq_iff_eq.mp h] <;> decide
+    rw [hU, decide_eq_true (csrPriv_of_lt x.mstatus hp)]; rfl
+
+private theorem execBaseInsn_aux (s : SocState) (a p : Stage3Aux) (x : Stage3State) (b : Stage3Aux) (nextPc : BitVec 64)
+    (word : BitVec 32) (i : Instr) (hU : x.privMode = PRIV_U) :
+    AuxOut (execBaseInsn (setAux s a p) { x with aux := b } nextPc word i) (execBaseInsn s x nextPc word i) := by
+  have ht : ∀ c t, AuxOut (mkOutcome (setAux s a p) (trap3 { x with aux := b } c t)) (mkOutcome s (trap3 x c t)) :=
+    fun c t => mkOutcome_aux (trap3_aux _ _ _ _)
+  have hr : ∀ r v pc, AuxOut (mkOutcome (setAux s a p) { writeReg3 { x with aux := b } r v with pc := pc } r)
+      (mkOutcome s { writeReg3 x r v with pc := pc } r) := fun r v pc => mkOutcome_aux (writeReg3_aux _ _ _ _ _)
+  have hcsr : ∀ {csr : BitVec 12} {c : Bool} {o o' : ExecOutcome},
+      AuxOut (if x.privMode < csrPriv x.mstatus csr || c || !socCsrExists csr then
+          mkOutcome (setAux s a p) (trap3 { x with aux := b } CAUSE_ILLEGAL_INSN (word.zeroExtend 64)) else o')
+        (if x.privMode < csrPriv x.mstatus csr || c || !socCsrExists csr then
+          mkOutcome s (trap3 x CAUSE_ILLEGAL_INSN (word.zeroExtend 64)) else o) := fun {csr c o o'} => by
+    rw [umode_csr_refused hU csr c, ite_eq_left rfl, ite_eq_left rfl]; exact ht _ _
+  unfold execBaseInsn
+  cases i with
+  | jal _ _ | jalr _ _ _ => exact .ite (ht _ _) (hr _ _ _)
+  | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ | wfi | mret =>
+    exact .ite (ht _ _) (mkOutcome_aux ⟨b, rfl⟩)
+  | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+    exact hwDoLoad_aux _ _ _ _ _ _ _ _ _ _
+  | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ => exact hwDoStore_aux _ _ _ _ _ _ _ _ _
+  | csrrw _ _ _ | csrrwi _ _ _ | csrrs _ _ _ | csrrc _ _ _ | csrrsi _ _ _ | csrrci _ _ _ => exact hcsr
+  | ecall | ebreak | illegal _ => exact ht _ _
+  | _ => exact hr _ _ _
+
+/-- In U-mode `aux` has no influence on the execute stage, and only its own next value depends on it. -/
+private theorem execDatapath_aux (s : SocState) (a p : Stage3Aux) (hU : s.arch.privMode = PRIV_U) :
+    AuxOut (execDatapath (setAux s a p)) (execDatapath s) := by
+  have hUx : (bumpWalk { s.arch with mcycle := s.arch.mcycle + 1 }).privMode = PRIV_U := by
+    unfold bumpWalk; split <;> exact hU
+  have hx : bumpWalk { (setAux s a p).arch with mcycle := (setAux s a p).arch.mcycle + 1 } =
+      { bumpWalk { s.arch with mcycle := s.arch.mcycle + 1 } with aux := a } :=
+    bumpWalk_aux { s.arch with mcycle := s.arch.mcycle + 1 } a
+  unfold execDatapath
+  dsimp only at hx hUx ⊢
+  rw [hx]
+  revert hUx
+  generalize bumpWalk _ = x
+  intro hUx
+  have ht : ∀ c t, AuxOut (mkOutcome (setAux s a p) (trap3 { x with aux := a } c t)) (mkOutcome s (trap3 x c t)) :=
+    fun c t => mkOutcome_aux (trap3_aux _ _ _ _)
+  have hr : ∀ r v pc, AuxOut (mkOutcome (setAux s a p) { writeReg3 { x with aux := a } r v with pc := pc } r)
+      (mkOutcome s { writeReg3 x r v with pc := pc } r) := fun r v pc => mkOutcome_aux (writeReg3_aux _ _ _ _ _)
+  dsimp only
+  rw [show (setAux s a p).fetchStatus = s.fetchStatus from rfl, show (setAux s a p).decOp = s.decOp from rfl]
+  cases s.fetchStatus with
+  | ok =>
+    cases s.decOp with
+    | stage3 i =>
+      cases i with
+      | base i => exact execBaseInsn_aux s a p x a _ _ i hUx
+      | fence => exact mkOutcome_aux ⟨a, rfl⟩
+      | sfenceVma _ _ => exact AuxOut.ite (ht _ _) (mkOutcome_aux ⟨a, rfl⟩)
+      | sret =>
+        have hI : sretIllegal x.privMode x.mstatus = true := by rw [hUx]; rfl
+        dsimp only [execStage3Insn]
+        rw [hI, ite_eq_left rfl, ite_eq_left rfl]
+        exact ht _ _
+      | _ => exact hr _ _ _
+    | ppMac61 _ _ _ _ => exact mkOutcome_aux (writeReg3_aux _ _ _ _ _)
+    | ppZeroize _ _ =>
+      have hM : (x.privMode != PRIV_M) = true := by rw [hUx]; decide
+      dsimp only
+      rw [hM, ite_eq_left rfl, ite_eq_left rfl]
+      exact mkOutcome_aux (trap3_aux _ _ _ _)
+  | _ => exact ht _ _
+
+/-- One clock cycle in U-mode does the same with any other contents of `aux`. -/
+private theorem rtlStep_aux (s : SocState) (a p : Stage3Aux) (hU : s.arch.privMode = PRIV_U) :
+    ∃ a' p', rtlStep (setAux s a p) = setAux (rtlStep s) a' p' := by
+  unfold rtlStep
+  rw [show (setAux s a p).arch.stopped = s.arch.stopped from rfl, show (setAux s a p).phase = s.phase from rfl]
+  cases s.arch.stopped with
+  | true => exact ⟨a, p, rfl⟩
+  | false =>
+    cases s.phase with
+    | fetch =>
+      dsimp only
+      rw [show translateStage3 (setAux s a p).arch (setAux s a p).arch.pc 4 .exec =
+        translateStage3 s.arch s.arch.pc 4 .exec from rfl]
+      cases translateStage3 s.arch s.arch.pc 4 .exec with
+      | ok pa =>
+        dsimp only
+        cases inDramRange pa 4 <;> exact ⟨a, p, rfl⟩
+      | _ => exact ⟨a, p, rfl⟩
+    | decode => exact ⟨a, p, rfl⟩
+    | exec =>
+      obtain ⟨b, h⟩ := execDatapath_aux s a p hU
+      refine ⟨a, b, ?_⟩
+      dsimp only
+      rw [h]; rfl
+    | wb => exact ⟨p, p, rfl⟩
+
+private theorem rtlRunUmode_aux (k : Nat) (s : SocState) (a p : Stage3Aux) :
+    ∃ a' p', rtlRunUmode k (setAux s a p) = setAux (rtlRunUmode k s) a' p' := by
+  induction k generalizing s a p with
+  | zero => exact ⟨a, p, rfl⟩
+  | succ k ih =>
+    show ∃ a' p', rtlRunUmode k (rtlStepWhileUmode (setAux s a p)) =
+      setAux (rtlRunUmode k (rtlStepWhileUmode s)) a' p'
+    unfold rtlStepWhileUmode
+    rw [show (setAux s a p).arch.privMode = s.arch.privMode from rfl]
+    by_cases hU : s.arch.privMode = PRIV_U
+    · obtain ⟨a', p', h⟩ := rtlStep_aux s a p hU
+      rw [ite_eq_left (beq_iff_eq.mpr hU), ite_eq_left (beq_iff_eq.mpr hU), h]
+      exact ih _ _ _
+    · rw [ite_eq_right (fun h => hU (beq_iff_eq.mp h)), ite_eq_right (fun h => hU (beq_iff_eq.mp h))]
+      exact ih _ _ _
+
+/-- `rtl_cycle_vault_noninterference` without the clause `aux` of `LowEquiv3` on both sides. The two machines may have
+    different values in `mscratch`, `menvcfg`, `senvcfg`, the S-mode trap CSRs and the offsets of the two counters.
+    They still have the same signals in every clock cycle and stay equal in everything else that `SocLowEquiv` names,
+    so user mode learns nothing about these registers. -/
+theorem rtl_cycle_vault_noninterference_any_aux (k : Nat) (s1 s2 : SocState)
+    (hPhase : s1.phase = .fetch) (hPmp : stage3PmpActive s1.arch) (hEq : SocLowEquiv s1 (withAuxOf s1 s2)) :
+    let r1 := rtlRunUmode k s1
+    let r2 := rtlRunUmode k s2
+    SocLowEquiv r1 (withAuxOf r1 r2) ∧
+    r1.lastSignals = r2.lastSignals ∧
+    r1.merasure = r2.merasure ∧
+    r1.mtoggle = r2.mtoggle := by
+  have h := rtl_cycle_vault_noninterference k s1 (withAuxOf s1 s2) hPhase hPmp hEq
+  obtain ⟨a, p, hr⟩ := rtlRunUmode_aux k s2 s1.arch.aux s1.pendingArch.aux
+  rw [show withAuxOf s1 s2 = setAux s2 s1.arch.aux s1.pendingArch.aux from rfl, hr] at h
+  exact ⟨{ h.1 with arch := { h.1.arch with aux := rfl }, pendingArch := { h.1.pendingArch with aux := rfl } }, h.2⟩
+
 /-! ### Section 7: Multi-Instruction Stage-3 U-Mode Refinement (`rtlRunUmode (4 * n) = runStage3Umode n`) -/
 
 set_option maxHeartbeats 1000000 in
@@ -4575,5 +4812,27 @@ theorem nonvacuous_rtl_cycle_vault_noninterference_witness :
   have hDiff : s1.arch.mem VAULT_BASE ≠ s2.arch.mem VAULT_BASE := by
     simp [s1, s2, mkArch, writeByte]
   exact ⟨s1, s2, rfl, rfl, hPmp, hSocEq, hDiff, hNi.2.1, hNi.2.2.1, hNi.2.2.2⟩
+
+/-- The premises of `rtl_cycle_vault_noninterference_any_aux` can be met by two machines with different bytes in the
+    vault and different values in `mscratch`. They do not meet the premise of `rtl_cycle_vault_noninterference`. -/
+theorem nonvacuous_rtl_cycle_vault_noninterference_any_aux_witness :
+    ∃ s1 s2 : SocState,
+      s1.phase = .fetch ∧
+      s1.arch.privMode = PRIV_U ∧
+      stage3PmpActive s1.arch ∧
+      SocLowEquiv s1 (withAuxOf s1 s2) ∧
+      ¬SocLowEquiv s1 s2 ∧
+      s1.arch.mem VAULT_BASE ≠ s2.arch.mem VAULT_BASE ∧
+      s1.arch.aux.mscratch ≠ s2.arch.aux.mscratch ∧
+      (rtlRunUmode 4 s1).lastSignals = (rtlRunUmode 4 s2).lastSignals := by
+  obtain ⟨s1, s2, hPhase, hU, hPmp, hEq, hMem, _⟩ := nonvacuous_rtl_cycle_vault_noninterference_witness
+  let t2 : SocState := { s2 with arch := { s2.arch with aux := { s2.arch.aux with mscratch := ~~~s1.arch.aux.mscratch } } }
+  have hNe : s1.arch.aux.mscratch ≠ t2.arch.aux.mscratch := fun h => by
+    have := congrArg (·.getLsbD 0) (show s1.arch.aux.mscratch = ~~~s1.arch.aux.mscratch from h)
+    simp at this
+  have hLow : SocLowEquiv s1 (withAuxOf s1 t2) :=
+    { hEq with arch := { hEq.arch with aux := rfl }, pendingArch := { hEq.pendingArch with aux := rfl } }
+  exact ⟨s1, t2, hPhase, hU, hPmp, hLow, fun h => hNe (congrArg (·.mscratch) h.arch.aux), hMem, hNe,
+    (rtl_cycle_vault_noninterference_any_aux 4 s1 t2 hPhase hPmp hLow).2.1⟩
 
 end PhysProofSoC.RefinementProof

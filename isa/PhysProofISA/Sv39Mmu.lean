@@ -4,9 +4,8 @@ import PhysProofISA.Rv64Isa
 # PhysProofISA.Sv39Mmu — Formal RISC-V Sv39 3-Level Virtual Memory MMU & PMP Defense-in-Depth
 
 Mechanically verifies **Stage-2B RISC-V Sv39 3-Level Virtual Memory** (RISC-V Privileged Spec
-v1.12 §4.4, matching `physproof-live/crates/physproof-riscv/src/lib.rs`), S-mode/U-mode hardware
-permission enforcement (SMEP, SMAP, `mstatus.SUM`, W^X, reserved `R=0, W=1` fault), PMP
-defense-in-depth layering against adversarial S-mode page tables, cross-address-space isolation,
+v1.12 §4.4), S-mode/U-mode hardware permission enforcement (SMEP, SMAP, `mstatus.SUM`, W^X,
+reserved `R=0, W=1` fault), PMP defense-in-depth layering against adversarial S-mode page tables, cross-address-space isolation,
 and `SFENCE.VMA` TLB coherence — with **0 `sorry`**, **0 `Lean.ofReduceBool`**, and **0 custom
 axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`):
 
@@ -237,7 +236,7 @@ def sv39Walk (st : SecureState) (mstatusSum : Bool) (va : BitVec 64) (acc : MemA
     else
       none
 
-/-- Unified RV64 address translation (matching `physproof-riscv` `translate`):
+/-- Unified RV64 address translation:
     - In M-mode or `satp.MODE = Bare (0)`, identity-maps `va` subject to `pmpAllow`.
     - In S/U-mode with `satp.MODE = Sv39 (8)`, runs the full 3-level `sv39Walk`.
     - All other `satp.MODE` encodings fault (`none`). -/
