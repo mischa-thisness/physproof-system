@@ -47,6 +47,26 @@ MMIO_PMP = "arch.pmp_allow_range_priv(arch.priv_mode, pa, width, acc.pmp_mask())
 CSR_WRITE = "next.write_csr(csr, nv);"
 OVERFLOW = "let _end = addr.checked_add(width - 1).ok_or(fault)?;"
 UART_PAGE = "(UART0_MMIO_BASE..UART0_MMIO_BASE + UART0_MMIO_SIZE).contains(&addr)"
+EFFECTIVE = "if priv_mode == PRIV_M && mstatus & MSTATUS_MPRV != 0 { ((mstatus >> 11) & 3) as u8 } else { priv_mode }"
+VIEW = "Self { priv_mode: effective_priv(self.priv_mode, self.mstatus), ..self.clone() }"
+LOAD_VIEW = f"let view = next.data_view();\n{' ' * 36}match self.translate_stage3(&view, va, width, MemAccess::Read) {{"
+STORE_VIEW = LOAD_VIEW.replace("Read", "Write")
+LOAD_FAULT = "next.trap(CAUSE_LOAD_FAULT, self.access_fault_addr(&view, va, width, MemAccess::Read))"
+STORE_FAULT = "next.trap(CAUSE_STORE_FAULT, self.access_fault_addr(&view, va, width, MemAccess::Write))"
+LOAD_DEVICE = f"_ => {{ // 8-byte ld\n{' ' * 48}if view.priv_mode == PRIV_M"
+LOAD_VAULT = f"vce = hw_vault_ce(next.priv_mode, pa, true);\n{' ' * 52}let raw = self.mem_u64(pa);"
+MXR_READ = "(pte & PTE_R) != 0 || (mstatus & MSTATUS_MXR != 0 && (pte & PTE_X) != 0)"
+S_WITH = "(priv_mode == PRIV_S && mstatus & MSTATUS_{} != 0)"  # `wfi`, `sfence.vma` and `sret` in S-mode
+NO_HANDLER = "        if self.mtvec == 0 {\n            self.trapped = true;"
+# The results of the M extension, with the lines around them.
+SIGNED = "(a as i64 as i128).wrapping_mul(b as i64 as i128)"
+MIXED = "(a as i64 as i128).wrapping_mul(b as u128 as i128)"
+RESULT = "\n" + " " * 36
+DIVW = f"(a32 as i32) / (b32 as i32){RESULT}}};{RESULT}Some((r32 as i64) as u64)"
+DIVUW = "let r32: u32 = if b32 == 0 { u32::MAX } else { a32 / b32 };"
+REMUW = "let r32: u32 = if b32 == 0 { a32 } else { a32 % b32 };"
+EXTEND = f"{RESULT}Some((r32 as i32 as i64) as u64)"
+ROUND_DOWN = "if r != 0 && (r < 0) != ((b as i64) < 0)"
 
 
 FAULTS = [
@@ -69,7 +89,7 @@ FAULTS = [
     soc("a table of the middle level is read without PMP", "arch.pmp_allow_range_priv(PRIV_S, pte_addr1, 8, PMP_R) && ", ""),
     soc("a gigapage need not be aligned", "if (ppn & 0x3_FFFF) != 0 || ", "if "),
     soc("an address that is not canonical is translated", "} else if !is_canonical_sv39(va) {", "} else if false {"),
-    soc("S-mode reads pages of U-mode without SUM", "MemAccess::Read | MemAccess::Write => mstatus_sum || !is_u,", "MemAccess::Read | MemAccess::Write => true,"),
+    soc("S-mode reads pages of U-mode without SUM", "MemAccess::Read | MemAccess::Write => mstatus & MSTATUS_SUM != 0 || !is_u,", "MemAccess::Read | MemAccess::Write => true,"),
     soc("sret always enters U-mode", "if ((next.mstatus >> 8) & 1) != 0 { PRIV_S } else { PRIV_U }", "PRIV_U"),
     soc("sret keeps SPP", "(next.mstatus & !0x2_0122)", "(next.mstatus & !0x2_0022)"),
     # Differences between the specification and all models that are fixed now.
@@ -83,7 +103,7 @@ FAULTS = [
     soc("a trap does not save MIE", " | ((self.mstatus & 8) << 4);", ";"),
     soc("mret does not restore MIE", "| 0x80 | ((next.mstatus & 0x80) >> 4);", "| 0x80;"),
     soc("sret does not restore SIE", "| 0x20 | ((next.mstatus & 0x20) >> 4);", "| 0x20;"),
-    soc("mret keeps MPRV", "next.mstatus &= !0x2_0000;", ""),
+    soc("mret keeps MPRV", "next.mstatus &= !MSTATUS_MPRV;", ""),
     soc("sret keeps MPRV", "(next.mstatus & !0x2_0122)", "(next.mstatus & !0x0122)"),
     soc("a CSR that does not exist reads 0", READ_OR_SET, "if next.priv_mode < min_priv || (rs1 != 0 && ro) {"),
     soc("one CSR too many exists", "0x3B0..=0x3BF", "0x3B0..=0x3C0"),
@@ -99,8 +119,8 @@ FAULTS = [
     vm("a NAPOT entry covers half of its region", "1u64 << (trailing + 3)", "1u64 << (trailing + 2)"),
     vm(
         "a locked entry does not restrict M-mode",
-        "if self.priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {",
-        "if self.priv_mode == PrivMode::Machine {",
+        "if priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {",
+        "if priv_mode == PrivMode::Machine {",
     ),
     vm("ecall in U-mode has the cause of M-mode", "PrivMode::User => TrapCause::EnvCallFromUmode,", "PrivMode::User => TrapCause::EnvCallFromMmode,"),
     vm("mret always enters U-mode", "self.priv_mode = if mpp == 3 {", "self.priv_mode = if mpp == 4 {"),
@@ -114,10 +134,129 @@ FAULTS = [
     vm("mepc keeps its low bits", "self.mepc = val & !0b11", "self.mepc = val"),
     vm("a CSR that does not exist reads 0", "csr_exists(addr) && ", ""),
     vm("MPP can hold 2", "if (new >> 11) & 0b11 == 2 { new & !(0b11 << 11) } else { new }", "new"),
-    vm("mret keeps MPRV", "self.mstatus &= !(1 << 17); // MPRV", ""),
+    vm("mret keeps MPRV", "self.mstatus &= !MSTATUS_MPRV;", ""),
     vm("mtvec can have a reserved mode", "if val & 0b10 != 0 { (val & !0b11) | (old & 0b11) } else { val }", "{ let _ = old; val }"),
     vm("satp can have an unsupported mode", "if matches!(val >> 60, 0 | 8) { val } else { old }", "{ let _ = old; val }"),
     vm("a store at the end of RAM writes a part of its bytes", "if !(0..width).all(|i| self.is_mapped(addr + i)) {", "if false {"),
+    # MPRV: loads and stores in M-mode have the rights of the mode in MPP.
+    soc("MPRV has no effect", EFFECTIVE, "{ let _ = mstatus; priv_mode }"),
+    core("MPRV has no effect", EFFECTIVE, "{ let _ = mstatus; priv_mode }"),
+    soc("MPRV gives the rights of U-mode for MPP = 1", EFFECTIVE, EFFECTIVE.replace("((mstatus >> 11) & 3) as u8", "if (mstatus >> 11) & 3 == 3 { PRIV_M } else { PRIV_U }")),
+    soc("MPRV has an effect on a fetch", "translate_stage3(&self.arch, self.arch.pc, 4, MemAccess::Exec)", "translate_stage3(&self.arch.data_view(), self.arch.pc, 4, MemAccess::Exec)"),
+    soc("MPRV has no effect on a load", LOAD_VIEW, LOAD_VIEW.replace("data_view", "clone")),
+    soc("MPRV has no effect on a store", STORE_VIEW, STORE_VIEW.replace("data_view", "clone")),
+    soc("MPRV does not translate", VIEW, VIEW.replace("..", "satp: if self.priv_mode == PRIV_M { 0 } else { self.satp }, ..")),
+    soc(
+        "MPRV does not change PMP",
+        VIEW,
+        "{ let mut view = Self { priv_mode: effective_priv(self.priv_mode, self.mstatus), ..self.clone() }; "
+        "if self.mstatus & MSTATUS_MPRV != 0 { view.pmpcfg0 = 0x0F; view.pmpaddr[0] = 1 << 53; } view }",
+    ),
+    soc("a page-table walk is not counted under MPRV", "if effective_priv(self.priv_mode, self.mstatus) != PRIV_M", "if self.priv_mode != PRIV_M"),
+    soc("an access across a page is not refused under MPRV", "if arch.crosses_page_sv39(va, width) {", "if arch.mstatus & MSTATUS_MPRV == 0 && arch.crosses_page_sv39(va, width) {"),
+    *(
+        fault(f"{name} at the mode of the machine under MPRV", old, old.replace("view.", "next."))
+        for fault in (soc, core)
+        for name, old in [
+            ("a load from a device looks", LOAD_DEVICE), ("a store to a device looks", "} else if view.priv_mode == PRIV_M && in_soc_mmio(pa)"),
+            ("the zeroizer looks", "view.priv_mode == PRIV_M && pa == VAULT_ZEROIZE_ADDR"),
+        ]
+    ),
+    soc("the vault looks at the mode in MPP", LOAD_VAULT, LOAD_VAULT.replace("next.", "view.")),
+    core("the vault looks at the mode in MPP", LOAD_VAULT, LOAD_VAULT.replace("next.", "view.")),
+    # MXR: a load may read a page that can only be executed.
+    soc("MXR has no effect", MXR_READ, "(pte & PTE_R) != 0"),
+    core("MXR has no effect", MXR_READ, "(pte & PTE_R) != 0"),
+    soc("a load reads every executable page", MXR_READ, "(pte & (PTE_R | PTE_X)) != 0"),
+    soc("MXR allows stores", "(pte & PTE_R) != 0 && (pte & PTE_W) != 0,", "(pte & PTE_W) != 0 || (mstatus & MSTATUS_MXR != 0 && (pte & PTE_X) != 0),"),
+    soc("MXR allows fetches from a readable page", "MemAccess::Exec => (pte & PTE_X) != 0,", f"MemAccess::Exec => (pte & PTE_X) != 0 || {MXR_READ},"),
+    # TVM, TW and TSR refuse instructions in S-mode.
+    soc("TVM does not protect satp", "if csr == CSR_SATP && mstatus & MSTATUS_TVM != 0 {", "if csr == CSR_SATP && mstatus & MSTATUS_TVM == 1 {"),
+    soc("TVM protects every CSR of S-mode", "if csr == CSR_SATP && mstatus & MSTATUS_TVM != 0 {", "if mstatus & MSTATUS_TVM != 0 {"),
+    soc("TVM protects satp from M-mode", "mstatus & MSTATUS_TVM != 0 { PRIV_M }", "mstatus & MSTATUS_TVM != 0 { PRIV_M + 1 }"),
+    *(
+        soc(f"{bit} {effect}", f"priv_mode == PRIV_U || {S_WITH.format(bit)}", new)
+        for bit, name in (("TVM", "sfence.vma"), ("TW", "wfi"), ("TSR", "sret"))
+        for effect, new in (
+            (f"does not refuse {name}", "{ let _ = mstatus; priv_mode == PRIV_U }"),
+            (f"refuses {name} in M-mode", f"priv_mode == PRIV_U || mstatus & MSTATUS_{bit} != 0"),
+        )
+    ),
+    # CSRs that hold a value, and CSRs that are constant 0.
+    soc("mscratch loses a bit", "CSR_MSCRATCH => self.mscratch = v,", "CSR_MSCRATCH => self.mscratch = v & !1,"),
+    soc("menvcfg stores every bit", "self.menvcfg = v & ENVCFG_MASK", "self.menvcfg = v"),
+    stage3("menvcfg stores every bit", "self.menvcfg = v & ENVCFG_MASK", "self.menvcfg = v"),
+    soc("a write to senvcfg changes menvcfg", "self.senvcfg = v & ENVCFG_MASK", "self.menvcfg = v & ENVCFG_MASK"),
+    soc("a write to mie changes mscratch", "CSR_MSCRATCH => self.mscratch = v,", "CSR_MSCRATCH | 0x304 => self.mscratch = v,"),
+    soc("medeleg reads mscratch", "CSR_MSCRATCH => self.mscratch,", "CSR_MSCRATCH | 0x302 => self.mscratch,"),
+    soc("misa does not report M", "0x8000_0000_0014_1100", "0x8000_0000_0014_0100"),
+    stage3("misa does not report M", "0x8000_0000_0014_1100", "0x8000_0000_0014_0100"),
+    stage3("sepc keeps its low bits", "self.sepc = legal_epc(v)", "self.sepc = v"),
+    stage3("sstatus shows every bit", "CSR_SSTATUS => self.mstatus & SSTATUS_MASK,", "CSR_SSTATUS => self.mstatus,"),
+    stage3("sret keeps MPRV", "(next.mstatus & !0x2_0122)", "(next.mstatus & !0x0122)"),
+    vm("misa reads I", "csr::MEPC => self.mepc,", "csr::MEPC => self.mepc,\n            0x301 => 1 << 8,"),
+    vm("sstatus shows mstatus", "csr::MSTATUS => self.mstatus,", "csr::MSTATUS | 0x100 => self.mstatus,"),
+    vm("a write to sepc changes mepc", "csr::MEPC => self.mepc = val & !0b11,", "csr::MEPC | 0x141 => self.mepc = val & !0b11,"),
+    vm("a write to mie changes mscratch", "csr::MSCRATCH => self.mscratch = val,", "csr::MSCRATCH | 0x304 => self.mscratch = val,"),
+    vm("mideleg reads mscratch", "csr::MSCRATCH => self.mscratch,", "csr::MSCRATCH | 0x303 => self.mscratch,"),
+    # The counters. A trace does not have them, so they show only when a program reads them.
+    soc("minstret counts a step that traps", "self.instret_off = self.instret_off.wrapping_sub(1);", ""),
+    soc("a write to minstret counts itself", "v.wrapping_sub(self.mcycle).wrapping_sub(1)", "v.wrapping_sub(self.mcycle)"),
+    soc("a write to mcycle does not count itself", "self.cycle_off = v.wrapping_sub(self.mcycle),", "self.cycle_off = v.wrapping_sub(self.mcycle).wrapping_sub(1),"),
+    soc("a write to mcycle has no effect", "self.cycle_off = v.wrapping_sub(self.mcycle),", "{}"),
+    soc("a write to minstret changes mcycle", "CSR_MINSTRET => self.instret_off = ", "CSR_MINSTRET => self.cycle_off = "),
+    stage3("a write to minstret has no effect", "self.instret_off = v.wrapping_sub(self.mcycle).wrapping_sub(1),", "{}"),
+    vm("minstret counts a step that traps", "self.instret_off = self.instret_off.wrapping_sub(1);", ""),
+    vm("a write to minstret counts itself", "val.wrapping_sub(self.cycles).wrapping_sub(1)", "val.wrapping_sub(self.cycles)"),
+    vm("a write to mcycle does not count itself", "self.cycle_off = val.wrapping_sub(self.cycles),", "self.cycle_off = val.wrapping_sub(self.cycles).wrapping_sub(1),"),
+    # A trap with `mtvec` = 0. Only the emulator stops.
+    soc("a trap without a handler stops the machine", "stopped`.\n        if self.arch.halted {", "stopped`.\n        if self.arch.halted || self.arch.trapped {"),
+    soc("a trap without a handler does not set the flag", "self.trapped = true;", ""),
+    soc("a trap without a handler keeps the mode", "self.priv_mode = PRIV_M;\n", "if self.mtvec != 0 { self.priv_mode = PRIV_M; }\n"),
+    soc("a trap without a handler keeps MIE", NO_HANDLER, f"{NO_HANDLER}\n            self.mstatus |= (self.mstatus & 0x80) >> 4;"),
+    stage3("a trap without a handler keeps MIE", NO_HANDLER, f"{NO_HANDLER}\n            self.mstatus |= (self.mstatus & 0x80) >> 4;"),
+    stage3("a trap without a handler goes to the reset address", NO_HANDLER, f"{NO_HANDLER}\n            self.pc = RESET_PC;"),
+    # `mtval` of an access of which PMP refuses a part.
+    soc("mtval of a load is the address of the access", LOAD_FAULT, "next.trap(CAUSE_LOAD_FAULT, va)"),
+    core("mtval of a load is the address of the access", LOAD_FAULT, "next.trap(CAUSE_LOAD_FAULT, va)"),
+    soc("mtval of a store is the address of the access", STORE_FAULT, "next.trap(CAUSE_STORE_FAULT, va)"),
+    soc("mtval of an aligned access is the address of a part", "if va & (width - 1) == 0 {", "if false {"),
+    soc("mtval is a physical address", "va.wrapping_add((0..width).find(refused)", "pa.wrapping_add((0..width).find(refused)"),
+    soc("mtval of an access over the end of RAM is the address of a part", "TransResult::Ok(pa) if in_dram_range(pa, width) => {", "TransResult::Ok(pa) => {"),
+    soc("mtval looks at the permission to read", "pa.wrapping_add(*i), acc.pmp_mask())", "pa.wrapping_add(*i), PMP_R)"),
+    soc("mtval looks at the mode of the machine", "!arch.pmp_allow_priv(arch.priv_mode, pa.wrapping_add(*i)", "!arch.pmp_allow_priv(self.arch.priv_mode, pa.wrapping_add(*i)"),
+    vm("mtval is the address of the access", "bytes.find(|&a| !self.check_pmp_byte(a, kind)).unwrap_or(addr)", "{ let _ = (&mut bytes, kind); addr }"),
+    vm("mtval of an aligned access is the address of a part", "if addr % width == 0 || ", "if "),
+    vm("mtval of an access over the end of RAM is the address of a part", "|| !bytes.clone().all(|a| self.peek_ram(a).is_some())", ""),
+    vm("MPRV has no effect", "let mprv = kind != AccessKind::Exec && ", "let mprv = false && "),
+    vm("MPRV has an effect on a fetch", "let mprv = kind != AccessKind::Exec && ", "let _ = kind;\n        let mprv = "),
+    vm("MPRV gives the rights of U-mode for MPP = 3", "mprv && (self.mstatus >> 11) & 0b11 != 3 {", "mprv {"),
+    # The M extension. Each of these gives the right result for most operands.
+    soc("mulh takes rs2 as unsigned", f"(1, 0x01) => Some((({SIGNED})", f"(1, 0x01) => Some((({MIXED})"),
+    soc("mulhsu takes rs2 as signed", f"(2, 0x01) => Some((({MIXED})", f"(2, 0x01) => Some((({SIGNED})"),
+    soc("mulhsu takes rs1 as unsigned", MIXED, "(a as i128).wrapping_mul(b as i128)"),
+    soc("mulhsu exchanges its operands", MIXED, "(b as i64 as i128).wrapping_mul(a as u128 as i128)"),
+    soc("mulw does not extend the sign", "Some((a32.wrapping_mul(b32) as i32 as i64) as u64)", "Some(a32.wrapping_mul(b32) as u64)"),
+    soc("div rounds down", "((a as i64) / (b as i64)) as u64", f"{{ let (q, r) = ((a as i64) / (b as i64), (a as i64) % (b as i64)); ({ROUND_DOWN} {{ q - 1 }} else {{ q }}) as u64 }}"),
+    soc("rem has the sign of the divisor", "((a as i64) % (b as i64)) as u64", f"{{ let r = (a as i64) % (b as i64); ({ROUND_DOWN} {{ r + b as i64 }} else {{ r }}) as u64 }}"),
+    soc("the remainder of the smallest number by -1 is the number", f"&& b == u64::MAX {{{RESULT}0\n", f"&& b == u64::MAX {{{RESULT}a\n"),
+    soc("divw does not extend the sign", DIVW, DIVW.replace("r32 as i64", "r32 as u32")),
+    soc("divw divides 64 bits", "(a32 as i32) / (b32 as i32)", "(next.r(rs1) as i64).wrapping_div(next.r(rs2) as i64) as i32"),
+    soc("divw of the smallest number by -1 is 0", f"a32 as i32{RESULT}}} else {{{RESULT}    (a32 as i32) /", f"0{RESULT}}} else {{{RESULT}    (a32 as i32) /"),
+    soc("remw by 0 is 0", f"a32 as i32{RESULT}}} else if", f"0{RESULT}}} else if"),
+    soc(
+        "remw has the sign of the divisor",
+        "(a32 as i32) % (b32 as i32)",
+        f"{{ let (r, b) = ((a32 as i32) % (b32 as i32), b32 as i32 as i64); {ROUND_DOWN} {{ r + b32 as i32 }} else {{ r }} }}",
+    ),
+    soc("divuw does not extend the sign", DIVUW + EXTEND, f"{DIVUW}{RESULT}Some(r32 as u64)"),
+    soc("divuw extends the sign only for a division by 0", DIVUW + EXTEND, f"{DIVUW}{RESULT}Some(if b32 == 0 {{ u64::MAX }} else {{ r32 as u64 }})"),
+    soc("divuw does not extend the sign for a division by 0", DIVUW + EXTEND, f"{DIVUW}{RESULT}Some(if b32 == 0 {{ r32 as u64 }} else {{ (r32 as i32 as i64) as u64 }})"),
+    soc("divuw divides 64 bits", DIVUW, DIVUW.replace("a32 / b32", "(next.r(rs1) / next.r(rs2)) as u32")),
+    soc("divuw looks at 64 bits for 0", DIVUW, "let r32: u32 = if next.r(rs2) == 0 { u32::MAX } else { a32.checked_div(b32).unwrap_or(0) };"),
+    soc("remuw does not extend the sign", REMUW + EXTEND, f"{REMUW}{RESULT}Some(r32 as u64)"),
+    soc("remuw extends the sign only for a division by 0", REMUW + EXTEND, f"{REMUW}{RESULT}Some(if b32 == 0 {{ (r32 as i32 as i64) as u64 }} else {{ r32 as u64 }})"),
+    soc("remuw divides 64 bits", REMUW, REMUW.replace("a32 % b32", "(next.r(rs1) % next.r(rs2)) as u32")),
     # Errors that the rules in compare.py or the programs once missed.
     *(
         soc(f"{name} accepts a CSR that does not exist", text, text.replace("!csr_exists(csr)", f"(f3 != {funct3} && !csr_exists(csr))"))
@@ -125,7 +264,6 @@ FAULTS = [
     ),
     soc("csrrsi and csrrci can write a read-only CSR", READ_OR_SET, READ_OR_SET.replace("&& ro", "&& ro && f3 < 6")),
     soc("the log of the UART holds 256 bytes", "UART_BUF_CAP: usize = 0x1_0000;", "UART_BUF_CAP: usize = 256;"),
-    soc("a trap without a handler does not stop the machine", "self.trapped = true;", ""),
     soc("PMP does not protect the devices from M-mode", MMIO_PMP, f"(arch.priv_mode == PRIV_M && pa >> 12 == 0x10001) || {MMIO_PMP}"),
     core("PMP does not protect the devices from M-mode", MMIO_PMP, f"(arch.priv_mode == PRIV_M && pa >> 12 == 0x10001) || {MMIO_PMP}"),
     core("sepc keeps its low bits", "self.sepc = legal_epc(v)", "self.sepc = v"),
@@ -143,7 +281,7 @@ FAULTS = [
     vm("the UART loses the byte", "self.uart_tx.push(byte);", ""),
     vm("the UART is never ready", "5 => 0x60,", "5 => 0,"),
     vm("a register of the UART reads back wrongly", "0..=7 => self.uart_regs[reg_off],", "0..=7 => self.uart_regs[reg_off] ^ 1,"),
-    vm("mret to S-mode keeps MPRV", "self.mstatus &= !(1 << 17); // MPRV", "if mpp != 1 { self.mstatus &= !(1 << 17); }"),
+    vm("mret to S-mode keeps MPRV", "self.mstatus &= !MSTATUS_MPRV;", "if mpp != 1 { self.mstatus &= !MSTATUS_MPRV; }"),
     vm("mret to S-mode clears MIE", "self.mstatus |= (mpie << 3) | (1 << 7);", "self.mstatus |= (if mpp == 1 { 0 } else { mpie } << 3) | (1 << 7);"),
     vm("mret to S-mode goes to 0", "next_pc = self.mepc & !0b11;", "next_pc = if mpp == 1 { 0 } else { self.mepc & !0b11 };"),
     vm(
@@ -152,8 +290,6 @@ FAULTS = [
         "self.set_reg(rd, if self.priv_mode == PrivMode::User && self.satp >> 60 != 0 { 1 } else { self.reg(rs1).wrapping_add(self.reg(rs2)) });",
     ),
     vm("mscratch stores another value", "self.mscratch = val", "self.mscratch = val ^ 0xFF00"),
-    vm("mie stores every bit", "self.mie = val & 0x888", "self.mie = val"),
-    vm("mip can be written", "csr::MIP => {}", "csr::MIP => self.mip = val,"),
     vm(
         "the trap of subw changes mstatus",
         "Err(_) => return self.raise_trap(TrapCause::IllegalInstruction, word as u64),",

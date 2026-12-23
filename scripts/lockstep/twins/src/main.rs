@@ -21,13 +21,13 @@ const CSRS: [(&str, u16); 23] = [
     ("pmpcfg0", 0x3A0), ("pmpaddr0", 0x3B0), ("pmpaddr1", 0x3B1), ("pmpaddr2", 0x3B2), ("pmpaddr3", 0x3B3),
     ("pmpaddr4", 0x3B4), ("pmpaddr5", 0x3B5), ("pmpaddr6", 0x3B6), ("pmpaddr7", 0x3B7),
     ("stvec", 0x105), ("sscratch", 0x140), ("sepc", 0x141), ("scause", 0x142), ("stval", 0x143),
-    ("mscratch", 0x340), ("mie", 0x304), ("mip", 0x344),
+    ("mscratch", 0x340), ("menvcfg", 0x30A), ("senvcfg", 0x10A),
 ];
 
 /// Why a machine makes no further step.
 enum Stop {
     Halted,
-    /// A trap while `mtvec` is 0.
+    /// A trap while `mtvec` is 0. Only the emulator stops there.
     Trap { cause: u64, tval: u64 },
 }
 
@@ -63,9 +63,6 @@ impl Model for Soc {
         for _ in 0..4 {
             self.word = self.machine.step_cycle().ir;
         }
-        if self.machine.trapped() {
-            return Some(Stop::Trap { cause: self.machine.mcause(), tval: self.machine.mtval() });
-        }
         self.machine.halted().then_some(Stop::Halted)
     }
     fn pc(&self) -> u64 {
@@ -91,7 +88,12 @@ impl Model for Soc {
     }
     fn totals(&self) -> Vec<(&'static str, u64)> {
         let m = &self.machine;
-        vec![("walks", m.mmu_walks()), ("merasure", m.merasure()), ("mtoggle", m.mtoggle())]
+        vec![
+            ("walks", m.mmu_walks()),
+            ("merasure", m.merasure()),
+            ("mtoggle", m.mtoggle()),
+            ("trapped", m.trapped().into()),
+        ]
     }
 }
 
@@ -170,10 +172,10 @@ impl Before {
     }
 }
 
-/// A trace of a trap without a handler does not show CSRs, so this looks at them here: they hold the trap, and
-/// a further step changes nothing.
+/// The trace of a trap that stops the machine does not show CSRs, so this looks at them here: they hold the trap,
+/// and a further step changes nothing.
 fn stays_stopped(m: &mut impl Model, pc: u64, cause: u64, tval: u64) -> bool {
-    const SHOWN: [u16; 5] = [0x341, 0x342, 0x343, 0x300, 0xB00]; // mepc, mcause, mtval, mstatus, mcycle
+    const SHOWN: [u16; 6] = [0x341, 0x342, 0x343, 0x300, 0xB00, 0xB02]; // mepc, mcause, mtval, mstatus, mcycle, minstret
     let (before, all) = (SHOWN.map(|address| m.csr(address)), Before::of(m));
     let stopped = matches!(m.step(), Some(Stop::Trap { .. })) && m.pc() == pc && all == Before::of(m);
     stopped && before[..3] == [pc, cause, tval] && before == SHOWN.map(|address| m.csr(address))
@@ -189,7 +191,8 @@ fn run<M: Model>(program: &Program, out: &mut String) {
         let mtvec = m.csr(0x305);
         let trap = match stop {
             Some(Stop::Trap { cause, tval }) => Some((cause, tval)),
-            _ if mtvec != 0 && m.privilege() == 3 && m.pc() == mtvec & !3 && m.csr(0x341) == a.pc => {
+            // The step went to the handler, as `tookTrap` in `LockstepTrace.lean` says it.
+            _ if m.privilege() == 3 && m.pc() == mtvec & !3 && m.csr(0x341) == a.pc => {
                 Some((m.csr(0x342), m.csr(0x343)))
             }
             _ => None,
