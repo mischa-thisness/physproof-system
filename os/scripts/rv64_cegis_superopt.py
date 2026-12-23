@@ -1845,14 +1845,14 @@ private theorem inDramRange_mromC (p : BitVec 64)
   simp only [h0, hb 1 (by decide), hb 2 (by decide), hb 3 (by decide), Bool.and_self]
 
 private theorem stepStage3_fetch_okC (st : Stage3State)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true) :
-    (st.halted || st.trapped) = false ∧
+    st.stopped = false ∧
     bumpWalk {{ st with mcycle := st.mcycle + 1 }} = {{ st with mcycle := st.mcycle + 1 }} ∧
     translateStage3 {{ st with mcycle := st.mcycle + 1 }} st.pc 4 .exec = .ok st.pc ∧
     inDramRange st.pc 4 = true := by
-  have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hcond : st.stopped = false := hH
   have hbump : bumpWalk {{ st with mcycle := st.mcycle + 1 }} = {{ st with mcycle := st.mcycle + 1 }} := by
     unfold bumpWalk; simp [hPriv]
   have hbyteRom : ∀ k : Nat, k < 4 → inMModeRom (st.pc + BitVec.ofNat 64 k) = true :=
@@ -1864,7 +1864,7 @@ private theorem stepStage3_fetch_okC (st : Stage3State)
     simp only [heq, hPmp _ hr0, hPmp _ (hbyteRom 1 (by decide)), hPmp _ (hbyteRom 2 (by decide)), hPmp _ (hbyteRom 3 (by decide)), Bool.and_self]
   have htrans : translateStage3 {{ st with mcycle := st.mcycle + 1 }} st.pc 4 .exec = .ok st.pc := by
     cases st with
-    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
+    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
       simp only at hPriv hpmp4; subst hPriv
       change (if pmpAllow8Range _ PRIV_M pc 4 PMP_X then TransResult.ok pc else TransResult.accessFault) = _
       rw [hpmp4]; rfl
@@ -1894,7 +1894,7 @@ private theorem stepTargetC_of_stepAluC {{w : BitVec 32}} {{pc : BitVec 64}} {{r
 
 private theorem stepStage3_of_stepTargetC_aux (st st1 : Stage3State) (w : BitVec 32)
     (pc' : BitVec 64) (regs' : BitVec 5 → BitVec 64)
-    (hcond : (st.halted || st.trapped) = false)
+    (hcond : st.stopped = false)
     (hbump : bumpWalk {{ st with mcycle := st.mcycle + 1 }} = st1)
     (htrans : translateStage3 st1 st.pc 4 .exec = .ok st.pc)
     (hdram : inDramRange st.pc 4 = true)
@@ -1944,12 +1944,12 @@ private theorem stepStage3_of_stepTargetC_aux (st st1 : Stage3State) (w : BitVec
   | _ => rw [hdec] at hT; cases hT
 
 private theorem stepStage3_of_stepAluC_pmp (st : Stage3State) (w : BitVec 32) (regs' : BitVec 5 → BitVec 64)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hW : readU32 st.mem st.pc = w) (hA : stepAluC w st.regs = some regs') :
     stepStage3 st = {{ st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' }} := by
-  rcases stepStage3_fetch_okC st hPriv hH hT hLo hHi hPmp with ⟨hcond, hbump, htrans, hdram⟩
+  rcases stepStage3_fetch_okC st hPriv hH hLo hHi hPmp with ⟨hcond, hbump, htrans, hdram⟩
   exact stepStage3_of_stepTargetC_aux st {{ st with mcycle := st.mcycle + 1 }} w (st.pc + 4#64) regs' hcond hbump htrans hdram hW (stepTargetC_of_stepAluC hA)
     (fun h => by rw [hA] at h; cases h)
 
@@ -1968,7 +1968,7 @@ private theorem runStage3_aluC (words : List (BitVec 32)) (st : Stage3State) (re
     | some r1 =>
       rw [hs] at hAlu
       have hw0 : readU32 st.mem st.pc = w := by simpa using hCode 0 w rfl
-      have hst1 := stepStage3_of_stepAluC_pmp st w r1 hP hH hT hLo (by omega) hPmp hw0 hs
+      have hst1 := stepStage3_of_stepAluC_pmp st w r1 hP hH hLo (by omega) hPmp hw0 hs
       have hpc1 : (st.pc + 4#64).toNat = st.pc.toNat + 4 := by
         simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
       have hReady1 : MModeRomExecReady (stepStage3 st) ws := by
@@ -1997,7 +1997,7 @@ private theorem stepStage3_retC {{m : BitVec 64 → BitVec 8}} {{p : BitVec 64}}
     stepStage3 {{ mem := m, pc := p, regs := r, mcycle := c }} =
       {{ mem := m, regs := r, mcycle := c + 1, pc := (readReg3 {{ mem := m, pc := p, regs := r, mcycle := c }} 1#5 + 0#64) &&& (~~~1#64) }} := by
   let st : Stage3State := {{ mem := m, pc := p, regs := r, mcycle := c }}
-  rcases stepStage3_fetch_okC st rfl rfl rfl hLo hHi (pmpAllowsMModeRom_of_pmpOff st rfl) with ⟨hcond, hbump, htrans, hdram⟩
+  rcases stepStage3_fetch_okC st rfl rfl hLo hHi (pmpAllowsMModeRom_of_pmpOff st rfl) with ⟨hcond, hbump, htrans, hdram⟩
   have hT : stepTargetC 0x00008067#32 p r = some ((regGetC r 1#5 + 0#64) &&& ~~~1#64, r) := by
     unfold stepTargetC stepAluC; rw [dec_retC]; rfl
   exact stepStage3_of_stepTargetC_aux st {{ st with mcycle := c + 1 }} 0x00008067#32 _ r hcond hbump htrans hdram hW hT (fun _ => hAl)
@@ -2039,7 +2039,7 @@ private theorem execRv64Func_body_retC (body : List (BitVec 32)) (extraFuel : Na
         rw [List.length_cons, Nat.mul_succ, Nat.add_comm (4 * rest.length), ← Nat.add_assoc] at hHi
         have hHi4 : st.pc.toNat + 4 ≤ 0x80001000 :=
           Nat.le_trans (Nat.le_add_right _ _) (Nat.le_trans (Nat.le_of_lt hHi) (by decide))
-        have hStep := stepStage3_of_stepAluC_pmp st w r1 hP hH hT hLo hHi4
+        have hStep := stepStage3_of_stepAluC_pmp st w r1 hP hH hLo hHi4
           (pmpAllowsMModeRom_of_pmpOff st hPmp) (by simpa using hCode 0 w rfl) hs
         have hCodeRest : codeLoadedAt st.mem (st.pc + 4#64) rest := by
           intro i wi hwi; rw [pc_add_wordC]; exact hCode (i + 1) wi hwi
@@ -3703,12 +3703,12 @@ private theorem dec_eq0 : decodeStage3 0x00B54533#32 = .base (.xor 10#5 10#5 11#
 private theorem dec_eq1 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1#12) := dec_sel_o0
 
 private theorem stepStage3_branch_eqC (st : Stage3State) (w : BitVec 32) (rs1 rs2 : BitVec 5) (off : BitVec 13)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hW : readU32 st.mem st.pc = w) (hDec : decodeStage3 w = .base (.beq rs1 rs2 off))
     (hAl : jumpMisaligned (st.pc + off.signExtend 64) = false) (hAl4 : jumpMisaligned (st.pc + 4#64) = false) :
     stepStage3 st = {{ st with mcycle := st.mcycle + 1, pc := if readReg3 st rs1 == readReg3 st rs2 then st.pc + off.signExtend 64 else st.pc + 4#64 }} := by
-  rcases stepStage3_fetch_okC st hPriv hH hT hLo hHi (pmpAllowsMModeRom_of_pmpOff st hPmp) with ⟨hcond, hbump, htrans, hdram⟩
+  rcases stepStage3_fetch_okC st hPriv hH hLo hHi (pmpAllowsMModeRom_of_pmpOff st hPmp) with ⟨hcond, hbump, htrans, hdram⟩
   have hTg : stepTargetC w st.pc st.regs =
       some (if regGetC st.regs rs1 == regGetC st.regs rs2 then st.pc + off.signExtend 64 else st.pc + 4#64, st.regs) := by
     unfold stepTargetC stepAluC; rw [hDec]
@@ -3739,7 +3739,7 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
   have hOff12 : (12#13).signExtend 64 = 12#64 := by decide
   dsimp only [mkRv64CallState]
   have hS0 := stepStage3_branch_eqC {{ mem := initStage3Mem prog [] [], pc := MROM_BASE, regs := regs }}
-    wBeq rs1 rs2 12#13 rfl rfl rfl rfl (by show 0x80000000 ≤ MROM_BASE.toNat; decide) (by show MROM_BASE.toNat + 4 ≤ 0x80001000; decide) hW0 hDec
+    wBeq rs1 rs2 12#13 rfl rfl rfl (by show 0x80000000 ≤ MROM_BASE.toNat; decide) (by show MROM_BASE.toNat + 4 ≤ 0x80001000; decide) hW0 hDec
     (by show jumpMisaligned (MROM_BASE + (12#13).signExtend 64) = false; decide)
     (by show jumpMisaligned (MROM_BASE + 4#64) = false; decide)
   have hNot0 : (MROM_BASE == RustcValidation.RET_ADDR) = false := by decide
@@ -3758,7 +3758,7 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
       simp only [stepAluC, hD3]; rfl
     have hStep1 := stepStage3_of_stepAluC_pmp
       {{ mem := initStage3Mem prog [] [], pc := MROM_BASE + 12#64, regs := regs, mcycle := 1 }}
-      0x00100513#32 (regSetC regs 10#5 1#64) rfl rfl rfl
+      0x00100513#32 (regSetC regs 10#5 1#64) rfl rfl
       (by show 0x80000000 ≤ (MROM_BASE + 12#64).toNat; decide)
       (by show (MROM_BASE + 12#64).toNat + 4 ≤ 0x80001000; decide)
       (pmpAllowsMModeRom_of_pmpOff _ rfl) hW3 hA3
@@ -3791,7 +3791,7 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
       simp only [stepAluC, hD1]; rfl
     have hStep1 := stepStage3_of_stepAluC_pmp
       {{ mem := initStage3Mem prog [] [], pc := MROM_BASE + 4#64, regs := regs, mcycle := 1 }}
-      0x00000513#32 (regSetC regs 10#5 0#64) rfl rfl rfl
+      0x00000513#32 (regSetC regs 10#5 0#64) rfl rfl
       (by show 0x80000000 ≤ (MROM_BASE + 4#64).toNat; decide)
       (by show (MROM_BASE + 4#64).toNat + 4 ≤ 0x80001000; decide)
       (pmpAllowsMModeRom_of_pmpOff _ rfl) hW1 hA1

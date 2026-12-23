@@ -453,7 +453,7 @@ theorem stepStage3_bare_lui {m : BitVec 64 → BitVec 8} {p : BitVec 64}
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd ((imm20 ++ 0#12).signExtend 64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_addi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -465,7 +465,7 @@ theorem stepStage3_bare_addi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 + imm12.signExtend 64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_sltiu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -478,7 +478,7 @@ theorem stepStage3_bare_sltiu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            then 1#64 else 0#64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_xori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -490,7 +490,7 @@ theorem stepStage3_bare_xori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 ^^^ imm12.signExtend 64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_ori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -502,7 +502,7 @@ theorem stepStage3_bare_ori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 ||| imm12.signExtend 64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_andi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -514,7 +514,7 @@ theorem stepStage3_bare_andi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 &&& imm12.signExtend 64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_slli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -526,7 +526,7 @@ theorem stepStage3_bare_slli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 <<< shamt.toNat) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_srli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -538,7 +538,7 @@ theorem stepStage3_bare_srli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 >>> shamt.toNat) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_sll {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -551,7 +551,7 @@ theorem stepStage3_bare_sll {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2).extractLsb' 0 6).toNat) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_sub {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -564,7 +564,7 @@ theorem stepStage3_bare_sub {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_sltu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -579,7 +579,7 @@ theorem stepStage3_bare_sltu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            then 1#64 else 0#64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_xor {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -592,7 +592,7 @@ theorem stepStage3_bare_xor {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_srl {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -605,7 +605,7 @@ theorem stepStage3_bare_srl {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2).extractLsb' 0 6).toNat) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_or {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -618,7 +618,7 @@ theorem stepStage3_bare_or {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_and {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -631,7 +631,7 @@ theorem stepStage3_bare_and {m : BitVec 64 → BitVec 8} {p : BitVec 64}
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_srlw {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -644,7 +644,7 @@ theorem stepStage3_bare_srlw {m : BitVec 64 → BitVec 8} {p : BitVec 64}
             ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2).extractLsb' 0 5).toNat).signExtend 64) with
         pc := p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
 theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -658,7 +658,7 @@ theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
                   readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2)
               then p + off.signExtend 64 else p + 4#64 } := by
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, hAl, Bool.and_false]
 
 theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
@@ -672,7 +672,7 @@ theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
   have hDec : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
   have h0 : (0#12).signExtend 64 = 0#64 := by decide
   unfold stepStage3 Stage3State.stopped
-  simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
+  simp only [Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, h0, hAl, writeReg3]
   rfl
 
@@ -693,9 +693,9 @@ theorem readReg3_withAbiRegs_preserved (base : BitVec 5 → BitVec 64)
 
 local macro "rv_step" t:term : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   rw [$t:term]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   simp only [readReg3_0_bare, readReg3_1_bare, readReg3_10_bare, readReg3_11_bare,
              readReg3_12_bare, readReg3_13_bare, readReg3_14_bare,
              writeReg3_10_bare, writeReg3_11_bare, writeReg3_12_bare,
@@ -704,9 +704,9 @@ local macro "rv_step" t:term : tactic => `(tactic| (
 
 local macro "rv_ret" : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   rw [stepStage3_bare_ret]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | (rw [readReg3_1_bare]; decide) | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | (rw [readReg3_1_bare]; decide) | skip
   rw [readReg3_1_bare]
   have hpc_ret : (RET_ADDR + 0#64) &&& ~~~1#64 = RET_ADDR := by decide
   rw [hpc_ret, execRv64Func_at_ret _ _ rfl]
@@ -984,10 +984,7 @@ private theorem bv64_and_mask2_eq_iff (x mask : BitVec 64) (k1 k2 : Nat)
 
 private theorem bv8_and_6_eq_iff (b : BitVec 8) :
     ((b &&& 6#8) == 6#8) = (b.getLsbD 1 && b.getLsbD 2) := by
-  have hm : ∀ i, i < 8 → (6#8).getLsbD i = decide (i = 1 ∨ i = 2) := by
-    intro i hi
-    have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-    rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  have hm : ∀ i, i < 8 → (6#8).getLsbD i = decide (i = 1 ∨ i = 2) := by decide
   cases h : (b.getLsbD 1 && b.getLsbD 2)
   · rw [beq_eq_false_iff_ne]
     intro heq
@@ -1010,10 +1007,7 @@ private theorem bv8_and_6_eq_iff (b : BitVec 8) :
 
 private theorem bv8_and_7_zero_iff (b : BitVec 8) :
     ((b &&& 7#8) == 0#8) = (!b.getLsbD 0 && !b.getLsbD 1 && !b.getLsbD 2) := by
-  have hm : ∀ i, i < 8 → (7#8).getLsbD i = decide (i = 0 ∨ i = 1 ∨ i = 2) := by
-    intro i hi
-    have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-    rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  have hm : ∀ i, i < 8 → (7#8).getLsbD i = decide (i = 0 ∨ i = 1 ∨ i = 2) := by decide
   cases h0 : b.getLsbD 0 <;> cases h1 : b.getLsbD 1 <;> cases h2 : b.getLsbD 2
   · simp only [Bool.not_false, Bool.and_self, beq_iff_eq]
     apply BitVec.eq_of_getLsbD_eq; intro i hi
@@ -1034,10 +1028,7 @@ private theorem bv8_and_7_zero_iff (b : BitVec 8) :
 
 private theorem bv8_and_80_bne_iff (b : BitVec 8) :
     ((b &&& 0x80#8) != 0#8) = b.getLsbD 7 := by
-  have hm : ∀ i, i < 8 → (0x80#8).getLsbD i = decide (i = 7) := by
-    intro i hi
-    have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-    rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  have hm : ∀ i, i < 8 → (0x80#8).getLsbD i = decide (i = 7) := by decide
   cases h7 : b.getLsbD 7
   · simp only [bne, Bool.not_eq_false', beq_iff_eq]
     apply BitVec.eq_of_getLsbD_eq; intro i hi
@@ -1053,63 +1044,28 @@ private theorem bv8_and_80_bne_iff (b : BitVec 8) :
 
 private theorem bv64_and_mask6_eq (p : BitVec 64) :
     ((p &&& 6#64) != 6#64) = ((p.extractLsb' 0 8 &&& 6#8) != 6#8) := by
-  have hm : ∀ i, i < 64 → (6#64).getLsbD i = decide (i = 1 ∨ i = 2) := by
-    intro i hi
-    by_cases hlt : i < 4
-    · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
-      rcases this with rfl | rfl | rfl | rfl <;> decide
-    · have hf := bv64_mask_getLsbD_small 6#64 4 (by decide) i hi (by omega)
-      rw [hf]; symm; rw [decide_eq_false_iff_not]; omega
+  have hm : ∀ i, i < 64 → (6#64).getLsbD i = decide (i = 1 ∨ i = 2) := by decide
   simp only [bne, bv64_and_mask2_eq_iff p 6#64 1 2 (by omega) (by omega) hm, bv8_and_6_eq_iff,
              BitVec.getLsbD_extractLsb']
   rfl
 
 private theorem bv64_and_mask600_eq (p : BitVec 64) :
     ((p &&& 0x600#64) != 0x600#64) = ((p.extractLsb' 8 8 &&& 6#8) != 6#8) := by
-  have hm : ∀ i, i < 64 → (0x600#64).getLsbD i = decide (i = 9 ∨ i = 10) := by
-    intro i hi
-    by_cases hlt : i < 12
-    · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨
-             i = 6 ∨ i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 := by omega
-      rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-    · have hf := bv64_mask_getLsbD_small 0x600#64 12 (by decide) i hi (by omega)
-      rw [hf]; symm; rw [decide_eq_false_iff_not]; omega
+  have hm : ∀ i, i < 64 → (0x600#64).getLsbD i = decide (i = 9 ∨ i = 10) := by decide
   simp only [bne, bv64_and_mask2_eq_iff p 0x600#64 9 10 (by omega) (by omega) hm, bv8_and_6_eq_iff,
              BitVec.getLsbD_extractLsb']
   rfl
 
 private theorem bv64_and_mask60000_eq (p : BitVec 64) :
     ((p &&& 0x60000#64) != 0x60000#64) = ((p.extractLsb' 16 8 &&& 6#8) != 6#8) := by
-  have hm : ∀ i, i < 64 → (0x60000#64).getLsbD i = decide (i = 17 ∨ i = 18) := by
-    intro i hi
-    by_cases hlt : i < 20
-    · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 ∨
-             i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 ∨ i = 12 ∨ i = 13 ∨ i = 14 ∨ i = 15 ∨
-             i = 16 ∨ i = 17 ∨ i = 18 ∨ i = 19 := by omega
-      rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                       rfl | rfl | rfl | rfl <;> decide
-    · have hf := bv64_mask_getLsbD_small 0x60000#64 20 (by decide) i hi (by omega)
-      rw [hf]; symm; rw [decide_eq_false_iff_not]; omega
+  have hm : ∀ i, i < 64 → (0x60000#64).getLsbD i = decide (i = 17 ∨ i = 18) := by decide
   simp only [bne, bv64_and_mask2_eq_iff p 0x60000#64 17 18 (by omega) (by omega) hm, bv8_and_6_eq_iff,
              BitVec.getLsbD_extractLsb']
   rfl
 
 private theorem bv64_and_mask6000000_eq (p : BitVec 64) :
     ((p &&& 0x6000000#64) != 0x6000000#64) = ((p.extractLsb' 24 8 &&& 6#8) != 6#8) := by
-  have hm : ∀ i, i < 64 → (0x6000000#64).getLsbD i = decide (i = 25 ∨ i = 26) := by
-    intro i hi
-    by_cases hlt : i < 28
-    · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 ∨
-             i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 ∨ i = 12 ∨ i = 13 ∨ i = 14 ∨ i = 15 ∨
-             i = 16 ∨ i = 17 ∨ i = 18 ∨ i = 19 ∨ i = 20 ∨ i = 21 ∨ i = 22 ∨ i = 23 ∨
-             i = 24 ∨ i = 25 ∨ i = 26 ∨ i = 27 := by omega
-      rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                       rfl | rfl | rfl | rfl <;> decide
-    · have hf := bv64_mask_getLsbD_small 0x6000000#64 28 (by decide) i hi (by omega)
-      rw [hf]; symm; rw [decide_eq_false_iff_not]; omega
+  have hm : ∀ i, i < 64 → (0x6000000#64).getLsbD i = decide (i = 25 ∨ i = 26) := by decide
   simp only [bne, bv64_and_mask2_eq_iff p 0x6000000#64 25 26 (by omega) (by omega) hm, bv8_and_6_eq_iff,
              BitVec.getLsbD_extractLsb']
   rfl
@@ -1119,13 +1075,7 @@ private theorem bv64_and_mask707_zero_eq (p : BitVec 64) :
       ((p.extractLsb' 0 8 &&& 7#8 == 0#8) && (p.extractLsb' 8 8 &&& 7#8 == 0#8)) := by
   have hm : ∀ i, i < 64 → (0x707#64).getLsbD i =
       decide (i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 8 ∨ i = 9 ∨ i = 10) := by
-    intro i hi
-    by_cases hlt : i < 12
-    · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨
-             i = 6 ∨ i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 := by omega
-      rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-    · rw [bv64_mask_getLsbD_small 0x707#64 12 (by decide) i hi (by omega)]
-      symm; rw [decide_eq_false_iff_not]; omega
+    decide
   rw [bv8_and_7_zero_iff, bv8_and_7_zero_iff]
   simp only [BitVec.getLsbD_extractLsb', show 0 < 8 by decide, show 1 < 8 by decide,
              show 2 < 8 by decide, decide_true, Bool.true_and, Nat.zero_add]
@@ -1264,13 +1214,7 @@ private theorem bv64_and_bit_bne_zero (x : BitVec 64) (k : Nat) (hk : k < 64)
 
 private theorem bv64_and_maskA_bne_zero (x : BitVec 64) :
     ((x &&& 10#64) != 0#64) = (x.getLsbD 1 || x.getLsbD 3) := by
-  have hm : ∀ i, i < 64 → (10#64).getLsbD i = decide (i = 1 ∨ i = 3) := by
-    intro i hi
-    by_cases hlt : i < 4
-    · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
-      rcases this with rfl | rfl | rfl | rfl <;> decide
-    · have hf := bv64_mask_getLsbD_small 10#64 4 (by decide) i hi (by omega)
-      rw [hf]; symm; rw [decide_eq_false_iff_not]; omega
+  have hm : ∀ i, i < 64 → (10#64).getLsbD i = decide (i = 1 ∨ i = 3) := by decide
   cases h1 : x.getLsbD 1 <;> cases h3 : x.getLsbD 3
   · simp only [Bool.or_self, bne, Bool.not_eq_false', beq_iff_eq]
     apply BitVec.eq_of_getLsbD_eq; intro i hi
@@ -1289,32 +1233,17 @@ private theorem bv64_and_maskA_bne_zero (x : BitVec 64) :
 private theorem pteR_eq_getLsbD1 (pte : BitVec 64) : pteR pte = pte.getLsbD 1 := by
   unfold pteR PTE_R
   apply bv64_and_bit_bne_zero pte 1 (by omega) 0x02#64
-  intro i hi
-  by_cases hlt : i < 2
-  · have : i = 0 ∨ i = 1 := by omega
-    rcases this with rfl | rfl <;> decide
-  · rw [bv64_mask_getLsbD_small 0x02#64 2 (by decide) i hi (by omega)]
-    symm; rw [decide_eq_false_iff_not]; omega
+  decide
 
 private theorem pteW_eq_getLsbD2 (pte : BitVec 64) : pteW pte = pte.getLsbD 2 := by
   unfold pteW PTE_W
   apply bv64_and_bit_bne_zero pte 2 (by omega) 0x04#64
-  intro i hi
-  by_cases hlt : i < 3
-  · have : i = 0 ∨ i = 1 ∨ i = 2 := by omega
-    rcases this with rfl | rfl | rfl <;> decide
-  · rw [bv64_mask_getLsbD_small 0x04#64 3 (by decide) i hi (by omega)]
-    symm; rw [decide_eq_false_iff_not]; omega
+  decide
 
 private theorem pteX_eq_getLsbD3 (pte : BitVec 64) : pteX pte = pte.getLsbD 3 := by
   unfold pteX PTE_X
   apply bv64_and_bit_bne_zero pte 3 (by omega) 0x08#64
-  intro i hi
-  by_cases hlt : i < 4
-  · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
-    rcases this with rfl | rfl | rfl | rfl <;> decide
-  · rw [bv64_mask_getLsbD_small 0x08#64 4 (by decide) i hi (by omega)]
-    symm; rw [decide_eq_false_iff_not]; omega
+  decide
 
 /-! ### Section 5: Universally Quantified Translation-Validation Theorems (All 10 `rustc` Functions) -/
 
@@ -1597,8 +1526,8 @@ theorem rustc_stage1_pmpcfg0_is_wx_locked_valid_frame (regs : BitVec 5 → BitVe
   generalize ((p.extractLsb' 8 8 &&& 7#8) == 0#8) = m1
   generalize ((p.extractLsb' 16 8 &&& PMP_L) != 0#8) = l2
   generalize ((p.extractLsb' 24 8 &&& PMP_L) != 0#8) = l3
-  cases b0 <;> cases b1 <;> cases b2 <;> cases b3 <;>
-  cases m0 <;> cases m1 <;> cases l2 <;> cases l3 <;> rfl
+  revert b0 b1 b2 b3 m0 m1 l2 l3
+  decide
 
 theorem rustc_stage1_pmpcfg0_is_wx_locked_valid (regs : BitVec 5 → BitVec 64) (p : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = p) :
@@ -1817,15 +1746,8 @@ theorem rustc_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
     rw [hspec]
     congr 1
     apply bv64_or_not_bit_eq_ff caps 0 (by omega) 0xFE#64 0x01#8
-    · intro i hi
-      by_cases hi8 : i < 8
-      · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-      · rw [bv64_mask_getLsbD_small 0xFE#64 8 (by decide) i hi (by omega)]
-        symm; rw [decide_eq_false_iff_not]; omega
-    · intro i hi
-      have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-      rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+    · decide
+    · decide
   · by_cases h2 : sid = 2#64
     · subst h2
       have hlt : BitVec.ult (2#64 + (0xFFF#12).signExtend 64) ((3#12).signExtend 64) = true := by decide
@@ -1843,15 +1765,8 @@ theorem rustc_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
       rw [hspec]
       congr 1
       apply bv64_or_not_bit_eq_ff caps 1 (by omega) 0xFD#64 0x02#8
-      · intro i hi
-        by_cases hi8 : i < 8
-        · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-          rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-        · rw [bv64_mask_getLsbD_small 0xFD#64 8 (by decide) i hi (by omega)]
-          symm; rw [decide_eq_false_iff_not]; omega
-      · intro i hi
-        have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+      · decide
+      · decide
     · by_cases h3 : sid = 3#64
       · subst h3
         have hlt : BitVec.ult (3#64 + (0xFFF#12).signExtend 64) ((3#12).signExtend 64) = true := by decide
@@ -1870,15 +1785,8 @@ theorem rustc_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
         rw [hspec]
         congr 1
         apply bv64_or_not_bit_eq_ff caps 2 (by omega) 0xFB#64 0x04#8
-        · intro i hi
-          by_cases hi8 : i < 8
-          · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-            rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-          · rw [bv64_mask_getLsbD_small 0xFB#64 8 (by decide) i hi (by omega)]
-            symm; rw [decide_eq_false_iff_not]; omega
-        · intro i hi
-          have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
-          rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+        · decide
+        · decide
       · have hne1 : (sid == SYS_UART_PUTC) = false := beq_false_of_ne h1
         have hne2 : (sid == SYS_OTP_SEAL) = false := beq_false_of_ne h2
         have hne3 : (sid == SYS_IPC_SEND) = false := beq_false_of_ne h3
@@ -2054,13 +1962,7 @@ theorem rustc_sv39_pte_is_wx_safe_valid (regs : BitVec 5 → BitVec 64) (pte : B
   have hc1 : (12#12).signExtend 64 = 12#64 := by decide
   have hc2 : (0xFF4#12).signExtend 64 = -12#64 := by decide
   rw [hc1, hc2, bv64_snez_eq_boolToBv64, bv64_add_neg_bne_zero]
-  have hm : ∀ i, i < 64 → (12#64).getLsbD i = decide (i = 2 ∨ i = 3) := by
-    intro i hi
-    by_cases hlt : i < 4
-    · have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
-      rcases this with rfl | rfl | rfl | rfl <;> decide
-    · rw [bv64_mask_getLsbD_small 12#64 4 (by decide) i hi (by omega)]
-      symm; rw [decide_eq_false_iff_not]; omega
+  have hm : ∀ i, i < 64 → (12#64).getLsbD i = decide (i = 2 ∨ i = 3) := by decide
   unfold pteWxSafe
   rw [pteW_eq_getLsbD2, pteX_eq_getLsbD3]
   simp only [bne, bv64_and_mask2_eq_iff pte 12#64 2 3 (by omega) (by omega) hm]
