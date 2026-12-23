@@ -441,6 +441,9 @@ jobs:
           PY
           python3 ../scripts/run_epistemic_sweep.py --pkg os --self-test
 
+      - name: Replace each instruction of the Stage-3 kernel ROMs by a nop; the contract must notice, or the word must be explained
+        run: lake env lean --run scripts/stage3_nop_sweep.lean
+
       - name: Test #![no_std] Rust firmware crate & verify live rustc 1.100.0 RV64GC binary parity (12/12 functions)
         run: |
           cargo test --manifest-path firmware/Cargo.toml
