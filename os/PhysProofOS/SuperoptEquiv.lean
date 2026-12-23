@@ -2366,6 +2366,29 @@ theorem horner_mac61_loop_ct_trace_equiv (st1 st2 : Stage3State) (basePc ptr : B
     hCode1 hCode2 hMprv1 hMprv2 hFunc.2.2.2.1 hFunc.2.2.2.2
   exact hCt.1
 
+/-- The Horner loop at the reset address with one block, 5, at `0x8000_2000` and the key 7. -/
+private def hornerExample : Stage3State :=
+  { mem  := initStage3Mem hornerMac61LoopBody [5#32, 0#32] []
+    pc   := MROM_BASE
+    regs := fun r =>
+      if r == 11#5 then 7#64 else if r == 13#5 then 0x80002000#64 else if r == 14#5 then 1#64 else 0#64 }
+
+/-- The hypotheses of the three Horner theorems are satisfiable: from the state here the loop computes
+    `5 * 7 = 35`. The hypothesis `MPRV = 0` is necessary: with `MPRV = 1` and `MPP = U` the first load
+    of the same run ends in a load access fault. -/
+theorem horner_mac61_loop_nonvacuous_witness :
+    ∃ st : Stage3State, readReg3 st 11#5 = 7#64 ∧ readU64 st.mem (readReg3 st 13#5) = 5#64 ∧
+      readReg3 (runStage3 27 st) 10#5 = 35#64 ∧
+      (stepStage3 { st with mstatus := 0x20000#64 }).mcause = CAUSE_LOAD_FAULT := by
+  have hCode := codeLoadedAt_initStage3Mem hornerMac61LoopBody [5#32, 0#32] [] (by decide)
+  have h := hornerMac61LoopBody_eq_wcPolyHash hornerExample MROM_BASE 0x80002000#64 ⟨7, by decide⟩
+    [⟨5, by decide⟩] (by decide) (by decide) rfl (by decide) rfl rfl rfl rfl (by decide) (by decide)
+    (by decide) hCode rfl rfl rfl rfl
+    (fun j hj => match j, hj with
+      | 0, _ => ⟨by decide,
+        (by decide : readU64 hornerExample.mem (0x80002000#64 + BitVec.ofNat 64 (8 * 0)) = 5#64)⟩)
+  exact ⟨hornerExample, rfl, by decide, h.2.1.trans (by decide), by decide⟩
+
 private structure MacRegs where
   t0 : BitVec 64
   t1 : BitVec 64

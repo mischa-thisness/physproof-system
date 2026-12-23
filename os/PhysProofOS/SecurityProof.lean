@@ -940,7 +940,8 @@ theorem wx_enforced_umode :
     completely arbitrary and distinct.
 
     Every CSR counts as public. That includes the ones in `aux`: `mscratch`, `menvcfg`, `senvcfg`,
-    the S-mode trap CSRs and the offsets of the two counters. A secret in one of them is not covered. -/
+    the S-mode trap CSRs and the offsets of the two counters. `umode_secret_noninterference_any_aux`
+    shows that user mode does not see the ones in `aux`. -/
 structure LowEquiv (s1 s2 : SecureState) : Prop where
   pc       : s1.pc = s2.pc
   regs     : s1.regs = s2.regs
@@ -1435,6 +1436,149 @@ theorem umode_secret_noninterference (n : Nat) (s1 s2 : SecureState)
          h.memNonVault, h.uartTx, h.mcause, h.mepc, h.mtval, h.privMode, h.mcycle,
          h.halted, h.trapped⟩
 
+/-! ### Section 7.1: User mode does not see the CSRs in `aux` -/
+
+/-- `x'` is `x` with other contents of `aux`: `a`, or `a` after a step that does not retire. -/
+private def AuxStep (a : Stage3Aux) (x' x : SecureState) : Prop :=
+  ∃ k : Bool, x' = { x with aux := if k then { a with instretOff := a.instretOff - 1#64 } else a }
+
+private theorem AuxStep.ite {a : Stage3Aux} {c : Prop} [Decidable c] {x y x' y' : SecureState}
+    (hx : AuxStep a x' x) (hy : AuxStep a y' y) :
+    AuxStep a (if c then x' else y') (if c then x else y) := by
+  split <;> assumption
+
+private theorem AuxStep.ite_not {a : Stage3Aux} {c : Prop} [Decidable c] {x y x' y' : SecureState}
+    (hx : AuxStep a x' x) (hy : ¬ c → AuxStep a y' y) :
+    AuxStep a (if c then x' else y') (if c then x else y) := by
+  split
+  · exact hx
+  · rename_i h; exact hy h
+
+private theorem AuxStep.load {a : Stage3Aux} {o : Option (BitVec 8)} {f f' : BitVec 8 → SecureState}
+    {x x' : SecureState} (hf : ∀ b, AuxStep a (f' b) (f b)) (hx : AuxStep a x' x) :
+    AuxStep a (match o with | some b => f' b | none => x') (match o with | some b => f b | none => x) := by
+  cases o with
+  | none => exact hx
+  | some b => exact hf b
+
+private theorem storeByteSecure_aux (s : SecureState) (a : Stage3Aux) (pa : BitVec 64) (v : BitVec 8) :
+    storeByteSecure { s with aux := a } pa v = (storeByteSecure s pa v).map ({ · with aux := a }) := by
+  have ite : ∀ {c : Prop} [Decidable c] {x y : Option SecureState} {f : SecureState → SecureState},
+      (if c then x.map f else y.map f) = (if c then x else y).map f := by intros; split <;> rfl
+  unfold storeByteSecure
+  rw [← ite, ← ite, ← ite, ← ite]; rfl
+
+private theorem readCsrSecure_umode_aux (st : SecureState) (a : Stage3Aux) (csr : BitVec 12)
+    (h : ¬ (PRIV_U < csrMinPriv csr)) :
+    readCsrSecure { st with aux := a } csr = readCsrSecure st csr := by
+  have ne := fun t hT => csr_ne_of_priv csr t h hT
+  unfold readCsrSecure readAux
+  simp [ne CSR_MCYCLE (by decide), ne CSR_MINSTRET (by decide), ne CSR_MSCRATCH (by decide),
+    ne CSR_MENVCFG (by decide), ne CSR_SENVCFG (by decide), ne CSR_STVEC (by decide),
+    ne CSR_SSCRATCH (by decide), ne CSR_SEPC (by decide), ne CSR_SCAUSE (by decide),
+    ne CSR_STVAL (by decide)]
+
+/-- User mode neither reads nor writes the CSRs in `aux`. A step does the same with any other contents. -/
+private theorem stepSecure_umode_aux (st : SecureState) (a : Stage3Aux) (hU : st.privMode = PRIV_U) :
+    AuxStep a (stepSecure { st with aux := a }) (stepSecure st) := by
+  have trap0 : ∀ (s : SecureState) (c t : BitVec 64),
+      AuxStep a (trapSecure { s with aux := a } c t) (trapSecure s c t) := fun s c t => by
+    unfold trapSecure; exact .ite ⟨false, rfl⟩ ⟨false, rfl⟩
+  have trap : ∀ (s : SecureState) (c t : BitVec 64),
+      AuxStep a (trapSecure (noRetire { s with aux := a }) c t) (trapSecure (noRetire s) c t) := fun s c t => by
+    unfold trapSecure; exact .ite ⟨true, rfl⟩ ⟨true, rfl⟩
+  have reg : ∀ (s : SecureState) (r : BitVec 5) (v p : BitVec 64),
+      AuxStep a { writeRegSecure { s with aux := a } r v with pc := p } { writeRegSecure s r v with pc := p } :=
+    fun s r v p => ⟨false, by unfold writeRegSecure; split <;> rfl⟩
+  unfold stepSecure
+  refine .ite ⟨false, rfl⟩ (.ite (trap0 st _ _) ?_)
+  dsimp only
+  generalize decode (readU32 st.mem st.pc) = insn
+  cases insn with
+  | lui _ _ | auipc _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _ | xori _ _ _ | ori _ _ _ | andi _ _ _
+  | slli _ _ _ | srli _ _ _ | srai _ _ _ | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _
+  | sltu _ _ _ | xor _ _ _ | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
+    exact reg { st with mcycle := st.mcycle + 1 } _ _ _
+  | jal _ _ | jalr _ _ _ =>
+    exact .ite (trap { st with mcycle := st.mcycle + 1 } _ _) (reg { st with mcycle := st.mcycle + 1 } _ _ _)
+  | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+    exact .ite (trap { st with mcycle := st.mcycle + 1 } _ _) ⟨false, rfl⟩
+  | lb rd rs1 i | lbu rd rs1 i =>
+    exact .load (fun _ => reg { st with mcycle := st.mcycle + 1 } _ _ _) (trap { st with mcycle := st.mcycle + 1 } _ _)
+  | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+    exact .ite (reg { st with mcycle := st.mcycle + 1 } _ _ _) (trap { st with mcycle := st.mcycle + 1 } _ _)
+  | sb rs1 rs2 i =>
+    dsimp only
+    have h := storeByteSecure_aux { st with mcycle := st.mcycle + 1 } a
+    dsimp only at h
+    rw [h]
+    change AuxStep a (match (storeByteSecure { st with mcycle := st.mcycle + 1 }
+      (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + i.signExtend 64)
+      ((readRegSecure { st with mcycle := st.mcycle + 1 } rs2).extractLsb' 0 8)).map ({ · with aux := a }) with
+      | some s => { s with pc := st.pc + 4#64 } | none => _) _
+    cases storeByteSecure { st with mcycle := st.mcycle + 1 } _ _ with
+    | none => exact trap { st with mcycle := st.mcycle + 1 } _ _
+    | some s => exact ⟨false, rfl⟩
+  | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
+    exact .ite ⟨false, rfl⟩ (trap { st with mcycle := st.mcycle + 1 } _ _)
+  | csrrw rd rs1 csr | csrrwi rd rs1 csr =>
+    refine .ite_not (trap { st with mcycle := st.mcycle + 1 } _ _) fun hok => ?_
+    have hU' : ¬ (PRIV_U < csrMinPriv csr) := fun hlt => hok (by simp [hU, csrPriv_of_lt st.mstatus hlt])
+    rw [writeCsrSecure_umode_noop _ csr _ hU', writeCsrSecure_umode_noop _ csr _ hU',
+      readCsrSecure_umode_aux { st with mcycle := st.mcycle + 1 } a csr hU']
+    exact reg { st with mcycle := st.mcycle + 1 } _ _ _
+  | csrrs rd rs1 csr | csrrc rd rs1 csr | csrrsi rd rs1 csr | csrrci rd rs1 csr =>
+    refine .ite_not (trap { st with mcycle := st.mcycle + 1 } _ _) fun hok => ?_
+    have hU' : ¬ (PRIV_U < csrMinPriv csr) := fun hlt => hok (by simp [hU, csrPriv_of_lt st.mstatus hlt])
+    rw [writeCsrSecure_umode_noop _ csr _ hU', writeCsrSecure_umode_noop _ csr _ hU',
+      readCsrSecure_umode_aux { st with mcycle := st.mcycle + 1 } a csr hU']
+    simp only [ite_self]
+    exact reg { st with mcycle := st.mcycle + 1 } _ _ _
+  | ecall | ebreak | illegal _ => exact trap { st with mcycle := st.mcycle + 1 } _ _
+  | wfi => exact .ite (trap { st with mcycle := st.mcycle + 1 } _ _) ⟨false, rfl⟩
+  | mret => exact .ite (trap { st with mcycle := st.mcycle + 1 } _ _) ⟨false, rfl⟩
+
+/-- A user-mode step changes no CSR in `aux`, except that `minstret` does not count an instruction
+    that traps. -/
+theorem umode_step_keeps_aux_csrs (st : SecureState) (hU : st.privMode = PRIV_U) :
+    (stepSecure st).aux = st.aux ∨
+    (stepSecure st).aux = { st.aux with instretOff := st.aux.instretOff - 1#64 } := by
+  obtain ⟨k, h⟩ := stepSecure_umode_aux st st.aux hU
+  have h' : (stepSecure st).aux = _ := congrArg SecureState.aux h
+  cases k
+  · exact Or.inl h'
+  · exact Or.inr h'
+
+/-- User mode never reads the CSRs in `aux`: with any other contents a step does the same. -/
+theorem umode_step_ignores_aux (st : SecureState) (a : Stage3Aux) (hU : st.privMode = PRIV_U) :
+    ∃ a', stepSecure { st with aux := a } = { stepSecure st with aux := a' } :=
+  let ⟨_, h⟩ := stepSecure_umode_aux st a hU; ⟨_, h⟩
+
+private theorem runUmode_aux (n : Nat) (st : SecureState) (a : Stage3Aux) :
+    ∃ a', runUmode n { st with aux := a } = { runUmode n st with aux := a' } := by
+  induction n generalizing st a with
+  | zero => exact ⟨a, rfl⟩
+  | succ k ih =>
+    show ∃ a', runUmode k (stepWhileUmode { st with aux := a }) = { runUmode k (stepWhileUmode st) with aux := a' }
+    unfold stepWhileUmode
+    by_cases hU : (st.privMode == PRIV_U) = true
+    · obtain ⟨t, h⟩ := umode_step_ignores_aux st a (beq_iff_eq.mp hU)
+      rw [ite_eq_left hU, ite_eq_left (show (({ st with aux := a } : SecureState).privMode == PRIV_U) = true from hU), h]
+      exact ih _ _
+    · rw [ite_eq_right hU, ite_eq_right (show ¬ (({ st with aux := a } : SecureState).privMode == PRIV_U) = true from hU)]
+      exact ih _ _
+
+/-- `umode_secret_noninterference_lowEquiv` without the clause `aux` of `LowEquiv` on both sides. The
+    two states may have different values in `mscratch`, in the S-mode trap CSRs and in the counters, and
+    user mode learns nothing about them. -/
+theorem umode_secret_noninterference_any_aux (n : Nat) (s1 s2 : SecureState)
+    (hPmp : stage1PmpActive s1) (hLow : LowEquiv s1 { s2 with aux := s1.aux }) :
+    LowEquiv (runUmode n s1) { runUmode n s2 with aux := (runUmode n s1).aux } := by
+  have h := umode_secret_noninterference_lowEquiv n s1 _ hPmp hLow
+  obtain ⟨a', hr⟩ := runUmode_aux n s2 s1.aux
+  rw [hr] at h
+  exact { h with aux := rfl }
+
 /-! ### Section 8: Non-Vacuity Witness (Satisfiable Hypotheses with Distinct Secrets & Real Attack) -/
 
 /-- Adversarial U-mode attack binary at `0x8000_2000`:
@@ -1485,6 +1629,15 @@ theorem nonvacuous_stage1_noninterference_witness :
   · decide
   · decide
   · decide
+
+/-- The case `mtvec = 0` of `umode_cannot_escalate_or_touch_csrs` is real: without a handler a trap from
+    user mode enters M-mode at address 0, and the machine does not halt. -/
+theorem umode_trap_without_handler_enters_mmode :
+    ∃ st : SecureState, stage1PmpActive st ∧ st.privMode = PRIV_U ∧ st.mtvec = 0#64 ∧
+      (stepSecure st).privMode = PRIV_M ∧ (stepSecure st).pc = 0#64 ∧
+      (stepSecure st).trapped = true ∧ (stepSecure st).halted = false :=
+  ⟨{ witnessState 0#8 with mtvec := 0#64, pc := VAULT_BASE },
+    ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, by decide⟩
 
 /-! ### Stage-1 OS PMP + Sv39 Defense-in-Depth Theorems (Moved from Pure ISA `Sv39Mmu`) -/
 

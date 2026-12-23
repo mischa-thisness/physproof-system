@@ -1298,4 +1298,25 @@ theorem superopt_boot_reaches_handler :
   dsimp only
   exact ⟨hReady.handlerEntry (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+private theorem handler_needs_mprv_zero_of (s : SecureState) (h : HandlerEntry s) (hC : s.mcause = CAUSE_ECALL_U)
+    (hRun : (runSecure (ecallOutcome { s with mstatus := 0x20000#64 }).cycles
+      { s with mstatus := 0x20000#64 }).privMode ≠ PRIV_U)
+    (hModel : (handleEcallModel { s with mstatus := 0x20000#64 }).privMode = PRIV_U) :
+    ∃ st : SecureState, st.pc = HANDLER_ENTRY ∧ st.privMode = PRIV_M ∧
+      st.mstatus.extractLsb' 11 2 = PRIV_U ∧ st.halted = false ∧ st.trapped = false ∧
+      stage1PmpActive st ∧ RomLoaded st.mem ∧ st.mcause = CAUSE_ECALL_U ∧
+      runSecure (ecallOutcome st).cycles st ≠ handleEcallModel st :=
+  ⟨{ s with mstatus := 0x20000#64 }, h.pc, h.privMode, (by decide : (0x20000#64).extractLsb' 11 2 = PRIV_U),
+    h.halted, h.trapped, h.pmp, h.rom, hC, fun he => hRun ((congrArg SecureState.privMode he).trans hModel)⟩
+
+/-- The field `mprv` of `HandlerEntry` is necessary: with every other hypothesis of
+    `superopt_handler_refines_model`, but `MPRV = 1`, the ROM words do not compute the model. -/
+theorem superopt_handler_needs_mprv_zero :
+    ∃ st : SecureState, st.pc = HANDLER_ENTRY ∧ st.privMode = PRIV_M ∧
+      st.mstatus.extractLsb' 11 2 = PRIV_U ∧ st.halted = false ∧ st.trapped = false ∧
+      stage1PmpActive st ∧ RomLoaded st.mem ∧ st.mcause = CAUSE_ECALL_U ∧
+      runSecure (ecallOutcome st).cycles st ≠ handleEcallModel st :=
+  handler_needs_mprv_zero_of _ superopt_boot_reaches_handler.1 superopt_boot_reaches_handler.2.1
+    (by decide +kernel) (by decide +kernel)
+
 end PhysProofOS.MicrokernelHandler
