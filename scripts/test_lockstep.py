@@ -271,7 +271,7 @@ class SailRules(unittest.TestCase):
             self.refuses(f"80000000 {word:08x} 3 mcause={cause:x}", f"80000000 {word:08x} 3", f"x6={cause:x}")
 
     def test_mstatus(self) -> None:
-        write, read = rv64.encode("csrrw", rs1=6, csr=0x300), rv64.encode("csrrs", rd=5, csr=0x300)
+        write, read, mret = rv64.encode("csrrw", rs1=6, csr=0x300), rv64.encode("csrrs", rd=5, csr=0x300), rv64.WORDS["mret"]
         a = b = f"80000000 {write:08x} 3 mstatus="
         self.accepts(a + "a00007000", b + "a00000000", "x6=a00007000")  # FS and MPP = 2
         self.refuses(a + "a00007000", b + "a00001000", "x6=a00007000")
@@ -279,6 +279,24 @@ class SailRules(unittest.TestCase):
         self.refuses(a + "a00000008", b + "a00000000", "x6=a00000008")  # MIE has to be stored
         self.accepts(f"80000000 {read:08x} 3 x5=a00001800", f"80000000 {read:08x} 3 x5=a00001880")
         self.refuses(f"80000000 {read:08x} 3 x5=a00001800", f"80000000 {read:08x} 3 x5=a00001880", "mstatus=a00001880")
+        # MPRV stays set in the Lean models when `mret` enters a lower mode.
+        a, b = f"80000000 {mret:08x} 3 pc=0 priv=0 mstatus=a00020000", f"80000000 {mret:08x} 3 pc=0 priv=0 mstatus=a00000080"
+        self.accepts(a, b, "mstatus=a00020000")
+        self.refuses(a, b.replace("a00000080", "a00100080"), "mstatus=a00020000")
+        self.refuses(a, b, "mstatus=a00000000")
+
+    def test_status_bits_without_effect(self) -> None:
+        for name, fields, bit in (("sfence.vma", {}, 20), ("csrrs", {"rd": 0, "csr": 0x180}, 20), ("wfi", {}, 21)):
+            word = rv64.encode(name, **fields)
+            for mstatus, accepted in ((0xA00000000 | 1 << bit, True), (0xA00000000, False)):
+                with self.subTest(name, mstatus=hex(mstatus)):
+                    found = self.differ(f"80000000 {word:08x} 1", self.trap(0x80000000, word, 1, 2, word, mstatus), f"mstatus={mstatus:x}")
+                    self.assertEqual(found is None, accepted)
+        sret, state = rv64.WORDS["sret"], "sepc=80002000 mstatus=a00400100"
+        a, b = f"80000000 {sret:08x} 1 pc=80002000 mstatus=a00400000", self.trap(0x80000000, sret, 1, 2, sret, 0xA00400100)
+        self.accepts(a, b, state)
+        self.refuses(a.replace("pc=80002000", "pc=80003000"), b, state)
+        self.refuses(f"{a} priv=3", b, state)
 
     def test_the_steps_of_a_counter_are_counted(self) -> None:
         word = rv64.encode("csrrs", rd=5, csr=0xB02)

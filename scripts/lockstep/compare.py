@@ -18,7 +18,7 @@ TRACE_HEADER = "# lockstep trace 1 "
 MSTATUS_RESET = 0xA00001800
 SFENCE_VMA_ALL = encode("sfence.vma")
 EXCEPTIONS = {*range(10), 11, 12, 13, 15}  # the numbers that the specification gives to exceptions of this machine
-SUM = 1 << 18  # a field of `mstatus`
+MPRV, SUM, MXR, TVM, TW, TSR = (1 << bit for bit in range(17, 23))  # fields of `mstatus`
 FAULTS = {X: (0, 1, 12), R: (4, 5, 13), W: (6, 7, 15)}  # address-misaligned, access fault and page fault of each kind of access
 SSTATUS = 0x2000DE122  # the bits of `mstatus` that `sstatus` reads and writes in the SoC core
 
@@ -486,18 +486,18 @@ def interrupt_enable_read(c: Context, diffs: set[str]) -> set[str]:
     return when(reg in diffs and c.after("a", reg) == c.sa.get("mstatus") and (c.after("a", reg) ^ c.after("b", reg)) & ~0x88 == 0, {reg})
 
 
-UNMODELLED = {"mscratch", "mie", "mip"}
+UNMODELLED = {"mscratch", "mie", "mip", "medeleg", "mideleg", "mcounteren", "scounteren", "menvcfg", "senvcfg"}
 
 
 @rule("DEV-ISA-008", ISA_VM, *SPECS, stop=False)
 def unmodelled_csr_write(c: Context, diffs: set[str]) -> set[str]:
-    """`mscratch`, `mie` and `mip` do not exist in Stage3Isa: a write is ignored."""
+    """`mscratch`, `mie`, `mip`, `medeleg` and five more do not exist in Stage3Isa: a write is ignored."""
     return diffs & UNMODELLED & {c.csr}
 
 
 @rule("DEV-ISA-008", ISA_VM, *SPECS)
 def unmodelled_csr_read(c: Context, diffs: set[str]) -> set[str]:
-    """`mscratch`, `mie` and `mip` read 0 in Stage3Isa."""
+    """`mscratch`, `mie`, `mip`, `medeleg` and five more read 0 in Stage3Isa."""
     reg = f"x{c.insn.rd}" if c.csr in UNMODELLED else ""
     return when(reg in diffs and c.after("a", reg) == 0, {reg})
 
@@ -581,6 +581,23 @@ def interrupt_enable_after_sret(c: Context, diffs: set[str]) -> set[str]:
     old, before, a, b = c.sa.get("mstatus"), c.sb.get("mstatus"), c.after("a", "mstatus"), c.after("b", "mstatus")
     correct = b & 0x22 == 0x20 | (before & 0x20) >> 4 and a & 0x22 == old & 0x22 and (a ^ b) & ~0x22 == (old ^ before) & 0x88  # MIE and MPIE differ after traps
     return when(c.name == "sret" and diffs == {"mstatus"} and correct, diffs)
+
+
+@rule("DEV-ISA-007", *SPECS)
+def status_bits_without_effect(c: Context, diffs: set[str]) -> set[str]:
+    """MPRV, MXR, TVM, TW and TSR have no effect in the Lean models."""
+    status, priv = c.sb.get("mstatus"), c.b.priv
+    if c.address is not None:
+        mode, mxr = status >> 11 & 3 if priv == 3 and status & MPRV else priv, bool(status & MXR)
+        return when((mode != priv or mxr) and c.accesses("a") and c.accesses("b", mode, mxr), diffs)
+    refused = status & TVM and (c.csr == "satp" or c.name == "sfence.vma") or status & TW and c.name == "wfi" or status & TSR and c.name == "sret"
+    if c.name == "sret":
+        old = c.sa.get("mstatus")
+        returned = {"pc": c.sa.get("sepc"), "priv": old >> 8 & 1, "mstatus": old & ~0x100}
+        refused = refused and set(c.a.changes) <= returned.keys() and all(c.after("a", key) == value for key, value in returned.items())
+    if c.csr == "satp" and (c.insn.rd and c.after("a", f"x{c.insn.rd}") != c.sa.get("satp") or c.after("a", "satp") != c.written("a")):
+        return set()
+    return when(priv == 1 and refused and c.a.trap is None and c.illegal("b"), diffs)
 
 
 def refused_entry(c: Context, wrong: Callable[[int], bool]) -> bool:
@@ -703,6 +720,15 @@ def unsupported_cause(c: Context, diffs: set[str]) -> set[str]:
     if c.csr not in ("mcause", "scause") or diffs != {c.csr} or c.after("a", c.csr) != c.written("a"):
         return set()
     return when(c.after("a", c.csr) not in EXCEPTIONS and c.after("b", c.csr) == c.sb.get(c.csr), diffs)
+
+
+@rule("DEV-ISA-026", *SPECS)
+def return_with_mprv(c: Context, diffs: set[str]) -> set[str]:
+    """`mret` and `sret` to a lower mode do not clear MPRV in the Lean models."""
+    if c.name not in ("mret", "sret") or diffs != {"mstatus"} or c.after("b", "priv") == 3:
+        return set()
+    a, b, enables = c.after("a", "mstatus"), c.after("b", "mstatus"), 0x88 if c.name == "mret" else 0xAA
+    return when(a & MPRV and c.sb.get("mstatus") & MPRV and (a ^ b) & ~enables == MPRV, diffs)
 
 
 @rule("DEV-SAIL-001", *SPECS)
