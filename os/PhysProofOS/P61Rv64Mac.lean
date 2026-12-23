@@ -1,5 +1,6 @@
 import PhysProofISA.Rv64Isa
 import PhysProofISA.Stage3Isa
+import PhysProofISA.ExecView
 import PhysProofISA.ItsCrypto
 
 /-!
@@ -390,8 +391,9 @@ def isBranchInstr (i : Stage3Instr) : Bool :=
   | .base (.bgeu _ _ _) => true
   | _ => false
 
-/-- Returns `true` iff a decoded Stage-3 RV64GC instruction is a pure constant-time register
-    ALU/M-ext multiply instruction (zero branches, zero jumps, zero divisions, zero memory ops). -/
+/-- Returns `true` for `mul`, `mulhu` and the register and immediate ALU instructions of RV64I.
+    They are constant-time (zero branches, zero jumps, zero divisions, zero memory ops). Every other
+    instruction gives `false`, also the other multiplications and the 32-bit forms. -/
 def isConstantTimeAluInstr (i : Stage3Instr) : Bool :=
   match i with
   | .mul _ _ _           => true
@@ -569,13 +571,14 @@ private theorem inDram_of_inMModeRom (a : BitVec 64) (h : inMModeRom a = true) :
              BitVec.toNat_add, BitVec.toNat_ofNat] at h ⊢
   omega
 
-/-- Pure kernel helper: in M-mode, `translateStage3` bypasses Sv39 and checks only `pmpAllow8Range`. -/
+/-- Pure kernel helper: in M-mode, `translateStage3` bypasses Sv39 and checks only `pmpAllow8Range`.
+    Instruction fetch uses it. Loads and stores use it on `dataView`, which is in M-mode if `MPRV = 0`. -/
 private theorem translateStage3_privM (st : Stage3State) (va : BitVec 64) (width : Nat)
     (acc : MemAccess) (hPriv : st.privMode = PRIV_M) :
     translateStage3 st va width acc =
       if pmpAllow8Range st PRIV_M va width (accessToPmpMask acc) then .ok va else .accessFault := by
   cases st with
-  | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
+  | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
     simp only at hPriv
     subst hPriv
     rfl
@@ -669,52 +672,66 @@ private theorem writeReg3_eq_regSet (st : Stage3State) (rd : BitVec 5) (v : BitV
   unfold writeReg3 regSet
   by_cases h : rd == 0#5 <;> simp [h]
 
+private def AluWordOk (st stf : Stage3State) (w : BitVec 32) (ins : Stage3Instr) (o : Option (BitVec 5 → BitVec 64)) : Prop :=
+  ∀ regs', o = some regs' → s3ExecBody st stf w ins = { stf with pc := stf.pc + 4#64, regs := regs' }
+
+private theorem aluWordOk_some {st stf : Stage3State} {w : BitVec 32} {ins : Stage3Instr} (rd : BitVec 5) (v : BitVec 64)
+    (k : s3ExecBody st stf w ins = { writeReg3 stf rd v with pc := stf.pc + 4#64 }) :
+    AluWordOk st stf w ins (some (regSet stf.regs rd v)) := by
+  intro r h
+  cases h
+  exact k.trans (writeReg3_eq_regSet stf rd v)
+
+private theorem aluWordOk_none {st stf : Stage3State} {w : BitVec 32} {ins : Stage3Instr} : AluWordOk st stf w ins none :=
+  fun _ h => nomatch h
+
+private def aluInsn (regs : BitVec 5 → BitVec 64) :
+    Stage3Instr → Option (BitVec 5 → BitVec 64)
+  | .mul rd rs1 rs2 =>
+    some (regSet regs rd (regGet regs rs1 * regGet regs rs2))
+  | .mulhu rd rs1 rs2 =>
+    some (regSet regs rd (BitVec.ofNat 64 (((regGet regs rs1).toNat * (regGet regs rs2).toNat) >>> 64)))
+  | .base (.addi rd rs1 imm12) =>
+    some (regSet regs rd (regGet regs rs1 + imm12.signExtend 64))
+  | .base (.sltiu rd rs1 imm12) =>
+    some (regSet regs rd (if BitVec.ult (regGet regs rs1) (imm12.signExtend 64) then 1#64 else 0#64))
+  | .base (.slli rd rs1 shamt) =>
+    some (regSet regs rd (regGet regs rs1 <<< shamt.toNat))
+  | .base (.srli rd rs1 shamt) =>
+    some (regSet regs rd (regGet regs rs1 >>> shamt.toNat))
+  | .base (.add rd rs1 rs2) =>
+    some (regSet regs rd (regGet regs rs1 + regGet regs rs2))
+  | .base (.sub rd rs1 rs2) =>
+    some (regSet regs rd (regGet regs rs1 - regGet regs rs2))
+  | .base (.sltu rd rs1 rs2) =>
+    some (regSet regs rd (if BitVec.ult (regGet regs rs1) (regGet regs rs2) then 1#64 else 0#64))
+  | .base (.xor rd rs1 rs2) =>
+    some (regSet regs rd (regGet regs rs1 ^^^ regGet regs rs2))
+  | .base (.or rd rs1 rs2) =>
+    some (regSet regs rd (regGet regs rs1 ||| regGet regs rs2))
+  | .base (.and rd rs1 rs2) =>
+    some (regSet regs rd (regGet regs rs1 &&& regGet regs rs2))
+  | _ => none
+
+private theorem aluInsn_ok (st stf : Stage3State) (hPc : st.pc = stf.pc) (w : BitVec 32) (ins : Stage3Instr) :
+    AluWordOk st stf w ins (aluInsn stf.regs ins) := by
+  have hP : ∀ x : Stage3State, { x with pc := st.pc + 4#64 } = { x with pc := stf.pc + 4#64 } := fun x => by rw [hPc]
+  cases ins with
+  | base b => cases b <;> first | exact aluWordOk_none | exact aluWordOk_some _ _ (hP _)
+  | _ => first | exact aluWordOk_none | exact aluWordOk_some _ _ (hP _)
+
 theorem stepStage3_eq_of_stepAluWord (st : Stage3State) (w : BitVec 32)
     (regs' : BitVec 5 → BitVec 64)
     (hPriv : st.privMode = PRIV_M)
-    (hHalted : st.halted = false) (hTrapped : st.trapped = false)
+    (hHalted : st.halted = false)
     (hPcLo : 0x80000000 ≤ st.pc.toNat) (hPcHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hWord : readU32 st.mem st.pc = w)
     (hAlu : stepAluWord w st.regs = some regs') :
-    stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } := by
-  have ⟨hbump, htrans, hdram⟩ := stepStage3_fetch_ok st hPriv hPcLo hPcHi hPmp
-  have hcond : (st.halted || st.trapped) = false := by simp [hHalted, hTrapped]
-  unfold stepStage3
-  simp only [hcond, Bool.false_eq_true, ↓reduceIte, hbump, htrans, hdram, Bool.not_true, hWord]
-  unfold stepAluWord at hAlu
-  cases hd : decodeStage3 w with
-  | mul rd rs1 rs2 =>
-    rw [hd] at hAlu; cases hAlu
-    exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-  | mulhu rd rs1 rs2 =>
-    rw [hd] at hAlu; cases hAlu
-    exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-  | base insn =>
-    rw [hd] at hAlu
-    cases insn with
-    | addi rd rs1 imm12 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | sltiu rd rs1 imm12 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | slli rd rs1 shamt =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | srli rd rs1 shamt =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | add rd rs1 rs2 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | sub rd rs1 rs2 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | sltu rd rs1 rs2 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | xor rd rs1 rs2 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | or rd rs1 rs2 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | and rd rs1 rs2 =>
-      cases hAlu; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | _ => simp at hAlu
-  | _ => rw [hd] at hAlu; simp at hAlu
+    stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } :=
+  have ⟨hb, ht, hd⟩ := stepStage3_fetch_ok st hPriv hPcLo hPcHi hPmp
+  (stepStage3_eq_execBody st _ _ w hHalted hb ht hd hWord).trans
+    (aluInsn_ok st { st with mcycle := st.mcycle + 1 } rfl w (decodeStage3 w) regs' hAlu)
 
 private theorem pc_add4_add_ofNat (pc : BitVec 64) (n : Nat) :
     pc + 4#64 + BitVec.ofNat 64 (4 * n) = pc + BitVec.ofNat 64 (4 * (n + 1)) := by
@@ -752,7 +769,7 @@ private theorem runStage3_aluWords (words : List (BitVec 32)) (st : Stage3State)
         have h := hMem 0 w rfl
         simpa using h
       have hst1 : stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs1 } :=
-        stepStage3_eq_of_stepAluWord st w regs1 hPriv hHalted hTrapped hPcLo (by omega) hPmp hw0 hstep
+        stepStage3_eq_of_stepAluWord st w regs1 hPriv hHalted hPcLo (by omega) hPmp hw0 hstep
       have hpc1_toNat : (st.pc + 4#64).toNat = st.pc.toNat + 4 := by
         simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
         exact Nat.mod_eq_of_lt (by omega)
@@ -823,21 +840,21 @@ private theorem runAluWords_p61Mul (regs : BitVec 5 → BitVec 64) :
       ∀ r, r ≠ REG_T0 → r ≠ REG_T1 → r ≠ REG_T2 → r ≠ REG_A0 → r ≠ REG_T3 →
         regGet regs' r = regGet regs r := by
   -- Pre-decode the 16 concrete instruction words via kernel `decide`
-  have d0  : decodeStage3 (encAddi  REG_T3 REG_X0 (-1#12)) = .base (.addi REG_T3 REG_X0 (-1#12)) := by decide
-  have d1  : decodeStage3 (encSrli  REG_T3 REG_T3 3#6)     = .base (.srli REG_T3 REG_T3 3#6)     := by decide
-  have d2  : decodeStage3 (encMul   REG_T0 REG_A0 REG_A1)  = .mul REG_T0 REG_A0 REG_A1           := by decide
-  have d3  : decodeStage3 (encMulhu REG_T1 REG_A0 REG_A1)  = .mulhu REG_T1 REG_A0 REG_A1         := by decide
-  have d4  : decodeStage3 (encAnd   REG_T2 REG_T0 REG_T3)  = .base (.and REG_T2 REG_T0 REG_T3)   := by decide
-  have d5  : decodeStage3 (encSrli  REG_T0 REG_T0 61#6)    = .base (.srli REG_T0 REG_T0 61#6)    := by decide
-  have d6  : decodeStage3 (encSlli  REG_T1 REG_T1 3#6)     = .base (.slli REG_T1 REG_T1 3#6)     := by decide
-  have d7  : decodeStage3 (encOr    REG_T1 REG_T1 REG_T0)  = .base (.or REG_T1 REG_T1 REG_T0)    := by decide
-  have d8  : decodeStage3 (encAdd   REG_T0 REG_T2 REG_T1)  = .base (.add REG_T0 REG_T2 REG_T1)   := by decide
-  have d9  : decodeStage3 (encAnd   REG_T1 REG_T0 REG_T3)  = .base (.and REG_T1 REG_T0 REG_T3)   := by decide
-  have d10 : decodeStage3 (encAdd   REG_A0 REG_T1 REG_T0)  = .base (.add REG_A0 REG_T1 REG_T0)   := by decide
-  have d11 : decodeStage3 (encSltu  REG_T0 REG_A0 REG_T3)  = .base (.sltu REG_T0 REG_A0 REG_T3)  := by decide
-  have d12 : decodeStage3 (encAddi  REG_T0 REG_T0 (-1#12)) = .base (.addi REG_T0 REG_T0 (-1#12)) := by decide
-  have d13 : decodeStage3 (encAnd   REG_T0 REG_T0 REG_T3)  = .base (.and REG_T0 REG_T0 REG_T3)   := by decide
-  have d14 : decodeStage3 (encSub   REG_A0 REG_A0 REG_T0)  = .base (.sub REG_A0 REG_A0 REG_T0)   := by decide
+  have d0  : decodeStage3 (encAddi  REG_T3 REG_X0 (-1#12)) = .base (.addi REG_T3 REG_X0 (-1#12)) := rfl
+  have d1  : decodeStage3 (encSrli  REG_T3 REG_T3 3#6)     = .base (.srli REG_T3 REG_T3 3#6)     := rfl
+  have d2  : decodeStage3 (encMul   REG_T0 REG_A0 REG_A1)  = .mul REG_T0 REG_A0 REG_A1           := rfl
+  have d3  : decodeStage3 (encMulhu REG_T1 REG_A0 REG_A1)  = .mulhu REG_T1 REG_A0 REG_A1         := rfl
+  have d4  : decodeStage3 (encAnd   REG_T2 REG_T0 REG_T3)  = .base (.and REG_T2 REG_T0 REG_T3)   := rfl
+  have d5  : decodeStage3 (encSrli  REG_T0 REG_T0 61#6)    = .base (.srli REG_T0 REG_T0 61#6)    := rfl
+  have d6  : decodeStage3 (encSlli  REG_T1 REG_T1 3#6)     = .base (.slli REG_T1 REG_T1 3#6)     := rfl
+  have d7  : decodeStage3 (encOr    REG_T1 REG_T1 REG_T0)  = .base (.or REG_T1 REG_T1 REG_T0)    := rfl
+  have d8  : decodeStage3 (encAdd   REG_T0 REG_T2 REG_T1)  = .base (.add REG_T0 REG_T2 REG_T1)   := rfl
+  have d9  : decodeStage3 (encAnd   REG_T1 REG_T0 REG_T3)  = .base (.and REG_T1 REG_T0 REG_T3)   := rfl
+  have d10 : decodeStage3 (encAdd   REG_A0 REG_T1 REG_T0)  = .base (.add REG_A0 REG_T1 REG_T0)   := rfl
+  have d11 : decodeStage3 (encSltu  REG_T0 REG_A0 REG_T3)  = .base (.sltu REG_T0 REG_A0 REG_T3)  := rfl
+  have d12 : decodeStage3 (encAddi  REG_T0 REG_T0 (-1#12)) = .base (.addi REG_T0 REG_T0 (-1#12)) := rfl
+  have d13 : decodeStage3 (encAnd   REG_T0 REG_T0 REG_T3)  = .base (.and REG_T0 REG_T0 REG_T3)   := rfl
+  have d14 : decodeStage3 (encSub   REG_A0 REG_A0 REG_T0)  = .base (.sub REG_A0 REG_A0 REG_T0)   := rfl
   -- Name the intermediate values linearly (O(16) term size — never unfolds regSet!)
   let a    : BitVec 64 := regGet regs REG_A0
   let b    : BitVec 64 := regGet regs REG_A1
@@ -1001,11 +1018,11 @@ private theorem runAluWords_wcMac61AddTail (regs : BitVec 5 → BitVec 64)
     ∃ regs', runAluWords wcMac61AddTail regs = some regs' ∧
       regGet regs' REG_A0 = p61CondSub (regGet regs REG_A0 + regGet regs REG_A2) ∧
       ∀ r, r ≠ REG_T0 → r ≠ REG_A0 → regGet regs' r = regGet regs r := by
-  have d0 : decodeStage3 (encAdd  REG_A0 REG_A0 REG_A2)  = .base (.add REG_A0 REG_A0 REG_A2)   := by decide
-  have d1 : decodeStage3 (encSltu REG_T0 REG_A0 REG_T3)  = .base (.sltu REG_T0 REG_A0 REG_T3)  := by decide
-  have d2 : decodeStage3 (encAddi REG_T0 REG_T0 (-1#12)) = .base (.addi REG_T0 REG_T0 (-1#12)) := by decide
-  have d3 : decodeStage3 (encAnd  REG_T0 REG_T0 REG_T3)  = .base (.and REG_T0 REG_T0 REG_T3)   := by decide
-  have d4 : decodeStage3 (encSub  REG_A0 REG_A0 REG_T0)  = .base (.sub REG_A0 REG_A0 REG_T0)   := by decide
+  have d0 : decodeStage3 (encAdd  REG_A0 REG_A0 REG_A2)  = .base (.add REG_A0 REG_A0 REG_A2)   := rfl
+  have d1 : decodeStage3 (encSltu REG_T0 REG_A0 REG_T3)  = .base (.sltu REG_T0 REG_A0 REG_T3)  := rfl
+  have d2 : decodeStage3 (encAddi REG_T0 REG_T0 (-1#12)) = .base (.addi REG_T0 REG_T0 (-1#12)) := rfl
+  have d3 : decodeStage3 (encAnd  REG_T0 REG_T0 REG_T3)  = .base (.and REG_T0 REG_T0 REG_T3)   := rfl
+  have d4 : decodeStage3 (encSub  REG_A0 REG_A0 REG_T0)  = .base (.sub REG_A0 REG_A0 REG_T0)   := rfl
   let u    : BitVec 64 := regGet regs REG_A0 + regGet regs REG_A2
   let lt   : BitVec 64 := if BitVec.ult u P61_BV then 1#64 else 0#64
   let m0   : BitVec 64 := lt + (-1#12).signExtend 64
@@ -1052,8 +1069,8 @@ private theorem runAluWords_wcVerify61CmpTail (regs : BitVec 5 → BitVec 64) :
         (if BitVec.ult (regGet regs REG_A0 ^^^ regGet regs REG_A3) ((1#12).signExtend 64)
          then 1#64 else 0#64) ∧
       ∀ r, r ≠ REG_T0 → r ≠ REG_A0 → regGet regs' r = regGet regs r := by
-  have d0 : decodeStage3 (encXor   REG_T0 REG_A0 REG_A3) = .base (.xor REG_T0 REG_A0 REG_A3) := by decide
-  have d1 : decodeStage3 (encSltiu REG_A0 REG_T0 1#12)   = .base (.sltiu REG_A0 REG_T0 1#12) := by decide
+  have d0 : decodeStage3 (encXor   REG_T0 REG_A0 REG_A3) = .base (.xor REG_T0 REG_A0 REG_A3) := rfl
+  have d1 : decodeStage3 (encSltiu REG_A0 REG_T0 1#12)   = .base (.sltiu REG_A0 REG_T0 1#12) := rfl
   let diff : BitVec 64 := regGet regs REG_A0 ^^^ regGet regs REG_A3
   let ok   : BitVec 64 := if BitVec.ult diff ((1#12).signExtend 64) then 1#64 else 0#64
   let st1 := regSet regs REG_T0 diff

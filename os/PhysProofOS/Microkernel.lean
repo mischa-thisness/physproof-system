@@ -162,7 +162,7 @@ def ecallPending (st : SecureState) : Bool :=
   st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U && !st.halted && !st.trapped
 
 /-- Single round-trip microkernel transition:
-    - In `PRIV_U`: executes one real hardware RV64GC instruction via `stepSecure`.
+    - In `PRIV_U`: executes one RV64I instruction via `stepSecure`.
     - On a pending `ECALL`: services the syscall via `handleEcallModel` in one step.
     - Otherwise (another trap, or halted): stays at the fault boundary. The handler's fault path is
       not modelled. -/
@@ -251,9 +251,10 @@ theorem ecall_entry_preserves_pmp_and_vault (st : SecureState)
   have hMtvecNe : (st.mtvec != 0#64) = true := by
     simp [bne_iff_ne, hMtvec]
   unfold stepSecure
-  simp only [hH, hT, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+  have hc : st.stopped = false := hH
+  simp only [hc, hT, hH, Bool.false_eq_true, ↓reduceIte,
              hPmpRange, hDramRange, Bool.and_self, Bool.not_true,
-             hEcall, hDec, hU, beq_self_eq_true, trapSecure, hMtvecNe,
+             hEcall, hDec, hU, beq_self_eq_true, trapSecure, noRetire, hMtvecNe,
              true_and, and_true, implies_true]
   exact hPmp
 
@@ -468,11 +469,11 @@ private theorem runMicrokernel_no_uart_without_cap (n : Nat) (st : SecureState)
 /-- Theorem 2 (`cap_uart_enforcement`): if the capability mask in the vault lacks
     `CAP_UART_PUTC (0x01)`, no sequence of `n : Nat` user-mode and `ECALL` steps under active
     Stage-1 PMP appends a byte to the UART. The mask is read from memory at every syscall, so this
-    includes that user code cannot give itself the capability. -/
+    includes that user code cannot give itself the capability. The run may start in user mode or at a
+    trap. -/
 theorem cap_uart_enforcement (n : Nat) (st : SecureState)
     (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8)
-    (hPmp : stage1PmpActive st)
-    (_hU : st.privMode = PRIV_U) :
+    (hPmp : stage1PmpActive st) :
     (runMicrokernel n st).uartTx = st.uartTx :=
   runMicrokernel_no_uart_without_cap n st hNoCap hPmp
 
@@ -662,6 +663,64 @@ theorem roundtrip_ecall_noninterference_obs (n : Nat) (s1 s2 : SecureState)
   have h := roundtrip_ecall_noninterference n s1 s2 hPmp1 hPmp2 hLow hCaps hPad
   exact ⟨h.pc, h.regs, fun a hD => h.memNonVault a (inUData_not_inVault a hD),
          h.uartTx, h.mcause, h.mepc, h.mtval, h.privMode, h.halted, h.trapped⟩
+
+private theorem returnToUser_aux (st : SecureState) (a : Stage3Aux) (v : BitVec 64) (c : Nat) :
+    returnToUser { st with aux := a } v c = { returnToUser st v c with aux := a } := by
+  unfold returnToUser
+  simp only [writeRegSecure]
+  split <;> split <;> split <;> rfl
+
+private theorem handleEcallModel_aux (st : SecureState) (a : Stage3Aux) :
+    handleEcallModel { st with aux := a } = { handleEcallModel st with aux := a } := by
+  have hOut : ecallOutcome { st with aux := a } = ecallOutcome st := rfl
+  unfold handleEcallModel
+  simp only [hOut]
+  by_cases hc : (st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U) = true
+  · simp only [hc, ↓reduceIte]
+    cases ecallOutcome st
+    · exact returnToUser_aux { st with uartTx := st.uartTx ++ [(readRegSecure st 10#5).extractLsb' 0 8] } a _ _
+    · exact returnToUser_aux st a _ _
+    · exact returnToUser_aux { st with mem := writeByte (writeByte st.mem VAULT_CAP_ADDR
+        (st.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL)) VAULT_OTP_ADDR 0#8 } a _ _
+    · exact returnToUser_aux st a _ _
+    · exact returnToUser_aux st a _ _
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+
+private theorem runMicrokernel_aux (n : Nat) (st : SecureState) (a : Stage3Aux) :
+    ∃ a', runMicrokernel n { st with aux := a } = { runMicrokernel n st with aux := a' } := by
+  induction n generalizing st a with
+  | zero => exact ⟨a, rfl⟩
+  | succ k ih =>
+    have hStep : ∃ a', stepMicrokernel { st with aux := a } = { stepMicrokernel st with aux := a' } := by
+      have hP : ecallPending { st with aux := a } = ecallPending st := rfl
+      unfold stepMicrokernel
+      rw [hP]
+      by_cases hU : (st.privMode == PRIV_U) = true
+      · rw [ite_eq_left hU, ite_eq_left hU]
+        exact umode_step_ignores_aux st a (beq_iff_eq.mp hU)
+      · rw [ite_eq_right hU, ite_eq_right hU]
+        split
+        · exact ⟨a, handleEcallModel_aux st a⟩
+        · exact ⟨a, rfl⟩
+    obtain ⟨a', h⟩ := hStep
+    show ∃ a'', runMicrokernel k (stepMicrokernel { st with aux := a }) =
+      { runMicrokernel k (stepMicrokernel st) with aux := a'' }
+    rw [h]
+    exact ih _ _
+
+/-- `roundtrip_ecall_noninterference` without the clause `aux` of `LowEquiv` on both sides. The two
+    states may have different values in `mscratch`, in the S-mode trap CSRs and in the counters, and
+    user mode learns nothing about them, also not through a syscall. -/
+theorem roundtrip_ecall_noninterference_any_aux (n : Nat) (s1 s2 : SecureState)
+    (hPmp1 : stage1PmpActive s1) (hPmp2 : stage1PmpActive s2)
+    (hLow : LowEquiv s1 { s2 with aux := s1.aux })
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
+    (hPad : releasesPadWithin n s1 = true → s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR) :
+    LowEquiv (runMicrokernel n s1) { runMicrokernel n s2 with aux := (runMicrokernel n s1).aux } := by
+  have h := roundtrip_ecall_noninterference n s1 { s2 with aux := s1.aux } hPmp1 hPmp2 hLow hCaps hPad
+  obtain ⟨a', hr⟩ := runMicrokernel_aux n s2 s1.aux
+  rw [hr] at h
+  exact { h with aux := rfl }
 
 /-- What one syscall can release, for two states that agree outside the vault and have the same
     capability mask but possibly different pad bytes. Without a release the results agree outside the
@@ -1519,7 +1578,8 @@ private theorem verifyMicrokernelTrace_add (m n : Nat) (st : SecureState) (ok : 
 private theorem stepSecure_of_halted (st : SecureState) (h : st.halted = true) :
     stepSecure st = st := by
   unfold stepSecure
-  simp only [h, Bool.true_or, ↓reduceIte]
+  have hc : st.stopped = true := h
+  simp only [hc, ↓reduceIte]
 
 private theorem verifyMicrokernelTrace_halted (n : Nat) (st : SecureState) (ok : Bool) (c : Nat)
     (hH : st.halted = true) (hM : st.privMode = PRIV_M) :
@@ -1560,16 +1620,17 @@ private def checkSecureStateCore (a b : SecureState) : Bool :=
   a.uartTx == b.uartTx &&
   a.halted == b.halted &&
   a.trapped == b.trapped &&
+  a.aux == b.aux &&
   (List.finRange 32).all (fun i => a.regs (BitVec.ofNat 5 i.val) == b.regs (BitVec.ofNat 5 i.val))
 
 private theorem secureState_eq_of_check (a b : SecureState)
     (hCore : checkSecureStateCore a b = true) (hMem : a.mem = b.mem) : a = b := by
   cases a; cases b
   simp only [checkSecureStateCore, Bool.and_eq_true, beq_iff_eq] at hCore
-  rcases hCore with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, hRegs⟩
+  rcases hCore with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, hRegs⟩
   dsimp only at hMem
   exact (SecureState.mk.injEq ..).mpr
-    ⟨h1, bv5_funext _ _ hRegs, hMem, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩
+    ⟨h1, bv5_funext _ _ hRegs, hMem, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩
 
 private def checkTraceRes (r : Bool × Nat × SecureState) (ok : Bool) (c : Nat) (s : SecureState) : Bool :=
   r.1 == ok && r.2.1 == c && checkSecureStateCore r.2.2 s
@@ -1598,22 +1659,69 @@ private theorem optSecureState_eq_some (o : Option SecureState) (s : SecureState
     congr 1
     exact secureState_eq_of_check a s hCore hMem
 
-private def mkSupInit : SecureState :=
-  mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload
+/-! ### The initial memory, for evaluation
 
-private def mkSupMem1 : BitVec 64 → BitVec 8 :=
+The kernel evaluates the runs below step by step. With `ws[i]?` half of the work is to read the instruction words from
+the ROM lists. `wordAt ws i` is the same, written with the recursors: that way the kernel needs two reductions for each
+word that it passes. `initMemFast` is `initSecureMem` with this lookup, and is equal to it for all lists. -/
+
+private noncomputable def wordAt (ws : List (BitVec 32)) : Nat → Option (BitVec 32) :=
+  List.rec (fun _ => none) (fun w _ next i => Nat.rec (some w) (fun k _ => next k) i) ws
+
+private theorem wordAt_eq (ws : List (BitVec 32)) (i : Nat) : wordAt ws i = ws[i]? := by
+  induction ws generalizing i with
+  | nil => rfl
+  | cons w ws ih =>
+    cases i with
+    | zero => rfl
+    | succ k => exact (ih k).trans List.getElem?_cons_succ.symm
+
+private noncomputable def byteAt (base : BitVec 64) (ws : List (BitVec 32)) (addr : BitVec 64) : Option (BitVec 8) :=
+  if addr < base then none
+  else
+    match wordAt ws ((addr - base).toNat / 4) with
+    | none => none
+    | some w => some (w.extractLsb' (((addr - base).toNat % 4) * 8) 8)
+
+private theorem byteAt_eq (base : BitVec 64) (ws : List (BitVec 32)) (addr : BitVec 64) :
+    byteAt base ws addr = loadWordListByte base ws addr := by
+  unfold byteAt loadWordListByte
+  rw [wordAt_eq]
+  rfl
+
+private noncomputable def initMemFast (mRom uRom : List (BitVec 32)) : BitVec 64 → BitVec 8 := fun addr =>
+  match byteAt MROM_BASE mRom addr with
+  | some b => b
+  | none =>
+    match byteAt UCODE_BASE uRom addr with
+    | some b => b
+    | none => 0#8
+
+private theorem initMemFast_eq (mRom uRom : List (BitVec 32)) : initMemFast mRom uRom = initSecureMem mRom uRom := by
+  funext addr
+  unfold initMemFast initSecureMem
+  rw [byteAt_eq, byteAt_eq]
+  rfl
+
+private noncomputable def mkSupInit : SecureState :=
+  { mem := initMemFast bootMicrokernelSuperoptRom umodeMicrokernelPayload }
+
+private theorem mkSupInit_eq : mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload = mkSupInit := by
+  rw [mkSupInit, initMemFast_eq]; rfl
+
+private noncomputable def mkSupMem1 : BitVec 64 → BitVec 8 :=
   writeByte
     (writeByte
-      (writeByte (initSecureMem bootMicrokernelSuperoptRom umodeMicrokernelPayload)
+      (writeByte (initMemFast bootMicrokernelSuperoptRom umodeMicrokernelPayload)
         VAULT_CANARY_ADDR 0xA5#8)
       VAULT_OTP_ADDR 0x5A#8)
     VAULT_CAP_ADDR 0x03#8
 
-private def mkSupMem2 : BitVec 64 → BitVec 8 :=
+private noncomputable def mkSupMem2 : BitVec 64 → BitVec 8 :=
   writeByte (writeByte mkSupMem1 VAULT_CAP_ADDR 0x01#8) VAULT_OTP_ADDR 0#8
 
 -- `mret` sets `mstatus.MPIE` (bit 7); the last trap clears it, because `MIE` is 0 in user mode.
-private def mkSupS29 : SecureState :=
+private noncomputable def mkSupS29 : SecureState :=
   { pc       := 0x80002000#64
     regs     := fun _ => 0#64
     mem      := mkSupMem1
@@ -1634,38 +1742,42 @@ private def mkSupS29 : SecureState :=
     halted   := false
     trapped  := false }
 
-private def mkSupS57 : SecureState :=
+private noncomputable def mkSupS57 : SecureState :=
   { mkSupS29 with
     pc     := 0x8000200C#64
     mepc   := 0x8000200C#64
     mcause := 8#64
     mcycle := 57
+    aux    := { instretOff := -1#64 }
     mem    := mkSupMem2
     regs   := fun r => if r == 10#5 then 0x53#64 else if r == 17#5 then 2#64 else 0#64 }
 
-private def mkSupS76 : SecureState :=
+private noncomputable def mkSupS76 : SecureState :=
   { mkSupS57 with
     pc     := 0x80002014#64
     mepc   := 0x80002014#64
     mcycle := 76
+    aux    := { instretOff := -2#64 }
     uartTx := [0x53#8]
     regs   := fun r => if r == 17#5 then 1#64 else 0#64 }
 
-private def mkSupS95 : SecureState :=
+private noncomputable def mkSupS95 : SecureState :=
   { mkSupS76 with
     pc     := 0x8000201C#64
     mepc   := 0x8000201C#64
     mcycle := 95
+    aux    := { instretOff := -3#64 }
     uartTx := [0x53#8, 0x59#8] }
 
-private def mkSupS114 : SecureState :=
+private noncomputable def mkSupS114 : SecureState :=
   { mkSupS95 with
     pc     := 0x80002024#64
     mepc   := 0x80002024#64
     mcycle := 114
+    aux    := { instretOff := -4#64 }
     uartTx := [0x53#8, 0x59#8, 0x53#8] }
 
-private def mkSupS131 : SecureState :=
+private noncomputable def mkSupS131 : SecureState :=
   { mkSupS114 with
     pc       := 0x80000128#64
     mstatus  := 0x0000000A00000000#64
@@ -1673,6 +1785,7 @@ private def mkSupS131 : SecureState :=
     mcause   := 5#64
     mtval    := 0x80001000#64
     mcycle   := 131
+    aux      := { instretOff := -5#64 }
     privMode := PRIV_M
     halted   := true
     uartTx   := expectedUartSysOk
@@ -1682,15 +1795,69 @@ private def mkSupS131 : SecureState :=
       else if r == 17#5 then 1#64
       else 0#64 }
 
-set_option maxRecDepth 16384 in
-private theorem mkSup_findUmode :
-    BootProof.findUmodeEntry 50 mkSupInit = some mkSupS29 :=
-  optSecureState_eq_some _ _ rfl rfl
+/-- `n` steps from `st`, if the machine is in machine mode before each of them and in user mode after the last.
+    The boot run is evaluated once in this form, and gives `findUmodeEntry` and `verifyMicrokernelTrace`. -/
+private def bootSteps : Nat → SecureState → Option SecureState
+  | 0, st => if st.privMode == PRIV_U then some st else none
+  | n + 1, st => if st.privMode == PRIV_M then bootSteps n (stepSecure st) else none
+
+private theorem findUmodeEntry_of_bootSteps (n k : Nat) (st s : SecureState) (h : bootSteps n st = some s) :
+    BootProof.findUmodeEntry (n + (k + 1)) st = some s := by
+  induction n generalizing st with
+  | zero =>
+    rw [Nat.zero_add]
+    unfold bootSteps at h; unfold BootProof.findUmodeEntry
+    split at h
+    · next hU => rw [ite_eq_left hU]; exact h
+    · cases h
+  | succ n ih =>
+    rw [Nat.succ_add]
+    unfold bootSteps at h; unfold BootProof.findUmodeEntry
+    split at h
+    · next hM => rw [ite_eq_right (by rw [beq_iff_eq.mp hM]; decide)]; exact ih _ h
+    · cases h
+
+private theorem trace_of_bootSteps (n : Nat) (st s : SecureState) (ok : Bool) (c : Nat)
+    (h : bootSteps (n + 1) st = some s) :
+    verifyMicrokernelTrace (n + 1) st ok c =
+      (ok && (readRegSecure s 5#5 == 0#64 && readRegSecure s 6#5 == 0#64 && readRegSecure s 7#5 == 0#64),
+        c + 1, s) := by
+  induction n generalizing st with
+  | zero =>
+    unfold bootSteps at h
+    split at h
+    · next hM =>
+      unfold bootSteps at h
+      split at h
+      · next hU =>
+        cases h
+        unfold verifyMicrokernelTrace; dsimp only
+        rw [hM, hU]; rfl
+      · cases h
+    · cases h
+  | succ n ih =>
+    unfold bootSteps at h
+    split at h
+    · next hM =>
+      have hM' : ((stepSecure st).privMode == PRIV_U) = false := by
+        unfold bootSteps at h
+        split at h
+        · next hM' => rw [beq_iff_eq.mp hM']; decide
+        · cases h
+      unfold verifyMicrokernelTrace; dsimp only
+      rw [hM', Bool.and_false, ite_eq_right Bool.false_ne_true]
+      exact ih _ h
+    · cases h
 
 set_option maxRecDepth 16384 in
-private theorem mkSup_chunk1 :
-    verifyMicrokernelTrace 29 mkSupInit true 0 = (true, 1, mkSupS29) :=
-  mkTraceChunk_eq _ true 1 mkSupS29 rfl rfl
+private theorem mkSup_boot : bootSteps 29 mkSupInit = some mkSupS29 :=
+  optSecureState_eq_some _ _ rfl rfl
+
+private theorem mkSup_findUmode : BootProof.findUmodeEntry 50 mkSupInit = some mkSupS29 :=
+  findUmodeEntry_of_bootSteps 29 20 _ _ mkSup_boot
+
+private theorem mkSup_chunk1 : verifyMicrokernelTrace 29 mkSupInit true 0 = (true, 1, mkSupS29) :=
+  trace_of_bootSteps 28 _ _ true 0 mkSup_boot
 
 set_option maxRecDepth 16384 in
 private theorem mkSup_chunk2 :
@@ -1738,11 +1905,7 @@ private theorem microkernel_superopt_boot_run_ok :
     passesMicrokernelBootRun bootMicrokernelSuperoptRom = true := by
   unfold passesMicrokernelBootRun
   dsimp only
-  have hF : BootProof.findUmodeEntry 50 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) =
-      some mkSupS29 := mkSup_findUmode
-  have hT : verifyMicrokernelTrace 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) true 0 =
-      (true, 5, mkSupS131) := mkSup_trace_165
-  rw [hF, hT]
+  rw [mkSupInit_eq, mkSup_findUmode, mkSup_trace_165]
   rfl
 
 -- The probes are evaluated one by one from the explicit state `mkSupS29` at user-mode entry. This
@@ -1757,9 +1920,7 @@ private theorem mkSup_probe4 : passesProbe mkSupS29 syscallProbes[4] = true := b
 private theorem microkernel_superopt_contract_ok :
     passesMicrokernelContract bootMicrokernelSuperoptRom = true := by
   rw [passesMicrokernelContract, microkernel_superopt_boot_run_ok, Bool.true_and,
-    passesSyscallProbes, show BootProof.findUmodeEntry 50
-      (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload) = some mkSupS29
-      from mkSup_findUmode]
+    passesSyscallProbes, mkSupInit_eq, mkSup_findUmode]
   have hList : syscallProbes = [syscallProbes[0], syscallProbes[1], syscallProbes[2],
       syscallProbes[3], syscallProbes[4]] := rfl
   dsimp only
@@ -1898,7 +2059,7 @@ private def witnessState (payload : List (BitVec 32)) (canary pad caps : BitVec 
 
 private theorem witnessState_lowEquiv (payload : List (BitVec 32)) (c1 p1 k1 c2 p2 k2 : BitVec 8) :
     LowEquiv (witnessState payload c1 p1 k1) (witnessState payload c2 p2 k2) := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
   intro a hNV
   have h1 : (a == VAULT_CANARY_ADDR) = false := beq_false_of_ne (by rintro rfl; revert hNV; decide)
   have h2 : (a == VAULT_OTP_ADDR) = false := beq_false_of_ne (by rintro rfl; revert hNV; decide)

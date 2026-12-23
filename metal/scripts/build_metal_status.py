@@ -537,10 +537,10 @@ def build_metal_status(
             {
                 "id": "lrat0-lean",
                 "name": "PhysProofSoC.Lrat0 (#103) + Stage0LratValidation (#109)",
-                "layer": "Pure-CIC_0 RUP LRAT Checker & 35-Insn RV64GC TV",
+                "layer": "Pure-CIC_0 RUP LRAT Checker & RV64GC TV",
                 "in_tcb": True,
                 "status": gate_states["lean_nanoda"][0],
-                "proof_surface": "Pure CIC_0 Lean 4 (0 axioms): universal RUP LRAT soundness + wire-codec fixtures + 35-insn RV64GC TV (Rust VCGs outside Lean proof)",
+                "proof_surface": "Pure CIC_0 Lean 4: universal RUP LRAT soundness + wire-codec fixtures + RV64GC TV (Rust VCGs outside Lean proof)",
                 "metric": "checked by the Lean workflows, not by this one",
             },
             {
@@ -558,7 +558,7 @@ def build_metal_status(
                 "layer": "Plane-1 Core-BDAG & Ext-EDAG Sidecar (Path C-Zero)",
                 "in_tcb": True,
                 "status": noetheron[0],
-                "proof_surface": "#![no_std] #![forbid(unsafe_code)] BLAKE3-256 + 13-op ConvCert + RegVM + Z^7 Dim + Stoch_QBS + ArbBall DyadicLBInt (0 floats, 0 external deps)",
+                "proof_surface": "#![no_std] #![forbid(unsafe_code)] BLAKE3-256 + 13-op ConvCert + RegVM + Z^7 Dim + Stoch_QBS + ArbBall DyadicLBInt",
                 "metric": f"{noetheron_loc:,} LOC · {noetheron[1]}",
             },
             {

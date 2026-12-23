@@ -51,15 +51,20 @@ def RomLoaded (mem : BitVec 64 → BitVec 8) : Prop :=
     readU32 mem (MROM_BASE + BitVec.ofNat 64 (4 * i.val)) = bootMicrokernelSuperoptRom[i]
 
 /-- The machine has just trapped from user mode to the first instruction of the handler. Registers,
-    vault, user memory, `mcause`, `mepc`, `mtval`, `mtvec`, `satp`, the other `mstatus` bits, the UART
-    history and the cycle counter are arbitrary. -/
+    vault, user memory, `mcause`, `mepc`, `mtval`, `mtvec`, `satp`, the CSRs in `aux`, every `mstatus`
+    bit but `MPP` and `MPRV`, the UART history and the cycle counter are arbitrary. -/
 structure HandlerEntry (st : SecureState) : Prop where
   pc       : st.pc = HANDLER_ENTRY
   privMode : st.privMode = PRIV_M
   /-- `mstatus.MPP`: the trap came from user mode, so `mret` returns there. -/
   mpp      : st.mstatus.extractLsb' 11 2 = PRIV_U
   halted   : st.halted = false
+  /-- No trap has happened while no handler was installed. -/
   trapped  : st.trapped = false
+  /-- `mstatus.MPRV` is 0, so the handler loads and stores with the rights of M-mode. `mret` to user
+      mode clears the bit and user mode cannot set it. With `MPRV = 1` the handler would use the rights
+      of user mode, and its loads from the vault would trap. -/
+  mprv     : st.mstatus.getLsbD 17 = false
   pmp      : stage1PmpActive st
   rom      : RomLoaded st.mem
 
@@ -68,12 +73,12 @@ structure HandlerEntry (st : SecureState) : Prop where
 /-- A running M-mode state with the Stage-1 PMP, written out field by field. The parameters are the
     fields that are arbitrary. -/
 @[reducible] private def mstate (pc : BitVec 64) (r : BitVec 5 → BitVec 64) (m : BitVec 64 → BitVec 8)
-    (epc ms tvec tval satp cause : BitVec 64) (c : Nat) (u : List (BitVec 8)) : SecureState :=
+    (epc ms tvec tval satp cause : BitVec 64) (c : Nat) (u : List (BitVec 8)) (aux : Stage3Aux) : SecureState :=
   { pc := pc, regs := r, mem := m
     pmpcfg0 := STAGE1_PMPCFG0, pmpaddr0 := STAGE1_PMPADDR0, pmpaddr1 := STAGE1_PMPADDR1
     pmpaddr2 := STAGE1_PMPADDR2, pmpaddr3 := STAGE1_PMPADDR3
     mstatus := ms, mtvec := tvec, mepc := epc, mcause := cause, mtval := tval, satp := satp
-    mcycle := c, privMode := PRIV_M, uartTx := u, halted := false, trapped := false }
+    mcycle := c, privMode := PRIV_M, uartTx := u, halted := false, trapped := false, aux := aux }
 
 /-- Register file `r` with register `d` set to `v`. -/
 private def setReg (r : BitVec 5 → BitVec 64) (d : BitVec 5) (v : BitVec 64) : BitVec 5 → BitVec 64 :=
@@ -92,11 +97,11 @@ private theorem setReg_setReg (r : BitVec 5 → BitVec 64) (d : BitVec 5) (v w :
 
 /-- M-mode may fetch the instruction at `pc`. -/
 private def fetchOk (pc : BitVec 64) : Bool :=
-  pmpAllowRange (mstate pc (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 []) pc 4 PMP_X && inDramRange pc 4
+  pmpAllowRange (mstate pc (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 [] {}) pc 4 PMP_X && inDramRange pc 4
 
-/-- M-mode may access the byte `a` with `access`, and `a` is DRAM, not a UART register. -/
+/-- With `MPRV = 0` M-mode may access the byte `a` with `access`, and `a` is DRAM, not a UART register. -/
 private def dramOk (access : BitVec 8) (a : BitVec 64) : Bool :=
-  pmpAllowRange (mstate 0 (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 []) a 1 access &&
+  pmpAllowRange (mstate 0 (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 [] {}) a 1 access &&
     !(UART0_BASE <= a && a < UART0_BASE + 8#64) && !(a == UART0_BASE) && inDram a
 
 /-- The word at `pc` is executable and decodes to `i`. -/
@@ -106,164 +111,173 @@ private def Fetches (m : BitVec 64 → BitVec 8) (pc : BitVec 64) (i : Instr) : 
 section Instructions
 
 variable {pc epc ms tvec tval satp cause : BitVec 64} {r : BitVec 5 → BitVec 64}
-  {m : BitVec 64 → BitVec 8} {c : Nat} {u : List (BitVec 8)}
+  {m : BitVec 64 → BitVec 8} {c : Nat} {u : List (BitVec 8)} {aux : Stage3Aux}
 
 private theorem stepSecure_fetch {i : Instr} (h : Fetches m pc i) :
     decode (readU32 m pc) = i ∧
-    (pmpAllowRange (mstate pc r m epc ms tvec tval satp cause c u) pc 4 PMP_X && inDramRange pc 4) = true :=
+    (pmpAllowRange (mstate pc r m epc ms tvec tval satp cause c u aux) pc 4 PMP_X && inDramRange pc 4) = true :=
   ⟨h.2, h.1⟩
 
 /-- Unfold one `stepSecure` at the instruction given by `h` and simplify the result. -/
 local macro "exec " h:ident " [" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| (
     have hf := (stepSecure_fetch (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
-      (satp := satp) (cause := cause) (c := c) (u := u) $h)
-    unfold stepSecure
+      (satp := satp) (cause := cause) (c := c) (u := u) (aux := aux) $h)
+    unfold stepSecure SecureState.stopped
     simp only [Bool.or_self, hf.2, Bool.not_true, hf.1]
     simp [$ts,*]))
 
 private theorem step_addi {d s : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.addi d s i))
     (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d (getReg r s + i.signExtend 64)) m epc ms tvec tval satp cause (c + 1) u := by
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d (getReg r s + i.signExtend 64)) m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [writeRegSecure, readRegSecure, hd, getReg, funext_iff, setReg]
 
 private theorem step_andi {d s : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.andi d s i))
     (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d (getReg r s &&& i.signExtend 64)) m epc ms tvec tval satp cause (c + 1) u := by
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d (getReg r s &&& i.signExtend 64)) m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [writeRegSecure, readRegSecure, hd, getReg, funext_iff, setReg]
 
 private theorem step_xor {d s t : BitVec 5} (h : Fetches m pc (.xor d s t))
     (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d (getReg r s ^^^ getReg r t)) m epc ms tvec tval satp cause (c + 1) u := by
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d (getReg r s ^^^ getReg r t)) m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [writeRegSecure, readRegSecure, hd, getReg, funext_iff, setReg]
 
 private theorem step_lui {d : BitVec 5} {i : BitVec 20} (h : Fetches m pc (.lui d i))
     (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d ((i ++ 0#12).signExtend 64)) m epc ms tvec tval satp cause (c + 1) u := by
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d ((i ++ 0#12).signExtend 64)) m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [writeRegSecure, hd, funext_iff, setReg]
 
 private theorem step_auipc {d : BitVec 5} {i : BitVec 20} (h : Fetches m pc (.auipc d i))
     (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d (pc + (i ++ 0#12).signExtend 64)) m epc ms tvec tval satp cause (c + 1) u := by
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d (pc + (i ++ 0#12).signExtend 64)) m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [writeRegSecure, hd, funext_iff, setReg]
 
 private theorem step_beq {a b : BitVec 5} {o : BitVec 13} (h : Fetches m pc (.beq a b o))
     (hAl : jumpMisaligned (pc + o.signExtend 64) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
       mstate (if getReg r a == getReg r b then pc + o.signExtend 64 else pc + 4#64)
-        r m epc ms tvec tval satp cause (c + 1) u := by
+        r m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [readRegSecure, getReg, hAl]
 
 private theorem step_bne {a b : BitVec 5} {o : BitVec 13} (h : Fetches m pc (.bne a b o))
     (hAl : jumpMisaligned (pc + o.signExtend 64) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
       mstate (if getReg r a == getReg r b then pc + 4#64 else pc + o.signExtend 64)
-        r m epc ms tvec tval satp cause (c + 1) u := by
+        r m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [readRegSecure, getReg, hAl]
 
 /-- Unconditional jump (`jal x0`). -/
 private theorem step_jump {o : BitVec 21} (h : Fetches m pc (.jal 0#5 o))
     (hAl : jumpMisaligned (pc + o.signExtend 64) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + o.signExtend 64) r m epc ms tvec tval satp cause (c + 1) u := by
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + o.signExtend 64) r m epc ms tvec tval satp cause (c + 1) u aux := by
   exec h [writeRegSecure, hAl]
 
 private theorem step_read_mcause {d : BitVec 5} (h : Fetches m pc (.csrrs d 0#5 CSR_MCAUSE))
     (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d cause) m epc ms tvec tval satp cause (c + 1) u := by
-  exec h [writeRegSecure, readCsrSecure, hd, csrMinPriv, csrExists, CSR_MCAUSE, CSR_MSTATUS, CSR_MISA, CSR_MTVEC,
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d cause) m epc ms tvec tval satp cause (c + 1) u aux := by
+  exec h [writeRegSecure, readCsrSecure, hd, csrPriv, csrMinPriv, csrExists, CSR_SATP, CSR_MCAUSE, CSR_MSTATUS, CSR_MISA, CSR_MTVEC,
     CSR_MEPC, PRIV_M, funext_iff, setReg]
 
 private theorem step_read_mepc {d : BitVec 5} (h : Fetches m pc (.csrrs d 0#5 CSR_MEPC))
     (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d epc) m epc ms tvec tval satp cause (c + 1) u := by
-  exec h [writeRegSecure, readCsrSecure, hd, csrMinPriv, csrExists, CSR_MSTATUS, CSR_MISA, CSR_MTVEC, CSR_MEPC,
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d epc) m epc ms tvec tval satp cause (c + 1) u aux := by
+  exec h [writeRegSecure, readCsrSecure, hd, csrPriv, csrMinPriv, csrExists, CSR_SATP, CSR_MSTATUS, CSR_MISA, CSR_MTVEC, CSR_MEPC,
     PRIV_M, funext_iff, setReg]
 
 private theorem step_write_mepc {s : BitVec 5} (h : Fetches m pc (.csrrw 0#5 s CSR_MEPC)) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) r m (legalEpc (getReg r s)) ms tvec tval satp cause (c + 1) u := by
-  exec h [writeRegSecure, readRegSecure, writeCsrSecure, getReg, csrMinPriv, csrReadOnly, csrExists, CSR_MSTATUS,
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) r m (legalEpc (getReg r s)) ms tvec tval satp cause (c + 1) u aux := by
+  exec h [writeRegSecure, readRegSecure, writeCsrSecure, getReg, csrPriv, csrMinPriv, CSR_SATP, csrReadOnly, csrExists, CSR_MSTATUS,
     CSR_MTVEC, CSR_MEPC, PRIV_M]
 
 private theorem step_mret (h : Fetches m pc .mret) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      { mstate (legalEpc epc) r m epc (mstatusMret ms) tvec tval satp cause (c + 1) u with
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      { mstate (legalEpc epc) r m epc (mstatusMret ms) tvec tval satp cause (c + 1) u aux with
           privMode := ms.extractLsb' 11 2 } := by
   exec h []
 
+/-- With `MPRV = 0` loads and stores use the mode that the machine is in. -/
+private theorem view_mstate (hMp : ms.getLsbD 17 = false) :
+    (mstate pc r m epc ms tvec tval satp cause c u aux).dataView =
+      mstate pc r m epc ms tvec tval satp cause c u aux := by
+  unfold SecureState.dataView; rw [effectivePriv_of_mprv hMp]
+
 private theorem step_lbu {d s : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.lbu d s i))
     (a : BitVec 64) (ha : getReg r s + i.signExtend 64 = a) (hok : dramOk PMP_R a = true)
-    (hd : (d == 0#5) = false := by decide) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) (setReg r d ((m a).zeroExtend 64)) m epc ms tvec tval satp cause (c + 1) u := by
-  have hload : loadByteSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) a = some (m a) := by
+    (hMp : ms.getLsbD 17 = false) (hd : (d == 0#5) = false := by decide) :
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) (setReg r d ((m a).zeroExtend 64)) m epc ms tvec tval satp cause (c + 1) u aux := by
+  have hload : loadByteSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) a = some (m a) := by
     simp only [dramOk, Bool.and_eq_true, Bool.not_eq_true'] at hok
-    have hp : pmpAllowRange (mstate pc r m epc ms tvec tval satp cause (c + 1) u) a 1 PMP_R = true := hok.1.1.1
+    have hp : pmpAllowRange (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) a 1 PMP_R = true := hok.1.1.1
     have hu := hok.1.1.2
     unfold loadByteSecure
+    rw [view_mstate hMp]
     simp only [hp, hu, hok.2, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  have ha' : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) s + i.signExtend 64 = a := ha
+  have ha' : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) s + i.signExtend 64 = a := ha
   have hf := stepSecure_fetch (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
-    (satp := satp) (cause := cause) (c := c) (u := u) h
-  unfold stepSecure
-  simp only [Bool.or_self, hf.2, Bool.not_true, hf.1, ha', hload]
+    (satp := satp) (cause := cause) (c := c) (u := u) (aux := aux) h
+  unfold stepSecure SecureState.stopped
+  simp only [hf.2, Bool.not_true, hf.1, ha', hload]
   simp [writeRegSecure, hd, funext_iff, setReg]
 
 private theorem step_sb {s t : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.sb s t i))
-    (a : BitVec 64) (ha : getReg r s + i.signExtend 64 = a) (hok : dramOk PMP_W a = true) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
+    (a : BitVec 64) (ha : getReg r s + i.signExtend 64 = a) (hok : dramOk PMP_W a = true) (hMp : ms.getLsbD 17 = false) :
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
       mstate (pc + 4#64) r (writeByte m a ((getReg r t).extractLsb' 0 8))
-        epc ms tvec tval satp cause (c + 1) u := by
-  have hstore : storeByteSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) a
+        epc ms tvec tval satp cause (c + 1) u aux := by
+  have hstore : storeByteSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) a
       ((getReg r t).extractLsb' 0 8) =
-      some (mstate pc r (writeByte m a ((getReg r t).extractLsb' 0 8)) epc ms tvec tval satp cause (c + 1) u) := by
+      some (mstate pc r (writeByte m a ((getReg r t).extractLsb' 0 8)) epc ms tvec tval satp cause (c + 1) u aux) := by
     simp only [dramOk, Bool.and_eq_true, Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne,
       ne_eq, decide_eq_false_iff_not] at hok
-    have hp : pmpAllowRange (mstate pc r m epc ms tvec tval satp cause (c + 1) u) a 1 PMP_W = true := hok.1.1.1
+    have hp : pmpAllowRange (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) a 1 PMP_W = true := hok.1.1.1
     have hu : ¬ (UART0_BASE < a ∧ a < UART0_BASE + 8#64) := fun hc =>
       hok.1.1.2.elim (fun hn => hn (BitVec.le_of_lt hc.1)) (fun hn => hn hc.2)
     unfold storeByteSecure
+    rw [view_mstate hMp]
     simp [hp, hok.1.2, hu, hok.2]
-  have ha' : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) s + i.signExtend 64 = a := ha
-  have ht : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) t = getReg r t := rfl
+  have ha' : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) s + i.signExtend 64 = a := ha
+  have ht : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) t = getReg r t := rfl
   have hf := stepSecure_fetch (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
-    (satp := satp) (cause := cause) (c := c) (u := u) h
-  unfold stepSecure
-  simp only [Bool.or_self, hf.2, Bool.not_true, hf.1, ha', ht, hstore]
+    (satp := satp) (cause := cause) (c := c) (u := u) (aux := aux) h
+  unfold stepSecure SecureState.stopped
+  simp only [hf.2, Bool.not_true, hf.1, ha', ht, hstore]
   simp
 
 private theorem step_sb_uart {s t : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.sb s t i))
-    (ha : getReg r s + i.signExtend 64 = UART0_BASE) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      mstate (pc + 4#64) r m epc ms tvec tval satp cause (c + 1) (u ++ [(getReg r t).extractLsb' 0 8]) := by
-  have hstore : storeByteSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) UART0_BASE
+    (ha : getReg r s + i.signExtend 64 = UART0_BASE) (hMp : ms.getLsbD 17 = false) :
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      mstate (pc + 4#64) r m epc ms tvec tval satp cause (c + 1) (u ++ [(getReg r t).extractLsb' 0 8]) aux := by
+  have hstore : storeByteSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) UART0_BASE
       ((getReg r t).extractLsb' 0 8) =
-      some (mstate pc r m epc ms tvec tval satp cause (c + 1) (u ++ [(getReg r t).extractLsb' 0 8])) := by
-    have hp : pmpAllowRange (mstate 0 (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 []) UART0_BASE 1 PMP_W = true := by
+      some (mstate pc r m epc ms tvec tval satp cause (c + 1) (u ++ [(getReg r t).extractLsb' 0 8]) aux) := by
+    have hp : pmpAllowRange (mstate 0 (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 [] {}) UART0_BASE 1 PMP_W = true := by
       decide +kernel
-    have hp' : pmpAllowRange (mstate pc r m epc ms tvec tval satp cause (c + 1) u) UART0_BASE 1 PMP_W = true := hp
+    have hp' : pmpAllowRange (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) UART0_BASE 1 PMP_W = true := hp
     unfold storeByteSecure
+    rw [view_mstate hMp]
     simp [hp']
-  have ha' : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) s + i.signExtend 64 = UART0_BASE := ha
-  have ht : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u) t = getReg r t := rfl
+  have ha' : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) s + i.signExtend 64 = UART0_BASE := ha
+  have ht : readRegSecure (mstate pc r m epc ms tvec tval satp cause (c + 1) u aux) t = getReg r t := rfl
   have hf := stepSecure_fetch (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
-    (satp := satp) (cause := cause) (c := c) (u := u) h
-  unfold stepSecure
-  simp only [Bool.or_self, hf.2, Bool.not_true, hf.1, ha', ht, hstore]
+    (satp := satp) (cause := cause) (c := c) (u := u) (aux := aux) h
+  unfold stepSecure SecureState.stopped
+  simp only [hf.2, Bool.not_true, hf.1, ha', ht, hstore]
   simp
 
 private theorem step_wfi (h : Fetches m pc .wfi) :
-    stepSecure (mstate pc r m epc ms tvec tval satp cause c u) =
-      { mstate (pc + 4#64) r m epc ms tvec tval satp cause (c + 1) u with halted := true } := by
-  exec h [PRIV_M, PRIV_U]
+    stepSecure (mstate pc r m epc ms tvec tval satp cause c u aux) =
+      { mstate (pc + 4#64) r m epc ms tvec tval satp cause (c + 1) u aux with halted := true } := by
+  exec h [wfiIllegal, PRIV_M, PRIV_U, PRIV_S]
 
 end Instructions
 
@@ -397,14 +411,14 @@ private theorem capByte_without_otp : ∀ caps : BitVec 8,
 section Blocks
 
 variable {epc ms tvec tval satp cause : BitVec 64} {r : BitVec 5 → BitVec 64}
-  {m : BitVec 64 → BitVec 8} {c : Nat} {u : List (BitVec 8)}
+  {m : BitVec 64 → BitVec 8} {c : Nat} {u : List (BitVec 8)} {aux : Stage3Aux}
 
 /-- `0x74..0x90`: check `mcause`, advance `mepc`, load the vault pointer, start decoding `a7`. -/
 private theorem run_entry (h : HandlerCode m) (h8 : cause = 8#64) (n : Nat) :
-    runSecure (n + 8) (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
+    runSecure (n + 8) (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
       runSecure n (mstate 0x80000094#64
         (setReg (setReg r 5#5 0x8000108C#64) 6#5 (r 17#5 + 0xFFFFFFFFFFFFFFFF#64))
-        m (legalEpc (epc + 4#64)) ms tvec tval satp cause (c + 8) u) := by
+        m (legalEpc (epc + 4#64)) ms tvec tval satp cause (c + 8) u aux) := by
   subst h8
   step (step_read_mcause h.at74)
   step (step_addi h.at78)
@@ -417,8 +431,8 @@ private theorem run_entry (h : HandlerCode m) (h8 : cause = 8#64) (n : Nat) :
 
 /-- `0xB0..0xB4` (`ecall_ret_t0`): clear `t0` and return to user mode. -/
 private theorem run_return (h : HandlerCode m) (hMpp : ms.extractLsb' 11 2 = PRIV_U) :
-    runSecure 2 (mstate 0x800000B0#64 r m epc ms tvec tval satp cause c u) =
-      { mstate (legalEpc epc) (setReg r 5#5 0#64) m epc (mstatusMret ms) tvec tval satp cause (c + 2) u with
+    runSecure 2 (mstate 0x800000B0#64 r m epc ms tvec tval satp cause c u aux) =
+      { mstate (legalEpc epc) (setReg r 5#5 0#64) m epc (mstatusMret ms) tvec tval satp cause (c + 2) u aux with
           privMode := PRIV_U } := by
   step (step_addi h.atB0)
   rw [runSecure_succ (step_mret h.atB4), hMpp]
@@ -426,18 +440,18 @@ private theorem run_return (h : HandlerCode m) (hMpp : ms.extractLsb' 11 2 = PRI
 
 /-- `0xE8..0xEC` (`ecall_scrub_t1`), then `run_return`: clear `t1` and `t0` and return. -/
 private theorem run_scrub_return (h : HandlerCode m) (hMpp : ms.extractLsb' 11 2 = PRIV_U) :
-    runSecure 4 (mstate 0x800000E8#64 r m epc ms tvec tval satp cause c u) =
+    runSecure 4 (mstate 0x800000E8#64 r m epc ms tvec tval satp cause c u aux) =
       { mstate (legalEpc epc) (setReg (setReg r 6#5 0#64) 5#5 0#64) m epc (mstatusMret ms) tvec tval satp cause
-          (c + 4) u with privMode := PRIV_U } := by
+          (c + 4) u aux with privMode := PRIV_U } := by
   step (step_addi h.atE8)
   step (step_jump h.atEC)
   exact run_return h hMpp
 
 /-- `0xF0..0xF4` (`eperm`), then `run_scrub_return`: return -1. -/
 private theorem run_eperm (h : HandlerCode m) (hMpp : ms.extractLsb' 11 2 = PRIV_U) :
-    runSecure 6 (mstate 0x800000F0#64 r m epc ms tvec tval satp cause c u) =
+    runSecure 6 (mstate 0x800000F0#64 r m epc ms tvec tval satp cause c u aux) =
       { mstate (legalEpc epc) (setReg (setReg (setReg r 10#5 (-1#64)) 6#5 0#64) 5#5 0#64) m epc
-          (mstatusMret ms) tvec tval satp cause (c + 6) u with privMode := PRIV_U } := by
+          (mstatusMret ms) tvec tval satp cause (c + 6) u aux with privMode := PRIV_U } := by
   step (step_addi h.atF0)
   step (step_jump h.atF4)
   exact run_scrub_return h hMpp
@@ -450,8 +464,8 @@ private theorem returnToUser_mstate {r' : BitVec 5 → BitVec 64} {v : BitVec 64
     (h10 : r' 10#5 = v) (h5 : r' 5#5 = 0#64) (h6 : r' 6#5 = 0#64)
     (hOther : ∀ i, i ≠ 5#5 → i ≠ 6#5 → i ≠ 10#5 → r' i = r i) :
     { mstate (legalEpc (legalEpc (epc + 4#64))) r' m (legalEpc (epc + 4#64)) (mstatusMret ms) tvec tval satp
-        cause (c + k) u with privMode := PRIV_U } =
-      returnToUser (mstate HANDLER_ENTRY r m epc ms tvec tval satp cause c u) v k := by
+        cause (c + k) u aux with privMode := PRIV_U } =
+      returnToUser (mstate HANDLER_ENTRY r m epc ms tvec tval satp cause c u aux) v k := by
   simp only [returnToUser, writeRegSecure, legalEpc_legalEpc, BitVec.reduceBEq, Bool.false_eq_true,
     ↓reduceIte]
   congr 1
@@ -466,32 +480,32 @@ private theorem returnToUser_mstate {r' : BitVec 5 → BitVec 64} {v : BitVec 64
 
 /-! ### The five outcomes -/
 
-private theorem run_putc (h : HandlerCode m) (h8 : cause = 8#64)
+private theorem run_putc (h : HandlerCode m) (h8 : cause = 8#64) (hMp : ms.getLsbD 17 = false)
     (hMpp : ms.extractLsb' 11 2 = PRIV_U) (h7 : r 17#5 = 1#64)
     (hCap : ((m VAULT_CAP_ADDR).zeroExtend 64 &&& 1#64 == 0#64) = false) :
-    runSecure 17 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
+    runSecure 17 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
       returnToUser (mstate 0x80000074#64 r m epc ms tvec tval satp cause c
-        (u ++ [(r 10#5).extractLsb' 0 8])) 0#64 17 := by
+        (u ++ [(r 10#5).extractLsb' 0 8]) aux) 0#64 17 := by
   rw [show (17 : Nat) = 9 + 8 from rfl, run_entry h h8, h7]
   step (step_bne h.at94)
-  step (step_lbu h.at98 VAULT_CAP_ADDR (by address) (by decide +kernel))
+  step (step_lbu h.at98 VAULT_CAP_ADDR (by address) (by decide +kernel) hMp)
   step (step_andi h.at9C)
   step (step_beq h.atA0)
   simp only [hCap, Bool.false_eq_true, ↓reduceIte]
   step (step_lui h.atA4)
-  step (step_sb_uart h.atA8 (by address))
+  step (step_sb_uart h.atA8 (by address) hMp)
   step (step_addi h.atAC)
   rw [run_return h hMpp]
   exact returnToUser_mstate rfl rfl rfl (by intro i h5 h6 h10; simp [setReg, h5, h6, h10])
 
-private theorem run_putc_denied (h : HandlerCode m) (h8 : cause = 8#64)
+private theorem run_putc_denied (h : HandlerCode m) (h8 : cause = 8#64) (hMp : ms.getLsbD 17 = false)
     (hMpp : ms.extractLsb' 11 2 = PRIV_U) (h7 : r 17#5 = 1#64)
     (hCap : ((m VAULT_CAP_ADDR).zeroExtend 64 &&& 1#64 == 0#64) = true) :
-    runSecure 18 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      returnToUser (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) (-1#64) 18 := by
+    runSecure 18 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
+      returnToUser (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) (-1#64) 18 := by
   rw [show (18 : Nat) = 10 + 8 from rfl, run_entry h h8, h7]
   step (step_bne h.at94)
-  step (step_lbu h.at98 VAULT_CAP_ADDR (by address) (by decide +kernel))
+  step (step_lbu h.at98 VAULT_CAP_ADDR (by address) (by decide +kernel) hMp)
   step (step_andi h.at9C)
   step (step_beq h.atA0)
   simp only [hCap, ↓reduceIte]
@@ -501,10 +515,10 @@ private theorem run_putc_denied (h : HandlerCode m) (h8 : cause = 8#64)
 private theorem run_seal (h : HandlerCode m) (m1 m2 : BitVec 64 → BitVec 8)
     (hm1 : m1 = writeByte m VAULT_CAP_ADDR (m VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL))
     (hm2 : m2 = writeByte m1 VAULT_OTP_ADDR 0#8) (h1 : HandlerCode m1) (h2 : HandlerCode m2)
-    (h8 : cause = 8#64) (hMpp : ms.extractLsb' 11 2 = PRIV_U) (h7 : r 17#5 = 2#64)
+    (h8 : cause = 8#64) (hMp : ms.getLsbD 17 = false) (hMpp : ms.extractLsb' 11 2 = PRIV_U) (h7 : r 17#5 = 2#64)
     (hCap : ((m VAULT_CAP_ADDR).zeroExtend 64 &&& 2#64 == 0#64) = false) :
-    runSecure 25 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      returnToUser (mstate 0x80000074#64 r m2 epc ms tvec tval satp cause c u)
+    runSecure 25 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
+      returnToUser (mstate 0x80000074#64 r m2 epc ms tvec tval satp cause c u aux)
         ((r 10#5 &&& 0xFF#64) ^^^ (m VAULT_OTP_ADDR).zeroExtend 64) 25 := by
   have hPad : m1 VAULT_OTP_ADDR = m VAULT_OTP_ADDR := by
     subst hm1; simp [writeByte, VAULT_CAP_ADDR, VAULT_OTP_ADDR]
@@ -512,32 +526,32 @@ private theorem run_seal (h : HandlerCode m) (m1 m2 : BitVec 64 → BitVec 8)
   step (step_bne h.at94)
   step (step_addi h.atB8)
   step (step_bne h.atBC)
-  step (step_lbu h.atC0 VAULT_CAP_ADDR (by address) (by decide +kernel))
+  step (step_lbu h.atC0 VAULT_CAP_ADDR (by address) (by decide +kernel) hMp)
   step (step_andi h.atC4)
   step (step_beq h.atC8)
   simp only [hCap, Bool.false_eq_true, ↓reduceIte]
-  step (step_lbu h.atCC VAULT_CAP_ADDR (by address) (by decide +kernel))
+  step (step_lbu h.atCC VAULT_CAP_ADDR (by address) (by decide +kernel) hMp)
   step (step_andi h.atD0)
-  step (step_sb h.atD4 VAULT_CAP_ADDR (by address) (by decide +kernel))
+  step (step_sb h.atD4 VAULT_CAP_ADDR (by address) (by decide +kernel) hMp)
   rw [capByte_without_otp, ← hm1]
-  step (step_lbu h1.atD8 VAULT_OTP_ADDR (by address) (by decide +kernel))
-  step (step_sb h1.atDC VAULT_OTP_ADDR (by address) (by decide +kernel))
+  step (step_lbu h1.atD8 VAULT_OTP_ADDR (by address) (by decide +kernel) hMp)
+  step (step_sb h1.atDC VAULT_OTP_ADDR (by address) (by decide +kernel) hMp)
   rw [show (0#64 : BitVec 64).extractLsb' 0 8 = 0#8 from rfl, ← hm2, hPad]
   step (step_andi h2.atE0)
   step (step_xor h2.atE4)
   rw [run_scrub_return h2 hMpp]
   exact returnToUser_mstate rfl rfl rfl (by intro i h5 h6 h10; simp [setReg, h5, h6, h10])
 
-private theorem run_seal_denied (h : HandlerCode m) (h8 : cause = 8#64)
+private theorem run_seal_denied (h : HandlerCode m) (h8 : cause = 8#64) (hMp : ms.getLsbD 17 = false)
     (hMpp : ms.extractLsb' 11 2 = PRIV_U) (h7 : r 17#5 = 2#64)
     (hCap : ((m VAULT_CAP_ADDR).zeroExtend 64 &&& 2#64 == 0#64) = true) :
-    runSecure 20 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      returnToUser (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) (-1#64) 20 := by
+    runSecure 20 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
+      returnToUser (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) (-1#64) 20 := by
   rw [show (20 : Nat) = 12 + 8 from rfl, run_entry h h8, h7]
   step (step_bne h.at94)
   step (step_addi h.atB8)
   step (step_bne h.atBC)
-  step (step_lbu h.atC0 VAULT_CAP_ADDR (by address) (by decide +kernel))
+  step (step_lbu h.atC0 VAULT_CAP_ADDR (by address) (by decide +kernel) hMp)
   step (step_andi h.atC4)
   step (step_beq h.atC8)
   simp only [hCap, ↓reduceIte]
@@ -547,8 +561,8 @@ private theorem run_seal_denied (h : HandlerCode m) (h8 : cause = 8#64)
 private theorem run_unknown (h : HandlerCode m) (h8 : cause = 8#64)
     (hMpp : ms.extractLsb' 11 2 = PRIV_U)
     (h1 : r 17#5 ≠ 1#64) (h2 : r 17#5 ≠ 2#64) :
-    runSecure 17 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      returnToUser (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) (-1#64) 17 := by
+    runSecure 17 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
+      returnToUser (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) (-1#64) 17 := by
   have hne1 : (r 17#5 + 0xFFFFFFFFFFFFFFFF#64 == 0#64) = false := beq_false_of_ne fun he =>
     h1 (by have := congrArg (· + 1#64) he; simpa [BitVec.add_assoc] using this)
   have hne2 : (r 17#5 + 0xFFFFFFFFFFFFFFFE#64 == 0#64) = false := beq_false_of_ne fun he =>
@@ -565,9 +579,9 @@ private theorem run_unknown (h : HandlerCode m) (h8 : cause = 8#64)
 
 /-- `0x74..0x7C`, then `0xF8..0xFC`: not an `ecall`. -/
 private theorem run_entry_fault (h : HandlerCode m) (h8 : cause ≠ 8#64) (n : Nat) :
-    runSecure (n + 5) (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
+    runSecure (n + 5) (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
       runSecure n (mstate (if cause + 0xFFFFFFFFFFFFFFFB#64 == 0#64 then 0x80000100#64 else 0x80000124#64)
-        (setReg r 5#5 (cause + 0xFFFFFFFFFFFFFFFB#64)) m epc ms tvec tval satp cause (c + 5) u) := by
+        (setReg r 5#5 (cause + 0xFFFFFFFFFFFFFFFB#64)) m epc ms tvec tval satp cause (c + 5) u aux) := by
   have hne : (cause + 0xFFFFFFFFFFFFFFF8#64 == 0#64) = false := beq_false_of_ne fun he =>
     h8 (by have := congrArg (· + 8#64) he; simpa [BitVec.add_assoc] using this)
   step (step_read_mcause h.at74)
@@ -578,29 +592,29 @@ private theorem run_entry_fault (h : HandlerCode m) (h8 : cause ≠ 8#64) (n : N
   simp only [BitVec.add_assoc, BitVec.reduceAdd]
   step (step_bne h.atFC)
 
-private theorem run_load_fault (h : HandlerCode m) (h5 : cause = 5#64) :
-    ∃ r', runSecure 15 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
+private theorem run_load_fault (h : HandlerCode m) (h5 : cause = 5#64) (hMp : ms.getLsbD 17 = false) :
+    ∃ r', runSecure 15 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
       { mstate 0x80000128#64 r' m epc ms tvec tval satp cause (c + 15)
-          (u ++ [0x5F#8, 0x4F#8, 0x4B#8, 0x0A#8]) with halted := true } := by
+          (u ++ [0x5F#8, 0x4F#8, 0x4B#8, 0x0A#8]) aux with halted := true } := by
   subst h5
   rw [show (15 : Nat) = 10 + 5 from rfl, run_entry_fault h (by decide)]
   simp only [BitVec.reduceAdd, BitVec.reduceBEq, ↓reduceIte]
   step (step_lui h.at100)
   step (step_addi h.at104)
-  step (step_sb_uart h.at108 (by address))
+  step (step_sb_uart h.at108 (by address) hMp)
   step (step_addi h.at10C)
-  step (step_sb_uart h.at110 (by address))
+  step (step_sb_uart h.at110 (by address) hMp)
   step (step_addi h.at114)
-  step (step_sb_uart h.at118 (by address))
+  step (step_sb_uart h.at118 (by address) hMp)
   step (step_addi h.at11C)
-  step (step_sb_uart h.at120 (by address))
+  step (step_sb_uart h.at120 (by address) hMp)
   rw [runSecure_succ (step_wfi h.at124)]
   simp only [List.append_assoc, List.cons_append, List.nil_append]
   exact ⟨_, rfl⟩
 
 private theorem run_other_trap (h : HandlerCode m) (h8 : cause ≠ 8#64) (h5 : cause ≠ 5#64) :
-    ∃ r', runSecure 6 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u) =
-      { mstate 0x80000128#64 r' m epc ms tvec tval satp cause (c + 6) u with halted := true } := by
+    ∃ r', runSecure 6 (mstate 0x80000074#64 r m epc ms tvec tval satp cause c u aux) =
+      { mstate 0x80000128#64 r' m epc ms tvec tval satp cause (c + 6) u aux with halted := true } := by
   have hne : (cause + 0xFFFFFFFFFFFFFFFB#64 == 0#64) = false := beq_false_of_ne fun he =>
     h5 (by have := congrArg (· + 5#64) he; simpa [BitVec.add_assoc] using this)
   rw [show (6 : Nat) = 1 + 5 from rfl, run_entry_fault h h8]
@@ -643,13 +657,15 @@ private theorem capBit_otp : ∀ caps : BitVec 8,
     register, memory byte, CSR, UART byte and the cycle counter included, is `handleEcallModel st`.
 
     `st` is otherwise arbitrary, so this covers every value of `a7` and every capability mask: the
-    five values of `EcallOutcome` are all there are. -/
+    five values of `EcallOutcome` are all there are.
+
+    `HandlerEntry` contains `mstatus.MPRV = 0`: the handler reads the vault with the rights of M-mode. -/
 theorem superopt_handler_refines_model (st : SecureState) (h : HandlerEntry st)
     (hCause : st.mcause = CAUSE_ECALL_U) :
     runSecure (ecallOutcome st).cycles st = handleEcallModel st := by
-  obtain ⟨pc, r, m, cfg, a0, a1, a2, a3, ms, tvec, epc, cause, tval, satp, c, priv, u, hlt, trp⟩ := st
-  obtain ⟨hPc, hPriv, hMpp, hHalt, hTrap, ⟨hp0, hp1, hp2, hp3, hp4⟩, hRom⟩ := h
-  dsimp only at hPc hPriv hMpp hHalt hTrap hCause hp0 hp1 hp2 hp3 hp4 hRom
+  obtain ⟨pc, r, m, cfg, a0, a1, a2, a3, ms, tvec, epc, cause, tval, satp, c, priv, u, hlt, trp, aux⟩ := st
+  obtain ⟨hPc, hPriv, hMpp, hHalt, hTrap, hMprv, ⟨hp0, hp1, hp2, hp3, hp4⟩, hRom⟩ := h
+  dsimp only at hPc hPriv hMpp hMprv hHalt hTrap hCause hp0 hp1 hp2 hp3 hp4 hRom
   subst hPc hPriv hCause hHalt hTrap hp0 hp1 hp2 hp3 hp4
   have hCode := handlerCode_of_romLoaded hRom
   have hRomWrite : ∀ (m' : BitVec 64 → BitVec 8) (a : BitVec 64) (v : BitVec 8), RomLoaded m' →
@@ -668,14 +684,14 @@ theorem superopt_handler_refines_model (st : SecureState) (h : HandlerEntry st)
   by_cases h1 : r 17#5 = 1#64
   · simp only [h1, ↓reduceIte]
     cases hc : (m VAULT_CAP_ADDR &&& CAP_UART_PUTC) != 0#8 <;> rw [hc] at hUart
-    · exact run_putc_denied hCode rfl hMpp h1 hUart
-    · exact run_putc hCode rfl hMpp h1 hUart
+    · exact run_putc_denied hCode rfl hMprv hMpp h1 hUart
+    · exact run_putc hCode rfl hMprv hMpp h1 hUart
   · by_cases h2 : r 17#5 = 2#64
     · simp only [h2, ↓reduceIte, BitVec.reduceEq]
       cases hc : (m VAULT_CAP_ADDR &&& CAP_OTP_SEAL) != 0#8 <;> rw [hc] at hOtp
-      · exact run_seal_denied hCode rfl hMpp h2 hOtp
+      · exact run_seal_denied hCode rfl hMprv hMpp h2 hOtp
       · exact run_seal hCode _ _ rfl rfl (handlerCode_of_romLoaded hRom1)
-          (handlerCode_of_romLoaded hRom2) rfl hMpp h2 hOtp
+          (handlerCode_of_romLoaded hRom2) rfl hMprv hMpp h2 hOtp
     · simp only [h1, h2, ↓reduceIte]
       exact run_unknown hCode rfl hMpp h1 h2
 
@@ -683,7 +699,7 @@ private theorem runSecure_halted (n : Nat) (st : SecureState) (h : st.halted = t
     runSecure n st = st := by
   induction n with
   | zero => rfl
-  | succ k ih => rw [runSecure_succ (show stepSecure st = st by unfold stepSecure; simp [h]), ih]
+  | succ k ih => rw [runSecure_succ (show stepSecure st = st by unfold stepSecure SecureState.stopped; simp [h]), ih]
 
 theorem runSecure_add (m n : Nat) (st : SecureState) :
     runSecure (m + n) st = runSecure n (runSecure m st) := by
@@ -695,53 +711,64 @@ theorem runSecure_add (m n : Nat) (st : SecureState) :
     halts within 15 clock cycles, still in machine mode, and never returns to user mode. It changes
     no memory. It prints `"_OK\n"` if the trap was a load access fault and nothing otherwise, so the
     output does not depend on the vault. Together with `superopt_handler_refines_model` this covers
-    every trap from user mode. -/
+    every trap from user mode.
+
+    `HandlerEntry` contains `mstatus.MPRV = 0`: the handler prints with the rights of M-mode. -/
 theorem superopt_handler_halts_on_fault (st : SecureState) (h : HandlerEntry st)
     (hCause : st.mcause ≠ CAUSE_ECALL_U) (n : Nat) :
     let st' := runSecure (15 + n) st
     st'.halted = true ∧ st'.privMode = PRIV_M ∧ st'.mem = st.mem ∧
     st'.uartTx = st.uartTx ++
       (if st.mcause = CAUSE_LOAD_FAULT then [0x5F#8, 0x4F#8, 0x4B#8, 0x0A#8] else []) := by
-  obtain ⟨pc, r, m, cfg, a0, a1, a2, a3, ms, tvec, epc, cause, tval, satp, c, priv, u, hlt, trp⟩ := st
-  obtain ⟨hPc, hPriv, _, hHalt, hTrap, ⟨hp0, hp1, hp2, hp3, hp4⟩, hRom⟩ := h
-  dsimp only at hPc hPriv hHalt hTrap hCause hp0 hp1 hp2 hp3 hp4 hRom ⊢
+  obtain ⟨pc, r, m, cfg, a0, a1, a2, a3, ms, tvec, epc, cause, tval, satp, c, priv, u, hlt, trp, aux⟩ := st
+  obtain ⟨hPc, hPriv, _, hHalt, hTrap, hMprv, ⟨hp0, hp1, hp2, hp3, hp4⟩, hRom⟩ := h
+  dsimp only at hPc hPriv hMprv hHalt hTrap hCause hp0 hp1 hp2 hp3 hp4 hRom ⊢
   subst hPc hPriv hHalt hTrap hp0 hp1 hp2 hp3 hp4
   have hCode := handlerCode_of_romLoaded hRom
   by_cases h5 : cause = CAUSE_LOAD_FAULT
   · obtain ⟨r', hr⟩ := run_load_fault (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
-      (satp := satp) (c := c) (u := u) hCode h5
+      (satp := satp) (c := c) (u := u) (aux := aux) hCode h5 hMprv
     rw [runSecure_add, HANDLER_ENTRY, hr, runSecure_halted _ _ rfl]
     simp [h5]
   · obtain ⟨r', hr⟩ := run_other_trap (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
-      (satp := satp) (c := c) (u := u) hCode hCause h5
+      (satp := satp) (c := c) (u := u) (aux := aux) hCode hCause h5
     rw [show 15 + n = 6 + (9 + n) by omega, runSecure_add, HANDLER_ENTRY, hr, runSecure_halted _ _ rfl]
     simp [h5]
 
 /-! ### From reset to user mode, and from user mode into the handler -/
 
 /-- The superopt ROM runs a user program: it is loaded, its handler is installed, the Stage-1 PMP is
-    active, and the machine is either in user mode or at the handler entry after a trap from user
-    mode. This is an invariant of `stepMicrokernel` (`SuperoptReady.step`). -/
+    active, `mstatus.MPRV` is 0 (M-mode loads and stores with its own rights), and the machine is
+    either in user mode or at the handler entry after a trap from user mode. This is an invariant of
+    `stepMicrokernel` (`SuperoptReady.step`), and every boot reaches it (`superopt_boot_is_ready`). -/
 structure SuperoptReady (st : SecureState) : Prop where
   pmp     : stage1PmpActive st
   rom     : RomLoaded st.mem
   mtvec   : st.mtvec = HANDLER_ENTRY
   halted  : st.halted = false
   trapped : st.trapped = false
+  mprv    : st.mstatus.getLsbD 17 = false
   mode    : st.privMode = PRIV_U ∨
     (st.privMode = PRIV_M ∧ st.pc = HANDLER_ENTRY ∧ st.mstatus.extractLsb' 11 2 = PRIV_U)
 
-/-- A `SuperoptReady` state in machine mode satisfies the hypotheses of the two handler theorems. -/
+/-- A `SuperoptReady` state in machine mode satisfies the hypotheses of the two handler theorems,
+    `MPRV = 0` included. -/
 theorem SuperoptReady.handlerEntry {st : SecureState} (h : SuperoptReady st)
     (hM : st.privMode = PRIV_M) : HandlerEntry st := by
   rcases h.mode with hU | ⟨_, hPc, hMpp⟩
   · rw [hM] at hU; exact absurd hU (by decide)
-  · exact ⟨hPc, hM, hMpp, h.halted, h.trapped, h.pmp, h.rom⟩
+  · exact ⟨hPc, hM, hMpp, h.halted, h.trapped, h.mprv, h.pmp, h.rom⟩
+
+private theorem csrPriv_of_min (ms : BitVec 64) {csr : BitVec 12} (h : PRIV_U < csrMinPriv csr) :
+    PRIV_U < csrPriv ms csr := by
+  unfold csrPriv; split
+  · decide
+  · exact h
 
 /-- The machine runs, and if it is in M-mode then because of a trap from user mode. -/
 private def Running (st : SecureState) : Prop :=
   st.halted = false ∧ st.trapped = false ∧
-    (st.privMode = PRIV_M → st.mstatus.extractLsb' 11 2 = PRIV_U)
+    (st.privMode = PRIV_M → st.mstatus.extractLsb' 11 2 = PRIV_U) ∧ st.mstatus.getLsbD 17 = false
 
 private theorem mpp_after_user_trap (ms : BitVec 64) :
     (mstatusTrap ms PRIV_U).extractLsb' 11 2 = PRIV_U := by
@@ -750,35 +777,49 @@ private theorem mpp_after_user_trap (ms : BitVec 64) :
   have : i = 0 ∨ i = 1 := by omega
   rcases this with rfl | rfl <;> simp [mstatusTrap, PRIV_U]
 
+private theorem mprv_after_trap (ms : BitVec 64) (p : BitVec 2) (h : ms.getLsbD 17 = false) :
+    (mstatusTrap ms p).getLsbD 17 = false := by
+  have h' : ms[17] = false := h
+  unfold mstatusTrap
+  simp [h']
+
+private theorem mprv_after_mret (ms : BitVec 64) (h : ms.getLsbD 17 = false) :
+    (mstatusMret ms).getLsbD 17 = false := by
+  have h' : ms[17] = false := h
+  unfold mstatusMret
+  dsimp only
+  split <;> simp [h']
+
 private theorem running_trap {s : SecureState} (hT : s.mtvec ≠ 0#64) (hH : s.halted = false)
-    (hTr : s.trapped = false) (hU : s.privMode = PRIV_U) (cause tval : BitVec 64) :
+    (hTr : s.trapped = false) (hU : s.privMode = PRIV_U) (hMp : s.mstatus.getLsbD 17 = false)
+    (cause tval : BitVec 64) :
     Running (trapSecure s cause tval) := by
   unfold trapSecure
   simp only [bne_iff_ne, ne_eq, hT, not_false_eq_true, ↓reduceIte, hU]
-  exact ⟨hH, hTr, fun _ => mpp_after_user_trap _⟩
+  exact ⟨hH, hTr, fun _ => mpp_after_user_trap _, mprv_after_trap _ _ hMp⟩
 
 private theorem running_user {s : SecureState} (hH : s.halted = false) (hTr : s.trapped = false)
-    (hU : s.privMode = PRIV_U) : Running s :=
-  ⟨hH, hTr, fun hM => absurd (hU.symm.trans hM) (by decide)⟩
+    (hU : s.privMode = PRIV_U) (hMp : s.mstatus.getLsbD 17 = false) : Running s :=
+  ⟨hH, hTr, fun hM => absurd (hU.symm.trans hM) (by decide), hMp⟩
 
 private theorem running_writeReg {s : SecureState} (hH : s.halted = false) (hTr : s.trapped = false)
-    (hU : s.privMode = PRIV_U) (r : BitVec 5) (v p : BitVec 64) :
+    (hU : s.privMode = PRIV_U) (hMp : s.mstatus.getLsbD 17 = false) (r : BitVec 5) (v p : BitVec 64) :
     Running { writeRegSecure s r v with pc := p } := by
   apply running_user <;> (dsimp only; unfold writeRegSecure; split <;> assumption)
 
 /-- One user-mode instruction leaves the machine running, and if it traps then `mstatus.MPP` records
     user mode. -/
 private theorem running_after_user_step (st : SecureState) (hU : st.privMode = PRIV_U)
-    (hH : st.halted = false) (hTr : st.trapped = false) (hT : st.mtvec ≠ 0#64) :
-    Running (stepSecure st) := by
-  have trap := @running_trap { st with mcycle := st.mcycle + 1 } hT hH hTr hU
-  have reg := @running_writeReg { st with mcycle := st.mcycle + 1 } hH hTr hU
+    (hH : st.halted = false) (hTr : st.trapped = false) (hT : st.mtvec ≠ 0#64)
+    (hMp : st.mstatus.getLsbD 17 = false) : Running (stepSecure st) := by
+  have trap := @running_trap (noRetire { st with mcycle := st.mcycle + 1 }) hT hH hTr hU hMp
+  have reg := @running_writeReg { st with mcycle := st.mcycle + 1 } hH hTr hU hMp
   have same : ∀ p, Running { st with mcycle := st.mcycle + 1, pc := p } :=
-    fun p => running_user hH hTr hU
+    fun p => running_user hH hTr hU hMp
   unfold stepSecure
-  rw [ite_eq_right (by simp [hH, hTr])]
+  rw [ite_eq_right (by simp [SecureState.stopped, hH])]
   split
-  · exact running_trap hT hH hTr hU _ _
+  · exact running_trap hT hH hTr hU hMp _ _
   · dsimp only
     generalize decode (readU32 st.mem st.pc) = insn
     cases insn with
@@ -805,24 +846,24 @@ private theorem running_after_user_step (st : SecureState) (hU : st.privMode = P
         split at hs
         · cases hs
         · split at hs
-          · cases hs; exact running_user hH hTr hU
+          · cases hs; exact running_user hH hTr hU hMp
           · split at hs
-            · cases hs; exact running_user hH hTr hU
+            · cases hs; exact running_user hH hTr hU hMp
             · split at hs
-              · cases hs; exact running_user hH hTr hU
+              · cases hs; exact running_user hH hTr hU hMp
               · cases hs
       · exact trap _ _
     | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
       dsimp only
       split
-      · exact running_user hH hTr hU
+      · exact running_user hH hTr hU hMp
       · exact trap _ _
     | csrrw rd rs1 csr | csrrwi rd rs1 csr =>
       dsimp only
       split
       · exact trap _ _
       · rename_i hok
-        rw [writeCsrSecure_umode_noop _ csr _ (fun hlt => hok (by simp [hU, hlt]))]
+        rw [writeCsrSecure_umode_noop _ csr _ (fun hlt => hok (by simp [hU, csrPriv_of_min st.mstatus hlt]))]
         exact reg _ _ _
     | csrrs rd rs1 csr | csrrc rd rs1 csr | csrrsi rd rs1 csr | csrrci rd rs1 csr =>
       dsimp only
@@ -830,13 +871,13 @@ private theorem running_after_user_step (st : SecureState) (hU : st.privMode = P
       · exact trap _ _
       · rename_i hok
         split
-        · rw [writeCsrSecure_umode_noop _ csr _ (fun hlt => hok (by simp [hU, hlt]))]
+        · rw [writeCsrSecure_umode_noop _ csr _ (fun hlt => hok (by simp [hU, csrPriv_of_min st.mstatus hlt]))]
           exact reg _ _ _
         · exact reg _ _ _
     | ecall | ebreak | illegal _ => exact trap _ _
     | wfi =>
       dsimp only
-      rw [ite_eq_left (by simp [hU])]
+      rw [ite_eq_left (by simp [wfiIllegal, hU])]
       exact trap _ _
     | mret =>
       dsimp only
@@ -861,14 +902,14 @@ theorem SuperoptReady.step {st : SecureState} (h : SuperoptReady st) :
     · subst h'; exact absurd ha (by decide)
   rcases h.mode with hU | ⟨hM, hPc, hMpp⟩
   · have hStep : stepMicrokernel st = stepSecure st := by simp [stepMicrokernel, hU]
-    have hRun := running_after_user_step st hU h.halted h.trapped (by rw [h.mtvec]; decide)
+    have hRun := running_after_user_step st hU h.halted h.trapped (by rw [h.mtvec]; decide) h.mprv
     have hTouch := umode_cannot_escalate_or_touch_csrs st hU
     dsimp only at hTouch
     rw [hStep] at hPmp hRom ⊢
-    refine ⟨hPmp, hRom, hTouch.2.2.2.2.2.1.trans h.mtvec, hRun.1, hRun.2.1, ?_⟩
+    refine ⟨hPmp, hRom, hTouch.2.2.2.2.2.1.trans h.mtvec, hRun.1, hRun.2.1, hRun.2.2.2, ?_⟩
     rcases hTouch.2.2.2.2.2.2.2 with hU' | ⟨_, hM', hPc', _⟩
     · exact Or.inl hU'
-    · exact Or.inr ⟨hM', by rw [hPc', h.mtvec]; decide, hRun.2.2 hM'⟩
+    · exact Or.inr ⟨hM', by rw [hPc', h.mtvec]; decide, hRun.2.2.1 hM'⟩
   · by_cases hP : ecallPending st = true
     · have hStep : stepMicrokernel st = handleEcallModel st := by
         simp [stepMicrokernel, hM, hP, PRIV_M, PRIV_U]
@@ -876,15 +917,17 @@ theorem SuperoptReady.step {st : SecureState} (h : SuperoptReady st) :
       simp only [ecallPending, Bool.and_eq_true, beq_iff_eq] at hP
       have hKeep : ∀ (s : SecureState) (v : BitVec 64) (k : Nat),
           (returnToUser s v k).mtvec = s.mtvec ∧ (returnToUser s v k).halted = s.halted ∧
-          (returnToUser s v k).trapped = s.trapped ∧ (returnToUser s v k).privMode = PRIV_U := by
+          (returnToUser s v k).trapped = s.trapped ∧ (returnToUser s v k).privMode = PRIV_U ∧
+          (returnToUser s v k).mstatus = mstatusMret s.mstatus := by
         intro s v k; simp [returnToUser, writeRegSecure]
       have hAll : (handleEcallModel st).mtvec = st.mtvec ∧ (handleEcallModel st).halted = st.halted ∧
-          (handleEcallModel st).trapped = st.trapped ∧ (handleEcallModel st).privMode = PRIV_U := by
+          (handleEcallModel st).trapped = st.trapped ∧ (handleEcallModel st).privMode = PRIV_U ∧
+          (handleEcallModel st).mstatus = mstatusMret st.mstatus := by
         unfold handleEcallModel
         simp only [hP.1.1.1, hP.1.1.2, beq_self_eq_true, Bool.and_self, ↓reduceIte]
         split <;> exact hKeep _ _ _
       exact ⟨hPmp, hRom, hAll.1.trans h.mtvec, hAll.2.1.trans h.halted, hAll.2.2.1.trans h.trapped,
-        Or.inl hAll.2.2.2⟩
+        by rw [hAll.2.2.2.2]; exact mprv_after_mret _ h.mprv, Or.inl hAll.2.2.2.1⟩
     · have hStep : stepMicrokernel st = st := by simp [stepMicrokernel, hM, hP, PRIV_M, PRIV_U]
       rw [hStep]; exact h
 
@@ -914,7 +957,8 @@ private theorem runSecure_romSteps (st : SecureState) (h : SuperoptReady st) :
     · rfl
 
 /-- **The machine runs the model.** User instructions, the hardware trap, the handler words and
-    `mret`, executed one clock cycle at a time, lead from `st` to every state of `runMicrokernel`. -/
+    `mret`, executed one clock cycle at a time, lead from `st` to every state of `runMicrokernel`.
+    `SuperoptReady` contains `mstatus.MPRV = 0`: the handler reads the vault with the rights of M-mode. -/
 theorem superopt_rom_runs_model (n : Nat) (st : SecureState) (h : SuperoptReady st) :
     runSecure (romStepsUpTo n st) st = runMicrokernel n st := by
   induction n generalizing st with
@@ -937,6 +981,7 @@ private theorem SuperoptReady.of_lowEquiv {s1 s2 : SecureState} (h : SuperoptRea
   mtvec := hLow.mtvec.symm.trans h.mtvec
   halted := hLow.halted.symm.trans h.halted
   trapped := hLow.trapped.symm.trans h.trapped
+  mprv := by rw [← hLow.mstatus]; exact h.mprv
   mode := by rw [← hLow.privMode, ← hLow.pc, ← hLow.mstatus]; exact h.mode
 
 private theorem romSteps_eq_of_lowEquiv {s1 s2 : SecureState} (hLow : LowEquiv s1 s2)
@@ -950,7 +995,8 @@ private theorem romSteps_eq_of_lowEquiv {s1 s2 : SecureState} (hLow : LowEquiv s
     `s1` and `s2` agree outside the vault, have the same capability mask, and, if the run answers a
     `SYS_OTP_SEAL` call, the same pad byte. Then both machines need the same number of clock cycles
     for the first `n` steps, and after these cycles they still agree outside the vault. In particular
-    user mode sees the same registers, memory and timing, and the UART output is the same. -/
+    user mode sees the same registers, memory and timing, and the UART output is the same.
+    `SuperoptReady` contains `mstatus.MPRV = 0`: the handler reads the vault with the rights of M-mode. -/
 theorem superopt_rom_noninterference (n : Nat) (s1 s2 : SecureState)
     (h1 : SuperoptReady s1) (hLow : LowEquiv s1 s2)
     (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
@@ -1032,10 +1078,10 @@ private theorem store_withMem (m : BitVec 64 → BitVec 8) (s : SecureState) (pa
     (storeByteSecure s pa v = none ∧ storeByteSecure (withMem m s) pa v = none) ∨
     ∃ t m', storeByteSecure s pa v = some t ∧ storeByteSecure (withMem m s) pa v = some (withMem m' t) ∧
       SameBelowUser t m' := by
-  by_cases h1 : (!pmpAllowRange s pa 1 PMP_W) = true
-  · have h1' : (!pmpAllowRange (withMem m s) pa 1 PMP_W) = true := h1
+  by_cases h1 : (!pmpAllowRange s.dataView pa 1 PMP_W) = true
+  · have h1' : (!pmpAllowRange (withMem m s).dataView pa 1 PMP_W) = true := h1
     left; unfold storeByteSecure; rw [ite_eq_left h1, ite_eq_left h1']; exact ⟨rfl, rfl⟩
-  · have h1' : ¬ (!pmpAllowRange (withMem m s) pa 1 PMP_W) = true := h1
+  · have h1' : ¬ (!pmpAllowRange (withMem m s).dataView pa 1 PMP_W) = true := h1
     unfold storeByteSecure
     rw [ite_eq_right h1, ite_eq_right h1']
     split
@@ -1053,7 +1099,7 @@ private theorem store_withMem (m : BitVec 64 → BitVec 8) (s : SecureState) (pa
 /-- The machine is running and may fetch the instruction at `pc`, which is a boot instruction below
     the user program. -/
 private def atBootInstr (s : SecureState) : Bool :=
-  !(s.halted || s.trapped) && (pmpAllowRange s s.pc 4 PMP_X && inDramRange s.pc 4) &&
+  !s.stopped && (pmpAllowRange s s.pc 4 PMP_X && inDramRange s.pc 4) &&
   bootInstr (decode (readU32 s.mem s.pc)) &&
   decide (s.pc < UCODE_BASE) && decide (s.pc + 1#64 < UCODE_BASE) &&
   decide (s.pc + 2#64 < UCODE_BASE) && decide (s.pc + 3#64 < UCODE_BASE)
@@ -1072,7 +1118,7 @@ private theorem step_withMem (s : SecureState) (m : BitVec 64 → BitVec 8)
     fun ht hm => ⟨m, ht, by intro a ha; rw [hm]; exact h a ha⟩
   simp only [atBootInstr, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hB
   obtain ⟨⟨⟨⟨⟨⟨hRun, hFetch⟩, hI⟩, h0⟩, h1⟩, h2⟩, h3⟩ := hB
-  have hRun' : ((withMem m s).halted || (withMem m s).trapped) = false := hRun
+  have hRun' : (withMem m s).stopped = false := hRun
   have hFetch' : (pmpAllowRange (withMem m s) (withMem m s).pc 4 PMP_X &&
       inDramRange (withMem m s).pc 4) = true := Bool.and_eq_true_iff.mpr hFetch
   replace hFetch : (pmpAllowRange s s.pc 4 PMP_X && inDramRange s.pc 4) = true :=
@@ -1091,12 +1137,12 @@ private theorem step_withMem (s : SecureState) (m : BitVec 64 → BitVec 8)
     refine same ?_ (writeReg_mem s1 _ _)
     exact congrArg (fun t : SecureState => { t with pc := s.pc + 4#64 }) (writeReg_withMem m s1 _ _)
   case csrrw rd rs csr =>
-    by_cases hc : (decide (s.privMode < csrMinPriv csr) || csrReadOnly csr || !csrExists csr) = true
-    · have hc' : (decide ((withMem m s).privMode < csrMinPriv csr) || csrReadOnly csr ||
+    by_cases hc : (decide (s.privMode < csrPriv s.mstatus csr) || csrReadOnly csr || !csrExists csr) = true
+    · have hc' : (decide ((withMem m s).privMode < csrPriv (withMem m s).mstatus csr) || csrReadOnly csr ||
           !csrExists csr) = true := hc
       rw [ite_eq_left hc, ite_eq_left hc']
-      exact same (hWord ▸ trap_withMem m s1 _ _) (trap_mem s1 _ _)
-    · have hc' : ¬ (decide ((withMem m s).privMode < csrMinPriv csr) || csrReadOnly csr ||
+      exact same (hWord ▸ trap_withMem m (noRetire s1) _ _) (trap_mem (noRetire s1) _ _)
+    · have hc' : ¬ (decide ((withMem m s).privMode < csrPriv (withMem m s).mstatus csr) || csrReadOnly csr ||
           !csrExists csr) = true := hc
       rw [ite_eq_right hc, ite_eq_right hc']
       refine same ?_ ((writeCsr_mem _ _ _).trans (writeReg_mem s1 _ _))
@@ -1104,13 +1150,13 @@ private theorem step_withMem (s : SecureState) (m : BitVec 64 → BitVec 8)
         ((congrArg (writeCsrSecure · csr (readRegSecure s1 rs)) (writeReg_withMem m s1 _ _)).trans
           (writeCsr_withMem m _ _ _))
   case csrrc rd rs csr =>
-    by_cases hc : (decide (s.privMode < csrMinPriv csr) || rs != 0#5 && csrReadOnly csr ||
+    by_cases hc : (decide (s.privMode < csrPriv s.mstatus csr) || rs != 0#5 && csrReadOnly csr ||
         !csrExists csr) = true
-    · have hc' : (decide ((withMem m s).privMode < csrMinPriv csr) || rs != 0#5 && csrReadOnly csr ||
+    · have hc' : (decide ((withMem m s).privMode < csrPriv (withMem m s).mstatus csr) || rs != 0#5 && csrReadOnly csr ||
           !csrExists csr) = true := hc
       rw [ite_eq_left hc, ite_eq_left hc']
-      exact same (hWord ▸ trap_withMem m s1 _ _) (trap_mem s1 _ _)
-    · have hc' : ¬ (decide ((withMem m s).privMode < csrMinPriv csr) || rs != 0#5 && csrReadOnly csr ||
+      exact same (hWord ▸ trap_withMem m (noRetire s1) _ _) (trap_mem (noRetire s1) _ _)
+    · have hc' : ¬ (decide ((withMem m s).privMode < csrPriv (withMem m s).mstatus csr) || rs != 0#5 && csrReadOnly csr ||
           !csrExists csr) = true := hc
       rw [ite_eq_right hc, ite_eq_right hc']
       by_cases h0 : (rs != 0#5) = true
@@ -1127,20 +1173,20 @@ private theorem step_withMem (s : SecureState) (m : BitVec 64 → BitVec 8)
       match storeByteSecure t (readRegSecure s1 rs1 + imm.signExtend 64)
         ((readRegSecure s1 rs2).extractLsb' 0 8) with
       | some t' => { t' with pc := s.pc + 4#64 }
-      | none => trapSecure t CAUSE_STORE_FAULT (readRegSecure s1 rs1 + imm.signExtend 64)
+      | none => trapSecure (noRetire t) CAUSE_STORE_FAULT (readRegSecure s1 rs1 + imm.signExtend 64)
     show ∃ m', store (withMem m s1) = withMem m' (store s1) ∧ SameBelowUser (store s1) m'
     dsimp only [store]
     rcases store_withMem m s1 (readRegSecure s1 rs1 + imm.signExtend 64)
         ((readRegSecure s1 rs2).extractLsb' 0 8) h with ⟨hn, hn'⟩ | ⟨t, m', ht, ht', hm'⟩
     · rw [hn, hn']
-      exact same (trap_withMem m s1 _ _) (trap_mem s1 _ _)
+      exact same (trap_withMem m (noRetire s1) _ _) (trap_mem (noRetire s1) _ _)
     · rw [ht, ht']
       exact ⟨m', rfl, hm'⟩
   case mret =>
     by_cases hc : (s.privMode != PRIV_M) = true
     · have hc' : ((withMem m s).privMode != PRIV_M) = true := hc
       rw [ite_eq_left hc, ite_eq_left hc']
-      exact same (hWord ▸ trap_withMem m s1 _ _) (trap_mem s1 _ _)
+      exact same (hWord ▸ trap_withMem m (noRetire s1) _ _) (trap_mem (noRetire s1) _ _)
     · have hc' : ¬ ((withMem m s).privMode != PRIV_M) = true := hc
       rw [ite_eq_right hc, ite_eq_right hc']
       exact same rfl rfl
@@ -1185,7 +1231,7 @@ private theorem bootState_pmp : bootState.pmpcfg0 = STAGE1_PMPCFG0 ∧
   decide +kernel
 
 private theorem bootState_fields : bootState.mtvec = HANDLER_ENTRY ∧ bootState.halted = false ∧
-    bootState.trapped = false ∧ bootState.privMode = PRIV_U ∧ bootState.pc = UCODE_BASE ∧
+    bootState.trapped = false ∧ bootState.mstatus.getLsbD 17 = false ∧ bootState.privMode = PRIV_U ∧ bootState.pc = UCODE_BASE ∧
     allRegsZero bootState = true ∧ bootState.mem VAULT_CANARY_ADDR = 0xA5#8 ∧
     bootState.mem VAULT_OTP_ADDR = 0x5A#8 ∧ bootState.mem VAULT_CAP_ADDR = 0x03#8 := by
   decide +kernel
@@ -1210,8 +1256,8 @@ theorem superopt_boot_is_ready (payload : List (BitVec 32)) :
   dsimp only
   rw [hRun]
   generalize bootState = b at hSame hPmp hRom hRest
-  obtain ⟨hTvec, hHalt, hTrap, hU, hPc, hRegs, hCanary, hOtp, hCaps⟩ := hRest
-  refine ⟨⟨hPmp, hRom.of_eq_on_rom fun a ha => hSame a ?_, hTvec, hHalt, hTrap, Or.inl hU⟩,
+  obtain ⟨hTvec, hHalt, hTrap, hMprv, hU, hPc, hRegs, hCanary, hOtp, hCaps⟩ := hRest
+  refine ⟨⟨hPmp, hRom.of_eq_on_rom fun a ha => hSame a ?_, hTvec, hHalt, hTrap, hMprv, Or.inl hU⟩,
     hU, hPc, hRegs, ?_, ?_, ?_⟩
   · simp only [inMModeRom, Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def] at ha
     simp only [UCODE_BASE, BitVec.lt_def]
@@ -1251,5 +1297,26 @@ theorem superopt_boot_reaches_handler :
     exact (superopt_boot_is_ready umodeMicrokernelPayload).1.step.step.step
   dsimp only
   exact ⟨hReady.handlerEntry (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+private theorem handler_needs_mprv_zero_of (s : SecureState) (h : HandlerEntry s) (hC : s.mcause = CAUSE_ECALL_U)
+    (hRun : (runSecure (ecallOutcome { s with mstatus := 0x20000#64 }).cycles
+      { s with mstatus := 0x20000#64 }).privMode ≠ PRIV_U)
+    (hModel : (handleEcallModel { s with mstatus := 0x20000#64 }).privMode = PRIV_U) :
+    ∃ st : SecureState, st.pc = HANDLER_ENTRY ∧ st.privMode = PRIV_M ∧
+      st.mstatus.extractLsb' 11 2 = PRIV_U ∧ st.halted = false ∧ st.trapped = false ∧
+      stage1PmpActive st ∧ RomLoaded st.mem ∧ st.mcause = CAUSE_ECALL_U ∧
+      runSecure (ecallOutcome st).cycles st ≠ handleEcallModel st :=
+  ⟨{ s with mstatus := 0x20000#64 }, h.pc, h.privMode, (by decide : (0x20000#64).extractLsb' 11 2 = PRIV_U),
+    h.halted, h.trapped, h.pmp, h.rom, hC, fun he => hRun ((congrArg SecureState.privMode he).trans hModel)⟩
+
+/-- The field `mprv` of `HandlerEntry` is necessary: with every other hypothesis of
+    `superopt_handler_refines_model`, but `MPRV = 1`, the ROM words do not compute the model. -/
+theorem superopt_handler_needs_mprv_zero :
+    ∃ st : SecureState, st.pc = HANDLER_ENTRY ∧ st.privMode = PRIV_M ∧
+      st.mstatus.extractLsb' 11 2 = PRIV_U ∧ st.halted = false ∧ st.trapped = false ∧
+      stage1PmpActive st ∧ RomLoaded st.mem ∧ st.mcause = CAUSE_ECALL_U ∧
+      runSecure (ecallOutcome st).cycles st ≠ handleEcallModel st :=
+  handler_needs_mprv_zero_of _ superopt_boot_reaches_handler.1 superopt_boot_reaches_handler.2.1
+    (by decide +kernel) (by decide +kernel)
 
 end PhysProofOS.MicrokernelHandler

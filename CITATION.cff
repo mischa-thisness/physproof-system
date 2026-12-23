@@ -76,8 +76,8 @@ abstract: >-
   and zero forbidden compiler escape hatches across a strict 4-package core
   diamond (isa/, os/, silicon/, integration/), isolated os-aeneas/, and a
   4-way mechanically isolated commercial bare-metal enclave stack (metal/).
-  PhysProofISA (isa/) formalizes an RV64I model with word and four RV64M
-  instructions, Zicsr, 8-entry PMP, and 3-level Sv39, a hoisted locked-PMP
+  PhysProofISA (isa/) formalizes an RV64I model with word instructions and
+  the M extension, Zicsr, 8-entry PMP, and 3-level Sv39, a hoisted locked-PMP
   architectural constant-time taint verifier, and branchless single- and
   244-bit dual-F_{2^61-1} Wegman-Carter information-theoretic cryptography
   with zero computational hardness assumptions. PhysProofOS (os/ and isolated

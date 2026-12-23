@@ -3,7 +3,7 @@
 //! Synchronous 4-phase FSM (`fetch -> decode -> exec -> wb`) written to behave like
 //! `silicon/PhysProofSoC/SocCore.lean`. No proof connects the two; the tests below compare single
 //! behaviours. `isa/DEVIATIONS.md` lists where both differ from `isa/PhysProofISA/Stage3Isa.lean`:
-//! the vault gate, the MAC unit, `custom-0`, the S-mode CSRs with `sret`, and nine RV64M instructions.
+//! the vault gate, the MAC unit with the zeroizer, `custom-0` and the two telemetry CSRs.
 //!
 //! It has:
 //! - Full RV64IMW + Zicsr + `ecall`/`mret`/`sret`/`wfi`/`fence`/`sfence.vma`
@@ -82,6 +82,7 @@ pub const PTE_D: u64 = 0x80;
 
 pub const CSR_SSTATUS: u16 = 0x100;
 pub const CSR_STVEC: u16 = 0x105;
+pub const CSR_SENVCFG: u16 = 0x10A;
 pub const CSR_SSCRATCH: u16 = 0x140;
 pub const CSR_SEPC: u16 = 0x141;
 pub const CSR_SCAUSE: u16 = 0x142;
@@ -89,9 +90,11 @@ pub const CSR_STVAL: u16 = 0x143;
 pub const CSR_SATP: u16 = 0x180;
 pub const CSR_MSTATUS: u16 = 0x300;
 pub const CSR_MISA: u16 = 0x301;
-/// `misa`: RV64 with I, S and U, matching `PhysProofISA.Rv64.MISA_VALUE`.
-pub const MISA_VALUE: u64 = 0x8000_0000_0014_0100;
+/// `misa`: RV64 with I, M, S and U, matching `PhysProofISA.Rv64.MISA_VALUE`.
+pub const MISA_VALUE: u64 = 0x8000_0000_0014_1100;
 pub const CSR_MTVEC: u16 = 0x305;
+pub const CSR_MENVCFG: u16 = 0x30A;
+pub const CSR_MSCRATCH: u16 = 0x340;
 pub const CSR_MEPC: u16 = 0x341;
 pub const CSR_MCAUSE: u16 = 0x342;
 pub const CSR_MTVAL: u16 = 0x343;
@@ -106,6 +109,14 @@ pub const CSR_MTOGGLE: u16 = 0xBC1;
 pub const SSTATUS_MASK: u64 = 0x0000_0002_000D_E122;
 /// The bits of `mstatus` that can be written, matching `PhysProofISA.Rv64.MSTATUS_FIELDS`.
 pub const MSTATUS_FIELDS: u64 = 0x7E_19AA;
+pub const MSTATUS_MPRV: u64 = 1 << 17;
+pub const MSTATUS_SUM: u64 = 1 << 18;
+pub const MSTATUS_MXR: u64 = 1 << 19;
+pub const MSTATUS_TVM: u64 = 1 << 20;
+pub const MSTATUS_TW: u64 = 1 << 21;
+pub const MSTATUS_TSR: u64 = 1 << 22;
+/// The bits of `menvcfg` and `senvcfg` that can be written, matching `PhysProofISA.Rv64.ENVCFG_MASK`.
+pub const ENVCFG_MASK: u64 = 1;
 
 pub const PHASE_FETCH: u8 = 0;
 pub const PHASE_DECODE: u8 = 1;
@@ -258,6 +269,33 @@ fn legal_pmpcfg(b: u8) -> u8 {
     if b & (PMP_R | PMP_W) == PMP_W { b & 0x98 } else { b & 0x9F }
 }
 
+/// The privilege that loads and stores are translated and checked with: the mode in `MPP` in M-mode with
+/// `MPRV = 1`. Matches `PhysProofISA.Rv64.effectivePriv`.
+fn effective_priv(priv_mode: u8, mstatus: u64) -> u8 {
+    if priv_mode == PRIV_M && mstatus & MSTATUS_MPRV != 0 { ((mstatus >> 11) & 3) as u8 } else { priv_mode }
+}
+
+/// The least privilege that may access `csr`. With `TVM = 1` S-mode may not access `satp`. Matches
+/// `PhysProofISA.Rv64.csrPriv`.
+fn csr_priv(mstatus: u64, csr: u16) -> u8 {
+    if csr == CSR_SATP && mstatus & MSTATUS_TVM != 0 { PRIV_M } else { ((csr >> 8) & 3) as u8 }
+}
+
+/// `wfi` is illegal in U-mode, and in S-mode with `TW = 1`. Matches `PhysProofISA.Rv64.wfiIllegal`.
+fn wfi_illegal(priv_mode: u8, mstatus: u64) -> bool {
+    priv_mode == PRIV_U || (priv_mode == PRIV_S && mstatus & MSTATUS_TW != 0)
+}
+
+/// `sfence.vma` is illegal in U-mode, and in S-mode with `TVM = 1`. Matches `PhysProofISA.Rv64.sfenceIllegal`.
+fn sfence_illegal(priv_mode: u8, mstatus: u64) -> bool {
+    priv_mode == PRIV_U || (priv_mode == PRIV_S && mstatus & MSTATUS_TVM != 0)
+}
+
+/// `sret` is illegal in U-mode, and in S-mode with `TSR = 1`. Matches `PhysProofISA.Rv64.sretIllegal`.
+fn sret_illegal(priv_mode: u8, mstatus: u64) -> bool {
+    priv_mode == PRIV_U || (priv_mode == PRIV_S && mstatus & MSTATUS_TSR != 0)
+}
+
 /// The CSRs of the core, matching `PhysProofSoC.SocCore.socCsrExists`. There are no user-level CSRs.
 fn csr_exists(csr: u16) -> bool {
     matches!(csr,
@@ -271,8 +309,9 @@ fn pte_is_leaf(pte: u64) -> bool {
     ((pte & (PTE_R | PTE_X)) != 0) && !pte_reserved_rw(pte)
 }
 
+/// Check of the entry that maps the page, with `SUM` and `MXR`. Matches `PhysProofISA.Stage3Isa.pteAllowsHw`.
 #[inline]
-fn pte_allows_hw(priv_mode: u8, mstatus_sum: bool, pte: u64, acc: MemAccess) -> bool {
+fn pte_allows_hw(priv_mode: u8, mstatus: u64, pte: u64, acc: MemAccess) -> bool {
     if (pte & PTE_V) == 0 || pte_reserved_rw(pte) {
         return false;
     }
@@ -283,7 +322,7 @@ fn pte_allows_hw(priv_mode: u8, mstatus_sum: bool, pte: u64, acc: MemAccess) -> 
         return false;
     }
     let perm_ok = match acc {
-        MemAccess::Read => (pte & PTE_R) != 0,
+        MemAccess::Read => (pte & PTE_R) != 0 || (mstatus & MSTATUS_MXR != 0 && (pte & PTE_X) != 0),
         MemAccess::Write => (pte & PTE_R) != 0 && (pte & PTE_W) != 0,
         MemAccess::Exec => (pte & PTE_X) != 0,
     };
@@ -293,7 +332,7 @@ fn pte_allows_hw(priv_mode: u8, mstatus_sum: bool, pte: u64, acc: MemAccess) -> 
     } else if priv_mode == PRIV_S {
         match acc {
             MemAccess::Exec => !is_u,
-            MemAccess::Read | MemAccess::Write => mstatus_sum || !is_u,
+            MemAccess::Read | MemAccess::Write => mstatus & MSTATUS_SUM != 0 || !is_u,
         }
     } else {
         false
@@ -344,7 +383,11 @@ pub struct WireSample {
     pub phase: u8,
     pub priv_mode: u8,
     pub pmp_lock_bits: u8, // all 8 PMP lock bits (pmpcfg0 bytes 0..7)
-    pub flags: u8, // bit0:vault_ce, bit1:vault_we, bit2:vault_zeroize, bit3:mac61_active, bit4:uart_valid, bit5:halted, bit6:trapped, bit7:sv39_active
+    /// bit 0: vault_ce, bit 1: vault_we, bit 2: vault_zeroize, bit 3: mac61_active, bit 4: uart_valid, bit 5: halted.
+    /// bit 6: there was a trap while `mtvec` was 0. It stays set until the reset.
+    /// bit 7: the mode of the machine is below M and `satp` selects Sv39, so fetches are translated. It does not show that
+    /// loads and stores in M-mode with `MPRV = 1` are translated.
+    pub flags: u8,
     pub pc: u64,
     pub vault_rdata_bus: u64,
     pub mcause: u64,
@@ -375,10 +418,17 @@ struct ArchState {
     scause: u64,
     stval: u64,
     satp: u64,
+    mscratch: u64,
+    menvcfg: u64,
+    senvcfg: u64,
+    /// Steps since reset. The CSR `mcycle` reads this plus `cycle_off`, and `minstret` this plus `instret_off`.
     mcycle: u64,
+    cycle_off: u64,
+    instret_off: u64,
     mmu_walks: u64,
     priv_mode: u8,
     halted: bool,
+    /// There was a trap while `mtvec` was 0. Only a record: the machine goes on at address 0.
     trapped: bool,
 }
 
@@ -400,7 +450,12 @@ impl ArchState {
             scause: 0,
             stval: 0,
             satp: 0,
+            mscratch: 0,
+            menvcfg: 0,
+            senvcfg: 0,
             mcycle: 0,
+            cycle_off: 0,
+            instret_off: 0,
             mmu_walks: 0,
             priv_mode: 0,
             halted: false,
@@ -425,7 +480,12 @@ impl ArchState {
             scause: 0,
             stval: 0,
             satp: 0,
+            mscratch: 0,
+            menvcfg: 0,
+            senvcfg: 0,
             mcycle: 0,
+            cycle_off: 0,
+            instret_off: 0,
             mmu_walks: 0,
             priv_mode: PRIV_M,
             halted: false,
@@ -450,6 +510,11 @@ impl ArchState {
         self.priv_mode != PRIV_M && ((self.satp >> 60) & 0xF) == SATP_MODE_SV39
     }
 
+    /// The bits 6 and 7 of `WireSample::flags`.
+    fn state_flags(&self) -> u8 {
+        (self.trapped as u8) << 6 | (self.sv39_active() as u8) << 7
+    }
+
     /// Whether an access crosses a 4 KiB page while Sv39 is active, matching
     /// `PhysProofISA.Stage3Isa.crossesPageSv39`.
     #[inline]
@@ -462,6 +527,19 @@ impl ArchState {
         if self.sv39_active() {
             self.mmu_walks = self.mmu_walks.wrapping_add(1);
         }
+    }
+
+    /// `bump_walk` for a load or store. Matches `PhysProofISA.Stage3Isa.bumpDataWalk`.
+    fn bump_data_walk(&mut self) {
+        if effective_priv(self.priv_mode, self.mstatus) != PRIV_M && self.satp >> 60 == SATP_MODE_SV39 {
+            self.mmu_walks = self.mmu_walks.wrapping_add(1);
+        }
+    }
+
+    /// The machine as loads and stores see it: the privilege is the effective one. Matches
+    /// `PhysProofISA.Stage3Isa.Stage3State.dataView`.
+    fn data_view(&self) -> Self {
+        Self { priv_mode: effective_priv(self.priv_mode, self.mstatus), ..self.clone() }
     }
 
     #[inline]
@@ -526,16 +604,18 @@ impl ArchState {
         base & 7 == 0 && self.pmp_first_match(base) != self.pmp_first_match(base.wrapping_add(4))
     }
 
+    /// Matches `PhysProofISA.Stage3Isa.trap3`: the machine always goes to `mtvec`, also if it is 0, and a step that
+    /// traps does not count in `minstret`.
     fn trap(&mut self, cause: u64, tval: u64) {
         self.mepc = self.pc;
         self.mcause = cause;
         self.mtval = tval;
-        if self.mtvec != 0 {
-            // MPP = the old mode, MPIE = MIE, MIE = 0
-            self.mstatus = (self.mstatus & !0x1888) | ((self.priv_mode as u64) << 11) | ((self.mstatus & 8) << 4);
-            self.priv_mode = PRIV_M;
-            self.pc = self.mtvec & !3;
-        } else {
+        self.instret_off = self.instret_off.wrapping_sub(1);
+        // MPP = the old mode, MPIE = MIE, MIE = 0
+        self.mstatus = (self.mstatus & !0x1888) | ((self.priv_mode as u64) << 11) | ((self.mstatus & 8) << 4);
+        self.priv_mode = PRIV_M;
+        self.pc = self.mtvec & !3;
+        if self.mtvec == 0 {
             self.trapped = true;
         }
     }
@@ -551,6 +631,8 @@ impl ArchState {
         true
     }
 
+    /// Matches `PhysProofSoC.SocCore.readSocCsr`. The CSRs that exist and are not listed are constant 0, among them
+    /// `mie`, `mip`, `medeleg` and `mideleg`.
     fn read_csr(&self, csr: u16, merasure: u64, mtoggle: u64) -> u64 {
         match csr {
             CSR_MERASURE => merasure,
@@ -570,11 +652,16 @@ impl ArchState {
             CSR_MTVAL => self.mtval,
             CSR_PMPCFG0 => self.pmpcfg0,
             CSR_PMPADDR0..=CSR_PMPADDR7 => self.pmpaddr[(csr - CSR_PMPADDR0) as usize],
-            CSR_MCYCLE | CSR_MINSTRET => self.mcycle,
+            CSR_MSCRATCH => self.mscratch,
+            CSR_MENVCFG => self.menvcfg,
+            CSR_SENVCFG => self.senvcfg,
+            CSR_MCYCLE => self.mcycle.wrapping_add(self.cycle_off),
+            CSR_MINSTRET => self.mcycle.wrapping_add(self.instret_off),
             _ => 0,
         }
     }
 
+    /// Matches `PhysProofISA.Stage3Isa.writeCsr3` and `PhysProofISA.Rv64.writeAux`.
     fn write_csr(&mut self, csr: u16, v: u64) {
         const MASK54: u64 = 0x003F_FFFF_FFFF_FFFF;
         match csr {
@@ -592,6 +679,13 @@ impl ArchState {
             CSR_MEPC => self.mepc = legal_epc(v),
             CSR_MCAUSE => self.mcause = v,
             CSR_MTVAL => self.mtval = v,
+            CSR_MSCRATCH => self.mscratch = v,
+            CSR_MENVCFG => self.menvcfg = v & ENVCFG_MASK,
+            CSR_SENVCFG => self.senvcfg = v & ENVCFG_MASK,
+            // `self.mcycle` includes this step. The next instruction reads `v` from `minstret`, since the write
+            // replaces the count of the writing instruction, and `v + 1` from `mcycle`.
+            CSR_MCYCLE => self.cycle_off = v.wrapping_sub(self.mcycle),
+            CSR_MINSTRET => self.instret_off = v.wrapping_sub(self.mcycle).wrapping_sub(1),
             CSR_SATP => self.satp = legal_satp(self.satp, v),
             CSR_PMPCFG0 => {
                 let mut merged = 0u64;
@@ -791,7 +885,6 @@ impl SocMachine {
         } else if !is_canonical_sv39(va) {
             TransResult::PageFault
         } else {
-            let mstatus_sum = ((arch.mstatus >> 18) & 1) != 0;
             // Level 2 (1 GB gigapage or pointer to L1)
             let l2_base = (arch.satp & 0x0FFF_FFFF_FFFF) << 12;
             let vpn2 = (va >> 30) & 0x1FF;
@@ -804,7 +897,7 @@ impl SocMachine {
                     TransResult::PageFault
                 } else if pte_is_leaf(pte2) {
                     let ppn = (pte2 >> 10) & 0x0FFF_FFFF_FFFF;
-                    if (ppn & 0x3_FFFF) != 0 || !pte_allows_hw(arch.priv_mode, mstatus_sum, pte2, acc) {
+                    if (ppn & 0x3_FFFF) != 0 || !pte_allows_hw(arch.priv_mode, arch.mstatus, pte2, acc) {
                         TransResult::PageFault
                     } else {
                         TransResult::Ok(((ppn << 12) & !0x3FFF_FFFF) | (va & 0x3FFF_FFFF))
@@ -822,7 +915,7 @@ impl SocMachine {
                             TransResult::PageFault
                         } else if pte_is_leaf(pte1) {
                             let ppn = (pte1 >> 10) & 0x0FFF_FFFF_FFFF;
-                            if (ppn & 0x1FF) != 0 || !pte_allows_hw(arch.priv_mode, mstatus_sum, pte1, acc) {
+                            if (ppn & 0x1FF) != 0 || !pte_allows_hw(arch.priv_mode, arch.mstatus, pte1, acc) {
                                 TransResult::PageFault
                             } else {
                                 TransResult::Ok(((ppn << 12) & !0x1F_FFFF) | (va & 0x1F_FFFF))
@@ -838,7 +931,7 @@ impl SocMachine {
                                 let pte0 = self.mem_u64(pte_addr0);
                                 if (pte0 & PTE_V) == 0 || pte_reserved(pte0) || !pte_is_leaf(pte0) {
                                     TransResult::PageFault
-                                } else if !pte_allows_hw(arch.priv_mode, mstatus_sum, pte0, acc) {
+                                } else if !pte_allows_hw(arch.priv_mode, arch.mstatus, pte0, acc) {
                                     TransResult::PageFault
                                 } else {
                                     let ppn = (pte0 >> 10) & 0x0FFF_FFFF_FFFF;
@@ -868,6 +961,23 @@ impl SocMachine {
         }
     }
 
+    /// `mtval` after an access fault of a load or store of `width` bytes at `va`: the address of the first byte that
+    /// PMP refuses. It is `va` for an aligned access, if the first byte cannot be translated, and if the access is
+    /// not inside DRAM. `arch` is the data view. Matches `PhysProofISA.Stage3Isa.accessFaultAddr3` with
+    /// `PhysProofISA.Rv64.accessFaultAddr`.
+    fn access_fault_addr(&self, arch: &ArchState, va: u64, width: u64, acc: MemAccess) -> u64 {
+        if va & (width - 1) == 0 {
+            return va;
+        }
+        match self.translate_stage3(arch, va, 1, acc) {
+            TransResult::Ok(pa) if in_dram_range(pa, width) => {
+                let refused = |i: &u64| !arch.pmp_allow_priv(arch.priv_mode, pa.wrapping_add(*i), acc.pmp_mask());
+                va.wrapping_add((0..width).find(refused).unwrap_or(0))
+            }
+            _ => va,
+        }
+    }
+
     fn push_sample(&mut self, s: WireSample) {
         let idx = self.wire_len % WIRE_RING_CAP;
         self.wire_ring[idx] = s;
@@ -876,19 +986,16 @@ impl SocMachine {
 
     pub fn step_cycle(&mut self) -> WireSample {
         let locks = self.arch.pmp_lock_bits();
-        let sv39_on = self.arch.sv39_active();
-        if self.arch.halted || self.arch.trapped {
+        let state_flags = self.arch.state_flags();
+        // Only `wfi` stops the machine, as in `PhysProofISA.Stage3Isa.Stage3State.stopped`.
+        if self.arch.halted {
             self.clk_count = self.clk_count.wrapping_add(1);
-            let mut flags = 0u8;
-            if self.arch.halted { flags |= 1 << 5; }
-            if self.arch.trapped { flags |= 1 << 6; }
-            if sv39_on { flags |= 1 << 7; }
             let sample = WireSample {
                 clk: self.clk_count,
                 phase: self.phase,
                 priv_mode: self.arch.priv_mode,
                 pmp_lock_bits: locks,
-                flags,
+                flags: 1 << 5 | state_flags,
                 pc: self.arch.pc,
                 vault_rdata_bus: 0,
                 mcause: self.arch.mcause,
@@ -922,14 +1029,12 @@ impl SocMachine {
                 self.fetch_status = fstat;
                 self.phase = PHASE_DECODE;
                 self.clk_count = self.clk_count.wrapping_add(1);
-                let mut flags = if vce { 1 } else { 0 };
-                if sv39_on { flags |= 1 << 7; }
                 WireSample {
                     clk: self.clk_count,
                     phase: PHASE_FETCH,
                     priv_mode: self.arch.priv_mode,
                     pmp_lock_bits: locks,
-                    flags,
+                    flags: vce as u8 | state_flags,
                     pc: self.arch.pc,
                     vault_rdata_bus: if vce { word as u64 } else { 0 },
                     mcause: self.arch.mcause,
@@ -949,7 +1054,7 @@ impl SocMachine {
                     phase: PHASE_DECODE,
                     priv_mode: self.arch.priv_mode,
                     pmp_lock_bits: locks,
-                    flags: if sv39_on { 1 << 7 } else { 0 },
+                    flags: state_flags,
                     pc: self.arch.pc,
                     vault_rdata_bus: 0,
                     mcause: self.arch.mcause,
@@ -1107,10 +1212,14 @@ impl SocMachine {
                             match spec {
                                 None => next.trap(CAUSE_ILLEGAL_INSN, w as u64),
                                 Some((width, signed)) => {
-                                    next.bump_walk();
-                                    match self.translate_stage3(&next, va, width, MemAccess::Read) {
+                                    next.bump_data_walk();
+                                    // The devices check the mode of `view`, the vault the real one.
+                                    let view = next.data_view();
+                                    match self.translate_stage3(&view, va, width, MemAccess::Read) {
                                         TransResult::PageFault => next.trap(CAUSE_LOAD_PAGE_FAULT, va),
-                                        TransResult::AccessFault => next.trap(CAUSE_LOAD_FAULT, va),
+                                        TransResult::AccessFault => {
+                                            next.trap(CAUSE_LOAD_FAULT, self.access_fault_addr(&view, va, width, MemAccess::Read))
+                                        }
                                         TransResult::Misaligned => next.trap(CAUSE_LOAD_MISALIGNED, va),
                                         TransResult::Ok(pa) => match width {
                                             1 => {
@@ -1162,7 +1271,7 @@ impl SocMachine {
                                                 }
                                             }
                                             _ => { // 8-byte ld
-                                                if next.priv_mode == PRIV_M && in_soc_mmio(pa) {
+                                                if view.priv_mode == PRIV_M && in_soc_mmio(pa) {
                                                     mac_act = true;
                                                     let val = match pa {
                                                         MAC61_K1_ADDR => self.mac_k1,
@@ -1208,10 +1317,13 @@ impl SocMachine {
                             match width_opt {
                                 None => next.trap(CAUSE_ILLEGAL_INSN, w as u64),
                                 Some(width) => {
-                                    next.bump_walk();
-                                    match self.translate_stage3(&next, va, width, MemAccess::Write) {
+                                    next.bump_data_walk();
+                                    let view = next.data_view();
+                                    match self.translate_stage3(&view, va, width, MemAccess::Write) {
                                         TransResult::PageFault => next.trap(CAUSE_STORE_PAGE_FAULT, va),
-                                        TransResult::AccessFault => next.trap(CAUSE_STORE_FAULT, va),
+                                        TransResult::AccessFault => {
+                                            next.trap(CAUSE_STORE_FAULT, self.access_fault_addr(&view, va, width, MemAccess::Write))
+                                        }
                                         TransResult::Misaligned => next.trap(CAUSE_STORE_MISALIGNED, va),
                                         TransResult::Ok(pa) => match width {
                                             1 => {
@@ -1251,7 +1363,7 @@ impl SocMachine {
                                                 }
                                             }
                                             _ => { // 8-byte sd
-                                                if next.priv_mode == PRIV_M && pa == VAULT_ZEROIZE_ADDR {
+                                                if view.priv_mode == PRIV_M && pa == VAULT_ZEROIZE_ADDR {
                                                     let slot = VAULT_BASE.wrapping_add(v & 0xFF8);
                                                     let old_word = self.mem_u64(slot);
                                                     vce = true;
@@ -1261,7 +1373,7 @@ impl SocMachine {
                                                     extra_t = bit_toggles(old_word, 0);
                                                     pwrite = Some((slot, 8, 0));
                                                     next.pc = next_pc;
-                                                } else if next.priv_mode == PRIV_M && in_soc_mmio(pa) {
+                                                } else if view.priv_mode == PRIV_M && in_soc_mmio(pa) {
                                                     mac_act = true;
                                                     match pa {
                                                         MAC61_K1_ADDR => pmac[0] = v,
@@ -1422,7 +1534,7 @@ impl SocMachine {
                             } else if w == 0x0010_0073 { // ebreak
                                 next.trap(CAUSE_BREAKPOINT, 0);
                             } else if w == 0x1050_0073 { // wfi
-                                if next.priv_mode == PRIV_U {
+                                if wfi_illegal(next.priv_mode, next.mstatus) {
                                     next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                                 } else {
                                     next.halted = true;
@@ -1436,13 +1548,13 @@ impl SocMachine {
                                     let mpp = ((next.mstatus >> 11) & 3) as u8;
                                     next.mstatus = (next.mstatus & !0x1888) | 0x80 | ((next.mstatus & 0x80) >> 4);
                                     if mpp != PRIV_M {
-                                        next.mstatus &= !0x2_0000;
+                                        next.mstatus &= !MSTATUS_MPRV;
                                     }
                                     next.priv_mode = mpp;
                                     next.pc = legal_epc(next.mepc);
                                 }
                             } else if w == 0x1020_0073 { // sret
-                                if next.priv_mode == PRIV_U {
+                                if sret_illegal(next.priv_mode, next.mstatus) {
                                     next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                                 } else {
                                     let spp = if ((next.mstatus >> 8) & 1) != 0 { PRIV_S } else { PRIV_U };
@@ -1452,14 +1564,14 @@ impl SocMachine {
                                     next.pc = legal_epc(next.sepc);
                                 }
                             } else if f3 == 0 && f7 == 0b0001001 && rd == 0 { // sfence.vma
-                                if next.priv_mode == PRIV_U {
+                                if sfence_illegal(next.priv_mode, next.mstatus) {
                                     next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                                 } else {
                                     next.pc = next_pc;
                                 }
                             } else {
                                 let csr = ((w >> 20) & 0xFFF) as u16;
-                                let min_priv = ((csr >> 8) & 3) as u8;
+                                let min_priv = csr_priv(next.mstatus, csr);
                                 let ro = ((csr >> 10) & 3) == 3;
                                 match f3 {
                                     1 | 5 => { // csrrw / csrrwi
@@ -1514,13 +1626,12 @@ impl SocMachine {
                 self.phase = PHASE_WB;
                 self.clk_count = self.clk_count.wrapping_add(1);
 
-                let mut flags = 0u8;
+                let mut flags = state_flags;
                 if vce { flags |= 1 << 0; }
                 if vwe { flags |= 1 << 1; }
                 if vzero { flags |= 1 << 2; }
                 if mac_act { flags |= 1 << 3; }
                 if uvalid { flags |= 1 << 4; }
-                if sv39_on { flags |= 1 << 7; }
                 WireSample {
                     clk: self.clk_count,
                     phase: PHASE_EXEC,
@@ -1555,11 +1666,9 @@ impl SocMachine {
                 self.mtoggle = self.mtoggle.wrapping_add(self.pending_toggles as u64);
                 self.phase = PHASE_FETCH;
                 self.clk_count = self.clk_count.wrapping_add(1);
-                let mut flags = 0u8;
+                let mut flags = self.arch.state_flags(); // of the state after the step
                 if self.pending_uart_valid { flags |= 1 << 4; }
                 if self.arch.halted { flags |= 1 << 5; }
-                if self.arch.trapped { flags |= 1 << 6; }
-                if self.arch.sv39_active() { flags |= 1 << 7; }
                 WireSample {
                     clk: self.clk_count,
                     phase: PHASE_WB,
@@ -1599,7 +1708,8 @@ impl SocMachine {
     pub fn pc(&self) -> u64 { self.arch.pc }
     pub fn priv_mode(&self) -> u8 { self.arch.priv_mode }
     pub fn dram(&self) -> &[u8] { &self.mem }
-    /// The value that a `csrr` in M-mode would read now.
+    /// The value of a CSR between two instructions. A `csrr` reads one more from `mcycle` and `minstret`, because
+    /// they count its own step.
     pub fn csr(&self, csr: u16) -> u64 { self.arch.read_csr(csr, self.merasure, self.mtoggle) }
 }
 
@@ -2137,13 +2247,282 @@ mod tests {
         assert_eq!(arch.pmpaddr[0], 0x2000_01FF);
     }
 
-    /// Matches `readCsr3_misa`: bit 63 (MXL = 2) and the letters I, S and U only.
+    /// Matches `readCsr3_misa`: bit 63 (MXL = 2) and the letters I, M, S and U only.
     #[test]
     fn misa_advertises_only_what_is_implemented() {
         let soc = SocMachine::new();
         let misa = soc.arch.read_csr(CSR_MISA, 0, 0);
         let letter = |c: u8| 1u64 << (c - b'A');
-        assert_eq!(misa, (2 << 62) | letter(b'I') | letter(b'S') | letter(b'U'));
+        assert_eq!(misa, (2 << 62) | letter(b'I') | letter(b'M') | letter(b'S') | letter(b'U'));
+    }
+
+    const LD_A0_A1: u32 = 0x0005_B503; // ld a0, 0(a1)
+    const SD_A0_A1: u32 = 0x00A5_B023; // sd a0, 0(a1)
+    const CSRR_A0_MCYCLE: u32 = 0xB000_2573;
+    const CSRR_A1_MINSTRET: u32 = 0xB020_25F3;
+
+    /// A machine after reset that holds `words` at the reset address, with a trap handler set. PMP allows
+    /// everything in every mode, except where a test sets an entry below entry 7.
+    fn machine(priv_mode: u8, words: &[u32]) -> SocMachine {
+        let mut soc = SocMachine::new();
+        soc.load_words(RESET_PC, words);
+        soc.arch.priv_mode = priv_mode;
+        soc.arch.mtvec = RESET_PC + 0x100;
+        soc.arch.pmpaddr[7] = 0x003F_FFFF_FFFF_FFFF;
+        soc.arch.pmpcfg0 = 0x1F << 56; // NAPOT, R|W|X
+        soc
+    }
+
+    /// Four clock cycles for each of `n` instructions.
+    fn steps(soc: &mut SocMachine, n: usize) {
+        for _ in 0..4 * n {
+            soc.step_cycle();
+        }
+    }
+
+    /// `mstatus` with `MPRV = 1` and `mode` in `MPP`.
+    fn mprv(mode: u8) -> u64 {
+        MSTATUS_MPRV | (mode as u64) << 11
+    }
+
+    /// Matches `trap3` and `stopped`: with `mtvec = 0` the machine goes to address 0 in M-mode, records that in
+    /// `trapped`, and goes on. The fetch at address 0 is the next trap. From then on every sample shows the flag.
+    #[test]
+    fn a_trap_without_a_handler_goes_to_address_0() {
+        for (priv_mode, cause) in [(PRIV_M, CAUSE_ECALL_M), (PRIV_U, CAUSE_ECALL_U)] {
+            let mut soc = machine(priv_mode, &[0x0000_0073]); // ecall
+            soc.arch.mtvec = 0;
+            soc.arch.mstatus = 8; // MIE
+            steps(&mut soc, 1);
+            assert_eq!((soc.pc(), soc.priv_mode(), soc.mcause(), soc.arch.mepc), (0, PRIV_M, cause, RESET_PC));
+            assert_eq!(soc.arch.mstatus, 0x80 | (priv_mode as u64) << 11); // MPIE, MPP
+            assert!(soc.trapped() && !soc.halted());
+            for phase in [PHASE_FETCH, PHASE_DECODE, PHASE_EXEC, PHASE_WB] {
+                let sample = soc.step_cycle();
+                assert_eq!((sample.phase, sample.flags), (phase, 1 << 6));
+            }
+            assert_eq!((soc.pc(), soc.mcause(), soc.mtval(), soc.arch.mepc), (0, CAUSE_FETCH_FAULT, 0, 0));
+        }
+        let mut soc = machine(PRIV_M, &[0x0000_0073]);
+        steps(&mut soc, 1);
+        assert_eq!((soc.pc(), soc.trapped()), (RESET_PC + 0x100, false));
+    }
+
+    /// Matches `readCsr3`, `writeAux` and the constant in `trap3`: after a write of `v` the next instruction reads
+    /// `v + 1` from `mcycle` and `v` from `minstret`, and a trap counts in `mcycle` only.
+    #[test]
+    fn mcycle_and_minstret_count_from_the_written_value() {
+        const CSRW_MCYCLE_T0: u32 = 0xB002_9073;
+        const CSRW_MINSTRET_T0: u32 = 0xB022_9073;
+        let run = |words: [u32; 3], t0: u64| {
+            let mut soc = machine(PRIV_M, &words);
+            soc.arch.mtvec = RESET_PC + 4;
+            soc.arch.w(5, t0);
+            steps(&mut soc, 3);
+            (soc.reg(10), soc.reg(11))
+        };
+        let nop = 0x0000_0013;
+        let ecall = 0x0000_0073;
+        assert_eq!(run([CSRR_A0_MCYCLE, CSRR_A1_MINSTRET, nop], 0), (1, 2));
+        assert_eq!(run([CSRW_MCYCLE_T0, CSRR_A0_MCYCLE, CSRR_A1_MINSTRET], 100), (101, 3));
+        assert_eq!(run([CSRW_MINSTRET_T0, CSRR_A1_MINSTRET, CSRR_A0_MCYCLE], 100), (3, 100));
+        assert_eq!(run([CSRW_MCYCLE_T0, CSRR_A0_MCYCLE, CSRR_A1_MINSTRET], u64::MAX), (0, 3));
+        assert_eq!(run([ecall, CSRR_A0_MCYCLE, CSRR_A1_MINSTRET], 0), (2, 2));
+    }
+
+    /// Matches `readAux` and `writeAux`: `mscratch` holds every value and the two `envcfg` registers only bit 0. The
+    /// registers for interrupts and delegation, and those that enable and stop counters, are constant 0.
+    #[test]
+    fn mscratch_and_envcfg_hold_values_and_the_interrupt_registers_are_0() {
+        let mut arch = ArchState::new();
+        for (csr, value) in [(CSR_MSCRATCH, u64::MAX), (CSR_MENVCFG, 1), (CSR_SENVCFG, 1)] {
+            assert_eq!(arch.read_csr(csr, 0, 0), 0, "{csr:#x}");
+            arch.write_csr(csr, u64::MAX);
+            assert_eq!(arch.read_csr(csr, 0, 0), value, "{csr:#x}");
+        }
+        // mie, mip, medeleg, mideleg, mcounteren, sie, sip, scounteren, mcountinhibit
+        for csr in [0x304, 0x344, 0x302, 0x303, 0x306, 0x104, 0x144, 0x106, 0x320] {
+            arch.write_csr(csr, u64::MAX);
+            assert_eq!(arch.read_csr(csr, 0, 0), 0, "{csr:#x}");
+        }
+    }
+
+    /// Matches `effectivePriv` and `dataView` under PMP: in M-mode with `MPRV = 1` loads and stores have the rights of
+    /// the mode in `MPP`, fetches keep those of M-mode.
+    #[test]
+    fn mprv_checks_loads_and_stores_with_the_mode_in_mpp() {
+        let value = 0x1122_3344_5566_7788;
+        let data = 0x8000_3000;
+        for (mstatus, allowed) in [(mprv(PRIV_U), false), (mprv(PRIV_S), false), (mprv(PRIV_M), true), (0, true)] {
+            for (word, cause) in [(LD_A0_A1, CAUSE_LOAD_FAULT), (SD_A0_A1, CAUSE_STORE_FAULT)] {
+                let mut soc = machine(PRIV_M, &[word]);
+                soc.arch.pmpcfg0 = 0; // below M-mode nothing is allowed
+                soc.write_mem_width(data, 8, value);
+                soc.arch.mstatus = mstatus;
+                soc.arch.w(11, data);
+                steps(&mut soc, 1);
+                let expected = if allowed { (RESET_PC + 4, 0, 0) } else { (RESET_PC + 0x100, cause, data) };
+                assert_eq!((soc.pc(), soc.mcause(), soc.mtval()), expected, "mstatus {mstatus:#x}, {word:#x}");
+                assert_eq!(soc.reg(10), if allowed && word == LD_A0_A1 { value } else { 0 });
+                assert_eq!(soc.read_mem_u64(data), if allowed && word == SD_A0_A1 { 0 } else { value });
+            }
+        }
+        // Below M-mode the bit has no effect.
+        let mut soc = machine(PRIV_U, &[LD_A0_A1]);
+        soc.arch.mstatus = mprv(PRIV_M);
+        soc.arch.w(11, MAC61_K1_ADDR);
+        steps(&mut soc, 1);
+        assert_eq!((soc.mcause(), soc.mtval()), (CAUSE_LOAD_FAULT, MAC61_K1_ADDR));
+    }
+
+    /// Matches `translateStage3` and `crossesPageSv39` on `dataView`, and `bumpDataWalk`: with `MPRV = 1` loads and
+    /// stores of M-mode go through the page table of Domain A.
+    #[test]
+    fn mprv_translates_loads_and_stores() {
+        let code = 0x8000_0F00;
+        let run = |word, va, mstatus| {
+            let mut soc = booted_dom_a(code, va);
+            soc.load_words(code, &[word]);
+            soc.write_mem_width(0x8000_3FF8, 8, 0x55);
+            soc.arch.priv_mode = PRIV_M;
+            soc.arch.mstatus = mstatus;
+            soc.arch.mcause = 0;
+            let walks = soc.mmu_walks();
+            steps(&mut soc, 1);
+            (soc.mcause(), soc.mmu_walks() - walks, soc.reg(10), soc.read_mem_u64(0x8000_3FF8))
+        };
+        assert_eq!(run(LD_A0_A1, 0x3FF8, mprv(PRIV_U)), (0, 1, 0x55, 0x55));
+        assert_eq!(run(SD_A0_A1, 0x3FF8, mprv(PRIV_U)), (0, 1, 0, 0));
+        assert_eq!(run(LD_A0_A1, 0x3FFC, mprv(PRIV_U)), (CAUSE_LOAD_MISALIGNED, 1, 0, 0x55));
+        assert_eq!(run(SD_A0_A1, 0x3FFC, mprv(PRIV_U)), (CAUSE_STORE_MISALIGNED, 1, 0, 0x55));
+        // The page belongs to U-mode, so S-mode needs SUM.
+        assert_eq!(run(LD_A0_A1, 0x3FF8, mprv(PRIV_S)), (CAUSE_LOAD_PAGE_FAULT, 1, 0, 0x55));
+        assert_eq!(run(LD_A0_A1, 0x3FF8, mprv(PRIV_S) | MSTATUS_SUM), (0, 1, 0x55, 0x55));
+        for mstatus in [0, mprv(PRIV_M)] {
+            assert_eq!(run(LD_A0_A1, 0x3FF8, mstatus), (CAUSE_LOAD_FAULT, 0, 0, 0x55));
+        }
+    }
+
+    /// Matches `hwLoad64Phys` and `hwDoStore`: the devices are open to accesses whose effective mode is M, the vault to
+    /// those whose real mode is M.
+    #[test]
+    fn mprv_closes_the_devices_and_not_the_vault() {
+        let slot = VAULT_BASE + 8;
+        let run = |word, address, a0, mode| {
+            let mut soc = machine(PRIV_M, &[word]);
+            soc.mac_k1 = 7;
+            soc.write_mem_width(slot, 8, 0x5A5);
+            soc.arch.mstatus = mprv(mode);
+            soc.arch.w(10, a0);
+            soc.arch.w(11, address);
+            steps(&mut soc, 1);
+            (soc.mcause(), soc.mtval(), soc.reg(10), soc.mac_k1, soc.read_mem_u64(slot))
+        };
+        assert_eq!(run(LD_A0_A1, MAC61_K1_ADDR, 0, PRIV_M), (0, 0, 7, 7, 0x5A5));
+        assert_eq!(run(SD_A0_A1, MAC61_K1_ADDR, 9, PRIV_M), (0, 0, 9, 9, 0x5A5));
+        assert_eq!(run(SD_A0_A1, VAULT_ZEROIZE_ADDR, 8, PRIV_M), (0, 0, 8, 7, 0));
+        for mode in [PRIV_U, PRIV_S] {
+            assert_eq!(run(LD_A0_A1, MAC61_K1_ADDR, 0, mode), (CAUSE_LOAD_FAULT, MAC61_K1_ADDR, 0, 7, 0x5A5));
+            assert_eq!(run(SD_A0_A1, MAC61_K1_ADDR, 9, mode), (CAUSE_STORE_FAULT, MAC61_K1_ADDR, 9, 7, 0x5A5));
+            assert_eq!(run(SD_A0_A1, VAULT_ZEROIZE_ADDR, 8, mode), (CAUSE_STORE_FAULT, VAULT_ZEROIZE_ADDR, 8, 7, 0x5A5));
+            assert_eq!(run(LD_A0_A1, slot, 0, mode), (0, 0, 0x5A5, 7, 0x5A5));
+        }
+    }
+
+    /// Matches `pteMxrRead`: with `MXR = 1` a load may read a page that is only executable. A store may not, and a
+    /// fetch from a page that is only readable stays refused.
+    #[test]
+    fn mxr_makes_executable_pages_readable() {
+        // One entry of 1 GiB that maps 0x80000000 to itself.
+        let run = |word, pte, mstatus| {
+            let mut soc = machine(PRIV_U, &[word]);
+            soc.write_mem_width(0x8000_3000, 8, 0x55);
+            soc.write_mem_width(0x8000_9010, 8, 0x8_0000 << 10 | PTE_V | PTE_U | PTE_A | PTE_D | pte);
+            soc.arch.satp = SATP_MODE_SV39 << 60 | 0x8_0009;
+            soc.arch.mstatus = mstatus;
+            soc.arch.w(11, 0x8000_3000);
+            steps(&mut soc, 1);
+            (soc.mcause(), soc.reg(10))
+        };
+        assert_eq!(run(LD_A0_A1, PTE_X, 0), (CAUSE_LOAD_PAGE_FAULT, 0));
+        assert_eq!(run(LD_A0_A1, PTE_X, MSTATUS_MXR), (0, 0x55));
+        assert_eq!(run(SD_A0_A1, PTE_X, MSTATUS_MXR), (CAUSE_STORE_PAGE_FAULT, 0));
+        assert_eq!(run(LD_A0_A1, PTE_R, MSTATUS_MXR), (CAUSE_FETCH_PAGE_FAULT, 0));
+        // The other checks of the entry stay: X and A have to be set, and S-mode needs SUM for a page of U-mode.
+        let read = |mstatus, pte| pte_allows_hw(PRIV_S, MSTATUS_MXR | mstatus, PTE_V | pte, MemAccess::Read);
+        assert!(read(0, PTE_X | PTE_A) && read(MSTATUS_SUM, PTE_X | PTE_A | PTE_U));
+        assert!(!read(0, PTE_A) && !read(0, PTE_X) && !read(0, PTE_X | PTE_A | PTE_U));
+    }
+
+    /// Matches `csrPriv`, `sfenceIllegal`, `wfiIllegal` and `sretIllegal`: the three bits make these instructions
+    /// illegal in S-mode only.
+    #[test]
+    fn tvm_tw_and_tsr_trap_in_supervisor_mode() {
+        for (word, bit) in [
+            (0x1800_2573, MSTATUS_TVM), // csrr a0, satp
+            (0x1800_1073, MSTATUS_TVM), // csrw satp, x0
+            (0x1200_0073, MSTATUS_TVM), // sfence.vma
+            (0x1050_0073, MSTATUS_TW),  // wfi
+            (0x1020_0073, MSTATUS_TSR), // sret
+        ] {
+            let others = (MSTATUS_TVM | MSTATUS_TW | MSTATUS_TSR) & !bit;
+            for (priv_mode, mstatus, illegal) in [
+                (PRIV_U, 0, true),
+                (PRIV_S, others, false),
+                (PRIV_S, bit, true),
+                (PRIV_M, bit, false),
+            ] {
+                let mut soc = machine(priv_mode, &[word]);
+                soc.arch.mstatus = mstatus;
+                steps(&mut soc, 1);
+                let expected = if illegal { (CAUSE_ILLEGAL_INSN, word as u64) } else { (0, 0) };
+                assert_eq!((soc.mcause(), soc.mtval()), expected, "{word:#x} in mode {priv_mode}, mstatus {mstatus:#x}");
+            }
+        }
+        let mut soc = machine(PRIV_S, &[0x1400_2573]); // csrr a0, sscratch
+        soc.arch.mstatus = MSTATUS_TVM | MSTATUS_TW | MSTATUS_TSR;
+        steps(&mut soc, 1);
+        assert_eq!((soc.pc(), soc.mcause()), (RESET_PC + 4, 0));
+    }
+
+    /// Matches `accessFaultAddr3`: `mtval` is the first byte that PMP refuses. It is the address of the access if that is
+    /// aligned, if the first byte is refused, or if the access leaves DRAM.
+    #[test]
+    fn mtval_is_the_first_byte_that_pmp_refuses() {
+        const LW: u32 = 0x0005_A503;
+        const LH: u32 = 0x0005_9503;
+        const SW: u32 = 0x00A5_A023;
+        const SH: u32 = 0x00A5_9023;
+        // One instruction at `va`, while no mode below M may access the word at `refused`.
+        let run = |soc: &mut SocMachine, refused: u64, va| {
+            soc.arch.pmpaddr[0] = refused >> 2;
+            soc.arch.pmpcfg0 = soc.arch.pmpcfg0 & !0xFF | 0x10; // NA4
+            soc.arch.w(10, u64::MAX);
+            soc.arch.w(11, va);
+            steps(soc, 1);
+            assert_eq!([0x8000_3000, 0x8000_3008, 0x8000_3010].map(|a| soc.read_mem_u64(a)), [0; 3]);
+            (soc.mcause(), soc.mtval())
+        };
+        for (word, offset, first) in [
+            (LD_A0_A1, 0x9, 0xC), (LD_A0_A1, 0xD, 0xD), (LD_A0_A1, 0x8, 0x8), (LW, 0xA, 0xC), (LH, 0xB, 0xC),
+            (SD_A0_A1, 0x7, 0xC), (SD_A0_A1, 0xF, 0xF), (SD_A0_A1, 0x8, 0x8), (SW, 0x9, 0xC), (SH, 0xB, 0xC),
+        ] {
+            let cause = if word & 0x20 == 0 { CAUSE_LOAD_FAULT } else { CAUSE_STORE_FAULT };
+            // In U-mode, and in M-mode with the rights of U-mode.
+            for (priv_mode, mstatus) in [(PRIV_U, 0), (PRIV_M, mprv(PRIV_U))] {
+                let mut soc = machine(priv_mode, &[word]);
+                soc.arch.mstatus = mstatus;
+                let result = run(&mut soc, 0x8000_300C, 0x8000_3000 + offset);
+                assert_eq!(result, (cause, 0x8000_3000 + first), "{word:#x} at {offset:#x} in mode {priv_mode}");
+            }
+        }
+        // The last word of DRAM is refused, and the access goes one byte further.
+        let mut soc = machine(PRIV_U, &[LD_A0_A1]);
+        assert_eq!(run(&mut soc, 0x8000_FFFC, 0x8000_FFF9), (CAUSE_LOAD_FAULT, 0x8000_FFF9));
+        // Under Sv39 `mtval` is a virtual address: Domain A sees the word at 0x300C.
+        let mut soc = booted_dom_a(0x2010, 0);
+        soc.write_mem_width(0x8000_3000, 8, 0);
+        assert_eq!(run(&mut soc, 0x8000_300C, 0x3009), (CAUSE_LOAD_FAULT, 0x300C));
     }
 
     /// Matches `jumpMisaligned` and `stepStage3_pc_aligned`: `mepc` holds the address of the jump, `mtval` its

@@ -35,10 +35,18 @@ its entry in [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md). Everything else is 
 the machines are in different states, and the rest of that program is not compared for that pair.
 
 Before any rule is asked, the step of each side has to be one that its instruction can make, and a trap has to save and
-set what the specification says. A rule then checks that both sides do what the entry says. Four rules do not check the
-value on the side of the simulator: DEV-SAIL-001, DEV-ISA-018, and DEV-ISA-005a and DEV-ISA-019 for an access that crosses a page. For loads, stores, fetches and
-CSRs it uses a second description of PMP, Sv39, the two UARTs and the legal CSR values in `compare.py`. If only one side
-has an instruction, for example `div`, its result is not checked for that pair.
+set what the specification says. A rule then checks that both sides do what the entry says. For loads, stores, fetches and
+CSRs it uses a second description of PMP, Sv39, MPRV, the UARTs, the counters and the legal CSR values in `compare.py`, also
+for the simulator of the Sail model. So the values on both sides are checked, with three exceptions, which are about something
+that only one side of the pair has:
+
+- the results of the instructions that the emulator does not have, for example `div` (DEV-VM-001);
+- the results of `pp.mac61`, `pp.zeroize`, the MAC unit and the CSRs `0xBC0` and `0xBC1` of the SoC core (DEV-ISA-009, DEV-ISA-022);
+- what an instruction does that only one side has fetched, because the other side translates the address of the instruction in
+  another way or not at all (DEV-ISA-019, DEV-VM-003). The word that each side has fetched is checked, and for a trap also what
+  it saves and sets.
+
+A pair in which both sides have the instruction, the device or the translation compares the results.
 
 The CI run also fails if a rule was never needed, if an instruction or a trap cause did not occur, or if
 too few steps were compared. The limits are at the top of `lockstep.py`.
@@ -54,6 +62,7 @@ A new difference is a bug in one of the models or a new entry in `isa/DEVIATIONS
 - `lockstep.py`: runs the models, minimises failing programs, checks the coverage.
 - `faults.py`: the faults for `lockstep.py faults`. In some of them the changed `soc-wasm` takes the place of a Lean
   model, to show that the test finds an error that `SocCore` and `soc-wasm` have in common, or one of `Stage3Isa`.
+  For each fault the test prints the first instruction that shows it, so that one can see whether it was found for the right reason.
 - `silicon/PhysProofSoC/LockstepTrace.lean` and `twins/`: the programs that print the traces.
 
 `scripts/test_lockstep.py` tests the Python part without Lean and Cargo.
@@ -75,7 +84,8 @@ Every program starts in this state:
 
 - 64 KiB of RAM at `80000000`, and a UART whose transmit register is at `10000000`;
 - `pc` = `80000000`, M-mode, all registers 0;
-- `mstatus` = `a00001800`, which is `MPP` = 3 and 64-bit S-mode and U-mode (DEV-VM-007); all other CSRs 0, no PMP entry in use.
+- `mstatus` = `a00001800`, which is `MPP` = 3 and 64-bit S-mode and U-mode (DEV-VM-007); no PMP entry in use;
+- the first instruction reads 1 from `mcycle` and from `minstret`; `misa` is constant, and all other CSRs are 0.
 
 ## Format of a trace
 
@@ -108,13 +118,18 @@ separated by one space:
 | `priv=<mode>` | The new privilege mode. |
 | `x<n>=<value>` | The new value of an integer register. |
 | `[<address>]=<value>` | The new contents of an aligned doubleword of RAM. A store that crosses a boundary gives two. |
-| `uart=<byte>` | A byte that was sent to the UART. |
-| `<csr>=<value>` | The new value of a CSR: `mstatus`, `mtvec`, `mepc`, `mcause`, `mtval`, `satp`, `pmpcfg0`, `pmpaddr0` to `pmpaddr7`. A model lists others that it has, but never counters. |
+| `uart=<byte>` | A byte that was sent to the UART. An instruction sends at most one, and further ones in a line are compared as well. |
+| `uart+<offset>=<byte>` | A byte that was stored elsewhere in the page of the UART. Only the simulator of the Sail model has memory there (DEV-SAIL-001). |
+| `<csr>=<value>` | The new value of a CSR (see below). |
 
-If `mtvec` is 0, a trap stops the machine (DEV-ISA-016). The line then ends after `trap=`, and the last line is
-`end stop`. The Rust models give `end not-stopped` instead if `mepc`, `mcause` or `mtval` does not hold the trap, or if
-one more step changes something. The other reasons are `halt` after `wfi` and `limit` after the largest number of steps. Behind
-the reason there can be totals of the form `<name>=<value>`; they are compared if both traces have them.
+A trace lists the CSRs `mstatus`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mtval`, `menvcfg`, `pmpcfg0`, `pmpaddr0` to `pmpaddr7`,
+`stvec`, `sscratch`, `sepc`, `scause`, `stval`, `senvcfg` and `satp`. It does not list the counters, `misa` and the CSRs that are
+constant 0, such as `mie` and `mip`. An error in one of these shows when a program reads it.
+
+The last line gives the reason for the end: `halt` after `wfi`, or `limit` after the largest number of steps. A trap with `mtvec` = 0
+goes to address 0 and is a step like any other. Only the emulator stops there (DEV-VM-009). Its line then ends after `trap=`,
+and the last line is `end stop`, or `end not-stopped` if `mepc`, `mcause` or `mtval` does not hold the trap or if one more step changes
+something. Behind the reason there can be totals of the form `<name>=<value>`; they are compared if both traces have them.
 
 ## Comparing with the official Sail model
 
@@ -134,9 +149,12 @@ python3 scripts/lockstep/lockstep.py replay FILE --sail PATH
 With `sail_riscv_sim` on `PATH`, `python3 scripts/check.py lockstep-sail` does both.
 
 `sail.py` configures the simulator as the machine of `Stage3Isa`, puts a program into an ELF file, and turns the log into a trace.
-A few instructions outside the RAM of the program set the start state. A line of the log that it does not know is an error.
+Where the specification leaves a choice, it takes the one of the models: no interrupts, so that `mie` and `mip` are 0; `medeleg`, `mideleg`,
+`mcounteren`, `scounteren`, `mcountinhibit` and the event counters constant 0; one cycle for each step; 8 PMP entries; `mtval` = 0 after
+`ebreak`. It gives a reason for each value. A few instructions outside the RAM of the program set the start state, also of the
+counters. A line of the log that it does not know is an error.
 `lean-isa` and `lean-soc` are both compared with it, under the rules with the pairs `SPECS` in `compare.py`. These say where the Lean models
-differ from the specification. The results of `pp.mac61`, `pp.zeroize` and the devices of the core are not checked here. Only the comparison
+and the simulator make different choices. The results of `pp.mac61`, `pp.zeroize` and the devices of the core are not checked here. Only the comparison
 with `soc-wasm` does that. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
 lists what the comparison has shown.
 
@@ -144,4 +162,5 @@ lists what the comparison has shown.
 
 Any other simulator needs only a trace in the format above. `lockstep.py generate FILE` writes the programs, and
 `lockstep.py replay FILE --reference NAME=TRACE` compares a trace of them with `lean-isa`. The simulator needs the RAM and UART addresses and the start state
-above and 8 PMP entries, and an access to an address without a device has to raise an access fault. `sail.py` is an example.
+above and 8 PMP entries, and an access to an address without a device has to raise an access fault. The rules describe the
+choices of the Sail model, for example that it splits an access that crosses a page. `sail.py` is an example.

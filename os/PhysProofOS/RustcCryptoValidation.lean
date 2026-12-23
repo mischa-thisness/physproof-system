@@ -1,5 +1,6 @@
 import PhysProofISA.Rv64Isa
 import PhysProofISA.Stage3Isa
+import PhysProofISA.ExecView
 import PhysProofISA.ItsCrypto
 
 /-!
@@ -501,12 +502,46 @@ private theorem writeReg3_eq_regSet (st : Stage3State) (rd : BitVec 5) (v : BitV
   unfold writeReg3 regSet
   by_cases h : rd == 0#5 <;> simp [h]
 
+private def AluWordOk (st stf : Stage3State) (w : BitVec 32) (ins : Stage3Instr) (o : Option (BitVec 5 → BitVec 64)) : Prop :=
+  ∀ regs', o = some regs' → s3ExecBody st stf w ins = { stf with pc := stf.pc + 4#64, regs := regs' }
+
+private theorem aluWordOk_some {st stf : Stage3State} {w : BitVec 32} {ins : Stage3Instr} (rd : BitVec 5) (v : BitVec 64)
+    (k : s3ExecBody st stf w ins = { writeReg3 stf rd v with pc := stf.pc + 4#64 }) :
+    AluWordOk st stf w ins (some (regSet stf.regs rd v)) := by
+  intro r h
+  cases h
+  exact k.trans (writeReg3_eq_regSet stf rd v)
+
+private theorem aluWordOk_none {st stf : Stage3State} {w : BitVec 32} {ins : Stage3Instr} : AluWordOk st stf w ins none :=
+  fun _ h => nomatch h
+
+private def aluInsn (regs : BitVec 5 → BitVec 64) : Stage3Instr → Option (BitVec 5 → BitVec 64)
+  | .mul rd rs1 rs2 => some (regSet regs rd (regGet regs rs1 * regGet regs rs2))
+  | .mulhu rd rs1 rs2 => some (regSet regs rd (BitVec.ofNat 64 (((regGet regs rs1).toNat * (regGet regs rs2).toNat) >>> 64)))
+  | .base (.addi rd rs1 imm12) => some (regSet regs rd (regGet regs rs1 + imm12.signExtend 64))
+  | .base (.slli rd rs1 shamt) => some (regSet regs rd (regGet regs rs1 <<< shamt.toNat))
+  | .base (.srli rd rs1 shamt) => some (regSet regs rd (regGet regs rs1 >>> shamt.toNat))
+  | .base (.add rd rs1 rs2) => some (regSet regs rd (regGet regs rs1 + regGet regs rs2))
+  | .base (.sub rd rs1 rs2) => some (regSet regs rd (regGet regs rs1 - regGet regs rs2))
+  | .base (.sltu rd rs1 rs2) => some (regSet regs rd (if BitVec.ult (regGet regs rs1) (regGet regs rs2) then 1#64 else 0#64))
+  | .base (.xor rd rs1 rs2) => some (regSet regs rd (regGet regs rs1 ^^^ regGet regs rs2))
+  | .base (.or rd rs1 rs2) => some (regSet regs rd (regGet regs rs1 ||| regGet regs rs2))
+  | .base (.and rd rs1 rs2) => some (regSet regs rd (regGet regs rs1 &&& regGet regs rs2))
+  | _ => none
+
+private theorem aluInsn_ok (st stf : Stage3State) (hPc : st.pc = stf.pc) (w : BitVec 32) (ins : Stage3Instr) :
+    AluWordOk st stf w ins (aluInsn stf.regs ins) := by
+  have hP : ∀ x : Stage3State, { x with pc := st.pc + 4#64 } = { x with pc := stf.pc + 4#64 } := fun x => by rw [hPc]
+  cases ins with
+  | base b => cases b <;> first | exact aluWordOk_none | exact aluWordOk_some _ _ (hP _)
+  | _ => first | exact aluWordOk_none | exact aluWordOk_some _ _ (hP _)
+
 private theorem stepStage3_of_stepAlu (st : Stage3State) (w : BitVec 32) (regs' : BitVec 5 → BitVec 64)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = w) (hA : stepAlu w st.regs = some regs') :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } := by
-  have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hcond : st.stopped = false := hH
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpWalk; simp [hPriv]
   have hpmp : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = true := fun a => by
@@ -515,7 +550,7 @@ private theorem stepStage3_of_stepAlu (st : Stage3State) (w : BitVec 32) (regs' 
     unfold pmpAllow8Range; simp [hpmp]
   have htrans : translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc := by
     cases st with
-    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
+    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
       simp only at hPriv hPmp hpmp4
       subst hPriv hPmp
       change (if pmpAllow8Range _ PRIV_M pc 4 PMP_X then TransResult.ok pc else TransResult.accessFault) = _
@@ -529,32 +564,10 @@ private theorem stepStage3_of_stepAlu (st : Stage3State) (w : BitVec 32) (regs' 
     unfold inDramRange
     have h0 := hb 0 (by omega); simp only [BitVec.add_zero] at h0
     simp only [h0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega), Bool.and_self]
-  unfold stepStage3
-  simp only [hcond, Bool.false_eq_true, ↓reduceIte, hbump, htrans, hdram, Bool.not_true, hW]
-  unfold stepAlu at hA
-  cases hdec : decodeStage3 w with
-  | mul rd rs1 rs2 =>
-    rw [hdec] at hA; cases hA
-    exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-  | mulhu rd rs1 rs2 =>
-    rw [hdec] at hA; cases hA
-    exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-  | base b =>
-    rw [hdec] at hA
-    cases b with
-    | addi rd _ _ => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | slli rd _ _ => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | srli rd _ _ => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | add rd _ _  => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | sub rd _ _  => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | sltu rd _ _ => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | xor rd _ _  => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | or rd _ _   => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | and rd _ _  => cases hA; exact writeReg3_eq_regSet { st with mcycle := st.mcycle + 1 } rd _
-    | _ => simp at hA
-  | _ => rw [hdec] at hA; simp at hA
+  exact (stepStage3_eq_execBody st _ _ w hcond hbump htrans hdram hW).trans
+    (aluInsn_ok st { st with mcycle := st.mcycle + 1 } rfl w (decodeStage3 w) regs' hA)
 
-private theorem dec_ret : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+private theorem dec_ret : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
 
 private theorem stepStage3_ret (st : Stage3State)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
@@ -562,7 +575,7 @@ private theorem stepStage3_ret (st : Stage3State)
     (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = 0x00008067#32)
     (hAl : jumpMisaligned (readReg3 st 1#5 &&& ~~~1#64) = false) :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := (readReg3 st 1#5) &&& (~~~1#64) } := by
-  have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hcond : st.stopped = false := hH
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpWalk; simp [hPriv]
   have hpmp : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = true := fun a => by
@@ -571,7 +584,7 @@ private theorem stepStage3_ret (st : Stage3State)
     unfold pmpAllow8Range; simp [hpmp]
   have htrans : translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc := by
     cases st with
-    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
+    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
       simp only at hPriv hPmp hpmp4
       subst hPriv hPmp
       change (if pmpAllow8Range _ PRIV_M pc 4 PMP_X then TransResult.ok pc else TransResult.accessFault) = _
@@ -695,7 +708,7 @@ private theorem execCryptoFunc_body_ret (body : List (BitVec 32)) (regs regs' : 
 
 /-! ### Section 3: Theorem 1 — `rustc_vault_otp_seal_byte_valid` (2 insns / 8 B) -/
 
-private theorem dec_otp_xor : decodeStage3 0x00A5C533#32 = .base (.xor 10#5 11#5 10#5) := by decide
+private theorem dec_otp_xor : decodeStage3 0x00A5C533#32 = .base (.xor 10#5 11#5 10#5) := rfl
 
 /-- **Theorem 1 (`rustc_vault_otp_seal_byte_valid`):**
     For ALL `(msg, key : BitVec 8)` and ALL caller register banks (`ra = RET_ADDR`,
@@ -1106,54 +1119,54 @@ private theorem evalWcMacBlockReg8_exact (k1 k2 msg : BitVec 64) :
 
 /-! ### Section 5: Per-Instruction Deduplicated `decodeStage3` Lemmas & 4-Block Execution -/
 
-private theorem dec_w00 : decodeStage3 0x00900693#32 = .base (.addi 13#5 0#5 9#12) := by decide
-private theorem dec_w01 : decodeStage3 0x02D53733#32 = .mulhu 14#5 10#5 13#5 := by decide
-private theorem dec_w02 : decodeStage3 0x02D637B3#32 = .mulhu 15#5 12#5 13#5 := by decide
-private theorem dec_w03 : decodeStage3 0x02D5B6B3#32 = .mulhu 13#5 11#5 13#5 := by decide
-private theorem dec_w04 : decodeStage3 0x40E50833#32 = .base (.sub 16#5 10#5 14#5) := by decide
-private theorem dec_w05 : decodeStage3 0x40F608B3#32 = .base (.sub 17#5 12#5 15#5) := by decide
-private theorem dec_w06 : decodeStage3 0x00185813#32 = .base (.srli 16#5 16#5 1#6) := by decide
-private theorem dec_w07 : decodeStage3 0x0018D893#32 = .base (.srli 17#5 17#5 1#6) := by decide
-private theorem dec_w08 : decodeStage3 0x00E80733#32 = .base (.add 14#5 16#5 14#5) := by decide
-private theorem dec_w09 : decodeStage3 0x00F887B3#32 = .base (.add 15#5 17#5 15#5) := by decide
-private theorem dec_w10 : decodeStage3 0x03C75713#32 = .base (.srli 14#5 14#5 60#6) := by decide
-private theorem dec_w11 : decodeStage3 0x03C7D793#32 = .base (.srli 15#5 15#5 60#6) := by decide
-private theorem dec_w12 : decodeStage3 0x00E50533#32 = .base (.add 10#5 10#5 14#5) := by decide
-private theorem dec_w13 : decodeStage3 0x03D71713#32 = .base (.slli 14#5 14#5 61#6) := by decide
-private theorem dec_w14 : decodeStage3 0x00F60633#32 = .base (.add 12#5 12#5 15#5) := by decide
-private theorem dec_w15 : decodeStage3 0x03D79793#32 = .base (.slli 15#5 15#5 61#6) := by decide
-private theorem dec_w16 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := by decide
-private theorem dec_w17 : decodeStage3 0x40F60633#32 = .base (.sub 12#5 12#5 15#5) := by decide
+private theorem dec_w00 : decodeStage3 0x00900693#32 = .base (.addi 13#5 0#5 9#12) := rfl
+private theorem dec_w01 : decodeStage3 0x02D53733#32 = .mulhu 14#5 10#5 13#5 := rfl
+private theorem dec_w02 : decodeStage3 0x02D637B3#32 = .mulhu 15#5 12#5 13#5 := rfl
+private theorem dec_w03 : decodeStage3 0x02D5B6B3#32 = .mulhu 13#5 11#5 13#5 := rfl
+private theorem dec_w04 : decodeStage3 0x40E50833#32 = .base (.sub 16#5 10#5 14#5) := rfl
+private theorem dec_w05 : decodeStage3 0x40F608B3#32 = .base (.sub 17#5 12#5 15#5) := rfl
+private theorem dec_w06 : decodeStage3 0x00185813#32 = .base (.srli 16#5 16#5 1#6) := rfl
+private theorem dec_w07 : decodeStage3 0x0018D893#32 = .base (.srli 17#5 17#5 1#6) := rfl
+private theorem dec_w08 : decodeStage3 0x00E80733#32 = .base (.add 14#5 16#5 14#5) := rfl
+private theorem dec_w09 : decodeStage3 0x00F887B3#32 = .base (.add 15#5 17#5 15#5) := rfl
+private theorem dec_w10 : decodeStage3 0x03C75713#32 = .base (.srli 14#5 14#5 60#6) := rfl
+private theorem dec_w11 : decodeStage3 0x03C7D793#32 = .base (.srli 15#5 15#5 60#6) := rfl
+private theorem dec_w12 : decodeStage3 0x00E50533#32 = .base (.add 10#5 10#5 14#5) := rfl
+private theorem dec_w13 : decodeStage3 0x03D71713#32 = .base (.slli 14#5 14#5 61#6) := rfl
+private theorem dec_w14 : decodeStage3 0x00F60633#32 = .base (.add 12#5 12#5 15#5) := rfl
+private theorem dec_w15 : decodeStage3 0x03D79793#32 = .base (.slli 15#5 15#5 61#6) := rfl
+private theorem dec_w16 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := rfl
+private theorem dec_w17 : decodeStage3 0x40F60633#32 = .base (.sub 12#5 12#5 15#5) := rfl
 
-private theorem dec_w18 : decodeStage3 0x40D58733#32 = .base (.sub 14#5 11#5 13#5) := by decide
-private theorem dec_w19 : decodeStage3 0x02A607B3#32 = .mul 15#5 12#5 10#5 := by decide
-private theorem dec_w20 : decodeStage3 0x00175713#32 = .base (.srli 14#5 14#5 1#6) := by decide
-private theorem dec_w21 : decodeStage3 0x00D706B3#32 = .base (.add 13#5 14#5 13#5) := by decide
-private theorem dec_w22 : decodeStage3 0x02A63533#32 = .mulhu 10#5 12#5 10#5 := by decide
-private theorem dec_w23 : decodeStage3 0x03C6D693#32 = .base (.srli 13#5 13#5 60#6) := by decide
-private theorem dec_w24 : decodeStage3 0x03D69613#32 = .base (.slli 12#5 13#5 61#6) := by decide
-private theorem dec_w25 : decodeStage3 0x00D585B3#32 = .base (.add 11#5 11#5 13#5) := by decide
-private theorem dec_w26 : decodeStage3 0x40C585B3#32 = .base (.sub 11#5 11#5 12#5) := by decide
-private theorem dec_w27 : decodeStage3 0x00B785B3#32 = .base (.add 11#5 15#5 11#5) := by decide
+private theorem dec_w18 : decodeStage3 0x40D58733#32 = .base (.sub 14#5 11#5 13#5) := rfl
+private theorem dec_w19 : decodeStage3 0x02A607B3#32 = .mul 15#5 12#5 10#5 := rfl
+private theorem dec_w20 : decodeStage3 0x00175713#32 = .base (.srli 14#5 14#5 1#6) := rfl
+private theorem dec_w21 : decodeStage3 0x00D706B3#32 = .base (.add 13#5 14#5 13#5) := rfl
+private theorem dec_w22 : decodeStage3 0x02A63533#32 = .mulhu 10#5 12#5 10#5 := rfl
+private theorem dec_w23 : decodeStage3 0x03C6D693#32 = .base (.srli 13#5 13#5 60#6) := rfl
+private theorem dec_w24 : decodeStage3 0x03D69613#32 = .base (.slli 12#5 13#5 61#6) := rfl
+private theorem dec_w25 : decodeStage3 0x00D585B3#32 = .base (.add 11#5 11#5 13#5) := rfl
+private theorem dec_w26 : decodeStage3 0x40C585B3#32 = .base (.sub 11#5 11#5 12#5) := rfl
+private theorem dec_w27 : decodeStage3 0x00B785B3#32 = .base (.add 11#5 15#5 11#5) := rfl
 
-private theorem dec_w28 : decodeStage3 0xFFF00613#32 = .base (.addi 12#5 0#5 (-1#12)) := by decide
-private theorem dec_w29 : decodeStage3 0x00F5B6B3#32 = .base (.sltu 13#5 11#5 15#5) := by decide
-private theorem dec_w30 : decodeStage3 0x00365713#32 = .base (.srli 14#5 12#5 3#6) := by decide
-private theorem dec_w31 : decodeStage3 0x00D50533#32 = .base (.add 10#5 10#5 13#5) := by decide
-private theorem dec_w32 : decodeStage3 0x03D5D693#32 = .base (.srli 13#5 11#5 61#6) := by decide
-private theorem dec_w33 : decodeStage3 0x00351793#32 = .base (.slli 15#5 10#5 3#6) := by decide
-private theorem dec_w34 : decodeStage3 0x00E5F5B3#32 = .base (.and 11#5 11#5 14#5) := by decide
-private theorem dec_w35 : decodeStage3 0x00F6E6B3#32 = .base (.or 13#5 13#5 15#5) := by decide
-private theorem dec_w36 : decodeStage3 0x03A55513#32 = .base (.srli 10#5 10#5 58#6) := by decide
-private theorem dec_w37 : decodeStage3 0x00E6F6B3#32 = .base (.and 13#5 13#5 14#5) := by decide
-private theorem dec_w38 : decodeStage3 0x00A58533#32 = .base (.add 10#5 11#5 10#5) := by decide
+private theorem dec_w28 : decodeStage3 0xFFF00613#32 = .base (.addi 12#5 0#5 (-1#12)) := rfl
+private theorem dec_w29 : decodeStage3 0x00F5B6B3#32 = .base (.sltu 13#5 11#5 15#5) := rfl
+private theorem dec_w30 : decodeStage3 0x00365713#32 = .base (.srli 14#5 12#5 3#6) := rfl
+private theorem dec_w31 : decodeStage3 0x00D50533#32 = .base (.add 10#5 10#5 13#5) := rfl
+private theorem dec_w32 : decodeStage3 0x03D5D693#32 = .base (.srli 13#5 11#5 61#6) := rfl
+private theorem dec_w33 : decodeStage3 0x00351793#32 = .base (.slli 15#5 10#5 3#6) := rfl
+private theorem dec_w34 : decodeStage3 0x00E5F5B3#32 = .base (.and 11#5 11#5 14#5) := rfl
+private theorem dec_w35 : decodeStage3 0x00F6E6B3#32 = .base (.or 13#5 13#5 15#5) := rfl
+private theorem dec_w36 : decodeStage3 0x03A55513#32 = .base (.srli 10#5 10#5 58#6) := rfl
+private theorem dec_w37 : decodeStage3 0x00E6F6B3#32 = .base (.and 13#5 13#5 14#5) := rfl
+private theorem dec_w38 : decodeStage3 0x00A58533#32 = .base (.add 10#5 11#5 10#5) := rfl
 
-private theorem dec_w39 : decodeStage3 0x03F61613#32 = .base (.slli 12#5 12#5 63#6) := by decide
-private theorem dec_w41 : decodeStage3 0x00560613#32 = .base (.addi 12#5 12#5 5#12) := by decide
-private theorem dec_w42 : decodeStage3 0x02C535B3#32 = .mulhu 11#5 10#5 12#5 := by decide
-private theorem dec_w43 : decodeStage3 0x03C5D593#32 = .base (.srli 11#5 11#5 60#6) := by decide
-private theorem dec_w44 : decodeStage3 0x03D59613#32 = .base (.slli 12#5 11#5 61#6) := by decide
-private theorem dec_w46 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
+private theorem dec_w39 : decodeStage3 0x03F61613#32 = .base (.slli 12#5 12#5 63#6) := rfl
+private theorem dec_w41 : decodeStage3 0x00560613#32 = .base (.addi 12#5 12#5 5#12) := rfl
+private theorem dec_w42 : decodeStage3 0x02C535B3#32 = .mulhu 11#5 10#5 12#5 := rfl
+private theorem dec_w43 : decodeStage3 0x03C5D593#32 = .base (.srli 11#5 11#5 60#6) := rfl
+private theorem dec_w44 : decodeStage3 0x03D59613#32 = .base (.slli 12#5 11#5 61#6) := rfl
+private theorem dec_w46 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := rfl
 
 private theorem imm9_eq : (0#64 + (9#12).signExtend 64) = 9#64 := by decide
 private theorem immm1_eq : (0#64 + (-1#12).signExtend 64) = -1#64 := by decide

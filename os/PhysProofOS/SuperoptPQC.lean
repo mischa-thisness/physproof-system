@@ -310,7 +310,7 @@ private theorem simBlock_append {xs ys : List Stage3Instr} {r0 r1 r2 : CallerReg
     rcases h1 with ⟨rm, hStep, hRest⟩
     exact ⟨rm, hStep, ih hRest⟩
 
-private theorem dec_retP : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+private theorem dec_retP : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
 
 private theorem ite_false_p {α : Sort u} {b : Bool} {a c : α} (h : b = false) :
     (if b = true then a else c) = c := by rw [h]; rfl
@@ -321,19 +321,19 @@ private theorem ite_not_true_p {α : Sort u} {b : Bool} {a c : α} (h : b = true
 private def setPcP (st : Stage3State) (pc : BitVec 64) : Stage3State := { st with pc := pc }
 
 private theorem stepStage3_retP (st : Stage3State)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hRa : readReg3 st 1#5 = RustcValidation.RET_ADDR)
     (hW : readU32 st.mem st.pc = 0x00008067#32) :
     stepStage3 st = setPcP { st with mcycle := st.mcycle + 1 } RustcValidation.RET_ADDR := by
   have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpOff st hPriv hLo hHi hPmp
-  have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hc : st.stopped = false := hH
   have hW' : readU32 ({ st with mcycle := st.mcycle + 1 }).mem st.pc = 0x00008067#32 := hW
   have hReg : (readReg3 ({ st with mcycle := st.mcycle + 1 }) 1#5 + (0#12).signExtend 64) &&& (~~~1#64) =
       RustcValidation.RET_ADDR := by
     change (readReg3 st 1#5 + (0#12).signExtend 64) &&& (~~~1#64) = RustcValidation.RET_ADDR
     rw [hRa]; decide
-  clear hPriv hH hT hPmp hLo hHi hRa hW
+  clear hPriv hH hPmp hLo hHi hRa hW
   unfold stepStage3
   rw [ite_false_p hc, hb]
   generalize ({ st with mcycle := st.mcycle + 1 } : Stage3State) = stf at ht hd hW' hReg ⊢
@@ -473,7 +473,7 @@ private theorem execRv64Func_simBlock_ret (body : List (BitVec 32)) (inss : List
     rw [hPcMidNat, Nat.add_assoc]; exact Nat.le_trans (Nat.add_le_add_left hLenBody 0x80000000) (by decide)
   have hRaMid : readReg3 stMid 1#5 = RustcValidation.RET_ADDR := by
     change regGetP regs' 1#5 = RustcValidation.RET_ADDR; rw [hFr 1#5 (by decide)]; exact hRa
-  have hRetStep := stepStage3_retP stMid rfl rfl rfl rfl hMidLo hMidHi hRaMid hRetWord
+  have hRetStep := stepStage3_retP stMid rfl rfl rfl hMidLo hMidHi hRaMid hRetWord
   have hStep1 : 1 + extraFuel = extraFuel + 1 := Nat.add_comm 1 extraFuel
   change let st' := execRv64Func (1 + extraFuel) stMid
          st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
@@ -501,6 +501,7 @@ private def isStraightLineCtAluDec (ins : Stage3Instr) : Bool :=
   | .base (.srl _ _ _) | .base (.sra _ _ _) | .base (.or _ _ _) | .base (.and _ _ _)
   | .addiw _ _ _ | .slliw _ _ _ | .srliw _ _ _ | .sraiw _ _ _
   | .addw _ _ _ | .subw _ _ _ | .sllw _ _ _ | .srlw _ _ _ | .sraw _ _ _ => true
+  | .mulDiv op _ _ _ => op.isMul
   | _ => false
 
 private def isStraightLineCtStepDec (ins : Stage3Instr) : Bool :=
@@ -541,6 +542,9 @@ private def checkInstrCtDec (m : TaintMask) (ins : Stage3Instr) : Option TaintMa
     some (setRegTaint m rd (isSecretReg m rs1 || isSecretReg m rs2))
   | .divu rd rs1 rs2 | .remu rd rs1 rs2 =>
     if isSecretReg m rs1 || isSecretReg m rs2 then none else some (setRegTaint m rd false)
+  | .mulDiv op rd rs1 rs2 =>
+    if op.isMul then some (setRegTaint m rd (isSecretReg m rs1 || isSecretReg m rs2))
+    else if isSecretReg m rs1 || isSecretReg m rs2 then none else some (setRegTaint m rd false)
   | _ => none
 
 private def checkBlockCtDec : List Stage3Instr → TaintMask → Option TaintMask
@@ -777,30 +781,30 @@ private theorem opt_mlkem_mont_words_eq : opt_mlkem_mont_words = opt_mlkem_mont_
 private theorem ref_mlkem_mont_words_eq : ref_mlkem_mont_words = ref_mlkem_mont_body ++ [0x00008067#32] := rfl
 
 -- One-time decode lemmas for ML-KEM Montgomery
-private theorem dec_ms_00 : decodeStage3 0x02351513#32 = .base (.slli 10#5 10#5 35#6) := by decide
-private theorem dec_ms_01 : decodeStage3 0x019FE5B7#32 = .base (.lui 11#5 6654#20) := by decide
-private theorem dec_ms_02 : decodeStage3 0x02B505B3#32 = .mul 11#5 10#5 11#5 := by decide
-private theorem dec_ms_03 : decodeStage3 0x4195D593#32 = .base (.srai 11#5 11#5 25#6) := by decide
-private theorem dec_ms_04 : decodeStage3 0x00D01637#32 = .base (.lui 12#5 3329#20) := by decide
-private theorem dec_mb_mul2      : decodeStage3 0x02C585B3#32 = .mul 11#5 11#5 12#5 := by decide
-private theorem dec_ms_06 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
-private theorem dec_ms_07 : decodeStage3 0x43355513#32 = .base (.srai 10#5 10#5 51#6) := by decide
-private theorem dec_mm_lui_a1    : decodeStage3 0x000015B7#32 = .base (.lui 11#5 1#20) := by decide
-private theorem dec_mm_addi_q    : decodeStage3 0xD0158593#32 = .base (.addi 11#5 11#5 (-767#12)) := by decide
-private theorem dec_mm_slli48    : decodeStage3 0x03061613#32 = .base (.slli 12#5 12#5 48#6) := by decide
-private theorem dec_mm_srai48    : decodeStage3 0x43065613#32 = .base (.srai 12#5 12#5 48#6) := by decide
-private theorem dec_mm_mul2      : decodeStage3 0x02B60633#32 = .mul 12#5 12#5 11#5 := by decide
+private theorem dec_ms_00 : decodeStage3 0x02351513#32 = .base (.slli 10#5 10#5 35#6) := rfl
+private theorem dec_ms_01 : decodeStage3 0x019FE5B7#32 = .base (.lui 11#5 6654#20) := rfl
+private theorem dec_ms_02 : decodeStage3 0x02B505B3#32 = .mul 11#5 10#5 11#5 := rfl
+private theorem dec_ms_03 : decodeStage3 0x4195D593#32 = .base (.srai 11#5 11#5 25#6) := rfl
+private theorem dec_ms_04 : decodeStage3 0x00D01637#32 = .base (.lui 12#5 3329#20) := rfl
+private theorem dec_mb_mul2      : decodeStage3 0x02C585B3#32 = .mul 11#5 11#5 12#5 := rfl
+private theorem dec_ms_06 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := rfl
+private theorem dec_ms_07 : decodeStage3 0x43355513#32 = .base (.srai 10#5 10#5 51#6) := rfl
+private theorem dec_mm_lui_a1    : decodeStage3 0x000015B7#32 = .base (.lui 11#5 1#20) := rfl
+private theorem dec_mm_addi_q    : decodeStage3 0xD0158593#32 = .base (.addi 11#5 11#5 (-767#12)) := rfl
+private theorem dec_mm_slli48    : decodeStage3 0x03061613#32 = .base (.slli 12#5 12#5 48#6) := rfl
+private theorem dec_mm_srai48    : decodeStage3 0x43065613#32 = .base (.srai 12#5 12#5 48#6) := rfl
+private theorem dec_mm_mul2      : decodeStage3 0x02B60633#32 = .mul 12#5 12#5 11#5 := rfl
 
-private theorem dec_mmr_qinv     : decodeStage3 0xCFF58593#32 = .base (.addi 11#5 11#5 (-769#12)) := by decide
-private theorem dec_mmr_mul1     : decodeStage3 0x02B50633#32 = .mul 12#5 10#5 11#5 := by decide
-private theorem dec_mmr_lui_a3   : decodeStage3 0x000016B7#32 = .base (.lui 13#5 1#20) := by decide
-private theorem dec_mmr_addi_q   : decodeStage3 0xD0168693#32 = .base (.addi 13#5 13#5 (-767#12)) := by decide
-private theorem dec_mmr_mul2     : decodeStage3 0x02D60733#32 = .mul 14#5 12#5 13#5 := by decide
-private theorem dec_mmr_add5     : decodeStage3 0x00E507B3#32 = .base (.add 15#5 10#5 14#5) := by decide
-private theorem dec_mmr_srai16   : decodeStage3 0x4107D793#32 = .base (.srai 15#5 15#5 16#6) := by decide
-private theorem dec_mmr_slli48   : decodeStage3 0x03079793#32 = .base (.slli 15#5 15#5 48#6) := by decide
-private theorem dec_mmr_srai48   : decodeStage3 0x4307D793#32 = .base (.srai 15#5 15#5 48#6) := by decide
-private theorem dec_mmr_mov05    : decodeStage3 0x00078513#32 = .base (.addi 10#5 15#5 0#12) := by decide
+private theorem dec_mmr_qinv     : decodeStage3 0xCFF58593#32 = .base (.addi 11#5 11#5 (-769#12)) := rfl
+private theorem dec_mmr_mul1     : decodeStage3 0x02B50633#32 = .mul 12#5 10#5 11#5 := rfl
+private theorem dec_mmr_lui_a3   : decodeStage3 0x000016B7#32 = .base (.lui 13#5 1#20) := rfl
+private theorem dec_mmr_addi_q   : decodeStage3 0xD0168693#32 = .base (.addi 13#5 13#5 (-767#12)) := rfl
+private theorem dec_mmr_mul2     : decodeStage3 0x02D60733#32 = .mul 14#5 12#5 13#5 := rfl
+private theorem dec_mmr_add5     : decodeStage3 0x00E507B3#32 = .base (.add 15#5 10#5 14#5) := rfl
+private theorem dec_mmr_srai16   : decodeStage3 0x4107D793#32 = .base (.srai 15#5 15#5 16#6) := rfl
+private theorem dec_mmr_slli48   : decodeStage3 0x03079793#32 = .base (.slli 15#5 15#5 48#6) := rfl
+private theorem dec_mmr_srai48   : decodeStage3 0x4307D793#32 = .base (.srai 15#5 15#5 48#6) := rfl
+private theorem dec_mmr_mov05    : decodeStage3 0x00078513#32 = .base (.addi 10#5 15#5 0#12) := rfl
 
 private def opt_mlkem_mont_inss : List Stage3Instr := [
   .base (.slli 10#5 10#5 35#6), .base (.lui 11#5 6654#20), .mul 11#5 10#5 11#5,
@@ -1098,23 +1102,23 @@ private def ref_mlkem_barrett_body : List (BitVec 32) := ref_mlkem_barrett_words
 private theorem opt_mlkem_barrett_words_eq : opt_mlkem_barrett_words = opt_mlkem_barrett_body ++ [0x00008067#32] := rfl
 private theorem ref_mlkem_barrett_words_eq : ref_mlkem_barrett_words = ref_mlkem_barrett_body ++ [0x00008067#32] := rfl
 
-private theorem dec_mb_02 : decodeStage3 0x00A50633#32 = .base (.add 12#5 10#5 10#5) := by decide
-private theorem dec_mb_03 : decodeStage3 0x00B60633#32 = .base (.add 12#5 12#5 11#5) := by decide
-private theorem dec_mb_04 : decodeStage3 0x4EBED6B7#32 = .base (.lui 13#5 322541#20) := by decide
-private theorem dec_mb_05 : decodeStage3 0x02D60633#32 = .mul 12#5 12#5 13#5 := by decide
-private theorem dec_mb_06 : decodeStage3 0x42B65613#32 = .base (.srai 12#5 12#5 43#6) := by decide
-private theorem dec_mb_08 : decodeStage3 0x40C50533#32 = .base (.sub 10#5 10#5 12#5) := by decide
-private theorem dec_mb_lui5      : decodeStage3 0x000055B7#32 = .base (.lui 11#5 5#20) := by decide
-private theorem dec_mb_addi_v    : decodeStage3 0xEBF58593#32 = .base (.addi 11#5 11#5 (-321#12)) := by decide
+private theorem dec_mb_02 : decodeStage3 0x00A50633#32 = .base (.add 12#5 10#5 10#5) := rfl
+private theorem dec_mb_03 : decodeStage3 0x00B60633#32 = .base (.add 12#5 12#5 11#5) := rfl
+private theorem dec_mb_04 : decodeStage3 0x4EBED6B7#32 = .base (.lui 13#5 322541#20) := rfl
+private theorem dec_mb_05 : decodeStage3 0x02D60633#32 = .mul 12#5 12#5 13#5 := rfl
+private theorem dec_mb_06 : decodeStage3 0x42B65613#32 = .base (.srai 12#5 12#5 43#6) := rfl
+private theorem dec_mb_08 : decodeStage3 0x40C50533#32 = .base (.sub 10#5 10#5 12#5) := rfl
+private theorem dec_mb_lui5      : decodeStage3 0x000055B7#32 = .base (.lui 11#5 5#20) := rfl
+private theorem dec_mb_addi_v    : decodeStage3 0xEBF58593#32 = .base (.addi 11#5 11#5 (-321#12)) := rfl
 
-private theorem dec_mbr_addi1    : decodeStage3 0x00100693#32 = .base (.addi 13#5 0#5 1#12) := by decide
-private theorem dec_mbr_slli25   : decodeStage3 0x01969693#32 = .base (.slli 13#5 13#5 25#6) := by decide
-private theorem dec_mbr_add_r    : decodeStage3 0x00D60633#32 = .base (.add 12#5 12#5 13#5) := by decide
-private theorem dec_mbr_srai26   : decodeStage3 0x41A65613#32 = .base (.srai 12#5 12#5 26#6) := by decide
-private theorem dec_mbr_lui1_a4  : decodeStage3 0x00001737#32 = .base (.lui 14#5 1#20) := by decide
-private theorem dec_mbr_addi_q4  : decodeStage3 0xD0170713#32 = .base (.addi 14#5 14#5 (-767#12)) := by decide
-private theorem dec_mbr_mul2     : decodeStage3 0x02E607B3#32 = .mul 15#5 12#5 14#5 := by decide
-private theorem dec_mbr_sub5     : decodeStage3 0x40F507B3#32 = .base (.sub 15#5 10#5 15#5) := by decide
+private theorem dec_mbr_addi1    : decodeStage3 0x00100693#32 = .base (.addi 13#5 0#5 1#12) := rfl
+private theorem dec_mbr_slli25   : decodeStage3 0x01969693#32 = .base (.slli 13#5 13#5 25#6) := rfl
+private theorem dec_mbr_add_r    : decodeStage3 0x00D60633#32 = .base (.add 12#5 12#5 13#5) := rfl
+private theorem dec_mbr_srai26   : decodeStage3 0x41A65613#32 = .base (.srai 12#5 12#5 26#6) := rfl
+private theorem dec_mbr_lui1_a4  : decodeStage3 0x00001737#32 = .base (.lui 14#5 1#20) := rfl
+private theorem dec_mbr_addi_q4  : decodeStage3 0xD0170713#32 = .base (.addi 14#5 14#5 (-767#12)) := rfl
+private theorem dec_mbr_mul2     : decodeStage3 0x02E607B3#32 = .mul 15#5 12#5 14#5 := rfl
+private theorem dec_mbr_sub5     : decodeStage3 0x40F507B3#32 = .base (.sub 15#5 10#5 15#5) := rfl
 
 private def opt_mlkem_barrett_inss : List Stage3Instr := [
   .base (.lui 11#5 1#20), .base (.addi 11#5 11#5 (-767#12)), .base (.add 12#5 10#5 10#5),
@@ -1384,25 +1388,25 @@ private def ref_mlkem_ntt_body : List (BitVec 32) := ref_mlkem_ntt_words.take 17
 private theorem opt_mlkem_ntt_words_eq : opt_mlkem_ntt_words = opt_mlkem_ntt_body ++ [0x00008067#32] := rfl
 private theorem ref_mlkem_ntt_words_eq : ref_mlkem_ntt_words = ref_mlkem_ntt_body ++ [0x00008067#32] := rfl
 
-private theorem dec_ns_01 : decodeStage3 0x02359593#32 = .base (.slli 11#5 11#5 35#6) := by decide
-private theorem dec_ns_02 : decodeStage3 0x019FE637#32 = .base (.lui 12#5 6654#20) := by decide
-private theorem dec_ns_03 : decodeStage3 0x02C58633#32 = .mul 12#5 11#5 12#5 := by decide
-private theorem dec_ns_04 : decodeStage3 0x41965613#32 = .base (.srai 12#5 12#5 25#6) := by decide
-private theorem dec_ns_05 : decodeStage3 0x00D016B7#32 = .base (.lui 13#5 3329#20) := by decide
-private theorem dec_ns_07 : decodeStage3 0x00C585B3#32 = .base (.add 11#5 11#5 12#5) := by decide
-private theorem dec_ns_08 : decodeStage3 0x4335D613#32 = .base (.srai 12#5 11#5 51#6) := by decide
-private theorem dec_ns_09 : decodeStage3 0x40C505B3#32 = .base (.sub 11#5 10#5 12#5) := by decide
-private theorem dec_ns_10 : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := by decide
+private theorem dec_ns_01 : decodeStage3 0x02359593#32 = .base (.slli 11#5 11#5 35#6) := rfl
+private theorem dec_ns_02 : decodeStage3 0x019FE637#32 = .base (.lui 12#5 6654#20) := rfl
+private theorem dec_ns_03 : decodeStage3 0x02C58633#32 = .mul 12#5 11#5 12#5 := rfl
+private theorem dec_ns_04 : decodeStage3 0x41965613#32 = .base (.srai 12#5 12#5 25#6) := rfl
+private theorem dec_ns_05 : decodeStage3 0x00D016B7#32 = .base (.lui 13#5 3329#20) := rfl
+private theorem dec_ns_07 : decodeStage3 0x00C585B3#32 = .base (.add 11#5 11#5 12#5) := rfl
+private theorem dec_ns_08 : decodeStage3 0x4335D613#32 = .base (.srai 12#5 11#5 51#6) := rfl
+private theorem dec_ns_09 : decodeStage3 0x40C505B3#32 = .base (.sub 11#5 10#5 12#5) := rfl
+private theorem dec_ns_10 : decodeStage3 0x00C50533#32 = .base (.add 10#5 10#5 12#5) := rfl
 
-private theorem dec_nttr_mul0  : decodeStage3 0x02C586B3#32 = .mul 13#5 11#5 12#5 := by decide
-private theorem dec_nttr_qinv4 : decodeStage3 0xCFF70713#32 = .base (.addi 14#5 14#5 (-769#12)) := by decide
-private theorem dec_nttr_mul34 : decodeStage3 0x02E687B3#32 = .mul 15#5 13#5 14#5 := by decide
-private theorem dec_nttr_mul54 : decodeStage3 0x02E787B3#32 = .mul 15#5 15#5 14#5 := by decide
-private theorem dec_nttr_add35 : decodeStage3 0x00F687B3#32 = .base (.add 15#5 13#5 15#5) := by decide
-private theorem dec_nttr_add6  : decodeStage3 0x00F50833#32 = .base (.add 16#5 10#5 15#5) := by decide
-private theorem dec_nttr_sub4  : decodeStage3 0x40F50733#32 = .base (.sub 14#5 10#5 15#5) := by decide
-private theorem dec_nttr_mov06 : decodeStage3 0x00080513#32 = .base (.addi 10#5 16#5 0#12) := by decide
-private theorem dec_nttr_mov14 : decodeStage3 0x00070593#32 = .base (.addi 11#5 14#5 0#12) := by decide
+private theorem dec_nttr_mul0  : decodeStage3 0x02C586B3#32 = .mul 13#5 11#5 12#5 := rfl
+private theorem dec_nttr_qinv4 : decodeStage3 0xCFF70713#32 = .base (.addi 14#5 14#5 (-769#12)) := rfl
+private theorem dec_nttr_mul34 : decodeStage3 0x02E687B3#32 = .mul 15#5 13#5 14#5 := rfl
+private theorem dec_nttr_mul54 : decodeStage3 0x02E787B3#32 = .mul 15#5 15#5 14#5 := rfl
+private theorem dec_nttr_add35 : decodeStage3 0x00F687B3#32 = .base (.add 15#5 13#5 15#5) := rfl
+private theorem dec_nttr_add6  : decodeStage3 0x00F50833#32 = .base (.add 16#5 10#5 15#5) := rfl
+private theorem dec_nttr_sub4  : decodeStage3 0x40F50733#32 = .base (.sub 14#5 10#5 15#5) := rfl
+private theorem dec_nttr_mov06 : decodeStage3 0x00080513#32 = .base (.addi 10#5 16#5 0#12) := rfl
+private theorem dec_nttr_mov14 : decodeStage3 0x00070593#32 = .base (.addi 11#5 14#5 0#12) := rfl
 
 private def opt_mlkem_ntt_inss : List Stage3Instr := [
   .mul 11#5 11#5 12#5, .base (.slli 11#5 11#5 35#6), .base (.lui 12#5 6654#20), .mul 12#5 11#5 12#5,
@@ -1657,20 +1661,20 @@ private def ref_x25519_cswap_body : List (BitVec 32) := ref_x25519_cswap_words.t
 private theorem opt_x25519_cswap_words_eq : opt_x25519_cswap_words = opt_x25519_cswap_body ++ [0x00008067#32] := rfl
 private theorem ref_x25519_cswap_words_eq : ref_x25519_cswap_words = ref_x25519_cswap_body ++ [0x00008067#32] := rfl
 
-private theorem dec_cs_sub2  : decodeStage3 0x40C00633#32 = .base (.sub 12#5 0#5 12#5) := by decide
-private theorem dec_cs_xor3  : decodeStage3 0x00B546B3#32 = .base (.xor 13#5 10#5 11#5) := by decide
-private theorem dec_cs_and3  : decodeStage3 0x00C6F6B3#32 = .base (.and 13#5 13#5 12#5) := by decide
-private theorem dec_cs_xor0  : decodeStage3 0x00D54533#32 = .base (.xor 10#5 10#5 13#5) := by decide
-private theorem dec_cs_xor1  : decodeStage3 0x00D5C5B3#32 = .base (.xor 11#5 11#5 13#5) := by decide
+private theorem dec_cs_sub2  : decodeStage3 0x40C00633#32 = .base (.sub 12#5 0#5 12#5) := rfl
+private theorem dec_cs_xor3  : decodeStage3 0x00B546B3#32 = .base (.xor 13#5 10#5 11#5) := rfl
+private theorem dec_cs_and3  : decodeStage3 0x00C6F6B3#32 = .base (.and 13#5 13#5 12#5) := rfl
+private theorem dec_cs_xor0  : decodeStage3 0x00D54533#32 = .base (.xor 10#5 10#5 13#5) := rfl
+private theorem dec_cs_xor1  : decodeStage3 0x00D5C5B3#32 = .base (.xor 11#5 11#5 13#5) := rfl
 
-private theorem dec_csr_sub3 : decodeStage3 0x40C006B3#32 = .base (.sub 13#5 0#5 12#5) := by decide
-private theorem dec_csr_not4 : decodeStage3 0xFFF6C713#32 = .base (.xori 14#5 13#5 (-1#12)) := by decide
-private theorem dec_csr_and5 : decodeStage3 0x00E577B3#32 = .base (.and 15#5 10#5 14#5) := by decide
-private theorem dec_csr_and6 : decodeStage3 0x00D5F833#32 = .base (.and 16#5 11#5 13#5) := by decide
-private theorem dec_csr_or5  : decodeStage3 0x0107E7B3#32 = .base (.or 15#5 15#5 16#5) := by decide
-private theorem dec_csr_an6b : decodeStage3 0x00E5F833#32 = .base (.and 16#5 11#5 14#5) := by decide
-private theorem dec_csr_and7 : decodeStage3 0x00D578B3#32 = .base (.and 17#5 10#5 13#5) := by decide
-private theorem dec_csr_or1  : decodeStage3 0x011865B3#32 = .base (.or 11#5 16#5 17#5) := by decide
+private theorem dec_csr_sub3 : decodeStage3 0x40C006B3#32 = .base (.sub 13#5 0#5 12#5) := rfl
+private theorem dec_csr_not4 : decodeStage3 0xFFF6C713#32 = .base (.xori 14#5 13#5 (-1#12)) := rfl
+private theorem dec_csr_and5 : decodeStage3 0x00E577B3#32 = .base (.and 15#5 10#5 14#5) := rfl
+private theorem dec_csr_and6 : decodeStage3 0x00D5F833#32 = .base (.and 16#5 11#5 13#5) := rfl
+private theorem dec_csr_or5  : decodeStage3 0x0107E7B3#32 = .base (.or 15#5 15#5 16#5) := rfl
+private theorem dec_csr_an6b : decodeStage3 0x00E5F833#32 = .base (.and 16#5 11#5 14#5) := rfl
+private theorem dec_csr_and7 : decodeStage3 0x00D578B3#32 = .base (.and 17#5 10#5 13#5) := rfl
+private theorem dec_csr_or1  : decodeStage3 0x011865B3#32 = .base (.or 11#5 16#5 17#5) := rfl
 
 private def opt_x25519_cswap_inss : List Stage3Instr := [
   .base (.sub 12#5 0#5 12#5), .base (.xor 13#5 10#5 11#5), .base (.and 13#5 13#5 12#5),
@@ -1934,71 +1938,71 @@ private theorem opt_x25519_fold51_words_eq : opt_x25519_fold51_words = opt_x2551
 private theorem ref_x25519_fold51_words_eq : ref_x25519_fold51_words = ref_x25519_fold51_body ++ [0x00008067#32] := rfl
 
 -- One-time decode lemmas for X25519 5x51-bit carry-fold
-private theorem dec_x_ad_t0m1  : decodeStage3 0xFFF00293#32 = .base (.addi 5#5 0#5 (-1#12)) := by decide
-private theorem dec_x_srl_t0   : decodeStage3 0x00D2D293#32 = .base (.srli 5#5 5#5 13#6) := by decide
-private theorem dec_x_ad_19    : decodeStage3 0x01300313#32 = .base (.addi 6#5 0#5 19#12) := by decide
-private theorem dec_x_ad_t2_1  : decodeStage3 0x00100393#32 = .base (.addi 7#5 0#5 1#12) := by decide
-private theorem dec_x_sll_t2   : decodeStage3 0x03339393#32 = .base (.slli 7#5 7#5 51#6) := by decide
-private theorem dec_x_ad_t0_t2 : decodeStage3 0xFFF38293#32 = .base (.addi 5#5 7#5 (-1#12)) := by decide
+private theorem dec_x_ad_t0m1  : decodeStage3 0xFFF00293#32 = .base (.addi 5#5 0#5 (-1#12)) := rfl
+private theorem dec_x_srl_t0   : decodeStage3 0x00D2D293#32 = .base (.srli 5#5 5#5 13#6) := rfl
+private theorem dec_x_ad_19    : decodeStage3 0x01300313#32 = .base (.addi 6#5 0#5 19#12) := rfl
+private theorem dec_x_ad_t2_1  : decodeStage3 0x00100393#32 = .base (.addi 7#5 0#5 1#12) := rfl
+private theorem dec_x_sll_t2   : decodeStage3 0x03339393#32 = .base (.slli 7#5 7#5 51#6) := rfl
+private theorem dec_x_ad_t0_t2 : decodeStage3 0xFFF38293#32 = .base (.addi 5#5 7#5 (-1#12)) := rfl
 
-private theorem dec_x_srl_a0   : decodeStage3 0x03355793#32 = .base (.srli 15#5 10#5 51#6) := by decide
-private theorem dec_x_and_a0   : decodeStage3 0x00557533#32 = .base (.and 10#5 10#5 5#5) := by decide
-private theorem dec_x_add_a1   : decodeStage3 0x00F585B3#32 = .base (.add 11#5 11#5 15#5) := by decide
-private theorem dec_x_srl_a1   : decodeStage3 0x0335D793#32 = .base (.srli 15#5 11#5 51#6) := by decide
-private theorem dec_x_and_a1   : decodeStage3 0x0055F5B3#32 = .base (.and 11#5 11#5 5#5) := by decide
-private theorem dec_x_add_a2   : decodeStage3 0x00F60633#32 = .base (.add 12#5 12#5 15#5) := by decide
-private theorem dec_x_srl_a2   : decodeStage3 0x03365793#32 = .base (.srli 15#5 12#5 51#6) := by decide
-private theorem dec_x_and_a2   : decodeStage3 0x00567633#32 = .base (.and 12#5 12#5 5#5) := by decide
-private theorem dec_x_add_a3   : decodeStage3 0x00F686B3#32 = .base (.add 13#5 13#5 15#5) := by decide
-private theorem dec_x_srl_a3   : decodeStage3 0x0336D793#32 = .base (.srli 15#5 13#5 51#6) := by decide
-private theorem dec_x_and_a3   : decodeStage3 0x0056F6B3#32 = .base (.and 13#5 13#5 5#5) := by decide
-private theorem dec_x_add_a4   : decodeStage3 0x00F70733#32 = .base (.add 14#5 14#5 15#5) := by decide
-private theorem dec_x_srl_a4   : decodeStage3 0x03375793#32 = .base (.srli 15#5 14#5 51#6) := by decide
-private theorem dec_x_and_a4   : decodeStage3 0x00577733#32 = .base (.and 14#5 14#5 5#5) := by decide
-private theorem dec_x_mul_a5   : decodeStage3 0x026787B3#32 = .mul 15#5 15#5 6#5 := by decide
-private theorem dec_x_add_a0   : decodeStage3 0x00F50533#32 = .base (.add 10#5 10#5 15#5) := by decide
+private theorem dec_x_srl_a0   : decodeStage3 0x03355793#32 = .base (.srli 15#5 10#5 51#6) := rfl
+private theorem dec_x_and_a0   : decodeStage3 0x00557533#32 = .base (.and 10#5 10#5 5#5) := rfl
+private theorem dec_x_add_a1   : decodeStage3 0x00F585B3#32 = .base (.add 11#5 11#5 15#5) := rfl
+private theorem dec_x_srl_a1   : decodeStage3 0x0335D793#32 = .base (.srli 15#5 11#5 51#6) := rfl
+private theorem dec_x_and_a1   : decodeStage3 0x0055F5B3#32 = .base (.and 11#5 11#5 5#5) := rfl
+private theorem dec_x_add_a2   : decodeStage3 0x00F60633#32 = .base (.add 12#5 12#5 15#5) := rfl
+private theorem dec_x_srl_a2   : decodeStage3 0x03365793#32 = .base (.srli 15#5 12#5 51#6) := rfl
+private theorem dec_x_and_a2   : decodeStage3 0x00567633#32 = .base (.and 12#5 12#5 5#5) := rfl
+private theorem dec_x_add_a3   : decodeStage3 0x00F686B3#32 = .base (.add 13#5 13#5 15#5) := rfl
+private theorem dec_x_srl_a3   : decodeStage3 0x0336D793#32 = .base (.srli 15#5 13#5 51#6) := rfl
+private theorem dec_x_and_a3   : decodeStage3 0x0056F6B3#32 = .base (.and 13#5 13#5 5#5) := rfl
+private theorem dec_x_add_a4   : decodeStage3 0x00F70733#32 = .base (.add 14#5 14#5 15#5) := rfl
+private theorem dec_x_srl_a4   : decodeStage3 0x03375793#32 = .base (.srli 15#5 14#5 51#6) := rfl
+private theorem dec_x_and_a4   : decodeStage3 0x00577733#32 = .base (.and 14#5 14#5 5#5) := rfl
+private theorem dec_x_mul_a5   : decodeStage3 0x026787B3#32 = .mul 15#5 15#5 6#5 := rfl
+private theorem dec_x_add_a0   : decodeStage3 0x00F50533#32 = .base (.add 10#5 10#5 15#5) := rfl
 
-private theorem dec_xo_ad_a6   : decodeStage3 0x01350813#32 = .base (.addi 16#5 10#5 19#12) := by decide
-private theorem dec_xo_srl_a6  : decodeStage3 0x03385793#32 = .base (.srli 15#5 16#5 51#6) := by decide
-private theorem dec_xo_and_a6  : decodeStage3 0x00587833#32 = .base (.and 16#5 16#5 5#5) := by decide
-private theorem dec_xo_add_c1  : decodeStage3 0x00F587B3#32 = .base (.add 15#5 11#5 15#5) := by decide
-private theorem dec_xo_srl_c   : decodeStage3 0x0337D793#32 = .base (.srli 15#5 15#5 51#6) := by decide
-private theorem dec_xo_add_c2  : decodeStage3 0x00F607B3#32 = .base (.add 15#5 12#5 15#5) := by decide
-private theorem dec_xo_add_c3  : decodeStage3 0x00F687B3#32 = .base (.add 15#5 13#5 15#5) := by decide
-private theorem dec_xo_add_c4  : decodeStage3 0x00F707B3#32 = .base (.add 15#5 14#5 15#5) := by decide
-private theorem dec_xo_ad_m    : decodeStage3 0xFFF78893#32 = .base (.addi 17#5 15#5 (-1#12)) := by decide
-private theorem dec_xo_xor_a5  : decodeStage3 0x010547B3#32 = .base (.xor 15#5 10#5 16#5) := by decide
-private theorem dec_xo_and_a5  : decodeStage3 0x0117F7B3#32 = .base (.and 15#5 15#5 17#5) := by decide
-private theorem dec_xo_xor_a0  : decodeStage3 0x00F84533#32 = .base (.xor 10#5 16#5 15#5) := by decide
-private theorem dec_xo_and_a1m : decodeStage3 0x0115F5B3#32 = .base (.and 11#5 11#5 17#5) := by decide
-private theorem dec_xo_and_a2m : decodeStage3 0x01167633#32 = .base (.and 12#5 12#5 17#5) := by decide
-private theorem dec_xo_and_a3m : decodeStage3 0x0116F6B3#32 = .base (.and 13#5 13#5 17#5) := by decide
-private theorem dec_xo_and_a4m : decodeStage3 0x01177733#32 = .base (.and 14#5 14#5 17#5) := by decide
+private theorem dec_xo_ad_a6   : decodeStage3 0x01350813#32 = .base (.addi 16#5 10#5 19#12) := rfl
+private theorem dec_xo_srl_a6  : decodeStage3 0x03385793#32 = .base (.srli 15#5 16#5 51#6) := rfl
+private theorem dec_xo_and_a6  : decodeStage3 0x00587833#32 = .base (.and 16#5 16#5 5#5) := rfl
+private theorem dec_xo_add_c1  : decodeStage3 0x00F587B3#32 = .base (.add 15#5 11#5 15#5) := rfl
+private theorem dec_xo_srl_c   : decodeStage3 0x0337D793#32 = .base (.srli 15#5 15#5 51#6) := rfl
+private theorem dec_xo_add_c2  : decodeStage3 0x00F607B3#32 = .base (.add 15#5 12#5 15#5) := rfl
+private theorem dec_xo_add_c3  : decodeStage3 0x00F687B3#32 = .base (.add 15#5 13#5 15#5) := rfl
+private theorem dec_xo_add_c4  : decodeStage3 0x00F707B3#32 = .base (.add 15#5 14#5 15#5) := rfl
+private theorem dec_xo_ad_m    : decodeStage3 0xFFF78893#32 = .base (.addi 17#5 15#5 (-1#12)) := rfl
+private theorem dec_xo_xor_a5  : decodeStage3 0x010547B3#32 = .base (.xor 15#5 10#5 16#5) := rfl
+private theorem dec_xo_and_a5  : decodeStage3 0x0117F7B3#32 = .base (.and 15#5 15#5 17#5) := rfl
+private theorem dec_xo_xor_a0  : decodeStage3 0x00F84533#32 = .base (.xor 10#5 16#5 15#5) := rfl
+private theorem dec_xo_and_a1m : decodeStage3 0x0115F5B3#32 = .base (.and 11#5 11#5 17#5) := rfl
+private theorem dec_xo_and_a2m : decodeStage3 0x01167633#32 = .base (.and 12#5 12#5 17#5) := rfl
+private theorem dec_xo_and_a3m : decodeStage3 0x0116F6B3#32 = .base (.and 13#5 13#5 17#5) := rfl
+private theorem dec_xo_and_a4m : decodeStage3 0x01177733#32 = .base (.and 14#5 14#5 17#5) := rfl
 
-private theorem dec_xr_add_t3  : decodeStage3 0x00F58E33#32 = .base (.add 28#5 11#5 15#5) := by decide
-private theorem dec_xr_srl_t3  : decodeStage3 0x033E5793#32 = .base (.srli 15#5 28#5 51#6) := by decide
-private theorem dec_xr_and_t3  : decodeStage3 0x005E7E33#32 = .base (.and 28#5 28#5 5#5) := by decide
-private theorem dec_xr_add_t4  : decodeStage3 0x00F60EB3#32 = .base (.add 29#5 12#5 15#5) := by decide
-private theorem dec_xr_srl_t4  : decodeStage3 0x033ED793#32 = .base (.srli 15#5 29#5 51#6) := by decide
-private theorem dec_xr_and_t4  : decodeStage3 0x005EFEB3#32 = .base (.and 29#5 29#5 5#5) := by decide
-private theorem dec_xr_add_t5  : decodeStage3 0x00F68F33#32 = .base (.add 30#5 13#5 15#5) := by decide
-private theorem dec_xr_srl_t5  : decodeStage3 0x033F5793#32 = .base (.srli 15#5 30#5 51#6) := by decide
-private theorem dec_xr_and_t5  : decodeStage3 0x005F7F33#32 = .base (.and 30#5 30#5 5#5) := by decide
-private theorem dec_xr_add_t6  : decodeStage3 0x00F70FB3#32 = .base (.add 31#5 14#5 15#5) := by decide
-private theorem dec_xr_sub_t6  : decodeStage3 0x407F8FB3#32 = .base (.sub 31#5 31#5 7#5) := by decide
-private theorem dec_xr_sra_a7  : decodeStage3 0x43FFD893#32 = .base (.srai 17#5 31#5 63#6) := by decide
-private theorem dec_xr_not_t1  : decodeStage3 0xFFF8C313#32 = .base (.xori 6#5 17#5 (-1#12)) := by decide
-private theorem dec_xr_and_a0m : decodeStage3 0x01157533#32 = .base (.and 10#5 10#5 17#5) := by decide
-private theorem dec_xr_and_g0  : decodeStage3 0x006877B3#32 = .base (.and 15#5 16#5 6#5) := by decide
-private theorem dec_xr_or_a0   : decodeStage3 0x00F56533#32 = .base (.or 10#5 10#5 15#5) := by decide
-private theorem dec_xr_and_g1  : decodeStage3 0x006E77B3#32 = .base (.and 15#5 28#5 6#5) := by decide
-private theorem dec_xr_or_a1   : decodeStage3 0x00F5E5B3#32 = .base (.or 11#5 11#5 15#5) := by decide
-private theorem dec_xr_and_g2  : decodeStage3 0x006EF7B3#32 = .base (.and 15#5 29#5 6#5) := by decide
-private theorem dec_xr_or_a2   : decodeStage3 0x00F66633#32 = .base (.or 12#5 12#5 15#5) := by decide
-private theorem dec_xr_and_g3  : decodeStage3 0x006F77B3#32 = .base (.and 15#5 30#5 6#5) := by decide
-private theorem dec_xr_or_a3   : decodeStage3 0x00F6E6B3#32 = .base (.or 13#5 13#5 15#5) := by decide
-private theorem dec_xr_and_g4  : decodeStage3 0x006FF7B3#32 = .base (.and 15#5 31#5 6#5) := by decide
-private theorem dec_xr_or_a4   : decodeStage3 0x00F76733#32 = .base (.or 14#5 14#5 15#5) := by decide
+private theorem dec_xr_add_t3  : decodeStage3 0x00F58E33#32 = .base (.add 28#5 11#5 15#5) := rfl
+private theorem dec_xr_srl_t3  : decodeStage3 0x033E5793#32 = .base (.srli 15#5 28#5 51#6) := rfl
+private theorem dec_xr_and_t3  : decodeStage3 0x005E7E33#32 = .base (.and 28#5 28#5 5#5) := rfl
+private theorem dec_xr_add_t4  : decodeStage3 0x00F60EB3#32 = .base (.add 29#5 12#5 15#5) := rfl
+private theorem dec_xr_srl_t4  : decodeStage3 0x033ED793#32 = .base (.srli 15#5 29#5 51#6) := rfl
+private theorem dec_xr_and_t4  : decodeStage3 0x005EFEB3#32 = .base (.and 29#5 29#5 5#5) := rfl
+private theorem dec_xr_add_t5  : decodeStage3 0x00F68F33#32 = .base (.add 30#5 13#5 15#5) := rfl
+private theorem dec_xr_srl_t5  : decodeStage3 0x033F5793#32 = .base (.srli 15#5 30#5 51#6) := rfl
+private theorem dec_xr_and_t5  : decodeStage3 0x005F7F33#32 = .base (.and 30#5 30#5 5#5) := rfl
+private theorem dec_xr_add_t6  : decodeStage3 0x00F70FB3#32 = .base (.add 31#5 14#5 15#5) := rfl
+private theorem dec_xr_sub_t6  : decodeStage3 0x407F8FB3#32 = .base (.sub 31#5 31#5 7#5) := rfl
+private theorem dec_xr_sra_a7  : decodeStage3 0x43FFD893#32 = .base (.srai 17#5 31#5 63#6) := rfl
+private theorem dec_xr_not_t1  : decodeStage3 0xFFF8C313#32 = .base (.xori 6#5 17#5 (-1#12)) := rfl
+private theorem dec_xr_and_a0m : decodeStage3 0x01157533#32 = .base (.and 10#5 10#5 17#5) := rfl
+private theorem dec_xr_and_g0  : decodeStage3 0x006877B3#32 = .base (.and 15#5 16#5 6#5) := rfl
+private theorem dec_xr_or_a0   : decodeStage3 0x00F56533#32 = .base (.or 10#5 10#5 15#5) := rfl
+private theorem dec_xr_and_g1  : decodeStage3 0x006E77B3#32 = .base (.and 15#5 28#5 6#5) := rfl
+private theorem dec_xr_or_a1   : decodeStage3 0x00F5E5B3#32 = .base (.or 11#5 11#5 15#5) := rfl
+private theorem dec_xr_and_g2  : decodeStage3 0x006EF7B3#32 = .base (.and 15#5 29#5 6#5) := rfl
+private theorem dec_xr_or_a2   : decodeStage3 0x00F66633#32 = .base (.or 12#5 12#5 15#5) := rfl
+private theorem dec_xr_and_g3  : decodeStage3 0x006F77B3#32 = .base (.and 15#5 30#5 6#5) := rfl
+private theorem dec_xr_or_a3   : decodeStage3 0x00F6E6B3#32 = .base (.or 13#5 13#5 15#5) := rfl
+private theorem dec_xr_and_g4  : decodeStage3 0x006FF7B3#32 = .base (.and 15#5 31#5 6#5) := rfl
+private theorem dec_xr_or_a4   : decodeStage3 0x00F76733#32 = .base (.or 14#5 14#5 15#5) := rfl
 
 private def x25519_opt_setup_inss : List Stage3Instr := [
   .base (.addi 5#5 0#5 (-1#12)), .base (.srli 5#5 5#5 13#6), .base (.addi 6#5 0#5 19#12)
@@ -2863,42 +2867,42 @@ private def ref_keccak_chi_body : List (BitVec 32) := ref_keccak_chi_words.take 
 private theorem opt_keccak_chi_words_eq : opt_keccak_chi_words = opt_keccak_chi_body ++ [0x00008067#32] := rfl
 private theorem ref_keccak_chi_words_eq : ref_keccak_chi_words = ref_keccak_chi_body ++ [0x00008067#32] := rfl
 
-private theorem dec_kc_00 : decodeStage3 0xFFF5C793#32 = .base (.xori 15#5 11#5 (-1#12)) := by decide
-private theorem dec_kc_01 : decodeStage3 0x00C7F7B3#32 = .base (.and 15#5 15#5 12#5) := by decide
-private theorem dec_kc_02 : decodeStage3 0xFFF64813#32 = .base (.xori 16#5 12#5 (-1#12)) := by decide
-private theorem dec_kc_03 : decodeStage3 0x00D87833#32 = .base (.and 16#5 16#5 13#5) := by decide
-private theorem dec_kc_04 : decodeStage3 0xFFF6C893#32 = .base (.xori 17#5 13#5 (-1#12)) := by decide
-private theorem dec_kc_05 : decodeStage3 0x00E8F8B3#32 = .base (.and 17#5 17#5 14#5) := by decide
-private theorem dec_kc_06 : decodeStage3 0xFFF74293#32 = .base (.xori 5#5 14#5 (-1#12)) := by decide
-private theorem dec_kc_07 : decodeStage3 0x00A2F2B3#32 = .base (.and 5#5 5#5 10#5) := by decide
-private theorem dec_kc_08 : decodeStage3 0xFFF54313#32 = .base (.xori 6#5 10#5 (-1#12)) := by decide
-private theorem dec_kc_09 : decodeStage3 0x00B37333#32 = .base (.and 6#5 6#5 11#5) := by decide
-private theorem dec_kc_10 : decodeStage3 0x00F54533#32 = .base (.xor 10#5 10#5 15#5) := by decide
-private theorem dec_kc_11 : decodeStage3 0x0105C5B3#32 = .base (.xor 11#5 11#5 16#5) := by decide
-private theorem dec_kc_12 : decodeStage3 0x01164633#32 = .base (.xor 12#5 12#5 17#5) := by decide
-private theorem dec_kc_13 : decodeStage3 0x0056C6B3#32 = .base (.xor 13#5 13#5 5#5) := by decide
-private theorem dec_kc_14 : decodeStage3 0x00674733#32 = .base (.xor 14#5 14#5 6#5) := by decide
+private theorem dec_kc_00 : decodeStage3 0xFFF5C793#32 = .base (.xori 15#5 11#5 (-1#12)) := rfl
+private theorem dec_kc_01 : decodeStage3 0x00C7F7B3#32 = .base (.and 15#5 15#5 12#5) := rfl
+private theorem dec_kc_02 : decodeStage3 0xFFF64813#32 = .base (.xori 16#5 12#5 (-1#12)) := rfl
+private theorem dec_kc_03 : decodeStage3 0x00D87833#32 = .base (.and 16#5 16#5 13#5) := rfl
+private theorem dec_kc_04 : decodeStage3 0xFFF6C893#32 = .base (.xori 17#5 13#5 (-1#12)) := rfl
+private theorem dec_kc_05 : decodeStage3 0x00E8F8B3#32 = .base (.and 17#5 17#5 14#5) := rfl
+private theorem dec_kc_06 : decodeStage3 0xFFF74293#32 = .base (.xori 5#5 14#5 (-1#12)) := rfl
+private theorem dec_kc_07 : decodeStage3 0x00A2F2B3#32 = .base (.and 5#5 5#5 10#5) := rfl
+private theorem dec_kc_08 : decodeStage3 0xFFF54313#32 = .base (.xori 6#5 10#5 (-1#12)) := rfl
+private theorem dec_kc_09 : decodeStage3 0x00B37333#32 = .base (.and 6#5 6#5 11#5) := rfl
+private theorem dec_kc_10 : decodeStage3 0x00F54533#32 = .base (.xor 10#5 10#5 15#5) := rfl
+private theorem dec_kc_11 : decodeStage3 0x0105C5B3#32 = .base (.xor 11#5 11#5 16#5) := rfl
+private theorem dec_kc_12 : decodeStage3 0x01164633#32 = .base (.xor 12#5 12#5 17#5) := rfl
+private theorem dec_kc_13 : decodeStage3 0x0056C6B3#32 = .base (.xor 13#5 13#5 5#5) := rfl
+private theorem dec_kc_14 : decodeStage3 0x00674733#32 = .base (.xor 14#5 14#5 6#5) := rfl
 
-private theorem dec_kcr_m0   : decodeStage3 0x00050293#32 = .base (.addi 5#5 10#5 0#12) := by decide
-private theorem dec_kcr_m1   : decodeStage3 0x00058313#32 = .base (.addi 6#5 11#5 0#12) := by decide
-private theorem dec_kcr_m2   : decodeStage3 0x00060393#32 = .base (.addi 7#5 12#5 0#12) := by decide
-private theorem dec_kcr_m3   : decodeStage3 0x00068E13#32 = .base (.addi 28#5 13#5 0#12) := by decide
-private theorem dec_kcr_m4   : decodeStage3 0x00070E93#32 = .base (.addi 29#5 14#5 0#12) := by decide
-private theorem dec_kcr_n1   : decodeStage3 0xFFF34793#32 = .base (.xori 15#5 6#5 (-1#12)) := by decide
-private theorem dec_kcr_a2   : decodeStage3 0x0077F7B3#32 = .base (.and 15#5 15#5 7#5) := by decide
-private theorem dec_kcr_x0   : decodeStage3 0x00F2C533#32 = .base (.xor 10#5 5#5 15#5) := by decide
-private theorem dec_kcr_n2   : decodeStage3 0xFFF3C793#32 = .base (.xori 15#5 7#5 (-1#12)) := by decide
-private theorem dec_kcr_a3   : decodeStage3 0x01C7F7B3#32 = .base (.and 15#5 15#5 28#5) := by decide
-private theorem dec_kcr_x1   : decodeStage3 0x00F345B3#32 = .base (.xor 11#5 6#5 15#5) := by decide
-private theorem dec_kcr_n3   : decodeStage3 0xFFFE4793#32 = .base (.xori 15#5 28#5 (-1#12)) := by decide
-private theorem dec_kcr_a4   : decodeStage3 0x01D7F7B3#32 = .base (.and 15#5 15#5 29#5) := by decide
-private theorem dec_kcr_x2   : decodeStage3 0x00F3C633#32 = .base (.xor 12#5 7#5 15#5) := by decide
-private theorem dec_kcr_n4   : decodeStage3 0xFFFEC793#32 = .base (.xori 15#5 29#5 (-1#12)) := by decide
-private theorem dec_kcr_a0   : decodeStage3 0x0057F7B3#32 = .base (.and 15#5 15#5 5#5) := by decide
-private theorem dec_kcr_x3   : decodeStage3 0x00FE46B3#32 = .base (.xor 13#5 28#5 15#5) := by decide
-private theorem dec_kcr_n0   : decodeStage3 0xFFF2C793#32 = .base (.xori 15#5 5#5 (-1#12)) := by decide
-private theorem dec_kcr_a1   : decodeStage3 0x0067F7B3#32 = .base (.and 15#5 15#5 6#5) := by decide
-private theorem dec_kcr_x4   : decodeStage3 0x00FEC733#32 = .base (.xor 14#5 29#5 15#5) := by decide
+private theorem dec_kcr_m0   : decodeStage3 0x00050293#32 = .base (.addi 5#5 10#5 0#12) := rfl
+private theorem dec_kcr_m1   : decodeStage3 0x00058313#32 = .base (.addi 6#5 11#5 0#12) := rfl
+private theorem dec_kcr_m2   : decodeStage3 0x00060393#32 = .base (.addi 7#5 12#5 0#12) := rfl
+private theorem dec_kcr_m3   : decodeStage3 0x00068E13#32 = .base (.addi 28#5 13#5 0#12) := rfl
+private theorem dec_kcr_m4   : decodeStage3 0x00070E93#32 = .base (.addi 29#5 14#5 0#12) := rfl
+private theorem dec_kcr_n1   : decodeStage3 0xFFF34793#32 = .base (.xori 15#5 6#5 (-1#12)) := rfl
+private theorem dec_kcr_a2   : decodeStage3 0x0077F7B3#32 = .base (.and 15#5 15#5 7#5) := rfl
+private theorem dec_kcr_x0   : decodeStage3 0x00F2C533#32 = .base (.xor 10#5 5#5 15#5) := rfl
+private theorem dec_kcr_n2   : decodeStage3 0xFFF3C793#32 = .base (.xori 15#5 7#5 (-1#12)) := rfl
+private theorem dec_kcr_a3   : decodeStage3 0x01C7F7B3#32 = .base (.and 15#5 15#5 28#5) := rfl
+private theorem dec_kcr_x1   : decodeStage3 0x00F345B3#32 = .base (.xor 11#5 6#5 15#5) := rfl
+private theorem dec_kcr_n3   : decodeStage3 0xFFFE4793#32 = .base (.xori 15#5 28#5 (-1#12)) := rfl
+private theorem dec_kcr_a4   : decodeStage3 0x01D7F7B3#32 = .base (.and 15#5 15#5 29#5) := rfl
+private theorem dec_kcr_x2   : decodeStage3 0x00F3C633#32 = .base (.xor 12#5 7#5 15#5) := rfl
+private theorem dec_kcr_n4   : decodeStage3 0xFFFEC793#32 = .base (.xori 15#5 29#5 (-1#12)) := rfl
+private theorem dec_kcr_a0   : decodeStage3 0x0057F7B3#32 = .base (.and 15#5 15#5 5#5) := rfl
+private theorem dec_kcr_x3   : decodeStage3 0x00FE46B3#32 = .base (.xor 13#5 28#5 15#5) := rfl
+private theorem dec_kcr_n0   : decodeStage3 0xFFF2C793#32 = .base (.xori 15#5 5#5 (-1#12)) := rfl
+private theorem dec_kcr_a1   : decodeStage3 0x0067F7B3#32 = .base (.and 15#5 15#5 6#5) := rfl
+private theorem dec_kcr_x4   : decodeStage3 0x00FEC733#32 = .base (.xor 14#5 29#5 15#5) := rfl
 
 private def opt_keccak_chi_inss : List Stage3Instr := [
   .base (.xori 15#5 11#5 (-1#12)), .base (.and 15#5 15#5 12#5), .base (.xori 16#5 12#5 (-1#12)),
@@ -3125,24 +3129,24 @@ private def ref_keccak_theta_body : List (BitVec 32) := ref_keccak_theta_words.t
 private theorem opt_keccak_theta_words_eq : opt_keccak_theta_words = opt_keccak_theta_body ++ [0x00008067#32] := rfl
 private theorem ref_keccak_theta_words_eq : ref_keccak_theta_words = ref_keccak_theta_body ++ [0x00008067#32] := rfl
 
-private theorem dec_kt_x01   : decodeStage3 0x00B54533#32 = .base (.xor 10#5 10#5 11#5) := by decide
-private theorem dec_kt_x23   : decodeStage3 0x00D64633#32 = .base (.xor 12#5 12#5 13#5) := by decide
-private theorem dec_kt_x04   : decodeStage3 0x00E54533#32 = .base (.xor 10#5 10#5 14#5) := by decide
-private theorem dec_kt_x02   : decodeStage3 0x00C54533#32 = .base (.xor 10#5 10#5 12#5) := by decide
-private theorem dec_kt_sll1  : decodeStage3 0x00151593#32 = .base (.slli 11#5 10#5 1#6) := by decide
-private theorem dec_kt_srl63 : decodeStage3 0x03F55613#32 = .base (.srli 12#5 10#5 63#6) := by decide
-private theorem dec_kt_or12  : decodeStage3 0x00C5E5B3#32 = .base (.or 11#5 11#5 12#5) := by decide
-private theorem dec_kt_x51   : decodeStage3 0x00B7C5B3#32 = .base (.xor 11#5 15#5 11#5) := by decide
+private theorem dec_kt_x01   : decodeStage3 0x00B54533#32 = .base (.xor 10#5 10#5 11#5) := rfl
+private theorem dec_kt_x23   : decodeStage3 0x00D64633#32 = .base (.xor 12#5 12#5 13#5) := rfl
+private theorem dec_kt_x04   : decodeStage3 0x00E54533#32 = .base (.xor 10#5 10#5 14#5) := rfl
+private theorem dec_kt_x02   : decodeStage3 0x00C54533#32 = .base (.xor 10#5 10#5 12#5) := rfl
+private theorem dec_kt_sll1  : decodeStage3 0x00151593#32 = .base (.slli 11#5 10#5 1#6) := rfl
+private theorem dec_kt_srl63 : decodeStage3 0x03F55613#32 = .base (.srli 12#5 10#5 63#6) := rfl
+private theorem dec_kt_or12  : decodeStage3 0x00C5E5B3#32 = .base (.or 11#5 11#5 12#5) := rfl
+private theorem dec_kt_x51   : decodeStage3 0x00B7C5B3#32 = .base (.xor 11#5 15#5 11#5) := rfl
 
-private theorem dec_ktr_x01  : decodeStage3 0x00B54833#32 = .base (.xor 16#5 10#5 11#5) := by decide
-private theorem dec_ktr_x62  : decodeStage3 0x00C84833#32 = .base (.xor 16#5 16#5 12#5) := by decide
-private theorem dec_ktr_x63  : decodeStage3 0x00D84833#32 = .base (.xor 16#5 16#5 13#5) := by decide
-private theorem dec_ktr_x64  : decodeStage3 0x00E84833#32 = .base (.xor 16#5 16#5 14#5) := by decide
-private theorem dec_ktr_sll  : decodeStage3 0x00181893#32 = .base (.slli 17#5 16#5 1#6) := by decide
-private theorem dec_ktr_srl  : decodeStage3 0x03F85293#32 = .base (.srli 5#5 16#5 63#6) := by decide
-private theorem dec_ktr_or   : decodeStage3 0x0058E8B3#32 = .base (.or 17#5 17#5 5#5) := by decide
-private theorem dec_ktr_x57  : decodeStage3 0x0117C8B3#32 = .base (.xor 17#5 15#5 17#5) := by decide
-private theorem dec_ktr_m17  : decodeStage3 0x00088593#32 = .base (.addi 11#5 17#5 0#12) := by decide
+private theorem dec_ktr_x01  : decodeStage3 0x00B54833#32 = .base (.xor 16#5 10#5 11#5) := rfl
+private theorem dec_ktr_x62  : decodeStage3 0x00C84833#32 = .base (.xor 16#5 16#5 12#5) := rfl
+private theorem dec_ktr_x63  : decodeStage3 0x00D84833#32 = .base (.xor 16#5 16#5 13#5) := rfl
+private theorem dec_ktr_x64  : decodeStage3 0x00E84833#32 = .base (.xor 16#5 16#5 14#5) := rfl
+private theorem dec_ktr_sll  : decodeStage3 0x00181893#32 = .base (.slli 17#5 16#5 1#6) := rfl
+private theorem dec_ktr_srl  : decodeStage3 0x03F85293#32 = .base (.srli 5#5 16#5 63#6) := rfl
+private theorem dec_ktr_or   : decodeStage3 0x0058E8B3#32 = .base (.or 17#5 17#5 5#5) := rfl
+private theorem dec_ktr_x57  : decodeStage3 0x0117C8B3#32 = .base (.xor 17#5 15#5 17#5) := rfl
+private theorem dec_ktr_m17  : decodeStage3 0x00088593#32 = .base (.addi 11#5 17#5 0#12) := rfl
 
 private def opt_keccak_theta_inss : List Stage3Instr := [
   .base (.xor 10#5 10#5 11#5), .base (.xor 12#5 12#5 13#5),
@@ -3308,7 +3312,7 @@ def mut_mlkem_qinv_3328_words : List (BitVec 32) :=
 private def mut_mlkem_qinv_3328_body : List (BitVec 32) := mut_mlkem_qinv_3328_words.take 8
 private theorem mut_mlkem_qinv_3328_words_eq :
     mut_mlkem_qinv_3328_words = mut_mlkem_qinv_3328_body ++ [0x00008067#32] := rfl
-private theorem dec_mut1_qinv3328 : decodeStage3 0x01A005B7#32 = .base (.lui 11#5 6656#20) := by decide
+private theorem dec_mut1_qinv3328 : decodeStage3 0x01A005B7#32 = .base (.lui 11#5 6656#20) := rfl
 
 private def mut_mlkem_qinv_3328_inss : List Stage3Instr :=
   [.base (.slli 10#5 10#5 35#6), .base (.lui 11#5 6656#20)] ++ opt_mlkem_mont_inss.drop 2
@@ -3350,7 +3354,7 @@ theorem mutant_mlkem_wrong_qinv_3328_rejected :
 def mut_mlkem_secret_blt_words : List (BitVec 32) :=
   0x00054463#32 :: opt_mlkem_barrett_words
 
-private theorem dec_mut2_blt : decodeStage3 0x00054463#32 = .base (.blt 10#5 0#5 8#13) := by decide
+private theorem dec_mut2_blt : decodeStage3 0x00054463#32 = .base (.blt 10#5 0#5 8#13) := rfl
 
 theorem mutant_mlkem_secret_branch_blt_rejected :
     checkBlockCtOk mut_mlkem_secret_blt_words MLKEM_BARRETT_SECRET_MASK = false ∧
@@ -3375,8 +3379,8 @@ def mut_x25519_fold17_words : List (BitVec 32) :=
 private def mut_x25519_fold17_body : List (BitVec 32) := mut_x25519_fold17_words.take 54
 private theorem mut_x25519_fold17_words_eq :
     mut_x25519_fold17_words = mut_x25519_fold17_body ++ [0x00008067#32] := rfl
-private theorem dec_mut3_t1_17 : decodeStage3 0x01100313#32 = .base (.addi 6#5 0#5 17#12) := by decide
-private theorem dec_mut3_a6_17 : decodeStage3 0x01150813#32 = .base (.addi 16#5 10#5 17#12) := by decide
+private theorem dec_mut3_t1_17 : decodeStage3 0x01100313#32 = .base (.addi 6#5 0#5 17#12) := rfl
+private theorem dec_mut3_a6_17 : decodeStage3 0x01150813#32 = .base (.addi 16#5 10#5 17#12) := rfl
 
 private def mut_x25519_setup_inss : List Stage3Instr := [
   .base (.addi 5#5 0#5 (-1#12)), .base (.srli 5#5 5#5 13#6), .base (.addi 6#5 0#5 17#12)
@@ -3456,7 +3460,7 @@ theorem mutant_x25519_wrong_fold_const_17_rejected :
 def mut_x25519_secret_beq_words : List (BitVec 32) :=
   0x00060463#32 :: opt_x25519_cswap_words
 
-private theorem dec_mut4_beq : decodeStage3 0x00060463#32 = .base (.beq 12#5 0#5 8#13) := by decide
+private theorem dec_mut4_beq : decodeStage3 0x00060463#32 = .base (.beq 12#5 0#5 8#13) := rfl
 
 theorem mutant_x25519_secret_cswap_branch_rejected :
     checkBlockCtOk mut_x25519_secret_beq_words X25519_CSWAP_SECRET_MASK = false ∧
@@ -3475,7 +3479,7 @@ theorem mutant_x25519_secret_cswap_branch_rejected :
 def mut_keccak_chi_secret_ld_words : List (BitVec 32) :=
   0x00053783#32 :: opt_keccak_chi_words
 
-private theorem dec_mut5_ld : decodeStage3 0x00053783#32 = .base (.ld 15#5 10#5 0#12) := by decide
+private theorem dec_mut5_ld : decodeStage3 0x00053783#32 = .base (.ld 15#5 10#5 0#12) := rfl
 
 theorem mutant_keccak_chi_secret_load_ld_rejected :
     checkBlockCtOk mut_keccak_chi_secret_ld_words KECCAK_CHI_SECRET_MASK = false ∧

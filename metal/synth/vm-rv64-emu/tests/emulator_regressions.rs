@@ -144,7 +144,8 @@ fn a_store_across_the_end_of_ram_writes_nothing() {
     assert_eq!((end - 4..end).map(|a| m.peek_ram(a).unwrap()).collect::<Vec<_>>(), [0; 4]);
 }
 
-/// A trap while `mtvec` is 0 is written to `mepc`, `mcause` and `mtval`, and the machine stays stopped, as `Stage3Isa` does.
+/// A trap while `mtvec` is 0 is written to `mepc`, `mcause` and `mtval`, and the machine stays stopped, so that the host
+/// sees it. `Stage3Isa` goes to address 0 instead.
 #[test]
 fn a_trap_without_a_handler_stops_the_machine() {
     let load = I::Ld { rd: T1, rs1: ZERO, imm: 0 };
@@ -176,16 +177,123 @@ fn a_stopped_machine_can_be_started_again() {
     assert_eq!((m.step(), m.regs[T1 as usize]), (None, 1));
 }
 
-/// Section 3.1.9: without S-mode only the enable bits of the M-mode interrupts exist, and software
-/// cannot write the pending bits of M-mode.
+/// Section 3.1.9: a bit of `mie` may be read-only 0 if its interrupt can never become pending. The emulator has no interrupts,
+/// so `mie` and `mip` are 0. Their addresses exist: a write is ignored and is no illegal instruction.
 #[test]
-fn mie_and_mip_hold_only_the_bits_of_machine_mode() {
+fn mie_and_mip_are_0_because_there_are_no_interrupts() {
     let mut m = machine(&[]);
     m.write_csr_mmode(csr::MIE, u64::MAX);
     m.write_csr_mmode(csr::MIP, u64::MAX);
     m.write_csr_mmode(csr::MSCRATCH, u64::MAX);
     let read = [csr::MIE, csr::MIP, csr::MSCRATCH].map(|address| m.read_csr_mmode(address));
-    assert_eq!(read, [0x888, 0, u64::MAX]);
+    assert_eq!(read, [0, 0, u64::MAX]);
+
+    let write = |csr| I::Csrrw { rd: ZERO, rs1: S1, csr };
+    let mut m = machine(&[write(csr::MIE), write(csr::MIP), I::Csrrs { rd: A0, rs1: ZERO, csr: csr::MIE }]);
+    (m.regs[S1 as usize], m.regs[A0 as usize]) = (u64::MAX, 1);
+    assert_eq!([m.step(), m.step(), m.step()], [None; 3]);
+    assert_eq!((m.pc, m.regs[A0 as usize]), (CODE + 12, 0));
+}
+
+/// Section 3.1.6.3: with `MPRV = 1` loads and stores of M-mode have the rights of the mode in `MPP`. Fetches keep those
+/// of M-mode, and below M-mode the bit has no effect.
+#[test]
+fn mprv_checks_loads_and_stores_with_the_mode_in_mpp() {
+    const MPRV: u64 = 1 << 17;
+    let (user, supervisor, machine_mode) = (0, 1 << 11, 3 << 11);
+    let value = 0x1122_3344_5566_7788_u64;
+    for (privilege, mstatus, allowed) in [
+        (PrivMode::Machine, MPRV | user, false),
+        (PrivMode::Machine, MPRV | supervisor, false),
+        (PrivMode::Machine, MPRV | machine_mode, true),
+        (PrivMode::Machine, user, true),
+        (PrivMode::User, MPRV | machine_mode, false),
+    ] {
+        for (insn, cause) in [
+            (I::Ld { rd: T1, rs1: S0, imm: 0 }, TrapCause::LoadAccessFault),
+            (I::Sd { rs1: S0, rs2: ZERO, imm: 0 }, TrapCause::StoreAccessFault),
+        ] {
+            let mut m = machine(&[insn]);
+            m.load_ram(DATA, &value.to_le_bytes()).unwrap();
+            // Below M-mode PMP allows no load and no store, and a fetch only for the last case, which needs it.
+            let rights = if privilege == PrivMode::User { PMP_X } else { 0 };
+            (m.pmpaddr[0], m.pmpcfg0) = (PMP_NAPOT_ALL, u64::from(PMP_A_NAPOT | rights));
+            (m.priv_mode, m.mstatus) = (privilege, mstatus);
+            m.step();
+            let context = format!("{insn:?} in {privilege:?}, mstatus {mstatus:#x}");
+            assert_eq!(trap(&m, CODE), (!allowed).then_some((cause as u64, DATA)), "{context}");
+            let is_load = cause == TrapCause::LoadAccessFault;
+            assert_eq!(m.regs[T1 as usize], if allowed && is_load { value } else { 0 }, "{context}");
+            assert_eq!(m.peek_ram(DATA), Some(if allowed && !is_load { 0 } else { 0x88 }), "{context}");
+        }
+    }
+}
+
+/// Section 3.1.16: `mtval` of a misaligned access is the address of the part that faults, here the first byte that PMP
+/// refuses. An aligned access is one part, and an access that leaves RAM is refused as a whole.
+#[test]
+fn mtval_is_the_first_byte_that_pmp_refuses() {
+    let load = |width| match width {
+        2 => I::Lh { rd: T1, rs1: S0, imm: 0 },
+        4 => I::Lw { rd: T1, rs1: S0, imm: 0 },
+        _ => I::Ld { rd: T1, rs1: S0, imm: 0 },
+    };
+    let store = |width| match width {
+        2 => I::Sh { rs1: S0, rs2: T0, imm: 0 },
+        4 => I::Sw { rs1: S0, rs2: T0, imm: 0 },
+        _ => I::Sd { rs1: S0, rs2: T0, imm: 0 },
+    };
+    let end = RAM + 0x2000;
+    for (width, address, refused, tval) in [
+        (8, DATA + 9, DATA + 12, DATA + 12),
+        (8, DATA + 13, DATA + 12, DATA + 13),
+        (8, DATA + 8, DATA + 12, DATA + 8),
+        (4, DATA + 10, DATA + 12, DATA + 12),
+        (2, DATA + 11, DATA + 12, DATA + 12),
+        (8, end - 7, end - 4, end - 7),
+    ] {
+        for (insn, cause) in [(load(width), TrapCause::LoadAccessFault), (store(width), TrapCause::StoreAccessFault)] {
+            let mut m = machine(&[insn]);
+            m.regs[S0 as usize] = address;
+            m.priv_mode = PrivMode::User;
+            (m.pmpaddr[0], m.pmpaddr[1]) = (refused >> 2, PMP_NAPOT_ALL);
+            m.pmpcfg0 = u64::from(PMP_A_NA4) | u64::from(PMP_A_NAPOT | PMP_R | PMP_W | PMP_X) << 8;
+            m.step();
+            assert_eq!(trap(&m, CODE), Some((cause as u64, tval)), "{insn:?} at {address:#x}");
+            assert!((DATA..end).all(|a| m.peek_ram(a) == Some(0)), "{insn:?} at {address:#x}");
+        }
+    }
+}
+
+/// Section 3.1.10, and "Zicsr" in the Unprivileged ISA: both counters can be written, and a write to `minstret` replaces
+/// the count of the writing instruction. As in `Stage3Isa` the next instruction reads `v + 1` from `mcycle` and `v` from
+/// `minstret`, and a trap counts in `mcycle` only.
+#[test]
+fn mcycle_and_minstret_count_from_the_written_value() {
+    const MINSTRET: u16 = 0xB02;
+    let read = |rd, csr| I::Csrrs { rd, rs1: ZERO, csr };
+    let write = |csr| I::Csrrw { rd: ZERO, rs1: S1, csr };
+    let run = |program: [I; 3], s1: u64| {
+        let mut m = machine(&program);
+        m.mtvec = CODE + 4;
+        m.regs[S1 as usize] = s1;
+        for _ in 0..3 {
+            assert_eq!(m.step(), None);
+        }
+        assert_eq!(m.cycles, 3, "the budget of `run` does not depend on the CSRs");
+        (m.regs[A0 as usize], m.regs[A1 as usize])
+    };
+    let (cycle, instret) = (read(A0, csr::MCYCLE), read(A1, MINSTRET));
+    assert_eq!(run([cycle, instret, I::Fence], 0), (1, 2));
+    assert_eq!(run([write(csr::MCYCLE), cycle, instret], 100), (101, 3));
+    assert_eq!(run([write(MINSTRET), instret, cycle], 100), (3, 100));
+    assert_eq!(run([write(csr::MCYCLE), cycle, instret], u64::MAX), (0, 3));
+    assert_eq!(run([I::Ecall, cycle, instret], 0), (2, 2));
+    // The trap that stops the machine does not count either.
+    let mut m = machine(&[I::Fence, I::Ecall]);
+    m.mtvec = 0;
+    assert!(m.step().is_none() && m.step().is_some());
+    assert_eq!([csr::MCYCLE, MINSTRET].map(|address| m.read_csr_mmode(address)), [2, 1]);
 }
 
 /// UXL has to hold a legal value from the start: 2 stands for 64 bits.
