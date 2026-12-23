@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `#![no_std]` `#![forbid(unsafe_code)]` zero-dependency `metal/tcb/vm-pcbm-auth/` (`221` SLOC) implementing constant-time dual-key Wegman-Carter $F_{P_{61}}$ MAC (`P61 = 2^61 - 1`, bit-exact with `PhysProofOS.P61Rv64Mac`) as the primary bare-metal `.pcbm` v1 envelope (`PCA1`), plus an optional detached Ed25519 wrapper hook pinning `ENGINE_ATTEST_PUBKEY`, wired directly into bare-metal `vm-stage0` (`STAGE0_AUTH_OK`).
   - Added mechanical `<2,500`-SLOC Stage-0 PCC verifier ratchet (`2,398 / <2,500` SLOC across `vm-pcbm-format` `423` + `vm-pcbm-auth` `221` + `stage0-lrat-check` `721` + `vm-isa-rv64` `788` + `vm-stage0` `245`, plus `<= 2,200` LOC Noetheron Path C-Zero ratchet and strict `#![no_std]` enforcement on `vm-isa-rv64`) in `scripts/check_trust_surface.py` and live dynamic SLOC measurement in `metal/scripts/build_metal_status.py`.
 
+### Fixed
+- **No typed proof counts in the README (`README.md`, `TRUST.md` — 2026-12-22):**
+  - The README gave the number of published proofs from this repository as `41` or `39`, and the total with `PhysProof` as `112`. There are `43` and `127`. The README now names neither number and links to the [live list](https://physproof.thisness.us/#verify). A line under the animation dates the counts in the pictures. The link target of the badge no longer contains a number either.
+  - The table of proofs lacked `leanos_superopt_chacha20` and `leanos_superopt_poly1305`.
+  - `TRUST.md` links to the results of the three proof checkers instead of saying `116/116`. It no longer has a pin for the total of both repositories, because `physproof-live` keeps that number.
+
 ### Added
 - **Deep Research Dossier `DR-20261223-C00A` & 4-Repo Deterministic Neural Compute Blueprint (`docs/research/DR-20261223-C00A_pcc_deterministic_neural_compute.md`, `docs/blueprints/2026-12-22_deterministic_neural_compute_implementation_plan.md`, `docs/README.md` — 2026-12-22):**
   - Published scrubbed Grade-B (`82%` confidence, `99%` primary ratio across `82` deduplicated sources, Gemini + Claude cross-family blind review, `7/7` resolved conflicts, `0` privacy findings) Deep Research dossier auditing `<2,500`-SLOC multi-kernel PCC gates, dynamic-batch FP16/BF16 non-determinism (`34.35%–61.5%` serving overhead vs `0-ULP` `Q4.11` integer MAC), `TOPLOC`/`GPU-CC`/`zkML`/`zk-PCC` separation of `y = f_W(x)` vs `Safe(y)`, 4 certified neural-to-deterministic compute paradigms, and the spec-sealed 4-Tier verification pyramid (`1.5%–3.5%/yr` Merkle proof churn).
@@ -24,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **65,536 open variables:** `nanoda_lib` numbers open variables with 16 bits and relies on overflow checks. Cargo ignores this setting of a dependency, so in both of our kernels the numbers started again at 0, and `False` had a proof. `nanoda-verify` and `nanoda-wasm` are now built with overflow checks.
   - Before every export, both kernels have to refuse a small forged proof of this kind and accept its honest twin. **A `target` folder from before this change fails that test.** Delete it, and the next export builds a new kernel.
   - All `41` closures pass with the new kernels, within the same limits for time and memory.
+
+### Fixed
+- **The export stops if it cannot load the public list of proofs (`scripts/export_proofs.py`, `scripts/test_export_proofs_gate.py` — 2026-12-22):** Publishing replaces the list on the site with a new one: the `PhysProof` entries of the old list plus the `41` closures of this repository. If the old list could not be loaded, the export only printed a warning, or nothing at all, and went on with three built-in `PhysProof` entries. The site would then have listed `44` proofs instead of `127`, and the next export would have started from this short list. The last `25` runs were not affected.
+  - The built-in entries are gone. Without the list, the export ends with an error and leaves no `proofs.json` behind, not even one from an earlier export. `--publish-only` then uploads nothing.
+  - Closures, checksums and the Wasm report are written before that, as usual. To export without network access, pass a copy of the list with `--merge-manifest`.
 
 ### Changed
 - **Constitutional Model Policy — `Gemini Carbon` Research Scope & `Gemini Neon (XHigh)` Default (`scripts/system_sim_ledger.py`, `os/scripts/test_system_sim_ledger.py`, `AGENTS.md` — 2026-12-22):** Upgraded `DEFAULT_SYSTEM_POLICY_MODEL` to `Gemini Neon (XHigh)` for formalization, CEGIS superoptimization, swarms, and audits; added `run_scope="research"` authorizing `Gemini Carbon` strictly for research/reconnaissance while rejecting `Carbon` fail-closed in `standard` and `corpus_module_swarm`; kept `Gemini Helium` restricted to `>= 50`-module `corpus_module_swarm` runs and `Argon`/`Flash`/`Hydrogen`/`7B` hard-banned across all scopes.
