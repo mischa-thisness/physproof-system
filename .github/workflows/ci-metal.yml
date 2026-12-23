@@ -6,11 +6,13 @@ on:
     paths:
       - 'metal/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
       - '.github/workflows/ci-metal.yml'
   pull_request:
     paths:
       - 'metal/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
       - '.github/workflows/ci-metal.yml'
   workflow_dispatch:
 

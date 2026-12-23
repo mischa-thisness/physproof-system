@@ -14,6 +14,7 @@ defaultTargets = [
   "PhysProofOS.SuperoptRomSplice",
   "PhysProofOS.SuperoptCryptoCerts",
   "PhysProofOS.SuperoptChaChaPoly",
+  "PhysProofOS.SuperoptPQC",
   "PhysProofOS.Stage3Sv39Ipc",
   "PhysProofOS.Stage0LratValidation"
 ]
@@ -38,6 +39,7 @@ roots = [
   "PhysProofOS.SuperoptRomSplice",
   "PhysProofOS.SuperoptCryptoCerts",
   "PhysProofOS.SuperoptChaChaPoly",
+  "PhysProofOS.SuperoptPQC",
   "PhysProofOS.Stage3Sv39Ipc",
   "PhysProofOS.Stage0LratValidation"
 ]

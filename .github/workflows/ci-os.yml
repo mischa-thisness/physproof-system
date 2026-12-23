@@ -8,6 +8,10 @@ on:
       - 'os/**'
       - 'os-aeneas/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
+      - 'scripts/proof_gate.py'
+      - 'scripts/test_proof_gate.py'
+      - 'scripts/audit_env.lean'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
@@ -18,6 +22,10 @@ on:
       - 'os/**'
       - 'os-aeneas/**'
       - 'scripts/check_trust_surface.py'
+      - 'scripts/lean_packages.py'
+      - 'scripts/proof_gate.py'
+      - 'scripts/test_proof_gate.py'
+      - 'scripts/audit_env.lean'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
       - 'lean-toolchain'
@@ -427,6 +435,11 @@ jobs:
           print(f"Axiom gate PASSED: {len(blocks)}/259 theorems strictly within {sorted(allowed)}")
           PY
           python3 ../scripts/run_epistemic_sweep.py --pkg os --self-test
+
+      - name: Audit axioms and replay the kernel for every isa/ and os/ module; reject forged proofs
+        run: |
+          python3 ../scripts/test_proof_gate.py
+          python3 ../scripts/proof_gate.py --pkg isa --pkg os
 
       - name: Test #![no_std] Rust firmware crate & verify live rustc 1.100.0 RV64GC binary parity (12/12 functions)
         run: |
