@@ -288,6 +288,8 @@ class StatusTests(EvidenceDirCase):
             "x86_64-stage0": "3 B ROM · 3000 B .pcbm · ",
         }.items():
             self.assertTrue(metrics[ident].startswith(start), metrics[ident])
+        texts = " ".join(s["layer"] + " " + s["proof_surface"] for s in doc["subsystems"])
+        self.assertNotRegex(texts, r"(?i)\d+ (axioms|floats|external deps|mutants)|\d+-insn")
 
     def test_self_test(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
