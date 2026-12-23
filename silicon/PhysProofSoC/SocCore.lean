@@ -87,6 +87,15 @@ def isSmodeExtCsr (csr : BitVec 12) : Bool :=
 def isSocExtensionCsr (csr : BitVec 12) : Bool :=
   isSocTelemetryCsr csr || isSmodeExtCsr csr
 
+/-- The CSRs of the core: those of the ISA model and the two telemetry CSRs. An access to any other CSR is
+    an illegal instruction. -/
+def socCsrExists (csr : BitVec 12) : Bool :=
+  csrExists csr || isSocTelemetryCsr csr
+
+/-- `mstatus` after `sret`: `SIE = SPIE`, `SPIE = 1`, `SPP = U` and `MPRV = 0`. -/
+def mstatusSret (m : BitVec 64) : BitVec 64 :=
+  (m &&& ~~~0x20122#64) ||| 0x20#64 ||| ((m &&& 0x20#64) >>> 4)
+
 /-! ### Verified `custom-0` (`0x0B`), Extended RV64M & S-Mode Encoders and Decoder -/
 
 /-- Standard RISC-V `custom-0` major opcode (`0b0001011 = 0x0B`). -/
@@ -340,11 +349,11 @@ def readSocCsr (s : SocState) (stf : Stage3State) (csr : BitVec 12) : BitVec 64 
 def writeSocCsr (s : SocState) (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) :
     Stage3State × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 :=
   if csr == CSR_SSTATUS then
-    ({ st with mstatus := (st.mstatus &&& ~~~SSTATUS_MASK) ||| (v &&& SSTATUS_MASK) },
+    ({ st with mstatus := legalMstatus st.mstatus ((st.mstatus &&& ~~~SSTATUS_MASK) ||| (v &&& SSTATUS_MASK)) },
       s.stvec, s.sscratch, s.sepc, s.scause, s.stval)
-  else if csr == CSR_STVEC then (st, v, s.sscratch, s.sepc, s.scause, s.stval)
+  else if csr == CSR_STVEC then (st, legalTvec s.stvec v, s.sscratch, s.sepc, s.scause, s.stval)
   else if csr == CSR_SSCRATCH then (st, s.stvec, v, s.sepc, s.scause, s.stval)
-  else if csr == CSR_SEPC then (st, s.stvec, s.sscratch, v, s.scause, s.stval)
+  else if csr == CSR_SEPC then (st, s.stvec, s.sscratch, legalEpc v, s.scause, s.stval)
   else if csr == CSR_SCAUSE then (st, s.stvec, s.sscratch, s.sepc, v, s.stval)
   else if csr == CSR_STVAL then (st, s.stvec, s.sscratch, s.sepc, s.scause, v)
   else (writeCsr3 st csr v, s.stvec, s.sscratch, s.sepc, s.scause, s.stval)
@@ -546,28 +555,43 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   | .auipc rd imm20 =>
     mkOutcome s { writeReg3 stf rd (pc + (imm20 ++ 0#12).signExtend 64) with pc := nextPc } rd
   | .jal rd off =>
-    mkOutcome s { writeReg3 stf rd nextPc with pc := pc + off.signExtend 64 } rd
+    let target := pc + off.signExtend 64
+    if jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { writeReg3 stf rd nextPc with pc := target } rd
   | .jalr rd rs1 imm12 =>
     let target := (readReg3 stf rs1 + imm12.signExtend 64) &&& ~~~1#64
-    mkOutcome s { writeReg3 stf rd nextPc with pc := target } rd
+    if jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { writeReg3 stf rd nextPc with pc := target } rd
   | .beq rs1 rs2 off =>
     let take := readReg3 stf rs1 == readReg3 stf rs2
-    mkOutcome s { stf with pc := if take then pc + off.signExtend 64 else nextPc }
+    let target := pc + off.signExtend 64
+    if take && jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { stf with pc := if take then target else nextPc }
   | .bne rs1 rs2 off =>
     let take := readReg3 stf rs1 != readReg3 stf rs2
-    mkOutcome s { stf with pc := if take then pc + off.signExtend 64 else nextPc }
+    let target := pc + off.signExtend 64
+    if take && jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { stf with pc := if take then target else nextPc }
   | .blt rs1 rs2 off =>
     let take := BitVec.slt (readReg3 stf rs1) (readReg3 stf rs2)
-    mkOutcome s { stf with pc := if take then pc + off.signExtend 64 else nextPc }
+    let target := pc + off.signExtend 64
+    if take && jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { stf with pc := if take then target else nextPc }
   | .bge rs1 rs2 off =>
     let take := !BitVec.slt (readReg3 stf rs1) (readReg3 stf rs2)
-    mkOutcome s { stf with pc := if take then pc + off.signExtend 64 else nextPc }
+    let target := pc + off.signExtend 64
+    if take && jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { stf with pc := if take then target else nextPc }
   | .bltu rs1 rs2 off =>
     let take := BitVec.ult (readReg3 stf rs1) (readReg3 stf rs2)
-    mkOutcome s { stf with pc := if take then pc + off.signExtend 64 else nextPc }
+    let target := pc + off.signExtend 64
+    if take && jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { stf with pc := if take then target else nextPc }
   | .bgeu rs1 rs2 off =>
     let take := !BitVec.ult (readReg3 stf rs1) (readReg3 stf rs2)
-    mkOutcome s { stf with pc := if take then pc + off.signExtend 64 else nextPc }
+    let target := pc + off.signExtend 64
+    if take && jumpMisaligned target then mkOutcome s (trap3 stf CAUSE_FETCH_MISALIGNED target)
+    else mkOutcome s { stf with pc := if take then target else nextPc }
   | .lb  rd rs1 imm12 => hwDoLoad s stf nextPc rd (readReg3 stf rs1 + imm12.signExtend 64) 1 true
   | .lbu rd rs1 imm12 => hwDoLoad s stf nextPc rd (readReg3 stf rs1 + imm12.signExtend 64) 1 false
   | .lh  rd rs1 imm12 => hwDoLoad s stf nextPc rd (readReg3 stf rs1 + imm12.signExtend 64) 2 true
@@ -625,7 +649,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   | .and rd rs1 rs2 =>
     mkOutcome s { writeReg3 stf rd (readReg3 stf rs1 &&& readReg3 stf rs2) with pc := nextPc } rd
   | .csrrw rd rs1 csr =>
-    if stf.privMode < csrMinPriv csr || csrReadOnly csr then
+    if stf.privMode < csrMinPriv csr || csrReadOnly csr || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
@@ -634,7 +658,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       mkOutcome s { st2 with pc := nextPc } rd
         (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
   | .csrrs rd rs1 csr =>
-    if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) then
+    if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old  := readSocCsr s stf csr
@@ -647,7 +671,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       else
         mkOutcome s { st2 with pc := nextPc } rd
   | .csrrc rd rs1 csr =>
-    if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) then
+    if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old  := readSocCsr s stf csr
@@ -660,7 +684,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       else
         mkOutcome s { st2 with pc := nextPc } rd
   | .csrrwi rd zimm csr =>
-    if stf.privMode < csrMinPriv csr || csrReadOnly csr then
+    if stf.privMode < csrMinPriv csr || csrReadOnly csr || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
@@ -668,7 +692,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       mkOutcome s { st2 with pc := nextPc } rd
         (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
   | .csrrsi rd zimm csr =>
-    if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) then
+    if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
@@ -680,7 +704,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       else
         mkOutcome s { st2 with pc := nextPc } rd
   | .csrrci rd zimm csr =>
-    if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) then
+    if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
@@ -709,8 +733,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let mpp : BitVec 2 := stf.mstatus.extractLsb' 11 2
-      let newMstatus := stf.mstatus &&& ~~~0x1800#64
-      mkOutcome s { stf with privMode := mpp, mstatus := newMstatus, pc := stf.mepc }
+      mkOutcome s { stf with privMode := mpp, mstatus := mstatusMret stf.mstatus, pc := legalEpc stf.mepc }
   | .illegal _ =>
     mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
 
@@ -855,8 +878,7 @@ def execDatapath (s : SocState) : ExecOutcome :=
         mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
       else
         let spp : BitVec 2 := if stf.mstatus.getLsbD 8 then PRIV_S else PRIV_U
-        let newMstatus := stf.mstatus &&& ~~~0x100#64
-        mkOutcome s { stf with privMode := spp, mstatus := newMstatus, pc := s.sepc }
+        mkOutcome s { stf with privMode := spp, mstatus := mstatusSret stf.mstatus, pc := legalEpc s.sepc }
     | .ppMac61 rd rs1 rs2 rs3 =>
       let tag := hwMac61 (readReg3 stf rs1) (readReg3 stf rs2) (readReg3 stf rs3)
       mkOutcome s { writeReg3 stf rd tag with pc := nextPc } rd
