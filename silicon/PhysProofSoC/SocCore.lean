@@ -54,18 +54,6 @@ def MAC61_VERIFY_ADDR : BitVec 64 := 0x10001028#64
 /-- 1-cycle hardware Vault slot zeroizer MMIO strobe (M-mode only). -/
 def VAULT_ZEROIZE_ADDR : BitVec 64 := 0x10001040#64
 
-/-- Standard RISC-V Supervisor-mode CSR addresses (Privileged Spec v1.12 §4.1). -/
-def CSR_SSTATUS  : BitVec 12 := 0x100#12
-def CSR_STVEC    : BitVec 12 := 0x105#12
-def CSR_SSCRATCH : BitVec 12 := 0x140#12
-def CSR_SEPC     : BitVec 12 := 0x141#12
-def CSR_SCAUSE   : BitVec 12 := 0x142#12
-def CSR_STVAL    : BitVec 12 := 0x143#12
-
-/-- The bits of `mstatus` that `sstatus` shows: the high bit of UXL, MXR, SUM, XS, FS, SPP, SPIE and SIE.
-    A write changes only MXR, SUM, SPP, SPIE and SIE, because `legalMstatus` keeps the others. -/
-def SSTATUS_MASK : BitVec 64 := 0x00000002000DE122#64
-
 /-- Custom M-mode read-only Landauer bit-erasure & Hamming-toggle telemetry CSRs.
     Bits `[11:8] = 0b1011`: bits `[9:8] = 11` (`PRIV_M` minimum privilege). -/
 def CSR_MERASURE : BitVec 12 := 0xBC0#12
@@ -79,23 +67,14 @@ def inSocMmio (a : BitVec 64) : Bool :=
 def isSocTelemetryCsr (csr : BitVec 12) : Bool :=
   csr == CSR_MERASURE || csr == CSR_MTOGGLE
 
-/-- Predicate identifying an S-mode CSR tracked beyond `Stage3State`. -/
-def isSmodeExtCsr (csr : BitVec 12) : Bool :=
-  csr == CSR_SSTATUS || csr == CSR_STVEC || csr == CSR_SSCRATCH ||
-  csr == CSR_SEPC || csr == CSR_SCAUSE || csr == CSR_STVAL
-
 /-- Predicate identifying any SoC extension CSR not handled by `PhysProofISA.Stage3Isa.readCsr3/writeCsr3`. -/
 def isSocExtensionCsr (csr : BitVec 12) : Bool :=
-  isSocTelemetryCsr csr || isSmodeExtCsr csr
+  isSocTelemetryCsr csr
 
 /-- The CSRs of the core: those of the ISA model and the two telemetry CSRs. An access to any other CSR is
     an illegal instruction. -/
 def socCsrExists (csr : BitVec 12) : Bool :=
   csrExists csr || isSocTelemetryCsr csr
-
-/-- `mstatus` after `sret`: `SIE = SPIE`, `SPIE = 1`, `SPP = U` and `MPRV = 0`. -/
-def mstatusSret (m : BitVec 64) : BitVec 64 :=
-  (m &&& ~~~0x20122#64) ||| 0x20#64 ||| ((m &&& 0x20#64) >>> 4)
 
 /-! ### Verified `custom-0` (`0x0B`), Extended RV64M & S-Mode Encoders and Decoder -/
 
@@ -113,37 +92,10 @@ def encPpMac61 (rd rs1 rs2 rs3 : BitVec 5) : BitVec 32 :=
 def encPpZeroize (rd rs1 : BitVec 5) : BitVec 32 :=
   0b0000000#7 ++ 0#5 ++ rs1 ++ 0b001#3 ++ rd ++ OPCODE_CUSTOM0
 
-private def encOpM (opcode : BitVec 7) (funct3 : BitVec 3) (rd rs1 rs2 : BitVec 5) : BitVec 32 :=
-  0b0000001#7 ++ rs2 ++ rs1 ++ funct3 ++ rd ++ opcode
-
-def encMulh   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0110011#7 0b001#3 rd rs1 rs2
-def encMulhsu (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0110011#7 0b010#3 rd rs1 rs2
-def encDiv    (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0110011#7 0b100#3 rd rs1 rs2
-def encRem    (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0110011#7 0b110#3 rd rs1 rs2
-def encMulw   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0111011#7 0b000#3 rd rs1 rs2
-def encDivw   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0111011#7 0b100#3 rd rs1 rs2
-def encDivuw  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0111011#7 0b101#3 rd rs1 rs2
-def encRemw   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0111011#7 0b110#3 rd rs1 rs2
-def encRemuw  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOpM 0b0111011#7 0b111#3 rd rs1 rs2
-
-/-- Supervisor trap return `SRET` (`0x1020_0073`, RISC-V Privileged Spec §3.3.2). -/
-def encSret : BitVec 32 := 0x10200073#32
 
 /-- Complete `PhysProof-SoC v0.2` decoded instruction AST extending `PhysProofISA.Stage3Isa.Stage3Instr`. -/
 inductive SocInstr where
   | stage3    (i : Stage3Instr)
-  -- Extended RV64M (completing the full RISC-V M standard extension alongside Stage3Isa)
-  | mulh      (rd rs1 rs2 : BitVec 5)
-  | mulhsu    (rd rs1 rs2 : BitVec 5)
-  | div       (rd rs1 rs2 : BitVec 5)
-  | rem       (rd rs1 rs2 : BitVec 5)
-  | mulw      (rd rs1 rs2 : BitVec 5)
-  | divw      (rd rs1 rs2 : BitVec 5)
-  | divuw     (rd rs1 rs2 : BitVec 5)
-  | remw      (rd rs1 rs2 : BitVec 5)
-  | remuw     (rd rs1 rs2 : BitVec 5)
-  -- Supervisor trap return
-  | sret
   -- Verified custom-0 (0x0B) Hardware ISA Instructions
   | ppMac61   (rd rs1 rs2 rs3 : BitVec 5)
   | ppZeroize (rd rs1 : BitVec 5)
@@ -167,21 +119,6 @@ def decodeSoc (w : BitVec 32) : SocInstr :=
       .ppZeroize rd rs1
     else
       .stage3 (.base (.illegal w))
-  else if w == encSret then
-    .sret
-  else if opcode == 0b0110011#7 && funct7 == 0b0000001#7 then
-    if funct3 == 0b001#3 then .mulh rd rs1 rs2
-    else if funct3 == 0b010#3 then .mulhsu rd rs1 rs2
-    else if funct3 == 0b100#3 then .div rd rs1 rs2
-    else if funct3 == 0b110#3 then .rem rd rs1 rs2
-    else .stage3 (decodeStage3 w)
-  else if opcode == 0b0111011#7 && funct7 == 0b0000001#7 then
-    if funct3 == 0b000#3 then .mulw rd rs1 rs2
-    else if funct3 == 0b100#3 then .divw rd rs1 rs2
-    else if funct3 == 0b101#3 then .divuw rd rs1 rs2
-    else if funct3 == 0b110#3 then .remw rd rs1 rs2
-    else if funct3 == 0b111#3 then .remuw rd rs1 rs2
-    else .stage3 (.base (.illegal w))
   else
     .stage3 (decodeStage3 w)
 
@@ -237,7 +174,7 @@ def toSecureState (st : Stage3State) : SecureState :=
   , mstatus := st.mstatus, mtvec := st.mtvec, mepc := st.mepc
   , mcause := st.mcause, mtval := st.mtval, satp := st.satp
   , mcycle := st.mcycle, privMode := st.privMode, uartTx := st.uartTx
-  , halted := st.halted, trapped := st.trapped }
+  , halted := st.halted, trapped := st.trapped, aux := st.aux }
 
 /-! ### Synchronous FSM Phases, Fetch Status, Observable Hardware Wires & Full SoC State -/
 
@@ -292,11 +229,6 @@ structure SocState where
   pendingMacK2    : BitVec 64   := 0#64
   pendingMacMsg   : BitVec 64   := 0#64
   pendingMacExp   : BitVec 64   := 0#64
-  pendingStvec    : BitVec 64   := 0#64
-  pendingSscratch : BitVec 64   := 0#64
-  pendingSepc     : BitVec 64   := 0#64
-  pendingScause   : BitVec 64   := 0#64
-  pendingStval    : BitVec 64   := 0#64
   pendingErasures : Nat         := 0
   pendingToggles  : Nat         := 0
   pendingUartV    : Bool        := false
@@ -306,12 +238,6 @@ structure SocState where
   macK2           : BitVec 64   := 0#64
   macMsg          : BitVec 64   := 0#64
   macExp          : BitVec 64   := 0#64
-  -- Supervisor CSRs (S-mode)
-  stvec           : BitVec 64   := 0#64
-  sscratch        : BitVec 64   := 0#64
-  sepc            : BitVec 64   := 0#64
-  scause          : BitVec 64   := 0#64
-  stval           : BitVec 64   := 0#64
   -- Hardware Landauer & switching counters
   merasure        : Nat         := 0
   mtoggle         : Nat         := 0
@@ -337,27 +263,7 @@ def mkStage3SocState (mRom domACode domBCode : List (BitVec 32)) : SocState :=
 def readSocCsr (s : SocState) (stf : Stage3State) (csr : BitVec 12) : BitVec 64 :=
   if csr == CSR_MERASURE then BitVec.ofNat 64 s.merasure
   else if csr == CSR_MTOGGLE then BitVec.ofNat 64 s.mtoggle
-  else if csr == CSR_SSTATUS then stf.mstatus &&& SSTATUS_MASK
-  else if csr == CSR_STVEC then s.stvec
-  else if csr == CSR_SSCRATCH then s.sscratch
-  else if csr == CSR_SEPC then s.sepc
-  else if csr == CSR_SCAUSE then s.scause
-  else if csr == CSR_STVAL then s.stval
   else readCsr3 stf csr
-
-/-- Write a CSR, updating either `Stage3State` (via `writeCsr3` with 8-entry PMP locks)
-    or the S-mode CSR latches (`stvec`/`sscratch`/`sepc`/`scause`/`stval`). -/
-def writeSocCsr (s : SocState) (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) :
-    Stage3State × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 × BitVec 64 :=
-  if csr == CSR_SSTATUS then
-    ({ st with mstatus := legalMstatus st.mstatus ((st.mstatus &&& ~~~SSTATUS_MASK) ||| (v &&& SSTATUS_MASK)) },
-      s.stvec, s.sscratch, s.sepc, s.scause, s.stval)
-  else if csr == CSR_STVEC then (st, legalTvec s.stvec v, s.sscratch, s.sepc, s.scause, s.stval)
-  else if csr == CSR_SSCRATCH then (st, s.stvec, v, s.sepc, s.scause, s.stval)
-  else if csr == CSR_SEPC then (st, s.stvec, s.sscratch, legalEpc v, s.scause, s.stval)
-  else if csr == CSR_SCAUSE then (st, s.stvec, s.sscratch, s.sepc, v, s.stval)
-  else if csr == CSR_STVAL then (st, s.stvec, s.sscratch, s.sepc, s.scause, v)
-  else (writeCsr3 st csr v, s.stvec, s.sscratch, s.sepc, s.scause, s.stval)
 
 /-- Result of executing the `exec` phase combinational/memory datapath. -/
 structure ExecOutcome where
@@ -366,11 +272,6 @@ structure ExecOutcome where
   nextMacK2     : BitVec 64
   nextMacMsg    : BitVec 64
   nextMacExp    : BitVec 64
-  nextStvec     : BitVec 64
-  nextSscratch  : BitVec 64
-  nextSepc      : BitVec 64
-  nextScause    : BitVec 64
-  nextStval     : BitVec 64
   vaultCe       : Bool
   vaultWe       : Bool
   vaultRdata    : BitVec 64
@@ -405,14 +306,9 @@ def mkOutcome (s : SocState) (next : Stage3State) (rd : BitVec 5 := 0#5)
     (vzero macAct c0Act uValid : Bool := false) (uByte : BitVec 8 := 0#8)
     (k1 : BitVec 64 := s.macK1) (k2 : BitVec 64 := s.macK2)
     (msg : BitVec 64 := s.macMsg) (exp : BitVec 64 := s.macExp)
-    (stvec : BitVec 64 := s.stvec) (sscratch : BitVec 64 := s.sscratch)
-    (sepc : BitVec 64 := s.sepc) (scause : BitVec 64 := s.scause)
-    (stval : BitVec 64 := s.stval)
     (extraE extraT : Nat := 0) : ExecOutcome :=
   let d := computeCommitDeltas s.arch next rd
   { nextArch := next, nextMacK1 := k1, nextMacK2 := k2, nextMacMsg := msg, nextMacExp := exp
-  , nextStvec := stvec, nextSscratch := sscratch, nextSepc := sepc
-  , nextScause := scause, nextStval := stval
   , vaultCe := vce, vaultWe := vwe, vaultRdata := vrdata, vaultZeroize := vzero
   , mac61Active := macAct, custom0Active := c0Act
   , uartTxValid := uValid, uartTxByte := uByte
@@ -422,7 +318,7 @@ def mkOutcome (s : SocState) (next : Stage3State) (rd : BitVec 5 := 0#5)
     Returns `(optVal, vaultCe, vaultRdataBus, mac61Active)`. -/
 def hwLoad64Phys (s : SocState) (stw : Stage3State) (pa : BitVec 64) :
     Option (BitVec 64) × Bool × BitVec 64 × Bool :=
-  if stw.privMode == PRIV_M && inSocMmio pa then
+  if effectivePriv stw.privMode stw.mstatus == PRIV_M && inSocMmio pa then
     if pa == MAC61_K1_ADDR then (some s.macK1, false, 0#64, true)
     else if pa == MAC61_K2_ADDR then (some s.macK2, false, 0#64, true)
     else if pa == MAC61_MSG_ADDR then (some s.macMsg, false, 0#64, true)
@@ -445,10 +341,10 @@ def hwLoad64Phys (s : SocState) (stw : Stage3State) (pa : BitVec 64) :
     translation, 8-entry PMP defense-in-depth, physical `vaultCe` gating, and MAC61 MMIO. -/
 def hwDoLoad (s : SocState) (stf : Stage3State) (nextPc : BitVec 64) (rd : BitVec 5)
     (va : BitVec 64) (width : Nat) (signed : Bool) : ExecOutcome :=
-  let stw := bumpWalk stf
-  match translateStage3 stw va width .read with
+  let stw := bumpDataWalk stf
+  match translateStage3 stw.dataView va width .read with
   | .pageFault   => mkOutcome s (trap3 stw CAUSE_LOAD_PAGE_FAULT va)
-  | .accessFault => mkOutcome s (trap3 stw CAUSE_LOAD_FAULT va)
+  | .accessFault => mkOutcome s (trap3 stw CAUSE_LOAD_FAULT (accessFaultAddr3 stw.dataView va width .read))
   | .misaligned  => mkOutcome s (trap3 stw CAUSE_LOAD_MISALIGNED va)
   | .ok pa =>
     match width with
@@ -496,10 +392,10 @@ def hwDoLoad (s : SocState) (stf : Stage3State) (nextPc : BitVec 64) (rd : BitVe
     PMP defense-in-depth, physical `vaultCe`/`vaultWe` gating, Vault Zeroizer MMIO, and MAC61 MMIO. -/
 def hwDoStore (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
     (va val : BitVec 64) (width : Nat) : ExecOutcome :=
-  let stw := bumpWalk stf
-  match translateStage3 stw va width .write with
+  let stw := bumpDataWalk stf
+  match translateStage3 stw.dataView va width .write with
   | .pageFault   => mkOutcome s (trap3 stw CAUSE_STORE_PAGE_FAULT va)
-  | .accessFault => mkOutcome s (trap3 stw CAUSE_STORE_FAULT va)
+  | .accessFault => mkOutcome s (trap3 stw CAUSE_STORE_FAULT (accessFaultAddr3 stw.dataView va width .write))
   | .misaligned  => mkOutcome s (trap3 stw CAUSE_STORE_MISALIGNED va)
   | .ok pa =>
     match width with
@@ -528,11 +424,11 @@ def hwDoStore (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
           (vce := vce) (vwe := vce)
       else mkOutcome s (trap3 stw CAUSE_STORE_FAULT va)
     | 8 =>
-      if stw.privMode == PRIV_M && pa == VAULT_ZEROIZE_ADDR then
+      if effectivePriv stw.privMode stw.mstatus == PRIV_M && pa == VAULT_ZEROIZE_ADDR then
         let (mem', eZ, tZ) := hwZeroizeVaultSlot stw.mem val
         mkOutcome s { stw with mem := mem', pc := nextPc }
           (vce := true) (vwe := true) (vzero := true) (extraE := eZ) (extraT := tZ)
-      else if stw.privMode == PRIV_M && inSocMmio pa then
+      else if effectivePriv stw.privMode stw.mstatus == PRIV_M && inSocMmio pa then
         let k1'  := if pa == MAC61_K1_ADDR  then val else s.macK1
         let k2'  := if pa == MAC61_K2_ADDR  then val else s.macK2
         let msg' := if pa == MAC61_MSG_ADDR then val else s.macMsg
@@ -650,70 +546,64 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   | .and rd rs1 rs2 =>
     mkOutcome s { writeReg3 stf rd (readReg3 stf rs1 &&& readReg3 stf rs2) with pc := nextPc } rd
   | .csrrw rd rs1 csr =>
-    if stf.privMode < csrMinPriv csr || csrReadOnly csr || !socCsrExists csr then
+    if stf.privMode < csrPriv stf.mstatus csr || csrReadOnly csr || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
       let nw  := readReg3 stf rs1
-      let (st2, stv, ssc, sep, sca, stvl) := writeSocCsr s (writeReg3 stf rd old) csr nw
+      let st2 := writeCsr3 (writeReg3 stf rd old) csr nw
       mkOutcome s { st2 with pc := nextPc } rd
-        (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
   | .csrrs rd rs1 csr =>
-    if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !socCsrExists csr then
+    if stf.privMode < csrPriv stf.mstatus csr || (rs1 != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old  := readSocCsr s stf csr
       let mask := readReg3 stf rs1
       let st2  := writeReg3 stf rd old
       if rs1 != 0#5 then
-        let (st3, stv, ssc, sep, sca, stvl) := writeSocCsr s st2 csr (old ||| mask)
+        let st3 := writeCsr3 st2 csr (old ||| mask)
         mkOutcome s { st3 with pc := nextPc } rd
-          (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
       else
         mkOutcome s { st2 with pc := nextPc } rd
   | .csrrc rd rs1 csr =>
-    if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !socCsrExists csr then
+    if stf.privMode < csrPriv stf.mstatus csr || (rs1 != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old  := readSocCsr s stf csr
       let mask := readReg3 stf rs1
       let st2  := writeReg3 stf rd old
       if rs1 != 0#5 then
-        let (st3, stv, ssc, sep, sca, stvl) := writeSocCsr s st2 csr (old &&& ~~~mask)
+        let st3 := writeCsr3 st2 csr (old &&& ~~~mask)
         mkOutcome s { st3 with pc := nextPc } rd
-          (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
       else
         mkOutcome s { st2 with pc := nextPc } rd
   | .csrrwi rd zimm csr =>
-    if stf.privMode < csrMinPriv csr || csrReadOnly csr || !socCsrExists csr then
+    if stf.privMode < csrPriv stf.mstatus csr || csrReadOnly csr || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
-      let (st2, stv, ssc, sep, sca, stvl) := writeSocCsr s (writeReg3 stf rd old) csr (zimm.zeroExtend 64)
+      let st2 := writeCsr3 (writeReg3 stf rd old) csr (zimm.zeroExtend 64)
       mkOutcome s { st2 with pc := nextPc } rd
-        (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
   | .csrrsi rd zimm csr =>
-    if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !socCsrExists csr then
+    if stf.privMode < csrPriv stf.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
       let st2 := writeReg3 stf rd old
       if zimm != 0#5 then
-        let (st3, stv, ssc, sep, sca, stvl) := writeSocCsr s st2 csr (old ||| zimm.zeroExtend 64)
+        let st3 := writeCsr3 st2 csr (old ||| zimm.zeroExtend 64)
         mkOutcome s { st3 with pc := nextPc } rd
-          (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
       else
         mkOutcome s { st2 with pc := nextPc } rd
   | .csrrci rd zimm csr =>
-    if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !socCsrExists csr then
+    if stf.privMode < csrPriv stf.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !socCsrExists csr then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       let old := readSocCsr s stf csr
       let st2 := writeReg3 stf rd old
       if zimm != 0#5 then
-        let (st3, stv, ssc, sep, sca, stvl) := writeSocCsr s st2 csr (old &&& ~~~(zimm.zeroExtend 64))
+        let st3 := writeCsr3 st2 csr (old &&& ~~~(zimm.zeroExtend 64))
         mkOutcome s { st3 with pc := nextPc } rd
-          (stvec := stv) (sscratch := ssc) (sepc := sep) (scause := sca) (stval := stvl)
       else
         mkOutcome s { st2 with pc := nextPc } rd
   | .ecall =>
@@ -725,7 +615,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   | .ebreak =>
     mkOutcome s (trap3 stf CAUSE_BREAKPOINT 0#64)
   | .wfi =>
-    if stf.privMode == PRIV_U then
+    if wfiIllegal stf.privMode stf.mstatus then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       mkOutcome s { stf with halted := true, pc := nextPc }
@@ -744,10 +634,16 @@ def execStage3Insn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   match insn with
   | .fence => mkOutcome s { stf with pc := nextPc }
   | .sfenceVma _ _ =>
-    if stf.privMode == PRIV_U then
+    if sfenceIllegal stf.privMode stf.mstatus then
       mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
     else
       mkOutcome s { stf with pc := nextPc }
+  | .sret =>
+    if sretIllegal stf.privMode stf.mstatus then
+      mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
+    else
+      let spp : BitVec 2 := if stf.mstatus.getLsbD 8 then PRIV_S else PRIV_U
+      mkOutcome s { stf with privMode := spp, mstatus := mstatusSret stf.mstatus, pc := legalEpc stf.aux.sepc }
   | .mul rd rs1 rs2 =>
     let val := readReg3 stf rs1 * readReg3 stf rs2
     mkOutcome s { writeReg3 stf rd val with pc := nextPc } rd
@@ -766,6 +662,8 @@ def execStage3Insn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
     let b := readReg3 stf rs2
     let val := if b == 0#64 then a else BitVec.ofNat 64 (a.toNat % b.toNat)
     mkOutcome s { writeReg3 stf rd val with pc := nextPc } rd
+  | .mulDiv op rd rs1 rs2 =>
+    mkOutcome s { writeReg3 stf rd (op.eval (readReg3 stf rs1) (readReg3 stf rs2)) with pc := nextPc } rd
   | .addiw rd rs1 imm12 =>
     let a32 : BitVec 32 := (readReg3 stf rs1).extractLsb' 0 32
     let r32 : BitVec 32 := a32 + imm12.signExtend 32
@@ -816,70 +714,6 @@ def execDatapath (s : SocState) : ExecOutcome :=
     let word := s.ir
     match s.decOp with
     | .stage3 i3 => execStage3Insn s stf nextPc word i3
-    | .mulh rd rs1 rs2 =>
-      let a := (readReg3 stf rs1).signExtend 128
-      let b := (readReg3 stf rs2).signExtend 128
-      let val := (a * b).extractLsb' 64 64
-      mkOutcome s { writeReg3 stf rd val with pc := nextPc } rd
-    | .mulhsu rd rs1 rs2 =>
-      let a := (readReg3 stf rs1).signExtend 128
-      let b := (readReg3 stf rs2).zeroExtend 128
-      let val := (a * b).extractLsb' 64 64
-      mkOutcome s { writeReg3 stf rd val with pc := nextPc } rd
-    | .div rd rs1 rs2 =>
-      let a := readReg3 stf rs1
-      let b := readReg3 stf rs2
-      let val :=
-        if b == 0#64 then 0xFFFFFFFFFFFFFFFF#64
-        else if a == 0x8000000000000000#64 && b == 0xFFFFFFFFFFFFFFFF#64 then a
-        else BitVec.sdiv a b
-      mkOutcome s { writeReg3 stf rd val with pc := nextPc } rd
-    | .rem rd rs1 rs2 =>
-      let a := readReg3 stf rs1
-      let b := readReg3 stf rs2
-      let val :=
-        if b == 0#64 then a
-        else if a == 0x8000000000000000#64 && b == 0xFFFFFFFFFFFFFFFF#64 then 0#64
-        else BitVec.srem a b
-      mkOutcome s { writeReg3 stf rd val with pc := nextPc } rd
-    | .mulw rd rs1 rs2 =>
-      let a32 : BitVec 32 := (readReg3 stf rs1).extractLsb' 0 32
-      let b32 : BitVec 32 := (readReg3 stf rs2).extractLsb' 0 32
-      mkOutcome s { writeReg3 stf rd ((a32 * b32).signExtend 64) with pc := nextPc } rd
-    | .divw rd rs1 rs2 =>
-      let a32 : BitVec 32 := (readReg3 stf rs1).extractLsb' 0 32
-      let b32 : BitVec 32 := (readReg3 stf rs2).extractLsb' 0 32
-      let r32 : BitVec 32 :=
-        if b32 == 0#32 then 0xFFFFFFFF#32
-        else if a32 == 0x80000000#32 && b32 == 0xFFFFFFFF#32 then a32
-        else BitVec.sdiv a32 b32
-      mkOutcome s { writeReg3 stf rd (r32.signExtend 64) with pc := nextPc } rd
-    | .divuw rd rs1 rs2 =>
-      let a32 : BitVec 32 := (readReg3 stf rs1).extractLsb' 0 32
-      let b32 : BitVec 32 := (readReg3 stf rs2).extractLsb' 0 32
-      let r32 : BitVec 32 :=
-        if b32 == 0#32 then 0xFFFFFFFF#32 else BitVec.ofNat 32 (a32.toNat / b32.toNat)
-      mkOutcome s { writeReg3 stf rd (r32.signExtend 64) with pc := nextPc } rd
-    | .remw rd rs1 rs2 =>
-      let a32 : BitVec 32 := (readReg3 stf rs1).extractLsb' 0 32
-      let b32 : BitVec 32 := (readReg3 stf rs2).extractLsb' 0 32
-      let r32 : BitVec 32 :=
-        if b32 == 0#32 then a32
-        else if a32 == 0x80000000#32 && b32 == 0xFFFFFFFF#32 then 0#32
-        else BitVec.srem a32 b32
-      mkOutcome s { writeReg3 stf rd (r32.signExtend 64) with pc := nextPc } rd
-    | .remuw rd rs1 rs2 =>
-      let a32 : BitVec 32 := (readReg3 stf rs1).extractLsb' 0 32
-      let b32 : BitVec 32 := (readReg3 stf rs2).extractLsb' 0 32
-      let r32 : BitVec 32 :=
-        if b32 == 0#32 then a32 else BitVec.ofNat 32 (a32.toNat % b32.toNat)
-      mkOutcome s { writeReg3 stf rd (r32.signExtend 64) with pc := nextPc } rd
-    | .sret =>
-      if stf.privMode == PRIV_U then
-        mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
-      else
-        let spp : BitVec 2 := if stf.mstatus.getLsbD 8 then PRIV_S else PRIV_U
-        mkOutcome s { stf with privMode := spp, mstatus := mstatusSret stf.mstatus, pc := legalEpc s.sepc }
     | .ppMac61 rd rs1 rs2 rs3 =>
       let tag := hwMac61 (readReg3 stf rs1) (readReg3 stf rs2) (readReg3 stf rs3)
       mkOutcome s { writeReg3 stf rd tag with pc := nextPc } rd
@@ -897,7 +731,7 @@ def execDatapath (s : SocState) : ExecOutcome :=
 def rtlStep (s : SocState) : SocState :=
   let locks := pmpLockWireVec s.arch.pmpcfg0
   let sv39On := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39
-  if s.arch.halted || s.arch.trapped then
+  if s.arch.stopped then
     { s with
         clkCount := s.clkCount + 1
         lastSignals :=
@@ -974,11 +808,6 @@ def rtlStep (s : SocState) : SocState :=
           pendingMacK2 := o.nextMacK2
           pendingMacMsg := o.nextMacMsg
           pendingMacExp := o.nextMacExp
-          pendingStvec := o.nextStvec
-          pendingSscratch := o.nextSscratch
-          pendingSepc := o.nextSepc
-          pendingScause := o.nextScause
-          pendingStval := o.nextStval
           pendingErasures := o.erasureDelta
           pendingToggles := o.toggleDelta
           pendingUartV := o.uartTxValid
@@ -999,11 +828,6 @@ def rtlStep (s : SocState) : SocState :=
           macK2 := s.pendingMacK2
           macMsg := s.pendingMacMsg
           macExp := s.pendingMacExp
-          stvec := s.pendingStvec
-          sscratch := s.pendingSscratch
-          sepc := s.pendingSepc
-          scause := s.pendingScause
-          stval := s.pendingStval
           merasure := s.merasure + s.pendingErasures
           mtoggle := s.mtoggle + s.pendingToggles
           lastSignals := sig }
@@ -1038,9 +862,7 @@ def runStage3Umode : Nat → Stage3State → Stage3State
 def isCtMulInstr : SocInstr → Bool
   | .stage3 (.mul _ _ _)   => true
   | .stage3 (.mulhu _ _ _) => true
-  | .mulh _ _ _            => true
-  | .mulhsu _ _ _          => true
-  | .mulw _ _ _            => true
+  | .stage3 (.mulDiv op _ _ _) => op.isMul
   | _                      => false
 
 /-- Identifies the `custom-0` `pp.mac61` multiply-accumulate instruction governed by `pp_ct_mul_ctrl`. -/
@@ -1052,9 +874,7 @@ def isCtMac61Instr : SocInstr → Bool
 def ctMulSrcRegs : SocInstr → BitVec 5 × BitVec 5
   | .stage3 (.mul _ rs1 rs2)   => (rs1, rs2)
   | .stage3 (.mulhu _ rs1 rs2) => (rs1, rs2)
-  | .mulh _ rs1 rs2            => (rs1, rs2)
-  | .mulhsu _ rs1 rs2          => (rs1, rs2)
-  | .mulw _ rs1 rs2            => (rs1, rs2)
+  | .stage3 (.mulDiv op _ rs1 rs2) => if op.isMul then (rs1, rs2) else (0#5, 0#5)
   | .ppMac61 _ rs1 rs2 _       => (rs1, rs2)
   | _                          => (0#5, 0#5)
 
@@ -1071,7 +891,7 @@ structure SocCtMulState where
 def ctMulCtrlEnv (s : SocCtMulState) : String → BitVec 128 :=
   let opValid :=
     s.core.phase == .exec && s.core.fetchStatus == .ok &&
-    !(s.core.arch.halted || s.core.arch.trapped)
+    !s.core.arch.stopped
   let (rs1, rs2) := ctMulSrcRegs s.core.decOp
   fun k =>
     if k == "rst_n" then (if s.rstN then 1#128 else 0#128)
@@ -1130,14 +950,14 @@ def SocCtMulPublicEq (s1 s2 : SocCtMulState) : Prop :=
     registers, memory, or data operands. -/
 theorem rtlStep_phase_formula (c : SocState) :
     (rtlStep c).phase =
-      if c.arch.halted || c.arch.trapped then c.phase
+      if c.arch.stopped then c.phase
       else match c.phase with
         | .fetch => .decode
         | .decode => .exec
         | .exec => .wb
         | .wb => .fetch := by
   unfold rtlStep
-  by_cases hStop : (c.arch.halted || c.arch.trapped) = true
+  by_cases hStop : c.arch.stopped = true
   · simp [hStop]
   · simp only [hStop, Bool.false_eq_true, ↓reduceIte]
     cases c.phase with
@@ -1156,9 +976,9 @@ theorem rtlStep_phase_formula (c : SocState) :
 theorem rtlStep_phase_eq_of_ctrl (c1 c2 : SocState)
     (hPhase : c1.phase = c2.phase)
     (hHalt  : c1.arch.halted = c2.arch.halted)
-    (hTrap  : c1.arch.trapped = c2.arch.trapped) :
+    (_hTrap : c1.arch.trapped = c2.arch.trapped) :
     (rtlStep c1).phase = (rtlStep c2).phase := by
-  rw [rtlStep_phase_formula, rtlStep_phase_formula, hPhase, hHalt, hTrap]
+  rw [rtlStep_phase_formula, rtlStep_phase_formula, hPhase, Stage3State.stopped, hHalt]; rfl
 
 /-- **SOC-012 Headline Theorem (`socCore_ct_mul_ctrl_timing_invariant`):**
     Wiring `pp_ct_mul_ctrl` (`PhysProofSoC.RtlIr.ctMulCtrlModule`) into `SocCore`'s cycle step
@@ -1183,7 +1003,7 @@ theorem socCore_ct_mul_ctrl_timing_invariant (s1 s2 : SocCtMulState)
   have hEnvRst : ctMulCtrlEnv s1 "rst_n" = ctMulCtrlEnv s2 "rst_n" := by
     simp [ctMulCtrlEnv, hRst]
   have hEnvValid : ctMulCtrlEnv s1 "op_valid" = ctMulCtrlEnv s2 "op_valid" := by
-    simp [ctMulCtrlEnv, hPhase, hFetch, hHalt, hTrap]
+    simp [ctMulCtrlEnv, hPhase, hFetch, Stage3State.stopped, hHalt]
   have hEnvMul : ctMulCtrlEnv s1 "op_is_mul" = ctMulCtrlEnv s2 "op_is_mul" := by
     simp [ctMulCtrlEnv, hOp]
   have hEnvMac : ctMulCtrlEnv s1 "op_is_mac61" = ctMulCtrlEnv s2 "op_is_mac61" := by
@@ -1228,7 +1048,7 @@ private theorem ctMulCtrlEval_active_exec (s : SocCtMulState)
       ctMulCtrlEval s "early_exit_en" = 0#128 ∧ ctMulCtrlEval s "next_cycle_cnt" = 0#128) := by
   have hSched := (PhysProofSoC.RtlIr.ir_ct_mul_ctrl_fixed_latency_schedule (ctMulCtrlEnv s)).2
     (by simp [ctMulCtrlEnv, hRst])
-    (by simp [ctMulCtrlEnv, hPhase, hFetch, hHalt, hTrap])
+    (by simp [ctMulCtrlEnv, hPhase, hFetch, Stage3State.stopped, hHalt])
     (by
       rcases hOp with hMul | hMac
       · simp [ctMulCtrlEnv, hMul]
@@ -1241,6 +1061,48 @@ private theorem ctMulCtrlEval_active_exec (s : SocCtMulState)
   · have r := h1 (by simp [ctMulCtrlEnv, hc]); exact ⟨r.2.1, r.2.2.1, r.2.2.2.1, r.2.2.2.2⟩
   · have r := h2 (by simp [ctMulCtrlEnv, hc]); exact ⟨r.2.1, r.2.2.1, r.2.2.2.1, r.2.2.2.2⟩
   · have r := h3 (by simp [ctMulCtrlEnv, hc]); exact ⟨r.2.1, r.2.2.1, r.2.2.2.1, r.2.2.2.2⟩
+
+private theorem hwDoLoad_latch (s : SocState) (c : Nat) (l : RtlSignals) (d : SocInstr) (f : FetchStatus) (stf : Stage3State) (nextPc : BitVec 64)
+    (rd : BitVec 5) (va : BitVec 64) (width : Nat) (signed : Bool) :
+    hwDoLoad { s with clkCount := c, lastSignals := l, decOp := d, fetchStatus := f } stf nextPc rd va width signed =
+      hwDoLoad s stf nextPc rd va width signed := by
+  unfold hwDoLoad
+  dsimp only
+  cases translateStage3 (bumpDataWalk stf).dataView va width .read <;> rfl
+
+private theorem hwDoStore_latch (s : SocState) (c : Nat) (l : RtlSignals) (d : SocInstr) (f : FetchStatus) (stf : Stage3State) (nextPc : BitVec 64)
+    (va val : BitVec 64) (width : Nat) :
+    hwDoStore { s with clkCount := c, lastSignals := l, decOp := d, fetchStatus := f } stf nextPc va val width =
+      hwDoStore s stf nextPc va val width := by
+  unfold hwDoStore
+  dsimp only
+  cases translateStage3 (bumpDataWalk stf).dataView va width .write <;> rfl
+
+private theorem base_latch (s : SocState) (c : Nat) (l : RtlSignals) (d : SocInstr) (f : FetchStatus) (stf : Stage3State) (n) (w) (b : Instr) :
+    execBaseInsn { s with clkCount := c, lastSignals := l, decOp := d, fetchStatus := f } stf n w b = execBaseInsn s stf n w b := by
+  unfold execBaseInsn
+  cases b with
+  | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ => exact hwDoLoad_latch s c l d f _ _ _ _ _ _
+  | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ => exact hwDoStore_latch s c l d f _ _ _ _ _
+  | _ => rfl
+
+private theorem st3_latch (s : SocState) (c : Nat) (l : RtlSignals) (d : SocInstr) (f : FetchStatus) (stf : Stage3State) (n) (w) (b : Stage3Instr) :
+    execStage3Insn { s with clkCount := c, lastSignals := l, decOp := d, fetchStatus := f } stf n w b = execStage3Insn s stf n w b := by
+  unfold execStage3Insn
+  cases b with
+  | base b => exact base_latch s c l d f stf n w b
+  | _ => rfl
+
+private theorem execDatapath_latch (s : SocState) (c : Nat) (l : RtlSignals) :
+    execDatapath { s with clkCount := c, lastSignals := l } = execDatapath s := by
+  unfold execDatapath
+  dsimp only
+  cases s.fetchStatus with
+  | ok =>
+    cases s.decOp with
+    | stage3 i3 => exact st3_latch s c l _ _ _ _ _ _
+    | _ => rfl
+  | _ => rfl
 
 /-- **SOC-012 Exact 4-Cycle Fixed-Latency Retirement (`socCore_ct_mul_ctrl_fixed_4cycle_exec`):**
     Any active `Zkt` RV64M multiply or `custom-0` `pp.mac61` entering `.exec` at `mulCycleCnt = 0`
@@ -1341,9 +1203,9 @@ theorem socCore_ct_mul_ctrl_fixed_4cycle_exec (s : SocCtMulState)
       (rtlStep s3.core).clkCount = s.core.clkCount + 4 ∧
       (rtlStep s3.core).pendingArch = (rtlStep s.core).pendingArch := by
     have hExecDp : execDatapath s3.core = execDatapath s.core := by
-      rw [hCoreEq]; rfl
-    have hStop : (s.core.arch.halted || s.core.arch.trapped) = false := by simp [hHalt, hTrap]
-    have hStop3 : (s3.core.arch.halted || s3.core.arch.trapped) = false := by simp [h3Halt, h3Trap]
+      rw [hCoreEq]; exact execDatapath_latch s.core _ _
+    have hStop : s.core.arch.stopped = false := hHalt
+    have hStop3 : s3.core.arch.stopped = false := h3Halt
     unfold rtlStep
     simp only [hStop, hStop3, Bool.false_eq_true, ↓reduceIte, hPhase, h3Phase, hExecDp, h3Clk]
     exact ⟨trivial, trivial, trivial⟩

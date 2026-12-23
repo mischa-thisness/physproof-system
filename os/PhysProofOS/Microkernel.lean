@@ -251,9 +251,10 @@ theorem ecall_entry_preserves_pmp_and_vault (st : SecureState)
   have hMtvecNe : (st.mtvec != 0#64) = true := by
     simp [bne_iff_ne, hMtvec]
   unfold stepSecure
-  simp only [hH, hT, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+  have hc : st.stopped = false := hH
+  simp only [hc, hT, hH, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
              hPmpRange, hDramRange, Bool.and_self, Bool.not_true,
-             hEcall, hDec, hU, beq_self_eq_true, trapSecure, hMtvecNe,
+             hEcall, hDec, hU, beq_self_eq_true, trapSecure, noRetire, hMtvecNe,
              true_and, and_true, implies_true]
   exact hPmp
 
@@ -1519,7 +1520,8 @@ private theorem verifyMicrokernelTrace_add (m n : Nat) (st : SecureState) (ok : 
 private theorem stepSecure_of_halted (st : SecureState) (h : st.halted = true) :
     stepSecure st = st := by
   unfold stepSecure
-  simp only [h, Bool.true_or, ↓reduceIte]
+  have hc : st.stopped = true := h
+  simp only [hc, ↓reduceIte]
 
 private theorem verifyMicrokernelTrace_halted (n : Nat) (st : SecureState) (ok : Bool) (c : Nat)
     (hH : st.halted = true) (hM : st.privMode = PRIV_M) :
@@ -1560,16 +1562,17 @@ private def checkSecureStateCore (a b : SecureState) : Bool :=
   a.uartTx == b.uartTx &&
   a.halted == b.halted &&
   a.trapped == b.trapped &&
+  a.aux == b.aux &&
   (List.finRange 32).all (fun i => a.regs (BitVec.ofNat 5 i.val) == b.regs (BitVec.ofNat 5 i.val))
 
 private theorem secureState_eq_of_check (a b : SecureState)
     (hCore : checkSecureStateCore a b = true) (hMem : a.mem = b.mem) : a = b := by
   cases a; cases b
   simp only [checkSecureStateCore, Bool.and_eq_true, beq_iff_eq] at hCore
-  rcases hCore with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, hRegs⟩
+  rcases hCore with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩, h15⟩, h16⟩, h17⟩, h18⟩, hRegs⟩
   dsimp only at hMem
   exact (SecureState.mk.injEq ..).mpr
-    ⟨h1, bv5_funext _ _ hRegs, hMem, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩
+    ⟨h1, bv5_funext _ _ hRegs, hMem, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩
 
 private def checkTraceRes (r : Bool × Nat × SecureState) (ok : Bool) (c : Nat) (s : SecureState) : Bool :=
   r.1 == ok && r.2.1 == c && checkSecureStateCore r.2.2 s
@@ -1640,6 +1643,7 @@ private def mkSupS57 : SecureState :=
     mepc   := 0x8000200C#64
     mcause := 8#64
     mcycle := 57
+    aux    := { instretOff := -1#64 }
     mem    := mkSupMem2
     regs   := fun r => if r == 10#5 then 0x53#64 else if r == 17#5 then 2#64 else 0#64 }
 
@@ -1648,6 +1652,7 @@ private def mkSupS76 : SecureState :=
     pc     := 0x80002014#64
     mepc   := 0x80002014#64
     mcycle := 76
+    aux    := { instretOff := -2#64 }
     uartTx := [0x53#8]
     regs   := fun r => if r == 17#5 then 1#64 else 0#64 }
 
@@ -1656,6 +1661,7 @@ private def mkSupS95 : SecureState :=
     pc     := 0x8000201C#64
     mepc   := 0x8000201C#64
     mcycle := 95
+    aux    := { instretOff := -3#64 }
     uartTx := [0x53#8, 0x59#8] }
 
 private def mkSupS114 : SecureState :=
@@ -1663,6 +1669,7 @@ private def mkSupS114 : SecureState :=
     pc     := 0x80002024#64
     mepc   := 0x80002024#64
     mcycle := 114
+    aux    := { instretOff := -4#64 }
     uartTx := [0x53#8, 0x59#8, 0x53#8] }
 
 private def mkSupS131 : SecureState :=
@@ -1673,6 +1680,7 @@ private def mkSupS131 : SecureState :=
     mcause   := 5#64
     mtval    := 0x80001000#64
     mcycle   := 131
+    aux      := { instretOff := -5#64 }
     privMode := PRIV_M
     halted   := true
     uartTx   := expectedUartSysOk
@@ -1898,7 +1906,7 @@ private def witnessState (payload : List (BitVec 32)) (canary pad caps : BitVec 
 
 private theorem witnessState_lowEquiv (payload : List (BitVec 32)) (c1 p1 k1 c2 p2 k2 : BitVec 8) :
     LowEquiv (witnessState payload c1 p1 k1) (witnessState payload c2 p2 k2) := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
   intro a hNV
   have h1 : (a == VAULT_CANARY_ADDR) = false := beq_false_of_ne (by rintro rfl; revert hNV; decide)
   have h2 : (a == VAULT_OTP_ADDR) = false := beq_false_of_ne (by rintro rfl; revert hNV; decide)

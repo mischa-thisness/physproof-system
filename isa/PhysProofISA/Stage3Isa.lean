@@ -105,6 +105,88 @@ def encSraw   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encOp3 0b0111011#7 0b010000
 def encSfenceVma (rs1 rs2 : BitVec 5 := 0#5) : BitVec 32 :=
   0b0001001#7 ++ rs2 ++ rs1 ++ 0b000#3 ++ 0#5 ++ 0b1110011#7
 
+/-- The RV64M instructions besides `mul`, `mulhu`, `divu` and `remu`, which have constructors of their own. -/
+inductive MulDivOp where
+  | mulh | mulhsu | div | rem | mulw | divw | divuw | remw | remuw
+  deriving DecidableEq, Repr
+
+/-- The multiplications. `Zkt` requires a latency for them that does not depend on the operands; the others may take
+    a time that does. -/
+def MulDivOp.isMul : MulDivOp → Bool
+  | .mulh | .mulhsu | .mulw => true
+  | .div | .rem | .divw | .divuw | .remw | .remuw => false
+
+/-- The value for `rd`. Division by zero gives a quotient with all bits set and the dividend as the remainder; the
+    smallest number divided by `-1` gives itself with remainder 0 (Unprivileged ISA, "M" extension). -/
+def MulDivOp.eval (op : MulDivOp) (a b : BitVec 64) : BitVec 64 :=
+  match op with
+  | .mulh   => (a.signExtend 128 * b.signExtend 128).extractLsb' 64 64
+  | .mulhsu => (a.signExtend 128 * b.zeroExtend 128).extractLsb' 64 64
+  | .div    =>
+    if b == 0#64 then 0xFFFFFFFFFFFFFFFF#64
+    else if a == 0x8000000000000000#64 && b == 0xFFFFFFFFFFFFFFFF#64 then a
+    else BitVec.sdiv a b
+  | .rem    =>
+    if b == 0#64 then a
+    else if a == 0x8000000000000000#64 && b == 0xFFFFFFFFFFFFFFFF#64 then 0#64
+    else BitVec.srem a b
+  | .mulw   => (a.extractLsb' 0 32 * b.extractLsb' 0 32).signExtend 64
+  | .divw   =>
+    let a32 : BitVec 32 := a.extractLsb' 0 32
+    let b32 : BitVec 32 := b.extractLsb' 0 32
+    let r32 : BitVec 32 :=
+      if b32 == 0#32 then 0xFFFFFFFF#32
+      else if a32 == 0x80000000#32 && b32 == 0xFFFFFFFF#32 then a32
+      else BitVec.sdiv a32 b32
+    r32.signExtend 64
+  | .divuw  =>
+    let a32 : BitVec 32 := a.extractLsb' 0 32
+    let b32 : BitVec 32 := b.extractLsb' 0 32
+    let r32 : BitVec 32 := if b32 == 0#32 then 0xFFFFFFFF#32 else BitVec.ofNat 32 (a32.toNat / b32.toNat)
+    r32.signExtend 64
+  | .remw   =>
+    let a32 : BitVec 32 := a.extractLsb' 0 32
+    let b32 : BitVec 32 := b.extractLsb' 0 32
+    let r32 : BitVec 32 :=
+      if b32 == 0#32 then a32
+      else if a32 == 0x80000000#32 && b32 == 0xFFFFFFFF#32 then 0#32
+      else BitVec.srem a32 b32
+    r32.signExtend 64
+  | .remuw  =>
+    let a32 : BitVec 32 := a.extractLsb' 0 32
+    let b32 : BitVec 32 := b.extractLsb' 0 32
+    let r32 : BitVec 32 := if b32 == 0#32 then a32 else BitVec.ofNat 32 (a32.toNat % b32.toNat)
+    r32.signExtend 64
+
+private def encM (opcode : BitVec 7) (funct3 : BitVec 3) (rd rs1 rs2 : BitVec 5) : BitVec 32 :=
+  0b0000001#7 ++ rs2 ++ rs1 ++ funct3 ++ rd ++ opcode
+
+/-- The word of an instruction in `MulDivOp`. -/
+def encMulDiv (op : MulDivOp) (rd rs1 rs2 : BitVec 5) : BitVec 32 :=
+  match op with
+  | .mulh   => encM 0b0110011#7 0b001#3 rd rs1 rs2
+  | .mulhsu => encM 0b0110011#7 0b010#3 rd rs1 rs2
+  | .div    => encM 0b0110011#7 0b100#3 rd rs1 rs2
+  | .rem    => encM 0b0110011#7 0b110#3 rd rs1 rs2
+  | .mulw   => encM 0b0111011#7 0b000#3 rd rs1 rs2
+  | .divw   => encM 0b0111011#7 0b100#3 rd rs1 rs2
+  | .divuw  => encM 0b0111011#7 0b101#3 rd rs1 rs2
+  | .remw   => encM 0b0111011#7 0b110#3 rd rs1 rs2
+  | .remuw  => encM 0b0111011#7 0b111#3 rd rs1 rs2
+
+def encMulh   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .mulh rd rs1 rs2
+def encMulhsu (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .mulhsu rd rs1 rs2
+def encDiv    (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .div rd rs1 rs2
+def encRem    (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .rem rd rs1 rs2
+def encMulw   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .mulw rd rs1 rs2
+def encDivw   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .divw rd rs1 rs2
+def encDivuw  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .divuw rd rs1 rs2
+def encRemw   (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .remw rd rs1 rs2
+def encRemuw  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .remuw rd rs1 rs2
+
+/-- Supervisor trap return `SRET` (`0x1020_0073`, RISC-V Privileged Spec §3.3.2). -/
+def encSret : BitVec 32 := 0x10200073#32
+
 /-! ### Decoded Stage-3 RV64GC (I + M + W + Zicsr + Priv) AST & Exact Decoder -/
 
 inductive Stage3Instr where
@@ -113,6 +195,7 @@ inductive Stage3Instr where
   | mulhu     (rd rs1 rs2 : BitVec 5)
   | divu      (rd rs1 rs2 : BitVec 5)
   | remu      (rd rs1 rs2 : BitVec 5)
+  | mulDiv    (op : MulDivOp) (rd rs1 rs2 : BitVec 5)
   | addiw     (rd rs1 : BitVec 5) (imm12 : BitVec 12)
   | slliw     (rd rs1 : BitVec 5) (shamt : BitVec 5)
   | srliw     (rd rs1 : BitVec 5) (shamt : BitVec 5)
@@ -124,6 +207,7 @@ inductive Stage3Instr where
   | sraw      (rd rs1 rs2 : BitVec 5)
   | sfenceVma (rs1 rs2 : BitVec 5)
   | fence
+  | sret
   deriving DecidableEq, Repr
 
 /-- Exact 32-bit Stage-3 RV64GC decoder extending `PhysProofISA.Rv64.decode`. -/
@@ -139,12 +223,16 @@ def decodeStage3 (w : BitVec 32) : Stage3Instr :=
     if funct3 == 0b000#3 || funct3 == 0b001#3 then .fence else .base (.illegal w)
   else if opcode == 0b1110011#7 && funct3 == 0#3 && funct7 == 0b0001001#7 && rd == 0#5 then
     .sfenceVma rs1 rs2
+  else if w == encSret then .sret
   else if opcode == 0b0110011#7 && funct7 == 0b0000001#7 then
     if funct3 == 0b000#3 then .mul rd rs1 rs2
     else if funct3 == 0b011#3 then .mulhu rd rs1 rs2
     else if funct3 == 0b101#3 then .divu rd rs1 rs2
     else if funct3 == 0b111#3 then .remu rd rs1 rs2
-    else .base (.illegal w)
+    else if funct3 == 0b001#3 then .mulDiv .mulh rd rs1 rs2
+    else if funct3 == 0b010#3 then .mulDiv .mulhsu rd rs1 rs2
+    else if funct3 == 0b100#3 then .mulDiv .div rd rs1 rs2
+    else .mulDiv .rem rd rs1 rs2
   else if opcode == 0b0011011#7 then
     let imm12 := w.extractLsb' 20 12
     let shamt := w.extractLsb' 20 5
@@ -162,6 +250,13 @@ def decodeStage3 (w : BitVec 32) : Stage3Instr :=
     else if funct7 == 0b0100000#7 then
       if funct3 == 0b000#3 then .subw rd rs1 rs2
       else if funct3 == 0b101#3 then .sraw rd rs1 rs2
+      else .base (.illegal w)
+    else if funct7 == 0b0000001#7 then
+      if funct3 == 0b000#3 then .mulDiv .mulw rd rs1 rs2
+      else if funct3 == 0b100#3 then .mulDiv .divw rd rs1 rs2
+      else if funct3 == 0b101#3 then .mulDiv .divuw rd rs1 rs2
+      else if funct3 == 0b110#3 then .mulDiv .remw rd rs1 rs2
+      else if funct3 == 0b111#3 then .mulDiv .remuw rd rs1 rs2
       else .base (.illegal w)
     else .base (.illegal w)
   else
@@ -194,6 +289,10 @@ structure Stage3State where
   uartTx   : List (BitVec 8) := []
   halted   : Bool := false
   trapped  : Bool := false
+  aux      : Stage3Aux := {}
+
+/-- No further step changes the machine. Only `wfi` stops it; `trapped` is a record, not a stop. -/
+def Stage3State.stopped (st : Stage3State) : Bool := st.halted
 
 def stage3PmpActive (st : Stage3State) : Prop :=
   st.pmpcfg0  = STAGE3_PMPCFG0 ∧
@@ -253,9 +352,10 @@ def readCsr3 (st : Stage3State) (csr : BitVec 12) : BitVec 64 :=
   else if csr == CSR_PMPADDR6 then st.pmpaddr6
   else if csr == CSR_PMPADDR7 then st.pmpaddr7
   else if csr == CSR_SATP then st.satp
-  else if csr == CSR_MCYCLE then BitVec.ofNat 64 st.mcycle
-  else if csr == CSR_MINSTRET then BitVec.ofNat 64 st.mcycle
-  else 0#64
+  else if csr == CSR_MCYCLE then BitVec.ofNat 64 st.mcycle + st.aux.cycleOff
+  else if csr == CSR_MINSTRET then BitVec.ofNat 64 st.mcycle + st.aux.instretOff
+  else if csr == CSR_SSTATUS then st.mstatus &&& SSTATUS_MASK
+  else readAux st.aux csr
 
 def writeCsr3 (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) : Stage3State :=
   let mask54 : BitVec 64 := 0x003FFFFFFFFFFFFF#64
@@ -283,7 +383,9 @@ def writeCsr3 (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) : Stage3State
   else if csr == CSR_PMPADDR7 then
     if pmpAddrLocked8 st.pmpcfg0 ⟨7, by decide⟩ then st else { st with pmpaddr7 := v &&& mask54 }
   else if csr == CSR_SATP then { st with satp := legalSatp st.satp v }
-  else st
+  else if csr == CSR_SSTATUS then
+    { st with mstatus := legalMstatus st.mstatus ((st.mstatus &&& ~~~SSTATUS_MASK) ||| (v &&& SSTATUS_MASK)) }
+  else { st with aux := writeAux st.aux (BitVec.ofNat 64 st.mcycle) csr v }
 
 /-- Full 8-entry priority PMP check (`pmp0..pmp7`). -/
 def pmpAllow8Raw (priv : BitVec 2)
@@ -398,10 +500,17 @@ def crossesPageSv39 (st : Stage3State) (va : BitVec 64) (width : Nat) : Bool :=
   st.privMode != PRIV_M && satpMode st.satp == SATP_MODE_SV39 &&
   decide (4096 < va.toNat % 4096 + width)
 
-/-- Check leaf PTE flags including Accessed (`A`) and Dirty (`D`, for writes) bits
-    matching QEMU `virt` hardware Sv39 semantics. -/
-def pteAllowsHw (priv : BitVec 2) (mstatusSum : Bool) (pte : BitVec 64) (acc : MemAccess) : Bool :=
-  pteAllowsAccess priv mstatusSum pte acc &&
+/-- With `MXR = 1` a load may also read a page that is only executable. -/
+def pteMxrRead (priv : BitVec 2) (mstatus pte : BitVec 64) (acc : MemAccess) : Bool :=
+  match acc with
+  | .read => mstatus.getLsbD 19 && pteX pte && !pteReservedRW pte &&
+      pteAllowsAccess priv (mstatus.getLsbD 18) (pte ||| PTE_R) .read
+  | _ => false
+
+/-- Check of the entry that maps the page: the permissions with `SUM` and `MXR`, the Accessed bit, and for a
+    store the Dirty bit. -/
+def pteAllowsHw (priv : BitVec 2) (mstatus pte : BitVec 64) (acc : MemAccess) : Bool :=
+  (pteAllowsAccess priv (mstatus.getLsbD 18) pte acc || pteMxrRead priv mstatus pte acc) &&
   pteA pte &&
   (match acc with | .write => pteD pte | _ => true)
 
@@ -437,7 +546,6 @@ private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) :
   else if !isCanonicalSv39 va then
     .pageFault
   else
-    let mstatusSum := st.mstatus.getLsbD 18
     let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
     let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
     let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
@@ -448,7 +556,7 @@ private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) :
       if !pteValid pte2 || pteReserved pte2 then .pageFault
       else if pteIsLeaf pte2 then
         if (ptePpn pte2).extractLsb' 0 18 != 0#18 then .pageFault
-        else if !pteAllowsHw st.privMode mstatusSum pte2 acc then .pageFault
+        else if !pteAllowsHw st.privMode st.mstatus pte2 acc then .pageFault
         else
           let ppn64 : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
           .ok ((ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64))
@@ -463,7 +571,7 @@ private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) :
           if !pteValid pte1 || pteReserved pte1 then .pageFault
           else if pteIsLeaf pte1 then
             if (ptePpn pte1).extractLsb' 0 9 != 0#9 then .pageFault
-            else if !pteAllowsHw st.privMode mstatusSum pte1 acc then .pageFault
+            else if !pteAllowsHw st.privMode st.mstatus pte1 acc then .pageFault
             else
               let ppn64 : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
               .ok ((ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64))
@@ -476,7 +584,7 @@ private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) :
             else
               let pte0 := readU64 st.mem pteAddr0
               if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 then .pageFault
-              else if !pteAllowsHw st.privMode mstatusSum pte0 acc then .pageFault
+              else if !pteAllowsHw st.privMode st.mstatus pte0 acc then .pageFault
               else
                 let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
                 .ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64))
@@ -496,13 +604,23 @@ def bumpWalk (st : Stage3State) : Stage3State :=
     { st with mmuWalks := st.mmuWalks + 1 }
   else st
 
+/-- The machine as loads and stores see it: the privilege is the effective one. -/
+def Stage3State.dataView (st : Stage3State) : Stage3State :=
+  { st with privMode := effectivePriv st.privMode st.mstatus }
+
+/-- `bumpWalk` for a load or store. -/
+def bumpDataWalk (st : Stage3State) : Stage3State :=
+  if effectivePriv st.privMode st.mstatus != PRIV_M && satpMode st.satp == SATP_MODE_SV39 then
+    { st with mmuWalks := st.mmuWalks + 1 }
+  else st
+
 def trap3 (st : Stage3State) (cause tval : BitVec 64) : Stage3State :=
-  let stBase := { st with mepc := st.pc, mcause := cause, mtval := tval }
-  if st.mtvec != 0#64 then
-    { stBase with
+  let st' :=
+    { st with
+        mepc := st.pc, mcause := cause, mtval := tval,
+        aux := { st.aux with instretOff := st.aux.instretOff - 1#64 },
         privMode := PRIV_M, mstatus := mstatusTrap st.mstatus st.privMode, pc := st.mtvec &&& ~~~3#64 }
-  else
-    { stBase with trapped := true }
+  if st.mtvec != 0#64 then st' else { st' with trapped := true }
 
 /-- Build Stage-3 initial DRAM with M-mode ROM (`0x8000_0000`), Domain A code (`0x8000_2000`),
     and Domain B code (`0x8000_4000`). -/
@@ -521,14 +639,14 @@ def initStage3Mem (mRom domACode domBCode : List (BitVec 32)) : BitVec 64 → Bi
 def mkStage3State (mRom domACode domBCode : List (BitVec 32)) : Stage3State :=
   { mem := initStage3Mem mRom domACode domBCode }
 
-private def loadBytePhys3 (st : Stage3State) (pa : BitVec 64) : Option (BitVec 8) :=
+def loadBytePhys3 (st : Stage3State) (pa : BitVec 64) : Option (BitVec 8) :=
   if UART0_BASE <= pa && pa < UART0_BASE + 8#64 then
     some (if pa == UART0_BASE + 5#64 then 0x60#8 else 0#8)
   else if inDram pa then
     some (st.mem pa)
   else none
 
-private def storeBytePhys3 (st : Stage3State) (pa : BitVec 64) (v : BitVec 8) : Option Stage3State :=
+def storeBytePhys3 (st : Stage3State) (pa : BitVec 64) (v : BitVec 8) : Option Stage3State :=
   if pa == UART0_BASE then
     some { st with uartTx := st.uartTx ++ [v] }
   else if UART0_BASE < pa && pa < UART0_BASE + 8#64 then
@@ -537,12 +655,33 @@ private def storeBytePhys3 (st : Stage3State) (pa : BitVec 64) (v : BitVec 8) : 
     some { st with mem := writeByte st.mem pa v }
   else none
 
-private def doLoad3 (st1 : Stage3State) (nextPc : BitVec 64) (rd : BitVec 5)
+/-- `mtval` after an access fault of a load or store of `width` bytes at `va` (see `accessFaultAddr`). If the first
+    byte cannot be translated or PMP refuses it, or the access is aligned, the value is `va`. -/
+def accessFaultAddr3 (st : Stage3State) (va : BitVec 64) (width : Nat) (acc : MemAccess) : BitVec 64 :=
+  if va &&& BitVec.ofNat 64 (width - 1) == 0#64 then va
+  else match translateStage3 st va 1 acc with
+    | .ok pa => accessFaultAddr (pmpAllow8 st st.privMode · (accessToPmpMask acc)) va pa width
+    | _ => va
+
+theorem accessFaultAddr3_aligned (st : Stage3State) (va : BitVec 64) (width : Nat) (acc : MemAccess)
+    (h : va &&& BitVec.ofNat 64 (width - 1) = 0#64) : accessFaultAddr3 st va width acc = va := by
+  simp only [accessFaultAddr3, h, beq_self_eq_true, ↓reduceIte]
+
+theorem accessFaultAddr3_first (st : Stage3State) (va : BitVec 64) (width : Nat) (acc : MemAccess)
+    (h : ∀ pa, translateStage3 st va 1 acc ≠ .ok pa) : accessFaultAddr3 st va width acc = va := by
+  unfold accessFaultAddr3
+  split
+  · rfl
+  · split
+    · rename_i pa hpa; exact absurd hpa (h pa)
+    · rfl
+
+def doLoad3 (st1 : Stage3State) (nextPc : BitVec 64) (rd : BitVec 5)
     (va : BitVec 64) (width : Nat) (signed : Bool) : Stage3State :=
-  let stw := bumpWalk st1
-  match translateStage3 stw va width .read with
+  let stw := bumpDataWalk st1
+  match translateStage3 stw.dataView va width .read with
   | .pageFault   => trap3 stw CAUSE_LOAD_PAGE_FAULT va
-  | .accessFault => trap3 stw CAUSE_LOAD_FAULT va
+  | .accessFault => trap3 stw CAUSE_LOAD_FAULT (accessFaultAddr3 stw.dataView va width .read)
   | .misaligned  => trap3 stw CAUSE_LOAD_MISALIGNED va
   | .ok pa =>
     match width with
@@ -570,12 +709,12 @@ private def doLoad3 (st1 : Stage3State) (nextPc : BitVec 64) (rd : BitVec 5)
       else trap3 stw CAUSE_LOAD_FAULT va
     | _ => trap3 stw CAUSE_LOAD_FAULT va
 
-private def doStore3 (st1 : Stage3State) (nextPc : BitVec 64)
+def doStore3 (st1 : Stage3State) (nextPc : BitVec 64)
     (va : BitVec 64) (val : BitVec 64) (width : Nat) : Stage3State :=
-  let stw := bumpWalk st1
-  match translateStage3 stw va width .write with
+  let stw := bumpDataWalk st1
+  match translateStage3 stw.dataView va width .write with
   | .pageFault   => trap3 stw CAUSE_STORE_PAGE_FAULT va
-  | .accessFault => trap3 stw CAUSE_STORE_FAULT va
+  | .accessFault => trap3 stw CAUSE_STORE_FAULT (accessFaultAddr3 stw.dataView va width .write)
   | .misaligned  => trap3 stw CAUSE_STORE_MISALIGNED va
   | .ok pa =>
     match width with
@@ -599,7 +738,7 @@ private def doStore3 (st1 : Stage3State) (nextPc : BitVec 64)
 
 /-- Execute one Stage-3 RV64GC hardware cycle (with live Sv39 + 8-entry PMP + RV64M/W). -/
 def stepStage3 (st : Stage3State) : Stage3State :=
-  if st.halted || st.trapped then st
+  if st.stopped then st
   else
     let stf := bumpWalk { st with mcycle := st.mcycle + 1 }
     match translateStage3 stf st.pc 4 .exec with
@@ -615,10 +754,16 @@ def stepStage3 (st : Stage3State) : Stage3State :=
         match decodeStage3 word with
         | .fence => { stf with pc := nextPc }
         | .sfenceVma _ _ =>
-          if stf.privMode == PRIV_U then
+          if sfenceIllegal stf.privMode stf.mstatus then
             trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
           else
             { stf with pc := nextPc }
+        | .sret =>
+          if sretIllegal stf.privMode stf.mstatus then
+            trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
+          else
+            let spp : BitVec 2 := if stf.mstatus.getLsbD 8 then PRIV_S else PRIV_U
+            { stf with privMode := spp, mstatus := mstatusSret stf.mstatus, pc := legalEpc stf.aux.sepc }
         | .mul rd rs1 rs2 =>
           let val := readReg3 stf rs1 * readReg3 stf rs2
           { writeReg3 stf rd val with pc := nextPc }
@@ -637,6 +782,8 @@ def stepStage3 (st : Stage3State) : Stage3State :=
           let b := readReg3 stf rs2
           let val := if b == 0#64 then a else BitVec.ofNat 64 (a.toNat % b.toNat)
           { writeReg3 stf rd val with pc := nextPc }
+        | .mulDiv op rd rs1 rs2 =>
+          { writeReg3 stf rd (op.eval (readReg3 stf rs1) (readReg3 stf rs2)) with pc := nextPc }
         | .addiw rd rs1 imm12 =>
           let a32 : BitVec 32 := (readReg3 stf rs1).extractLsb' 0 32
           let r32 : BitVec 32 := a32 + imm12.signExtend 32
@@ -772,14 +919,14 @@ def stepStage3 (st : Stage3State) : Stage3State :=
           | .and rd rs1 rs2 =>
             { writeReg3 stf rd (readReg3 stf rs1 &&& readReg3 stf rs2) with pc := nextPc }
           | .csrrw rd rs1 csr =>
-            if stf.privMode < csrMinPriv csr || csrReadOnly csr || !csrExists csr then
+            if stf.privMode < csrPriv stf.mstatus csr || csrReadOnly csr || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
               let nw  := readReg3 stf rs1
               { writeCsr3 (writeReg3 stf rd old) csr nw with pc := nextPc }
           | .csrrs rd rs1 csr =>
-            if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr then
+            if stf.privMode < csrPriv stf.mstatus csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old  := readCsr3 stf csr
@@ -788,7 +935,7 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               let st3  := if rs1 != 0#5 then writeCsr3 st2 csr (old ||| mask) else st2
               { st3 with pc := nextPc }
           | .csrrc rd rs1 csr =>
-            if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr then
+            if stf.privMode < csrPriv stf.mstatus csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old  := readCsr3 stf csr
@@ -797,13 +944,13 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               let st3  := if rs1 != 0#5 then writeCsr3 st2 csr (old &&& ~~~mask) else st2
               { st3 with pc := nextPc }
           | .csrrwi rd zimm csr =>
-            if stf.privMode < csrMinPriv csr || csrReadOnly csr || !csrExists csr then
+            if stf.privMode < csrPriv stf.mstatus csr || csrReadOnly csr || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
               { writeCsr3 (writeReg3 stf rd old) csr (zimm.zeroExtend 64) with pc := nextPc }
           | .csrrsi rd zimm csr =>
-            if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr then
+            if stf.privMode < csrPriv stf.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
@@ -811,7 +958,7 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               let st3 := if zimm != 0#5 then writeCsr3 st2 csr (old ||| zimm.zeroExtend 64) else st2
               { st3 with pc := nextPc }
           | .csrrci rd zimm csr =>
-            if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr then
+            if stf.privMode < csrPriv stf.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
@@ -827,7 +974,7 @@ def stepStage3 (st : Stage3State) : Stage3State :=
           | .ebreak =>
             trap3 stf CAUSE_BREAKPOINT 0#64
           | .wfi =>
-            if stf.privMode == PRIV_U then
+            if wfiIllegal stf.privMode stf.mstatus then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               { stf with halted := true, pc := nextPc }
@@ -849,17 +996,18 @@ def runStage3 : Nat → Stage3State → Stage3State
 private theorem bumpWalk_pc (st : Stage3State) : (bumpWalk st).pc = st.pc := by
   unfold bumpWalk; split <;> rfl
 
+private theorem bumpDataWalk_pc (st : Stage3State) : (bumpDataWalk st).pc = st.pc := by
+  unfold bumpDataWalk; split <;> rfl
+
 private theorem trap3_pc_aligned (st : Stage3State) (cause tval : BitVec 64)
-    (h : jumpMisaligned st.pc = false) : jumpMisaligned (trap3 st cause tval).pc = false := by
+    (_h : jumpMisaligned st.pc = false) : jumpMisaligned (trap3 st cause tval).pc = false := by
   unfold trap3
-  by_cases hv : (st.mtvec != 0#64) = true
-  · simp only [hv, ↓reduceIte]; exact jumpMisaligned_mask _
-  · simp only [hv, Bool.false_eq_true, ↓reduceIte]; exact h
+  split <;> exact jumpMisaligned_mask _
 
 private theorem doLoad3_pc_aligned (st : Stage3State) (nextPc va : BitVec 64) (rd : BitVec 5)
     (width : Nat) (signed : Bool) (h : jumpMisaligned st.pc = false) (hn : jumpMisaligned nextPc = false) :
     jumpMisaligned (doLoad3 st nextPc rd va width signed).pc = false := by
-  rw [← bumpWalk_pc] at h
+  rw [← bumpDataWalk_pc] at h
   unfold doLoad3
   dsimp only
   repeat' split
@@ -868,7 +1016,7 @@ private theorem doLoad3_pc_aligned (st : Stage3State) (nextPc va : BitVec 64) (r
 private theorem doStore3_pc_aligned (st : Stage3State) (nextPc va val : BitVec 64) (width : Nat)
     (h : jumpMisaligned st.pc = false) (hn : jumpMisaligned nextPc = false) :
     jumpMisaligned (doStore3 st nextPc va val width).pc = false := by
-  rw [← bumpWalk_pc] at h
+  rw [← bumpDataWalk_pc] at h
   unfold doStore3
   dsimp only
   repeat' split
@@ -899,6 +1047,11 @@ theorem stepStage3_pc_aligned (st : Stage3State) (h : jumpMisaligned st.pc = fal
           split
           · exact trap3_pc_aligned _ _ _ hb
           · exact hn
+        | sret =>
+          dsimp only
+          split
+          · exact trap3_pc_aligned _ _ _ hb
+          · exact jumpMisaligned_mask _
         | base insn =>
           cases insn with
           | jal _ _ | jalr _ _ _ =>
@@ -1186,13 +1339,13 @@ example (st : Stage3State) (csr : BitVec 12) (v : BitVec 64)
 
 /-- `misa` reports RV64 (`MXL = 2`) with exactly the letters I, S and U. -/
 theorem readCsr3_misa (st : Stage3State) :
-    readCsr3 st CSR_MISA = 2#2 ++ 0#36 ++ (1#26 <<< 8 ||| 1#26 <<< 18 ||| 1#26 <<< 20) := by
+    readCsr3 st CSR_MISA = 2#2 ++ 0#36 ++ (1#26 <<< 8 ||| 1#26 <<< 12 ||| 1#26 <<< 18 ||| 1#26 <<< 20) := by
   change MISA_VALUE = _
   decide
 
 /-- `ebreak` raises a breakpoint exception (cause 3) in every privilege mode. -/
 theorem stepStage3_ebreak (st : Stage3State) (pcPa : BitVec 64)
-    (hRun : (st.halted || st.trapped) = false)
+    (hRun : st.stopped = false)
     (hTr : translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa)
     (hDram : inDramRange pcPa 4 = true)
     (hWord : readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa = encEbreak) :
@@ -1558,6 +1711,17 @@ private theorem mstatusMret_fixed (m : BitVec 64) : mstatusMret m &&& ~~~MSTATUS
   · exact h
   · rw [and_mask_of_subset _ (by decide), h]
 
+private theorem mstatusSret_mpp (m : BitVec 64) : (mstatusSret m).extractLsb' 11 2 = m.extractLsb' 11 2 := by
+  unfold mstatusSret
+  apply mpp_ext <;> simp
+
+private theorem mstatusSret_fixed (m : BitVec 64) : mstatusSret m &&& ~~~MSTATUS_FIELDS = m &&& ~~~MSTATUS_FIELDS := by
+  unfold mstatusSret
+  rw [BitVec.and_or_distrib_right, BitVec.and_or_distrib_right, and_mask_of_subset m (by decide),
+    BitVec.ushiftRight_and_distrib, BitVec.and_assoc (m >>> 4),
+    show 0x20#64 >>> 4 &&& ~~~MSTATUS_FIELDS = 0#64 by decide,
+    show 0x20#64 &&& ~~~MSTATUS_FIELDS = 0#64 by decide, BitVec.and_zero, BitVec.or_zero, BitVec.or_zero]
+
 /-- `mret` to a mode below M clears `MPRV`. -/
 theorem mstatusMret_mprv (m : BitVec 64) (h : m.extractLsb' 11 2 ≠ 3#2) : (mstatusMret m).getLsbD 17 = false := by
   unfold mstatusMret
@@ -1616,23 +1780,30 @@ private theorem writeCsr3_csrLegal {st : Stage3State} (csr : BitVec 12) (v : Bit
   refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 5⟩) ?_
   refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 6⟩) ?_
   refine ite_pred (ite_pred h ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, h.satp, h.pmpcfg, ha 7⟩) ?_
-  exact ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, legalSatp_mode _ h.satp, h.pmpcfg, h.pmpaddr⟩ h
+  refine ite_pred ⟨h.priv, h.mpp, h.mstatus, h.mtvec, h.mepc, legalSatp_mode _ h.satp, h.pmpcfg, h.pmpaddr⟩ ?_
+  exact ite_pred ⟨h.priv, legalMstatus_mpp _ _, (legalMstatus_fixed _ _).trans h.mstatus, h.mtvec, h.mepc, h.satp,
+    h.pmpcfg, h.pmpaddr⟩ h
 
 private theorem trap3_csrLegal {st : Stage3State} (cause tval : BitVec 64) (h : CsrLegal st)
     (hpc : jumpMisaligned st.pc = false) : CsrLegal (trap3 st cause tval) := by
   unfold trap3
-  refine ite_pred ⟨(by decide : PRIV_M ≠ 2#2), ?_, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp,
-    h.pmpcfg, h.pmpaddr⟩ ⟨h.priv, h.mpp, h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr⟩
-  rw [mstatusTrap_mpp]; exact h.priv
+  have hm : (mstatusTrap st.mstatus st.privMode).extractLsb' 11 2 ≠ 2#2 := by
+    rw [mstatusTrap_mpp]; exact h.priv
+  exact ite_pred
+    ⟨(by decide : PRIV_M ≠ 2#2), hm, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr⟩
+    ⟨(by decide : PRIV_M ≠ 2#2), hm, (mstatusTrap_fixed _ _).trans h.mstatus, h.mtvec, hpc, h.satp, h.pmpcfg, h.pmpaddr⟩
 
 private theorem bumpWalk_csrLegal {st : Stage3State} (h : CsrLegal st) : CsrLegal (bumpWalk st) :=
+  ite_pred h h
+
+private theorem bumpDataWalk_csrLegal {st : Stage3State} (h : CsrLegal st) : CsrLegal (bumpDataWalk st) :=
   ite_pred h h
 
 private theorem doLoad3_csrLegal {st : Stage3State} (nextPc va : BitVec 64) (rd : BitVec 5) (width : Nat)
     (signed : Bool) (h : CsrLegal st) (hpc : jumpMisaligned st.pc = false) :
     CsrLegal (doLoad3 st nextPc rd va width signed) := by
-  have hb := bumpWalk_csrLegal h
-  rw [← bumpWalk_pc] at hpc
+  have hb := bumpDataWalk_csrLegal h
+  rw [← bumpDataWalk_pc] at hpc
   unfold doLoad3
   dsimp only
   repeat' split
@@ -1646,8 +1817,8 @@ private theorem storeBytePhys3_csrLegal {st st2 : Stage3State} {pa : BitVec 64} 
 
 private theorem doStore3_csrLegal {st : Stage3State} (nextPc va val : BitVec 64) (width : Nat)
     (h : CsrLegal st) (hpc : jumpMisaligned st.pc = false) : CsrLegal (doStore3 st nextPc va val width) := by
-  have hb := bumpWalk_csrLegal h
-  rw [← bumpWalk_pc] at hpc
+  have hb := bumpDataWalk_csrLegal h
+  rw [← bumpDataWalk_pc] at hpc
   unfold doStore3
   dsimp only
   repeat' split
@@ -1679,6 +1850,11 @@ theorem stepStage3_csrLegal (st : Stage3State) (h : CsrLegal st) (hpc : jumpMisa
         cases ins with
         | fence => exact hc
         | sfenceVma _ _ => exact ite_pred (ht _ _) hc
+        | sret =>
+          refine ite_pred (ht _ _) ⟨?_, (mstatusSret_mpp _).symm ▸ hc.mpp, (mstatusSret_fixed _).trans hc.mstatus, hc.mtvec,
+            hc.mepc, hc.satp, hc.pmpcfg, hc.pmpaddr⟩
+          dsimp only
+          split <;> decide
         | base insn =>
           cases insn with
           | jal _ _ | jalr _ _ _ => exact ite_pred (ht _ _) (writeReg3_csrLegal _ _ hc)
@@ -1719,7 +1895,7 @@ def csrAccessed : Instr → Option (BitVec 12)
 /-- An access to a CSR that does not exist is an illegal instruction in every mode, with each of the six CSR
     instructions. -/
 theorem stepStage3_absent_csr (st : Stage3State) (pcPa : BitVec 64) (insn : Instr) (csr : BitVec 12)
-    (hRun : (st.halted || st.trapped) = false)
+    (hRun : st.stopped = false)
     (hTr : translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa)
     (hDram : inDramRange pcPa 4 = true)
     (hDec : decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa) = .base insn)
@@ -1750,7 +1926,7 @@ def jumpTarget (st : Stage3State) : Instr → Option (BitVec 64)
 /-- A jump or taken branch to an address that is not a multiple of 4 traps with cause 0 and the target in `mtval`.
     The step is the trap and nothing else: `mepc` holds the address of the jump, and no register changes. -/
 theorem stepStage3_misaligned_jump (st : Stage3State) (pcPa target : BitVec 64) (insn : Instr)
-    (hRun : (st.halted || st.trapped) = false)
+    (hRun : st.stopped = false)
     (hTr : translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa)
     (hDram : inDramRange pcPa 4 = true)
     (hDec : decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa) = .base insn)
@@ -1836,5 +2012,233 @@ theorem translateStage3_ok_not_reserved (st : Stage3State) (va pa : BitVec 64) (
   obtain ⟨_, hw⟩ := walk_no_fault hw nofun
   obtain ⟨h0, _⟩ := walk_no_fault hw nofun
   exact (Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h0)).1).2
+
+/-! ### `MPRV` -/
+
+/-- `MPRV` is set only in M-mode. -/
+def MprvOnlyM (st : Stage3State) : Prop := st.mstatus.getLsbD 17 = true → st.privMode = PRIV_M
+
+private theorem mstatusTrap_mprv (m : BitVec 64) (p : BitVec 2) :
+    (mstatusTrap m p).getLsbD 17 = m.getLsbD 17 := by
+  unfold mstatusTrap
+  rw [BitVec.getLsbD_or, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_shiftLeft,
+    BitVec.getLsbD_and, show (~~~0x1888#64).getLsbD 17 = true by decide, show (8#64).getLsbD (17 - 4) = false by decide,
+    BitVec.getLsbD_setWidth, BitVec.getLsbD_of_ge p (17 - 11) (by decide)]
+  simp only [Bool.and_true, Bool.and_false, Bool.or_false]
+
+private theorem mstatusMret_bit17 (m : BitVec 64) :
+    (mstatusMret m).getLsbD 17 = (m.getLsbD 17 && (m.extractLsb' 11 2 == 3#2)) := by
+  have h : ((m &&& ~~~0x1888#64) ||| 0x80#64 ||| ((m &&& 0x80#64) >>> 4)).getLsbD 17 = m.getLsbD 17 := by
+    rw [BitVec.getLsbD_or, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_and,
+      show (~~~0x1888#64).getLsbD 17 = true by decide, show (0x80#64).getLsbD 17 = false by decide,
+      show (0x80#64).getLsbD (4 + 17) = false by decide]
+    simp only [Bool.and_true, Bool.and_false, Bool.or_false]
+  unfold mstatusMret
+  cases hm : (m.extractLsb' 11 2 == 3#2)
+  · simp only [Bool.false_eq_true, ↓reduceIte, Bool.and_false]
+    rw [BitVec.getLsbD_and, show (~~~0x20000#64).getLsbD 17 = false by decide, Bool.and_false]
+  · simp only [↓reduceIte, Bool.and_true]; exact h
+
+private theorem trap3_mstatus {P : BitVec 64 → Prop} {st : Stage3State} (cause tval : BitVec 64) (_h : P st.mstatus)
+    (hp : P (mstatusTrap st.mstatus st.privMode)) : P (trap3 st cause tval).mstatus :=
+  ite_pred (P := fun s => P s.mstatus) hp hp
+
+private theorem doLoad3_mprv {P : Stage3State → Prop} {st : Stage3State} (nextPc va : BitVec 64) (rd : BitVec 5)
+    (width : Nat) (signed : Bool) (ht : ∀ c t, P (trap3 (bumpDataWalk st) c t))
+    (hw : ∀ r v pc, P { writeReg3 (bumpDataWalk st) r v with pc := pc }) :
+    P (doLoad3 st nextPc rd va width signed) := by
+  unfold doLoad3
+  dsimp only
+  repeat' split
+  all_goals first | exact ht _ _ | exact hw _ _ _
+
+private theorem mstatusSret_bit17 (m : BitVec 64) : (mstatusSret m).getLsbD 17 = false := by
+  unfold mstatusSret
+  rw [BitVec.getLsbD_or, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_and,
+    show (~~~0x20122#64).getLsbD 17 = false by decide, show (0x20#64).getLsbD 17 = false by decide,
+    show (0x20#64).getLsbD (4 + 17) = false by decide]
+  simp only [Bool.and_false, Bool.or_false]
+
+/-- A write to `sstatus` does not change `MPRV`. -/
+private theorem writeCsr3_sstatus {st : Stage3State} (v : BitVec 64) :
+    (writeCsr3 st CSR_SSTATUS v).mstatus.getLsbD 17 = st.mstatus.getLsbD 17 ∧
+      (writeCsr3 st CSR_SSTATUS v).privMode = st.privMode := by
+  refine ⟨?_, rfl⟩
+  change (legalMstatus st.mstatus ((st.mstatus &&& ~~~SSTATUS_MASK) ||| (v &&& SSTATUS_MASK))).getLsbD 17 = _
+  have h : ((st.mstatus &&& ~~~MSTATUS_FIELDS) |||
+      (((st.mstatus &&& ~~~SSTATUS_MASK) ||| (v &&& SSTATUS_MASK)) &&& MSTATUS_FIELDS)).getLsbD 17 =
+      st.mstatus.getLsbD 17 := by
+    rw [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_and,
+      show (~~~MSTATUS_FIELDS).getLsbD 17 = false by decide, show (~~~SSTATUS_MASK).getLsbD 17 = true by decide,
+      show SSTATUS_MASK.getLsbD 17 = false by decide, show MSTATUS_FIELDS.getLsbD 17 = true by decide]
+    simp only [Bool.and_true, Bool.and_false, Bool.or_false, Bool.false_or]
+  unfold legalMstatus
+  dsimp only
+  split
+  · rw [BitVec.getLsbD_and, show (~~~0x1800#64).getLsbD 17 = true by decide, Bool.and_true]; exact h
+  · exact h
+
+private theorem writeCsr3_frame {st : Stage3State} (csr : BitVec 12) (v : BitVec 64) (hne : csr ≠ CSR_MSTATUS)
+    (hns : csr ≠ CSR_SSTATUS) :
+    (writeCsr3 st csr v).mstatus = st.mstatus ∧ (writeCsr3 st csr v).privMode = st.privMode := by
+  unfold writeCsr3
+  rw [ite_eq_right (fun hc => hne (beq_iff_eq.mp hc))]
+  repeat' (first
+    | exact ⟨rfl, rfl⟩
+    | rw [ite_eq_right (fun hc => hns (beq_iff_eq.mp hc))]
+    | refine ite_pred (P := fun s => s.mstatus = st.mstatus ∧ s.privMode = st.privMode) ?_ ?_)
+
+private theorem doStore3_frame {P : Stage3State → Prop} {st : Stage3State} (nextPc va val : BitVec 64) (width : Nat)
+    (ht : ∀ c t, P (trap3 (bumpDataWalk st) c t))
+    (hs : ∀ s, s.mstatus = (bumpDataWalk st).mstatus ∧ s.privMode = (bumpDataWalk st).privMode → P s) :
+    P (doStore3 st nextPc va val width) := by
+  have hb : ∀ {pa v st2}, storeBytePhys3 (bumpDataWalk st) pa v = some st2 →
+      st2.mstatus = (bumpDataWalk st).mstatus ∧ st2.privMode = (bumpDataWalk st).privMode := fun {pa v st2} h => by
+    unfold storeBytePhys3 at h
+    repeat' split at h
+    all_goals first | (cases h; exact ⟨rfl, rfl⟩) | cases h
+  unfold doStore3
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact ht _ _
+    | exact hs _ ⟨rfl, rfl⟩
+    | (next h => have h' := hb h; exact hs _ ⟨h'.1, h'.2⟩)
+
+/-- A step does not set `MPRV` unless it writes a CSR. -/
+theorem stepStage3_mprv_zero (st : Stage3State) (h : st.mstatus.getLsbD 17 = false)
+    (hNo : ∀ pcPa insn, translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa →
+      decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa) = .base insn →
+      csrAccessed insn = none) :
+    (stepStage3 st).mstatus.getLsbD 17 = false := by
+  have key : ∀ s : Stage3State, s.mstatus = st.mstatus → s.mstatus.getLsbD 17 = false := fun s hs => hs ▸ h
+  have hc : (bumpWalk { st with mcycle := st.mcycle + 1 }).mstatus = st.mstatus := by unfold bumpWalk; split <;> rfl
+  have hd : (bumpDataWalk (bumpWalk { st with mcycle := st.mcycle + 1 })).mstatus = st.mstatus := by
+    unfold bumpDataWalk; split <;> exact hc
+  have trap : ∀ (s : Stage3State) c t, s.mstatus = st.mstatus → (trap3 s c t).mstatus.getLsbD 17 = false :=
+    fun s c t hs => trap3_mstatus (P := fun m => m.getLsbD 17 = false) c t (key s hs) ((mstatusTrap_mprv _ _).trans (key s hs))
+  have reg : ∀ (s : Stage3State) r v, s.mstatus = st.mstatus → (writeReg3 s r v).mstatus = st.mstatus :=
+    fun s r v hs => by unfold writeReg3; split <;> exact hs
+  have ht := fun c t => trap _ c t hc
+  revert hNo
+  unfold stepStage3
+  dsimp only
+  intro hNo
+  split
+  · exact h
+  · split
+    · exact ht _ _
+    · exact ht _ _
+    · exact ht _ _
+    · next pcPa hTr =>
+      split
+      · exact ht _ _
+      · have hNo' := fun i => hNo pcPa i hTr
+        revert hNo'
+        generalize decodeStage3 _ = ins
+        intro hNo'
+        cases ins with
+        | fence => exact key _ hc
+        | sfenceVma _ _ => exact ite_pred (P := fun s => s.mstatus.getLsbD 17 = false) (ht _ _) (key _ hc)
+        | sret => exact ite_pred (P := fun s => s.mstatus.getLsbD 17 = false) (ht _ _) (mstatusSret_bit17 _)
+        | base insn =>
+          have hNo'' := hNo' insn rfl
+          cases insn with
+          | jal _ _ | jalr _ _ _ =>
+            exact ite_pred (P := fun s => s.mstatus.getLsbD 17 = false) (ht _ _) (key _ (reg _ _ _ hc))
+          | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ | wfi =>
+            exact ite_pred (P := fun s => s.mstatus.getLsbD 17 = false) (ht _ _) (key _ hc)
+          | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+            exact doLoad3_mprv (P := fun s => s.mstatus.getLsbD 17 = false) _ _ _ _ _ (fun c t => trap _ c t hd)
+              (fun r v _ => key _ (reg _ r v hd))
+          | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
+            exact doStore3_frame (P := fun s => s.mstatus.getLsbD 17 = false) _ _ _ _ (fun c t => trap _ c t hd)
+              (fun s hs => key _ (hs.1.trans hd))
+          | csrrw _ _ _ | csrrwi _ _ _ | csrrs _ _ _ | csrrc _ _ _ | csrrsi _ _ _ | csrrci _ _ _ => cases hNo''
+          | ecall | ebreak | illegal _ => exact ht _ _
+          | mret =>
+            exact ite_pred (P := fun s => s.mstatus.getLsbD 17 = false) (ht _ _)
+              ((mstatusMret_bit17 _).trans (by rw [key _ hc]; rfl))
+          | _ => exact key _ (reg _ _ _ hc)
+        | _ => exact key _ (reg _ _ _ hc)
+
+/-- `MPRV` is set only in M-mode, after every step too: only M-mode writes `mstatus`, traps enter M-mode, and `mret` to
+    a mode below M clears the bit. -/
+theorem stepStage3_mprvOnlyM (st : Stage3State) (h : MprvOnlyM st) : MprvOnlyM (stepStage3 st) := by
+  have hc : (bumpWalk { st with mcycle := st.mcycle + 1 }).mstatus = st.mstatus ∧
+      (bumpWalk { st with mcycle := st.mcycle + 1 }).privMode = st.privMode := by unfold bumpWalk; split <;> exact ⟨rfl, rfl⟩
+  have hd : (bumpDataWalk (bumpWalk { st with mcycle := st.mcycle + 1 })).mstatus = st.mstatus ∧
+      (bumpDataWalk (bumpWalk { st with mcycle := st.mcycle + 1 })).privMode = st.privMode := by
+    unfold bumpDataWalk; split <;> exact hc
+  have key : ∀ s : Stage3State, s.mstatus = st.mstatus ∧ s.privMode = st.privMode → MprvOnlyM s := fun s hs hb =>
+    hs.2.trans (h (hs.1 ▸ hb))
+  have trap : ∀ (s : Stage3State) c t, s.mstatus = st.mstatus ∧ s.privMode = st.privMode → MprvOnlyM (trap3 s c t) :=
+    fun s c t _ => ite_pred (fun _ => rfl) (fun _ => rfl)
+  have reg : ∀ (s : Stage3State) r v, s.mstatus = st.mstatus ∧ s.privMode = st.privMode →
+      (writeReg3 s r v).mstatus = st.mstatus ∧ (writeReg3 s r v).privMode = st.privMode :=
+    fun s r v hs => by unfold writeReg3; split <;> exact hs
+  have csrw : ∀ (s : Stage3State) csr v, s.mstatus = st.mstatus ∧ s.privMode = st.privMode →
+      ¬ (st.privMode < csrPriv st.mstatus csr) → MprvOnlyM (writeCsr3 s csr v) := fun s csr v hs hp => by
+    by_cases hm : csr = CSR_MSTATUS
+    · subst hm
+      have : st.privMode = PRIV_M := by
+        revert hp; generalize st.privMode = p; generalize st.mstatus = m; intro hp
+        have : csrPriv m CSR_MSTATUS = PRIV_M := rfl
+        rw [this] at hp; revert p; decide
+      intro _; exact hs.2.trans this
+    · by_cases hss : csr = CSR_SSTATUS
+      · subst hss
+        have hf := writeCsr3_sstatus (st := s) v
+        exact fun hb => (hf.2.trans hs.2).trans (h (by rw [← hs.1, ← hf.1]; exact hb))
+      · have hf := writeCsr3_frame (st := s) csr v hm hss
+        exact key _ ⟨hf.1.trans hs.1, hf.2.trans hs.2⟩
+  have ht := fun c t => trap _ c t hc
+  have hPriv : ∀ csr (b1 b2 : Bool), ¬ ((bumpWalk { st with mcycle := st.mcycle + 1 }).privMode <
+      csrPriv (bumpWalk { st with mcycle := st.mcycle + 1 }).mstatus csr || b1 || b2) = true →
+      ¬ (st.privMode < csrPriv st.mstatus csr) := fun csr b1 b2 hn hlt => hn (by
+    rw [hc.1, hc.2]; simp [hlt])
+  unfold stepStage3
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact ht _ _
+    · exact ht _ _
+    · exact ht _ _
+    · split
+      · exact ht _ _
+      · generalize decodeStage3 _ = ins
+        cases ins with
+        | fence => exact key _ hc
+        | sfenceVma _ _ => exact ite_pred (ht _ _) (key _ hc)
+        | sret => exact ite_pred (ht _ _) (fun hb => nomatch (mstatusSret_bit17 _).symm.trans hb)
+        | base insn =>
+          cases insn with
+          | jal _ _ | jalr _ _ _ => exact ite_pred (ht _ _) (key _ (reg _ _ _ hc))
+          | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ | wfi =>
+            exact ite_pred (ht _ _) (key _ hc)
+          | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+            exact doLoad3_mprv _ _ _ _ _ (fun c t => trap _ c t hd) (fun r v _ => key _ (reg _ r v hd))
+          | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
+            exact doStore3_frame _ _ _ _ (fun c t => trap _ c t hd) (fun s hs => key _ ⟨hs.1.trans hd.1, hs.2.trans hd.2⟩)
+          | csrrw _ _ _ | csrrwi _ _ _ =>
+            dsimp only; split
+            · exact ht _ _
+            · next hn => exact csrw _ _ _ (reg _ _ _ hc) (hPriv _ _ _ hn)
+          | csrrs _ _ _ | csrrc _ _ _ | csrrsi _ _ _ | csrrci _ _ _ =>
+            dsimp only; split
+            · exact ht _ _
+            · next hn =>
+              split
+              · exact csrw _ _ _ (reg _ _ _ hc) (hPriv _ _ _ hn)
+              · exact key _ (reg _ _ _ hc)
+          | ecall | ebreak | illegal _ => exact ht _ _
+          | mret =>
+            refine ite_pred (ht _ _) (fun hb => ?_)
+            have hb' : ((bumpWalk { st with mcycle := st.mcycle + 1 }).mstatus.extractLsb' 11 2 == 3#2) = true :=
+              ((Bool.and_eq_true _ _).mp ((mstatusMret_bit17 _).symm.trans hb)).2
+            exact beq_iff_eq.mp hb'
+          | _ => exact key _ (reg _ _ _ hc)
+        | _ => exact key _ (reg _ _ _ hc)
 
 end PhysProofISA.Stage3Isa

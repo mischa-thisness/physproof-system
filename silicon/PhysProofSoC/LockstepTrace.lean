@@ -51,7 +51,7 @@ def leanIsa : Model where
     | .ok pa => readU32 st.mem pa
     | _ => 0#32
   csrs _ := []
-  totals st := [("walks", st.mmuWalks)]
+  totals st := [("walks", st.mmuWalks), ("trapped", st.trapped.toNat)]
 
 def leanSoc : Model where
   State := SocState
@@ -60,8 +60,8 @@ def leanSoc : Model where
   arch s := s.arch
   setArch s st := { s with arch := st, pendingArch := st }
   word _ s' := s'.ir
-  csrs s := [("stvec", s.stvec), ("sscratch", s.sscratch), ("sepc", s.sepc), ("scause", s.scause), ("stval", s.stval)]
-  totals s := [("walks", s.arch.mmuWalks), ("merasure", s.merasure), ("mtoggle", s.mtoggle)]
+  csrs _ := []
+  totals s := [("walks", s.arch.mmuWalks), ("merasure", s.merasure), ("mtoggle", s.mtoggle), ("trapped", s.arch.trapped.toNat)]
 
 /-! ### Text -/
 
@@ -101,7 +101,7 @@ def writtenDwords (st : Stage3State) (w : BitVec 32) : List (BitVec 64) :=
   let store :=
     if opcode == 0b0100011#7 then
       let offset : BitVec 12 := w.extractLsb' 25 7 ++ w.extractLsb' 7 5
-      match translateStage3 st (v1 + offset.signExtend 64) (1 <<< (w.extractLsb' 12 2).toNat) .write with
+      match translateStage3 st.dataView (v1 + offset.signExtend 64) (1 <<< (w.extractLsb' 12 2).toNat) .write with
       | .ok pa => [pa, pa + 7#64]
       | _ => []
     else []
@@ -116,11 +116,13 @@ def archCsrs (st : Stage3State) : List (String × BitVec 64) :=
   [ ("mstatus", st.mstatus), ("mtvec", st.mtvec), ("mepc", st.mepc), ("mcause", st.mcause), ("mtval", st.mtval)
   , ("satp", st.satp), ("pmpcfg0", st.pmpcfg0), ("pmpaddr0", st.pmpaddr0), ("pmpaddr1", st.pmpaddr1)
   , ("pmpaddr2", st.pmpaddr2), ("pmpaddr3", st.pmpaddr3), ("pmpaddr4", st.pmpaddr4), ("pmpaddr5", st.pmpaddr5)
-  , ("pmpaddr6", st.pmpaddr6), ("pmpaddr7", st.pmpaddr7) ]
+  , ("pmpaddr6", st.pmpaddr6), ("pmpaddr7", st.pmpaddr7)
+  , ("stvec", st.aux.stvec), ("sscratch", st.aux.sscratch), ("sepc", st.aux.sepc), ("scause", st.aux.scause)
+  , ("stval", st.aux.stval), ("mscratch", st.aux.mscratch), ("menvcfg", st.aux.menvcfg), ("senvcfg", st.aux.senvcfg) ]
 
 /-- The step from `a` to `b` was a trap that went to the handler. -/
 def tookTrap (a b : Stage3State) : Bool :=
-  b.mtvec != 0#64 && b.privMode == PRIV_M && b.pc == (b.mtvec &&& ~~~3#64) && b.mepc == a.pc
+  b.privMode == PRIV_M && b.pc == (b.mtvec &&& ~~~3#64) && b.mepc == a.pc
 
 def fetchFailed (a b : Stage3State) : Bool :=
   [CAUSE_FETCH_MISALIGNED, CAUSE_FETCH_FAULT, CAUSE_FETCH_PAGE_FAULT].contains b.mcause && b.mtval == a.pc
@@ -140,15 +142,10 @@ def runProgram (m : Model) (p : Program) (checkAll : Bool) : IO String := do
     let s' := m.step s
     let b := m.arch s'
     let word := m.word s s'
-    let trap := b.trapped || tookTrap a b
+    let trap := tookTrap a b
     let noWord := trap && fetchFailed a b
     out := out ++ s!"{hex a.pc.toNat} {if noWord then "-" else hexWord word} {a.privMode.toNat}"
     if trap then out := out ++ s!" trap={b.mcause.toNat}:{hex b.mtval.toNat}"
-    if b.trapped then
-      out := out ++ "\n"
-      s := s'
-      result := "stop"
-      break
     if b.pc != a.pc + 4#64 then out := out ++ s!" pc={hex b.pc.toNat}"
     if b.privMode != a.privMode then out := out ++ s!" priv={b.privMode.toNat}"
     let regs := (Array.range 32).map fun i => readReg3 b (BitVec.ofNat 5 i)

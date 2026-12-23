@@ -452,7 +452,7 @@ theorem stepStage3_bare_lui {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd ((imm20 ++ 0#12).signExtend 64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -464,7 +464,7 @@ theorem stepStage3_bare_addi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 + imm12.signExtend 64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -477,7 +477,7 @@ theorem stepStage3_bare_sltiu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (if BitVec.ult (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1) (imm12.signExtend 64)
            then 1#64 else 0#64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -489,7 +489,7 @@ theorem stepStage3_bare_xori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 ^^^ imm12.signExtend 64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -501,7 +501,7 @@ theorem stepStage3_bare_ori {m : BitVec 64 → BitVec 8} {p : BitVec 64}
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 ||| imm12.signExtend 64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -513,7 +513,7 @@ theorem stepStage3_bare_andi {m : BitVec 64 → BitVec 8} {p : BitVec 64}
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 &&& imm12.signExtend 64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -525,7 +525,7 @@ theorem stepStage3_bare_slli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 <<< shamt.toNat) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -537,7 +537,7 @@ theorem stepStage3_bare_srli {m : BitVec 64 → BitVec 8} {p : BitVec 64}
       { writeReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rd
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 >>> shamt.toNat) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -550,7 +550,7 @@ theorem stepStage3_bare_sll {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 <<<
            ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2).extractLsb' 0 6).toNat) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -563,7 +563,7 @@ theorem stepStage3_bare_sub {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 -
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -578,7 +578,7 @@ theorem stepStage3_bare_sltu {m : BitVec 64 → BitVec 8} {p : BitVec 64}
                 (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2)
            then 1#64 else 0#64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -591,7 +591,7 @@ theorem stepStage3_bare_xor {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 ^^^
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -604,7 +604,7 @@ theorem stepStage3_bare_srl {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 >>>
            ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2).extractLsb' 0 6).toNat) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -617,7 +617,7 @@ theorem stepStage3_bare_or {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 |||
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -630,7 +630,7 @@ theorem stepStage3_bare_and {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 &&&
            readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -643,7 +643,7 @@ theorem stepStage3_bare_srlw {m : BitVec 64 → BitVec 8} {p : BitVec 64}
           (((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1).extractLsb' 0 32 >>>
             ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2).extractLsb' 0 5).toNat).signExtend 64) with
         pc := p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
 
@@ -657,7 +657,7 @@ theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
         pc := if (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 !=
                   readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs2)
               then p + off.signExtend 64 else p + 4#64 } := by
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, hAl, Bool.and_false]
 
@@ -671,7 +671,7 @@ theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
         pc := (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } 1#5 + 0#64) &&& ~~~1#64 } := by
   have hDec : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
   have h0 : (0#12).signExtend 64 = 0#64 := by decide
-  unfold stepStage3
+  unfold stepStage3 Stage3State.stopped
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
              translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, h0, hAl, writeReg3]
   rfl

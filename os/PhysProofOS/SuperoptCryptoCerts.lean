@@ -296,11 +296,11 @@ private theorem stepStage3_fetch_okC (st : Stage3State)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true) :
-    (st.halted || st.trapped) = false ∧
+    st.stopped = false ∧
     bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } ∧
     translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc ∧
     inDramRange st.pc 4 = true := by
-  have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hcond : st.stopped = false := hH
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpWalk; simp [hPriv]
   have hbyteRom : ∀ k : Nat, k < 4 → inMModeRom (st.pc + BitVec.ofNat 64 k) = true :=
@@ -342,7 +342,7 @@ private theorem stepTargetC_of_stepAluC {w : BitVec 32} {pc : BitVec 64} {regs r
 
 private theorem stepStage3_of_stepTargetC_aux (st st1 : Stage3State) (w : BitVec 32)
     (pc' : BitVec 64) (regs' : BitVec 5 → BitVec 64)
-    (hcond : (st.halted || st.trapped) = false)
+    (hcond : st.stopped = false)
     (hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = st1)
     (htrans : translateStage3 st1 st.pc 4 .exec = .ok st.pc)
     (hdram : inDramRange st.pc 4 = true)

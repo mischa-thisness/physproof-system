@@ -327,7 +327,7 @@ private theorem stepStage3_retP (st : Stage3State)
     (hW : readU32 st.mem st.pc = 0x00008067#32) :
     stepStage3 st = setPcP { st with mcycle := st.mcycle + 1 } RustcValidation.RET_ADDR := by
   have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpOff st hPriv hLo hHi hPmp
-  have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hc : st.stopped = false := hH
   have hW' : readU32 ({ st with mcycle := st.mcycle + 1 }).mem st.pc = 0x00008067#32 := hW
   have hReg : (readReg3 ({ st with mcycle := st.mcycle + 1 }) 1#5 + (0#12).signExtend 64) &&& (~~~1#64) =
       RustcValidation.RET_ADDR := by
@@ -501,6 +501,7 @@ private def isStraightLineCtAluDec (ins : Stage3Instr) : Bool :=
   | .base (.srl _ _ _) | .base (.sra _ _ _) | .base (.or _ _ _) | .base (.and _ _ _)
   | .addiw _ _ _ | .slliw _ _ _ | .srliw _ _ _ | .sraiw _ _ _
   | .addw _ _ _ | .subw _ _ _ | .sllw _ _ _ | .srlw _ _ _ | .sraw _ _ _ => true
+  | .mulDiv op _ _ _ => op.isMul
   | _ => false
 
 private def isStraightLineCtStepDec (ins : Stage3Instr) : Bool :=
@@ -541,6 +542,9 @@ private def checkInstrCtDec (m : TaintMask) (ins : Stage3Instr) : Option TaintMa
     some (setRegTaint m rd (isSecretReg m rs1 || isSecretReg m rs2))
   | .divu rd rs1 rs2 | .remu rd rs1 rs2 =>
     if isSecretReg m rs1 || isSecretReg m rs2 then none else some (setRegTaint m rd false)
+  | .mulDiv op rd rs1 rs2 =>
+    if op.isMul then some (setRegTaint m rd (isSecretReg m rs1 || isSecretReg m rs2))
+    else if isSecretReg m rs1 || isSecretReg m rs2 then none else some (setRegTaint m rd false)
   | _ => none
 
 private def checkBlockCtDec : List Stage3Instr → TaintMask → Option TaintMask

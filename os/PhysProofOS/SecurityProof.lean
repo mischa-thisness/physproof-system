@@ -186,6 +186,22 @@ theorem pmpAllow_stage1_umode_write (st : SecureState) (a : BitVec 64)
     pmpAddrAt (writeRegSecure st r v) idx = pmpAddrAt st idx := by
   match idx with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => simp [pmpAddrAt]
 
+@[simp] private theorem noRetire_pc (st : SecureState) : (noRetire st).pc = st.pc := rfl
+@[simp] private theorem noRetire_regs (st : SecureState) : (noRetire st).regs = st.regs := rfl
+@[simp] private theorem noRetire_mem (st : SecureState) : (noRetire st).mem = st.mem := rfl
+@[simp] private theorem noRetire_pmpcfg0 (st : SecureState) : (noRetire st).pmpcfg0 = st.pmpcfg0 := rfl
+@[simp] private theorem noRetire_pmpaddr0 (st : SecureState) : (noRetire st).pmpaddr0 = st.pmpaddr0 := rfl
+@[simp] private theorem noRetire_pmpaddr1 (st : SecureState) : (noRetire st).pmpaddr1 = st.pmpaddr1 := rfl
+@[simp] private theorem noRetire_pmpaddr2 (st : SecureState) : (noRetire st).pmpaddr2 = st.pmpaddr2 := rfl
+@[simp] private theorem noRetire_pmpaddr3 (st : SecureState) : (noRetire st).pmpaddr3 = st.pmpaddr3 := rfl
+@[simp] private theorem noRetire_mstatus (st : SecureState) : (noRetire st).mstatus = st.mstatus := rfl
+@[simp] private theorem noRetire_mtvec (st : SecureState) : (noRetire st).mtvec = st.mtvec := rfl
+@[simp] private theorem noRetire_mepc (st : SecureState) : (noRetire st).mepc = st.mepc := rfl
+@[simp] private theorem noRetire_satp (st : SecureState) : (noRetire st).satp = st.satp := rfl
+@[simp] private theorem noRetire_mcycle (st : SecureState) : (noRetire st).mcycle = st.mcycle := rfl
+@[simp] private theorem noRetire_privMode (st : SecureState) : (noRetire st).privMode = st.privMode := rfl
+@[simp] private theorem noRetire_uartTx (st : SecureState) : (noRetire st).uartTx = st.uartTx := rfl
+@[simp] private theorem noRetire_pmpAddrAt (st : SecureState) (idx : Fin 4) : pmpAddrAt (noRetire st) idx = pmpAddrAt st idx := rfl
 @[simp] private theorem trapSecure_pmpcfg0 (st : SecureState) (c t : BitVec 64) :
     (trapSecure st c t).pmpcfg0 = st.pmpcfg0 := by unfold trapSecure; split <;> rfl
 @[simp] private theorem trapSecure_pmpaddr0 (st : SecureState) (c t : BitVec 64) :
@@ -325,7 +341,9 @@ theorem writeCsrSecure_preserves_locked (st : SecureState) (csr : BitVec 12) (v 
       match idx with | ⟨3, _⟩ => exact absurd (pmpAddrLocked_of_locked hL) hl | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => rfl
   apply ite_locked
   · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
-  exact ⟨rfl, rfl⟩
+  apply ite_locked
+  · exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+  exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
 
 private theorem locked_after_writeReg_writeCsr_bump {st : SecureState} {r : BitVec 5} {old v p : BitVec 64}
     {csr : BitVec 12} {idx : Fin 4} (hL : pmpEntryLocked st.pmpcfg0 idx = true) :
@@ -475,18 +493,28 @@ private theorem csr_umode_not_privileged (csr : BitVec 12) (h : ¬ (PRIV_U < csr
    csr_ne_of_priv csr CSR_PMPADDR3 h (by decide),
    csr_ne_of_priv csr CSR_SATP     h (by decide)⟩
 
+private theorem writeAux_umode_noop (a : Stage3Aux) (cnt : BitVec 64) (csr : BitVec 12) (v : BitVec 64)
+    (h : ¬ (PRIV_U < csrMinPriv csr)) : writeAux a cnt csr v = a := by
+  unfold writeAux
+  simp [csr_ne_of_priv csr CSR_MSCRATCH h (by decide), csr_ne_of_priv csr CSR_MENVCFG h (by decide),
+    csr_ne_of_priv csr CSR_SENVCFG h (by decide), csr_ne_of_priv csr CSR_STVEC h (by decide),
+    csr_ne_of_priv csr CSR_SSCRATCH h (by decide), csr_ne_of_priv csr CSR_SEPC h (by decide),
+    csr_ne_of_priv csr CSR_SCAUSE h (by decide), csr_ne_of_priv csr CSR_STVAL h (by decide),
+    csr_ne_of_priv csr CSR_MCYCLE h (by decide), csr_ne_of_priv csr CSR_MINSTRET h (by decide)]
+
 theorem writeCsrSecure_umode_noop (st : SecureState) (csr : BitVec 12) (v : BitVec 64)
     (h : ¬ (PRIV_U < csrMinPriv csr)) :
     writeCsrSecure st csr v = st := by
   rcases csr_umode_not_privileged csr h with
     ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩
   unfold writeCsrSecure
-  simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11]
+  simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, csr_ne_of_priv csr CSR_SSTATUS h (by decide),
+    writeAux_umode_noop _ _ csr v h]
 
 private theorem trapSecure_umode_priv (st : SecureState) (cause tval : BitVec 64)
     (hU : st.privMode = PRIV_U) :
     (trapSecure st cause tval).privMode = PRIV_U ∨
-    (st.mtvec ≠ 0#64 ∧
+    ((st.mtvec ≠ 0#64 ∨ (trapSecure st cause tval).trapped = true) ∧
      (trapSecure st cause tval).privMode = PRIV_M ∧
      (trapSecure st cause tval).pc = (st.mtvec &&& ~~~3#64) ∧
      (trapSecure st cause tval).mepc = st.pc) := by
@@ -497,9 +525,18 @@ private theorem trapSecure_umode_priv (st : SecureState) (cause tval : BitVec 64
     have hmt : st.mtvec ≠ 0#64 := by
       intro heq
       simp [heq] at hne
-    exact ⟨hmt, rfl, rfl, rfl⟩
-  · left
-    simpa using hU
+    exact ⟨Or.inl hmt, rfl, rfl, rfl⟩
+  · exact Or.inr ⟨Or.inr rfl, rfl, rfl, rfl⟩
+
+private theorem dataView_of_ne_m {st : SecureState} (h : st.privMode ≠ PRIV_M) : st.dataView = st := by
+  unfold SecureState.dataView; rw [effectivePriv_of_ne_m h]
+
+private theorem csrPriv_of_lt {priv : BitVec 2} (ms : BitVec 64) {csr : BitVec 12} (h : priv < csrMinPriv csr) :
+    priv < csrPriv ms csr := by
+  unfold csrPriv
+  split
+  · revert h; generalize csrMinPriv csr = p; revert priv p; decide
+  · exact h
 
 /-- Theorem 2 (`umode_cannot_escalate_or_touch_csrs`): From ANY U-mode state, a single step of
     ANY instruction can NEVER modify `pmpcfg0`, `pmpaddr0..3`, `mtvec`, or `satp`, and can NEVER
@@ -514,7 +551,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
     st'.mtvec = st.mtvec ∧
     st'.satp = st.satp ∧
     (st'.privMode = PRIV_U ∨
-      (st.mtvec ≠ 0#64 ∧ st'.privMode = PRIV_M ∧ st'.pc = (st.mtvec &&& ~~~3#64) ∧ st'.mepc = st.pc)) := by
+      ((st.mtvec ≠ 0#64 ∨ st'.trapped = true) ∧ st'.privMode = PRIV_M ∧ st'.pc = (st.mtvec &&& ~~~3#64) ∧ st'.mepc = st.pc)) := by
   dsimp only
   unfold stepSecure
   split
@@ -536,7 +573,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
         dsimp only
         split
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                  Or.inl (by simp [hU])⟩
       | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
@@ -545,7 +582,7 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                  Or.inl (by simp [hU])⟩
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
       | sb _ _ _ =>
         dsimp only
         cases hsb : storeByteSecure { st with mcycle := st.mcycle + 1 } _ _ with
@@ -555,23 +592,23 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
                  hs.2.2.2.2.2.2.1, Or.inl (hs.2.2.2.2.2.2.2.trans hU)⟩
         | none =>
           exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
       | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
         dsimp only
         split
         · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl hU⟩
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
       | csrrw rd rs1 csr | csrrwi rd rs1 csr =>
         dsimp only
         split
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
         · rename_i hok
           have hnotlt : ¬ (PRIV_U < csrMinPriv csr) := by
             intro hlt
             apply hok
-            simp [hU, hlt]
+            simp [hU, csrPriv_of_lt st.mstatus hlt]
           rw [writeCsrSecure_umode_noop _ csr _ hnotlt]
           exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                  Or.inl (by simp [hU])⟩
@@ -579,12 +616,12 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
         dsimp only
         split
         · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+                 trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
         · rename_i hok
           have hnotlt : ¬ (PRIV_U < csrMinPriv csr) := by
             intro hlt
             apply hok
-            simp [hU, hlt]
+            simp [hU, csrPriv_of_lt st.mstatus hlt]
           split
           · rw [writeCsrSecure_umode_noop _ csr _ hnotlt]
             exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
@@ -593,19 +630,19 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
                    Or.inl (by simp [hU])⟩
       | ecall | ebreak | illegal _ =>
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-               trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+               trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
       | wfi =>
-        have hcond : ({ st with mcycle := st.mcycle + 1 }.privMode == PRIV_U) = true := by
-          simp [hU]
+        have hcond : wfiIllegal { st with mcycle := st.mcycle + 1 }.privMode { st with mcycle := st.mcycle + 1 }.mstatus = true := by
+          simp [hU, wfiIllegal]
         simp only [hcond, ↓reduceIte]
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-               trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+               trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
       | mret =>
         have hcond : ({ st with mcycle := st.mcycle + 1 }.privMode != PRIV_M) = true := by
           simp [hU, PRIV_U, PRIV_M]
         simp only [hcond, ↓reduceIte]
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
-               trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+               trapSecure_umode_priv (noRetire { st with mcycle := st.mcycle + 1 }) _ _ hU⟩
 
 /-- `stepWhileUmode` preserves `stage1PmpActive` unconditionally. -/
 theorem stepWhileUmode_preserves_stage1Pmp (st : SecureState) (hPmp : stage1PmpActive st) :
@@ -715,6 +752,8 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
     have hU : st.privMode = PRIV_U := beq_iff_eq.mp hU_beq
     have hPmp1 : stage1PmpActive { st with mcycle := st.mcycle + 1 } := hPmp
     have hU1 : ({ st with mcycle := st.mcycle + 1 }).privMode = PRIV_U := hU
+    have hV : ({ st with mcycle := st.mcycle + 1 } : SecureState).dataView = { st with mcycle := st.mcycle + 1 } :=
+      dataView_of_ne_m (by rw [hU1]; decide)
     unfold stepSecure
     apply ite_mem_uart
     · exact ⟨rfl, rfl⟩
@@ -743,10 +782,10 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
       let b : BitVec 8 := (readRegSecure { st with mcycle := st.mcycle + 1 } rs2).extractLsb' 0 8
       change (match storeByteSecure { st with mcycle := st.mcycle + 1 } addr b with
               | some st2 => { st2 with pc := st.pc + 4#64 }
-              | none => trapSecure { st with mcycle := st.mcycle + 1 } CAUSE_STORE_FAULT addr).mem a = st.mem a ∧
+              | none => trapSecure (noRetire { st with mcycle := st.mcycle + 1 }) CAUSE_STORE_FAULT addr).mem a = st.mem a ∧
              (match storeByteSecure { st with mcycle := st.mcycle + 1 } addr b with
               | some st2 => { st2 with pc := st.pc + 4#64 }
-              | none => trapSecure { st with mcycle := st.mcycle + 1 } CAUSE_STORE_FAULT addr).uartTx = st.uartTx
+              | none => trapSecure (noRetire { st with mcycle := st.mcycle + 1 }) CAUSE_STORE_FAULT addr).uartTx = st.uartTx
       cases hsb : storeByteSecure { st with mcycle := st.mcycle + 1 } addr b with
       | none => simp
       | some st2 =>
@@ -755,7 +794,7 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
         · cases hsb
         · rename_i hallow_not
           have hallow : pmpAllow { st with mcycle := st.mcycle + 1 } addr PMP_W = true := by
-            simpa [pmpAllowRange] using hallow_not
+            rw [hV] at hallow_not; simpa [pmpAllowRange] using hallow_not
           rw [pmpAllow_stage1_umode_write _ addr hPmp1 hU1] at hallow
           have hnotUart : (addr == UART0_BASE) = false := inUData_not_uart0 addr hallow
           simp only [hnotUart, Bool.false_eq_true, ↓reduceIte] at hsb
@@ -769,6 +808,7 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
             · cases hsb
     | sh rs1 rs2 imm12 =>
       dsimp only
+      rw [hV]
       cases hok : (pmpAllowRange { st with mcycle := st.mcycle + 1 }
           (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 2 PMP_W &&
           inDramRange (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 2)
@@ -781,6 +821,7 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
         exact ⟨writeU16_preserves_outside st.mem _ a _ hne0 hne1, trivial⟩
     | sw rs1 rs2 imm12 =>
       dsimp only
+      rw [hV]
       cases hok : (pmpAllowRange { st with mcycle := st.mcycle + 1 }
           (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 4 PMP_W &&
           inDramRange (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 4)
@@ -795,6 +836,7 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
         exact ⟨writeU32_preserves_outside st.mem _ a _ hne0 hne1 hne2 hne3, trivial⟩
     | sd rs1 rs2 imm12 =>
       dsimp only
+      rw [hV]
       cases hok : (pmpAllowRange { st with mcycle := st.mcycle + 1 }
           (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 8 PMP_W &&
           inDramRange (readRegSecure { st with mcycle := st.mcycle + 1 } rs1 + imm12.signExtend 64) 8)
@@ -821,7 +863,7 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
       · dsimp only
         exact ⟨by simp [ite_mem], by simp [ite_uartTx]⟩
     | ecall | ebreak | illegal _ => simp
-    | wfi => simp [hU]
+    | wfi => simp [hU, wfiIllegal]
     | mret => simp [hU, PRIV_U, PRIV_M]
 
 /-- Multi-step invariant: ANY `n` U-mode steps under Stage-1 PMP leave all non-UData memory and UART0 untouched. -/
@@ -881,7 +923,8 @@ theorem wx_enforced_umode :
   refine ⟨?_, ?_⟩
   · intro st hPmp hU hH hT hData
     unfold stepSecure
-    simp only [hH, hT, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
+    have hc : st.stopped = false := hH
+    simp only [hc, Bool.false_eq_true, ↓reduceIte]
     have hNotCode : inUCode st.pc = false := inUData_not_inUCode st.pc hData
     have hDeny : pmpAllow st st.pc PMP_X = false := by
       rw [pmpAllow_stage1_umode_exec st st.pc hPmp hU, hNotCode]
@@ -916,19 +959,20 @@ structure LowEquiv (s1 s2 : SecureState) : Prop where
   uartTx   : s1.uartTx = s2.uartTx
   halted   : s1.halted = s2.halted
   trapped  : s1.trapped = s2.trapped
+  aux      : s1.aux = s2.aux
   memNonVault : ∀ a : BitVec 64, inVault a = false → s1.mem a = s2.mem a
 
 /-- Canonical representation: `LowEquiv s1 s2` implies `s2` is literally `{ s1 with mem := s2.mem }`. -/
 theorem LowEquiv.eq_with_mem {s1 s2 : SecureState} (h : LowEquiv s1 s2) :
     s2 = { s1 with mem := s2.mem } := by
   cases s1; cases s2
-  rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, _⟩
+  rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, _⟩
   simp_all
 
 private theorem lowEquiv_of_with_mem (s : SecureState) (m2 : BitVec 64 → BitVec 8)
     (hm : ∀ a, inVault a = false → s.mem a = m2 a) :
     LowEquiv s { s with mem := m2 } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hm⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hm⟩
 
 private theorem lowEquiv_of_eq_except_mem (a b : SecureState)
     (h : b = { a with mem := b.mem })
@@ -967,11 +1011,18 @@ private theorem LowEquiv.trap {s1 s2 : SecureState} (h : LowEquiv s1 s2)
           privMode := rfl }
   · exact
       { h with
+          pc := rfl
           mtvec := rfl
+          mstatus := by rw [h.mstatus, h.privMode]
           mepc := h.pc
           mcause := hc
           mtval := ht
+          privMode := rfl
           trapped := rfl }
+
+private theorem LowEquiv.noRetire {s1 s2 : SecureState} (h : LowEquiv s1 s2) :
+    LowEquiv (noRetire s1) (noRetire s2) :=
+  { h with aux := by unfold PhysProofISA.Rv64.noRetire; rw [h.aux] }
 
 private theorem LowEquiv.ite {c : Prop} [Decidable c] {a1 a2 b1 b2 : SecureState}
     (ha : LowEquiv a1 a2) (hb : LowEquiv b1 b2) :
@@ -1030,7 +1081,10 @@ private theorem LowEquiv.writeCsr {s1 s2 : SecureState} (h : LowEquiv s1 s2)
                     · simp only [h10]
                       by_cases h11 : (csr == CSR_SATP) = true
                       · simp only [h11, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
-                      · simp only [h11]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                      · simp only [h11]
+                        by_cases h12 : (csr == CSR_SSTATUS) = true
+                        · simp only [h12, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
+                        · simp only [h12]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
 
 private theorem writeByte_memNonVault {m1 m2 : BitVec 64 → BitVec 8}
     (hm : ∀ a, inVault a = false → m1 a = m2 a) (addr : BitVec 64) (v : BitVec 8) :
@@ -1107,7 +1161,7 @@ private theorem loadByteSecure_eq_of_lowEquiv {a b : SecureState}
     (hPmp : stage1PmpActive a) (hU : a.privMode = PRIV_U) (h : LowEquiv a b) (pa : BitVec 64) :
     loadByteSecure b pa = loadByteSecure a pa := by
   unfold loadByteSecure
-  rw [← h.pmpAllowRange_eq pa 1 PMP_R]
+  rw [dataView_of_ne_m (st := a) (by rw [hU]; decide), dataView_of_ne_m (st := b) (by rw [← h.privMode, hU]; decide), ← h.pmpAllowRange_eq pa 1 PMP_R]
   cases hallow : pmpAllowRange a pa 1 PMP_R
   · rfl
   · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -1140,7 +1194,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
   · rename_i hU_beq
     have hU : s1.privMode = PRIV_U := beq_iff_eq.mp hU_beq
     unfold stepSecure
-    have hht : (t2.halted || t2.trapped) = (s1.halted || s1.trapped) := rfl
+    have hht : t2.stopped = s1.stopped := rfl
     rw [hht]
     split
     · exact h0
@@ -1166,8 +1220,12 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
               (hm _ (inUCode_not_inVault _ hFetchPmp.2)).symm]
         have hPmp1 : stage1PmpActive st1 := hPmp
         have hU1 : st1.privMode = PRIV_U := hU
+        have hV1 : ({ s1 with mcycle := s1.mcycle + 1 } : SecureState).dataView = { s1 with mcycle := s1.mcycle + 1 } :=
+          dataView_of_ne_m (by rw [show ({ s1 with mcycle := s1.mcycle + 1 } : SecureState).privMode = PRIV_U from hU]; decide)
+        have hV2 : ({ t2 with mcycle := t2.mcycle + 1 } : SecureState).dataView = { t2 with mcycle := t2.mcycle + 1 } :=
+          dataView_of_ne_m (by rw [show ({ t2 with mcycle := t2.mcycle + 1 } : SecureState).privMode = PRIV_U from hU]; decide)
         dsimp only
-        rw [hword]
+        rw [hword, hV1, hV2]
         generalize hdec : decode (readU32 s1.mem s1.pc) = insn
         cases insn with
         | lui rd _ | auipc rd _ | addi rd _ _ | slti rd _ _ | sltiu rd _ _ | xori rd _ _
@@ -1176,9 +1234,9 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
         | xor rd _ _ | srl rd _ _ | sra rd _ _ | or rd _ _ | and rd _ _ =>
           exact (h1.writeReg rd rfl).withPc rfl
         | jal rd _ | jalr rd _ _ =>
-          exact .ite (h1.trap rfl rfl) ((h1.writeReg rd rfl).withPc rfl)
+          exact .ite (h1.noRetire.trap rfl rfl) ((h1.writeReg rd rfl).withPc rfl)
         | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
-          exact .ite (h1.trap rfl rfl) (h1.withPc rfl)
+          exact .ite (h1.noRetire.trap rfl rfl) (h1.withPc rfl)
         | lb rd rs1 imm12 | lbu rd rs1 imm12 =>
           dsimp only
           have haddr : readRegSecure st2 rs1 + imm12.signExtend 64 =
@@ -1188,7 +1246,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
           rw [haddr, loadByteSecure_eq_of_lowEquiv hPmp1 hU1 h1]
           cases loadByteSecure st1 (readRegSecure st1 rs1 + imm12.signExtend 64) with
           | some b => exact (h1.writeReg rd rfl).withPc rfl
-          | none   => exact h1.trap rfl rfl
+          | none   => exact h1.noRetire.trap rfl rfl
         | lh rd rs1 imm12 | lhu rd rs1 imm12 =>
           dsimp only
           let addr := readRegSecure st1 rs1 + imm12.signExtend 64
@@ -1207,7 +1265,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
               rw [hm _ (inUCode_or_inUData_not_inVault _ hpmp.1),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.2)]
             exact (h1.writeReg rd (by rw [hval]; rfl)).withPc rfl
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
         | lw rd rs1 imm12 | lwu rd rs1 imm12 =>
           dsimp only
           let addr := readRegSecure st1 rs1 + imm12.signExtend 64
@@ -1228,7 +1286,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.2),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.2)]
             exact (h1.writeReg rd (by rw [hval]; rfl)).withPc rfl
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
         | ld rd rs1 imm12 =>
           dsimp only
           let addr := readRegSecure st1 rs1 + imm12.signExtend 64
@@ -1253,17 +1311,17 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.1.2),
                   hm _ (inUCode_or_inUData_not_inVault _ hpmp.1.2)]
             exact (h1.writeReg rd hval).withPc rfl
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
         | sb rs1 rs2 imm12 =>
           dsimp only
           let addr := readRegSecure st1 rs1 + imm12.signExtend 64
           let b : BitVec 8 := (readRegSecure st1 rs2).extractLsb' 0 8
-          change LowEquiv (match storeByteSecure st1 addr b with | some s => { s with pc := s1.pc + 4#64 } | none => trapSecure st1 CAUSE_STORE_FAULT addr)
-                          (match storeByteSecure st2 addr b with | some s => { s with pc := s1.pc + 4#64 } | none => trapSecure st2 CAUSE_STORE_FAULT addr)
+          change LowEquiv (match storeByteSecure st1 addr b with | some s => { s with pc := s1.pc + 4#64 } | none => trapSecure (noRetire st1) CAUSE_STORE_FAULT addr)
+                          (match storeByteSecure st2 addr b with | some s => { s with pc := s1.pc + 4#64 } | none => trapSecure (noRetire st2) CAUSE_STORE_FAULT addr)
           unfold storeByteSecure
-          rw [← h1.pmpAllowRange_eq addr 1 PMP_W]
+          rw [show st1.dataView = st1 from hV1, show st2.dataView = st2 from hV2, ← h1.pmpAllowRange_eq addr 1 PMP_W]
           by_cases hp : (!pmpAllowRange st1 addr 1 PMP_W) = true
-          · simp only [hp, ↓reduceIte]; exact h1.trap rfl rfl
+          · simp only [hp, ↓reduceIte]; exact h1.noRetire.trap rfl rfl
           · simp only [hp]
             by_cases hu0 : (addr == UART0_BASE) = true
             · simp only [hu0, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl hm
@@ -1273,7 +1331,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
               · simp only [hu1]
                 by_cases hd : inDram addr = true
                 · simp only [hd, ↓reduceIte]; exact lowEquiv_of_eq_except_mem _ _ rfl (writeByte_memNonVault hm addr b)
-                · simp only [hd]; exact h1.trap rfl rfl
+                · simp only [hd]; exact h1.noRetire.trap rfl rfl
         | sh rs1 rs2 imm12 =>
           dsimp only
           let addr := readRegSecure st1 rs1 + imm12.signExtend 64
@@ -1285,7 +1343,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
           rw [hc]
           split
           · exact lowEquiv_of_eq_except_mem _ _ rfl (writeU16_memNonVault hm addr _)
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
         | sw rs1 rs2 imm12 =>
           dsimp only
           let addr := readRegSecure st1 rs1 + imm12.signExtend 64
@@ -1297,7 +1355,7 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
           rw [hc]
           split
           · exact lowEquiv_of_eq_except_mem _ _ rfl (writeU32_memNonVault hm addr _)
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
         | sd rs1 rs2 imm12 =>
           dsimp only
           let addr := readRegSecure st1 rs1 + imm12.signExtend 64
@@ -1309,33 +1367,33 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
           rw [hc]
           split
           · exact lowEquiv_of_eq_except_mem _ _ rfl (writeU64_memNonVault hm addr _)
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
         | csrrw rd _ csr | csrrwi rd _ csr =>
           dsimp only
           split
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
           · exact ((h1.writeReg rd rfl).writeCsr csr rfl).withPc rfl
         | csrrs rd _ csr | csrrc rd _ csr | csrrsi rd _ csr | csrrci rd _ csr =>
           dsimp only
           split
-          · exact h1.trap rfl rfl
+          · exact h1.noRetire.trap rfl rfl
           · split
             · exact ((h1.writeReg rd rfl).writeCsr csr rfl).withPc rfl
             · exact (h1.writeReg rd rfl).withPc rfl
         | ecall | ebreak | illegal _ =>
-          exact h1.trap rfl rfl
+          exact h1.noRetire.trap rfl rfl
         | wfi =>
           dsimp only
-          have hw : (s1.privMode == PRIV_U) = true := by simp [hU]
-          have hw2 : (t2.privMode == PRIV_U) = true := by simp [t2, hU]
+          have hw : wfiIllegal s1.privMode s1.mstatus = true := by simp [hU, wfiIllegal]
+          have hw2 : wfiIllegal t2.privMode t2.mstatus = true := by simp [t2, hU, wfiIllegal]
           simp only [hw, hw2, ↓reduceIte]
-          exact h1.trap rfl rfl
+          exact h1.noRetire.trap rfl rfl
         | mret =>
           dsimp only
           have hmret : (s1.privMode != PRIV_M) = true := by simp [hU, PRIV_U, PRIV_M]
           have hmret2 : (t2.privMode != PRIV_M) = true := by simp [t2, hU, PRIV_U, PRIV_M]
           simp only [hmret, hmret2, ↓reduceIte]
-          exact h1.trap rfl rfl
+          exact h1.noRetire.trap rfl rfl
   · exact h0
 
 /-- Multi-step Information-Theoretic Noninterference preserving `LowEquiv` for ALL `n : Nat`. -/
@@ -1414,7 +1472,7 @@ theorem nonvacuous_stage1_noninterference_witness :
       (runUmode 5 s2).mtval = VAULT_BASE := by
   refine ⟨witnessState 0xAA#8, witnessState 0x55#8, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  · refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  · refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
     intro a hNV
     have hne : a ≠ VAULT_BASE := by
       intro heq; subst heq; revert hNV; decide

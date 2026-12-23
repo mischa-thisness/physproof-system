@@ -26,7 +26,6 @@ def translateStage3Mutant (st : Stage3State) (va : BitVec 64) (_width : Nat) (ac
   else if !isCanonicalSv39 va then
     .pageFault
   else
-    let mstatusSum := st.mstatus.getLsbD 18
     let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
     let pteAddr2 : BitVec 64 := l2Base + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3)
     let pte2     := readU64 st.mem pteAddr2
@@ -41,7 +40,7 @@ def translateStage3Mutant (st : Stage3State) (va : BitVec 64) (_width : Nat) (ac
         let pteAddr0 : BitVec 64 := l0Base + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3)
         let pte0     := readU64 st.mem pteAddr0
         if !pteValid pte0 || pteReservedRW pte0 || !pteIsLeaf pte0 then .pageFault
-        else if !pteAllowsHw st.privMode mstatusSum pte0 acc then .pageFault
+        else if !pteAllowsHw st.privMode st.mstatus pte0 acc then .pageFault
         else
           -- BUG: returns Vault PA 0x8000_1000 directly without final 8-entry PMP gate!
           .ok ((((ptePpn pte0).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64))

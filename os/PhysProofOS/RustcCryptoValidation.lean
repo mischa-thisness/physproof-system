@@ -541,7 +541,7 @@ private theorem stepStage3_of_stepAlu (st : Stage3State) (w : BitVec 32) (regs' 
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = w) (hA : stepAlu w st.regs = some regs') :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } := by
-  have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hcond : st.stopped = false := hH
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpWalk; simp [hPriv]
   have hpmp : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = true := fun a => by
@@ -575,7 +575,7 @@ private theorem stepStage3_ret (st : Stage3State)
     (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = 0x00008067#32)
     (hAl : jumpMisaligned (readReg3 st 1#5 &&& ~~~1#64) = false) :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := (readReg3 st 1#5) &&& (~~~1#64) } := by
-  have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
+  have hcond : st.stopped = false := hH
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpWalk; simp [hPriv]
   have hpmp : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = true := fun a => by

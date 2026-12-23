@@ -728,7 +728,7 @@ theorem stepStage3_eq_of_stepAluWord (st : Stage3State) (w : BitVec 32)
     (hAlu : stepAluWord w st.regs = some regs') :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } :=
   have ⟨hb, ht, hd⟩ := stepStage3_fetch_ok st hPriv hPcLo hPcHi hPmp
-  (stepStage3_eq_execBody st _ _ w (by rw [hHalted, hTrapped]; rfl) hb ht hd hWord).trans
+  (stepStage3_eq_execBody st _ _ w hHalted hb ht hd hWord).trans
     (aluInsn_ok st { st with mcycle := st.mcycle + 1 } rfl w (decodeStage3 w) regs' hAlu)
 
 private theorem pc_add4_add_ofNat (pc : BitVec 64) (n : Nat) :
