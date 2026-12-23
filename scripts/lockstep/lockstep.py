@@ -40,8 +40,9 @@ CRATES = ("scripts/lockstep/twins", "silicon/crates/soc-wasm", "metal/tcb/vm-isa
 
 CI_SEED = 1
 CI_PROGRAMS = 1500
-SHARD = 125  # programs that a process handles at a time
-FULL_MEMORY_EVERY = 125  # the Lean models compare all of memory after each step in one program of so many
+# Programs that a process handles at a time. For the first one the Lean models compare all of memory after
+# each step, which is slow. The number is no multiple of 5, so that these programs have every profile.
+SHARD = 124
 
 # What the CI run must have executed, so that a change of the generator cannot make the test empty.
 MIN_STEPS = {cmp.ISA_SOC: 100_000, cmp.SOC_TWIN: 150_000, cmp.ISA_VM: 80_000}
@@ -66,7 +67,7 @@ class Models:
     twins: str = str(OUT / "target" / "release" / "lockstep-twins")
 
     def trace(self, model: str, programs: Path) -> dict[str, Trace]:
-        command = [self.lean, model, str(programs), str(FULL_MEMORY_EVERY)] if model.startswith("lean-") else [self.twins, model, str(programs)]
+        command = [self.lean, model, str(programs), str(SHARD)] if model.startswith("lean-") else [self.twins, model, str(programs)]
         proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if proc.returncode != 0:
             raise RuntimeError(f"{model} failed on {programs}: {proc.stderr.strip()[-2000:]}")

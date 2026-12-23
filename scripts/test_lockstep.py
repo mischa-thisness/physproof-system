@@ -230,6 +230,11 @@ class CoverageAndFaults(unittest.TestCase):
         for text in ("add: 0 times", "trap 5 in mode 0", "lean-soc and soc-wasm: 0 equal steps", "no program shows DEV-VM-001"):
             self.assertIn(text, missing)
 
+    def test_all_of_memory_is_compared_in_every_profile(self) -> None:
+        shards = range(1, 1 + -(-lockstep.CI_PROGRAMS // lockstep.SHARD))
+        first = [lockstep.shard_programs(lockstep.CI_SEED, lockstep.CI_PROGRAMS, shard)[0].name for shard in shards]
+        self.assertEqual({name.split("-")[0] for name in first}, {"base", "isa", "soc"})
+
     def test_every_fault_applies(self) -> None:
         for fault in FAULTS:
             with self.subTest(fault.name):
