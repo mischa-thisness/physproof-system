@@ -2,22 +2,22 @@
 
 Written after the audit of 2026-12-22. The order is by what each step adds to the claims of this repository. Every step has a check that can fail.
 
-The weakest point today is not a proof but what the proofs are about: a hand-written ISA model that nothing outside this repository has confirmed, and kernel images that contain no compiled Rust. Steps 1 to 4 address that.
+The weakest point is not a proof but what the proofs are about: a hand-written ISA model, and kernel images that contain no compiled Rust. Steps 1 to 4 address that.
 
-## 1. Compare the ISA model with the official one
+## 1. Close the differences to the official ISA model
 
-Every theorem about machine code depends on `isa/`. The three RISC-V models of this repository can be compared with each other, but they share their author.
+Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.py run --sail PATH` now compares `stepStage3` and `SocCore` with the simulator of the official Sail model, as the council decision `CNL-20261209-2612` asked. Every difference it finds is listed in [`isa/DEVIATIONS.md`](../isa/DEVIATIONS.md), but many of them are still open.
 
-- **Work:** run single steps of `stepStage3` and of the official Sail simulator on the same states: all supported instructions, traps, PMP ranges, Sv39 walks and page crossings. Test code only; it proves nothing and enters no trusted part.
-- **Files:** `isa/DEVIATIONS.md`, the lockstep scripts, a job in `ci-os.yml`.
-- **Done when:** each difference is either fixed or listed in `DEVIATIONS.md` with its effect on the theorems, and a deliberately wrong instruction makes the job fail.
-- **Cost:** local CPU. The council decision `CNL-20261209-2612` already asks for this.
+- **Work:** fix the open entries, first those that a guest program can use: jumps to addresses that are not a multiple of 4 (005b), CSRs that do not exist (008), and the reserved bits of page-table entries (002 to 004). Then extend the test programs to `MPRV`, `MXR`, `TVM`, `TW` and `TSR`.
+- **CI:** the comparison runs only where the simulator is installed. A CI job would download a pinned binary of 3.2 MB from the releases of `riscv/sail-riscv`. That is the owner's decision.
+- **Done when:** no open entry is left that U-mode code can reach, the rule of each fixed entry is deleted from `compare.py`, and the comparison still passes.
+- **Cost:** local CPU, about a minute per run. Each fix changes `stepStage3`, so the kernel proofs have to be rebuilt.
 
 ## 2. Isolation of the two domains on the machine
 
 `two_domain_ipc_isolation` is about an abstract scheduler with two separate memories. No theorem says that Domain A cannot change or read Domain B on the RV64 model under Sv39.
 
-- **Work:** first integrity (no U-mode run of A changes B's pages), then confidentiality. Move the Stage-3 lemmas on low-equivalent states from `silicon/` to `isa/`, and build on `translateStage3_ok_bytewise`.
+- **Work:** first let the boot code write every entry of both page tables. It clears one unused entry of Domain B now, so after a reset that keeps the RAM an old entry can still map a page of Domain A. Then prove integrity (no U-mode run of A changes B's pages), then confidentiality. Move the Stage-3 lemmas on low-equivalent states from `silicon/` to `isa/`, and build on `translateStage3_ok_bytewise`.
 - **Done when:** both theorems hold for every U-mode program and any number of steps, and a page table that maps one page of B into A refutes the statement.
 
 ## 3. One kernel image with compiled Rust
@@ -63,6 +63,6 @@ The strongest long-term result is a proof that `isa/` refines the Lean export of
 
 ## Not now
 
-- **New superoptimised kernels** until step 1 is green. The enumerator finds them quickly, but each is one more theorem about an unconfirmed model.
+- **More superoptimised kernels.** The enumerator finds them quickly, but no kernel image needs them, and fewer instructions are not measured to be faster.
 - **Machine learning for this repository:** a learned search policy (enumeration already solves the short kernels and also shows that nothing shorter exists), tactic or premise selection (too few proofs to learn from), learned placement (about 1,200 cells, no macros), and a side-channel classifier (it would test no claim made here).
 - **x86-64 and AArch64 hypervisor work**, as decided in `CNL-20261220-BC75`.
