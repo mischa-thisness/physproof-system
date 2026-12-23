@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **No typed proof counts in the README (`README.md`, `TRUST.md` — 2026-12-22):**
+  - The README gave the number of published proofs from this repository as `41` or `39`, and the total with `PhysProof` as `112`. There are `43` and `127`. The README now names neither number and links to the [live list](https://physproof.thisness.us/#verify). A line under the animation dates the counts in the pictures. The link target of the badge no longer contains a number either.
+  - The table of proofs lacked `leanos_superopt_chacha20` and `leanos_superopt_poly1305`.
+  - `TRUST.md` links to the results of the three proof checkers instead of saying `116/116`. It no longer has a pin for the total of both repositories, because `physproof-live` keeps that number.
+
 ### Added
 - **Deep Research Dossier `DR-20261223-C00A` & 4-Repo Deterministic Neural Compute Blueprint (`docs/research/DR-20261223-C00A_pcc_deterministic_neural_compute.md`, `docs/blueprints/2026-12-22_deterministic_neural_compute_implementation_plan.md`, `docs/README.md` — 2026-12-22):**
   - Published scrubbed Grade-B (`82%` confidence, `99%` primary ratio across `82` deduplicated sources, Gemini + Claude cross-family blind review, `7/7` resolved conflicts, `0` privacy findings) Deep Research dossier auditing `<2,500`-SLOC multi-kernel PCC gates, dynamic-batch FP16/BF16 non-determinism (`34.35%–61.5%` serving overhead vs `0-ULP` `Q4.11` integer MAC), `TOPLOC`/`GPU-CC`/`zkML`/`zk-PCC` separation of `y = f_W(x)` vs `Safe(y)`, 4 certified neural-to-deterministic compute paradigms, and the spec-sealed 4-Tier verification pyramid (`1.5%–3.5%/yr` Merkle proof churn).
