@@ -122,13 +122,15 @@ def EcallOutcome.cycles : EcallOutcome → Nat
   | .unknown    => 17
 
 /-- Return to user mode behind the `ecall`: `a0 := result`, the handler's scratch registers `t0` and
-    `t1` are zero, and every other register keeps the caller's value. `cycles` is added to `mcycle`. -/
+    `t1` are zero, and every other register keeps the caller's value. `mepc` holds only multiples of 4
+    (`legalEpc`), and `mret` restores the interrupt enable bit (`mstatusMret`). `cycles` is added to
+    `mcycle`. -/
 def returnToUser (st : SecureState) (result : BitVec 64) (cycles : Nat) : SecureState :=
   { writeRegSecure (writeRegSecure (writeRegSecure st 10#5 result) 5#5 0#64) 6#5 0#64 with
-      pc       := st.mepc + 4#64
-      mepc     := st.mepc + 4#64
+      pc       := legalEpc (st.mepc + 4#64)
+      mepc     := legalEpc (st.mepc + 4#64)
       privMode := PRIV_U
-      mstatus  := st.mstatus &&& ~~~0x1800#64
+      mstatus  := mstatusMret st.mstatus
       mcycle   := st.mcycle + cycles }
 
 /-- What the `ECALL` handler does to the machine state.
@@ -491,7 +493,7 @@ private theorem handleEcallModel_seal_eq (st : SecureState)
     zeroes the pad byte (`0x8000_1008`), removes `CAP_OTP_SEAL` from the capability mask
     (`0x8000_1010`), changes no other memory byte, returns `(a0 &&& 0xFF) ^^^ pad` in `a0`, leaves
     `t0 = t1 = 0` and every other register as it was, keeps the Stage-1 PMP active, and returns to
-    `mepc + 4` in user mode. -/
+    `legalEpc (mepc + 4)` in user mode (`mepc + 4` if `mepc` is a multiple of 4). -/
 theorem otp_seal_zeroizes_and_preserves_other_vault (st : SecureState)
     (hM : st.privMode = PRIV_M)
     (hCause : st.mcause = CAUSE_ECALL_U)
@@ -506,7 +508,7 @@ theorem otp_seal_zeroizes_and_preserves_other_vault (st : SecureState)
     readRegSecure st' 6#5 = 0#64 ∧
     (∀ r : BitVec 5, r ≠ 5#5 → r ≠ 6#5 → r ≠ 10#5 → readRegSecure st' r = readRegSecure st r) ∧
     st'.privMode = PRIV_U ∧
-    st'.pc = st.mepc + 4#64 ∧
+    st'.pc = legalEpc (st.mepc + 4#64) ∧
     (stage1PmpActive st → stage1PmpActive st') := by
   have hOut : ecallOutcome st = .seal := by
     simp [ecallOutcome, hSys, SYS_UART_PUTC, SYS_OTP_SEAL, bne_iff_ne, hCap]
@@ -1610,6 +1612,7 @@ private def mkSupMem1 : BitVec 64 → BitVec 8 :=
 private def mkSupMem2 : BitVec 64 → BitVec 8 :=
   writeByte (writeByte mkSupMem1 VAULT_CAP_ADDR 0x01#8) VAULT_OTP_ADDR 0#8
 
+-- `mret` sets `mstatus.MPIE` (bit 7); the last trap clears it, because `MIE` is 0 in user mode.
 private def mkSupS29 : SecureState :=
   { pc       := 0x80002000#64
     regs     := fun _ => 0#64
@@ -1619,7 +1622,7 @@ private def mkSupS29 : SecureState :=
     pmpaddr1 := STAGE1_PMPADDR1
     pmpaddr2 := STAGE1_PMPADDR2
     pmpaddr3 := STAGE1_PMPADDR3
-    mstatus  := 0x0000000A00000000#64
+    mstatus  := 0x0000000A00000080#64
     mtvec    := 0x80000074#64
     mepc     := 0x80002000#64
     mcause   := 0#64
@@ -1665,6 +1668,7 @@ private def mkSupS114 : SecureState :=
 private def mkSupS131 : SecureState :=
   { mkSupS114 with
     pc       := 0x80000128#64
+    mstatus  := 0x0000000A00000000#64
     mepc     := 0x80002028#64
     mcause   := 5#64
     mtval    := 0x80001000#64
