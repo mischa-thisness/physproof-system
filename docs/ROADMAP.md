@@ -61,6 +61,13 @@ Trained controllers already ship as RV64 payloads, with closed-loop theorems abo
 
 The strongest long-term result is a proof that `isa/` refines the Lean export of the Sail model. Start with one session that only answers whether that export builds on Lean v4.37.0. If not, it needs its own repository, because this one keeps a single toolchain.
 
+## Compute
+
+No step above waits for compute. Steps 1 to 6 are proof and engineering work that runs on one workstation. The searches behind the shorter kernels took minutes on one GPU.
+
+- **Worth a cloud run later:** the layout sweep in step 7, on CPU machines, after the multiplier is multi-cycle. Before that it would only measure the known problem.
+- **No training run:** the controllers of step 6 are already trained, and the missing part is a proof. "Not now" gives the reasons for the other candidates.
+
 ## Not now
 
 - **More superoptimised kernels.** The enumerator finds them quickly, but no kernel image needs them, and fewer instructions are not measured to be faster.
