@@ -83,6 +83,46 @@ class MetalCratesTests(unittest.TestCase):
                 self.crate("tcb/user", lib=f'{start}#[cfg(target_arch = "riscv64")]\n{unsafe}')
                 self.assert_found("tcb/user/src/lib.rs does not start with `#![forbid(unsafe_code)]`")
 
+    def test_source_from_outside_the_crate(self) -> None:
+        proto = self.metal / "experimental/proto/src"
+        (proto / "evil.rs").write_text("pub fn evil() {}\n", encoding="utf-8")
+        evil = "../../../experimental/proto/src/evil.rs"
+        for message, code in [
+            ("uses `#[path]`", f'#[path = "{evil}"]\nmod evil;\n'),
+            ("uses `#[path]`", f'#[cfg_attr(all(), path = "{evil}")]\nmod evil;\n'),
+            ("uses `#[path]`", f'#[cfg(target_arch = "riscv64")]\n# [ path /* ] */ = r#"{evil}"#]\nmod evil;\n'),
+            ("uses `include!`", f'include!("{evil}");\n'),
+            ("uses `include!`", f'#[cfg(target_arch = "riscv64")]\ncore::include ! ("{evil}");\n'),
+            ("uses `include!`", f'use core::include as text;\ntext!("{evil}");\n'),
+            ("rustc reads experimental/proto/src/evil.rs", f'macro_rules! m {{ ($a:tt) => {{ #[$a = "{evil}"] mod evil; }} }}\nm!(path);\n'),
+        ]:
+            with self.subTest(code):
+                self.crate("tcb/user", lib=LIB + code)
+                self.assert_found(message)
+
+    def test_target_or_link_outside_the_crate(self) -> None:
+        self.crate("tcb/user", '[lib]\npath = "../../experimental/proto/src/lib.rs"\n')
+        self.assert_found("user is in tcb/ but its target user is")
+        self.crate("tcb/user", lib=LIB + "mod linked;\n")
+        (self.metal / "tcb/user/src/linked.rs").symlink_to(self.metal / "experimental/proto/src/lib.rs")
+        self.assert_found("metal/tcb/user/src/linked.rs is a symbolic link")
+
+    def test_source_inside_the_crate(self) -> None:
+        user = self.metal / "tcb/user"
+        (user / "data.bin").write_bytes(b"x")
+        (user / "src/inner.rs").write_text("pub fn inner() {}\n", encoding="utf-8")
+        text = """// include!("a") #[path = "b"]
+/* include! /* nested */ #[path = "c"] */
+mod inner;
+pub const TEXT: &str = "include!(\\"x\\") #[path = \\"y\\"]";
+pub const RAW: &str = r#"include!("x") #[path = "y"]"#;
+pub const QUOTE: char = '"';
+pub const DATA: &[u8] = include_bytes!("../data.bin");
+pub fn path<'a>(path: &'a str) -> [&'a str; 1] { let path = [path]; path }
+"""
+        self.crate("tcb/user", lib=LIB + text)
+        self.assertEqual(cmc.problems(self.metal), (3, []))
+
     def test_program_next_to_a_library(self) -> None:
         (self.metal / "tcb/user/src/main.rs").write_text("fn main() { unsafe { std::hint::unreachable_unchecked() } }\n", encoding="utf-8")
         self.assert_found("tcb/user/src/main.rs does not start with `#![forbid(unsafe_code)]`")
