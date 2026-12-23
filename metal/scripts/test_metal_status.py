@@ -215,6 +215,15 @@ class StatusTests(EvidenceDirCase):
         )
         self.assertEqual(bms.count_external_deps(self.dir), 3)
 
+    def test_lines_of_code_are_counted_in_the_files(self) -> None:
+        tcb = bms.REPO_ROOT / "metal" / "tcb"
+        sources = [f for crate in ("noetheron-core-bdag", "noetheron-ext-edag") for f in (tcb / crate / "src").rglob("*.rs")]
+        lines = sum(f.read_bytes().count(b"\n") for f in sources)
+        doc = self.build()
+        self.assertEqual(doc["metrics"]["noetheron_tcb_loc"], lines)
+        metric = next(s["metric"] for s in doc["subsystems"] if s["id"] == "noetheron-sidecar")
+        self.assertEqual(metric.split(" · ")[0], f"{lines:,} LOC")
+
     def test_self_test(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             bms.run_self_test()
