@@ -282,5 +282,52 @@ class EdaTests(unittest.TestCase):
         self.assertIn("PHYSPROOF_SYNC_TOKEN", err.getvalue())
 
 
+class SubprocessEnvSanitizationTests(unittest.TestCase):
+    def test_strips_tokens_secrets_and_physproof_vars(self) -> None:
+        raw = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/opt/test-home",
+            "CARGO_HOME": "/opt/test-home/.cargo",
+            "PHYSPROOF_SYNC_TOKEN": "sync-secret",
+            "PHYSPROOF_LIVE_TOKEN": "live-secret",
+            "PHYSPROOF_CUSTOM": "internal",
+            "LIVE_INGEST_TOKEN": "ingest-secret",
+            "SYNC_TOKEN": "sync-secret-2",
+            "GITHUB_TOKEN": "gh-sentinel-value",
+            "API_KEY": "key123",
+            "DB_PASSWORD": "pw",
+        }
+        clean = sl.sanitized_subprocess_env(raw)
+        self.assertEqual(clean["PATH"], "/usr/bin:/bin")
+        self.assertEqual(clean["HOME"], "/opt/test-home")
+        self.assertEqual(clean["CARGO_HOME"], "/opt/test-home/.cargo")
+        for forbidden in (
+            "PHYSPROOF_SYNC_TOKEN",
+            "PHYSPROOF_LIVE_TOKEN",
+            "PHYSPROOF_CUSTOM",
+            "LIVE_INGEST_TOKEN",
+            "SYNC_TOKEN",
+            "GITHUB_TOKEN",
+            "API_KEY",
+            "DB_PASSWORD",
+        ):
+            self.assertNotIn(forbidden, clean)
+
+    def test_run_cmd_hides_live_tokens_from_child(self) -> None:
+        prev = os.environ.get("PHYSPROOF_SYNC_TOKEN")
+        os.environ["PHYSPROOF_SYNC_TOKEN"] = "ci-secret-sentinel"
+        try:
+            rc, out, _ = sl.run_cmd(
+                [sys.executable, "-c", "import os; print(os.environ.get('PHYSPROOF_SYNC_TOKEN', 'CLEAN'))"]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.strip(), "CLEAN")
+        finally:
+            if prev is None:
+                os.environ.pop("PHYSPROOF_SYNC_TOKEN", None)
+            else:
+                os.environ["PHYSPROOF_SYNC_TOKEN"] = prev
+
+
 if __name__ == "__main__":
     unittest.main()

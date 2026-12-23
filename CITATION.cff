@@ -1,52 +1,275 @@
 cff-version: 1.2.0
-title: PhysProof System
-message: "If you use or reference PhysProof System, please cite it using the metadata below."
+title: "PhysProof System: Zero-Mathlib Lean 4 RISC-V ISA, Stage-3 Microkernel, Pure-CIC0 CMOS & Proof-to-Transistor Silicon, and Bare-Metal Enclave Stack"
+message: "If you use or reference PhysProof System (Layers 1-4 ISA, microkernel, silicon RTL, pure-CIC_0 CMOS/LRAT spines, or consolidated metal/ bare-metal TCB), please cite it using the metadata below and record the verified Git commit SHA."
 type: software
 authors:
   - name: Mischa
+    website: "https://github.com/mischa-thisness"
+contact:
+  - name: Mischa
+    alias: mischa-thisness
+    website: "https://github.com/mischa-thisness"
 repository-code: "https://github.com/mischa-thisness/physproof-system"
-url: "https://physproof.thisness.us/#os"
+repository-artifact: "https://github.com/mischa-thisness/physproof-system/releases"
+url: "https://physproof.thisness.us/#soc"
 license: MIT
+license-url: "https://github.com/mischa-thisness/physproof-system/blob/main/LICENSE"
+date-released: 2026-12-23
+identifiers:
+  - type: url
+    value: "https://github.com/mischa-thisness/physproof-system"
+    description: "Canonical GitHub source repository (Layers 1-4, MIT)."
+  - type: url
+    value: "https://physproof.thisness.us/#soc"
+    description: "Live Silicon Verification Observatory, SKY130A die viewer, and bare-metal enclave workbench."
+  - type: url
+    value: "https://physproof.thisness.us/#os"
+    description: "Live Stage-3 RV64GC + Sv39 microkernel browser cockpit."
+  - type: url
+    value: "https://github.com/mischa-thisness/physproof-system/blob/main/TRUST.md"
+    description: "TRUST-SCHEMA-v1 Trust Surface & Verification Contract (Tier A ratchets, Tier B pins, and metal/ 4-way TCB boundary)."
+  - type: url
+    value: "https://github.com/mischa-thisness/physproof-system/blob/main/formalization.yaml"
+    description: "Machine-readable formalization provenance manifest (schema v0.4)."
+  - type: url
+    value: "https://github.com/mischa-thisness/physproof-system/releases"
+    description: "Deterministic lean4export 3.1.0 proof closure archives and SHA256SUMS."
+  - type: url
+    value: "https://physproof.thisness.us/soc.json"
+    description: "Live PhysProofSoC RTL, mutant kill-feed, EDA, and SiliconScopeLedger manifest."
+  - type: url
+    value: "https://physproof.thisness.us/metal-status.json"
+    description: "Live consolidated metal/ bare-metal enclave TCB status manifest."
 keywords:
   - lean4
+  - zero-mathlib
   - formal-verification
   - risc-v
   - rv64gc
+  - rv64im
   - sv39
+  - pmp
   - microkernel
+  - bare-metal
+  - proof-carrying-code
   - rtl
   - cmos
+  - pure-cic0
+  - lrat
   - constant-time
+  - noninterference
   - superoptimization
+  - post-quantum-cryptography
+  - information-theoretic-security
+  - wegman-carter
+  - translation-validation
+  - aeneas
   - verilog
   - sky130
   - yosys
-  - aeneas
-  - translation-validation
-  - information-theoretic-security
   - landauer
   - physproof
 abstract: >-
-  Unified zero-Mathlib Lean 4 (v4.37.0) formal verification stack covering
-  PhysProof Layers 1-4: an RV64I model with word and four RV64M
-  instructions, 8-entry PMP and 3-level Sv39, hoisted
-  locked-PMP architectural constant-time verifier, and F_{2^61-1}
-  information-theoretic cryptography (PhysProofISA); the rustc 1.100.0
-  machine code of 12 #![no_std] Rust helpers (140 insns), five of them also
-  specified at source level with Charon+Aeneas in isolated os-aeneas/,
-  certificates for shortened RV64IM kernels, compositional 5-kernel
-  ROM splicing, and Stage-3 Sv39 microkernel (PhysProofOS); stratified
-  pure-CIC_0 (0 axioms, 0 Quot, 0 opaque) CMOS static-discipline spine
-  (Cmos0, CmosMutants0, CmosBridge, SOC-014, 150 theorems), a
-  cycle-accurate Lean model of a non-speculative 4-phase SoC core with
-  constant-time noninterference, emitted fixed-4-cycle pp_ct_mul_ctrl and
-  Secret Vault gate, verified custom-0 opcodes, Landauer erasure telemetry
-  CSRs, 17/17 killed adversarial hardware mutants (11/11 RTL + 6/6 pure-CIC_0
-  CMOS), 14-entry SiliconScopeLedger (SOC-001..SOC-014), 18-edge
-  Theory-to-Silicon chain, Verilog-2005, Yosys 9/9 formal equivalence, and
-  LibreLane 3.0.17 SKY130A GDSII (PhysProofSoC); cross-layer 10-ROM
-  integration and custom-0 lowering (PhysProofSystem); an axiom audit
-  of every constant; and 41 reproducibly exported
-  lean4export 3.1.0 proof closures (6 pure-CIC_0 cmos0_* + 35
-  ISA/OS/SoC/Integration) independently typechecked by nanoda_lib 0.4.33
-  (native + 3-axis 1T kernel.wasm, 0 legacy ceilings).
+  Unified zero-Mathlib, MIT-licensed Lean 4 (v4.37.0) dual-substrate systems
+  verification stack covering PhysProof Layers 1-4 with zero sorryAx, zero
+  Lean.ofReduceBool, zero native_decide, zero bv_decide, zero custom axioms,
+  and zero forbidden compiler escape hatches across a strict 4-package core
+  diamond (isa/, os/, silicon/, integration/), isolated os-aeneas/, and a
+  4-way mechanically isolated commercial bare-metal enclave stack (metal/).
+  PhysProofISA (isa/) formalizes an RV64I model with word and four RV64M
+  instructions, Zicsr, 8-entry PMP, and 3-level Sv39, a hoisted locked-PMP
+  architectural constant-time taint verifier, and branchless single- and
+  244-bit dual-F_{2^61-1} Wegman-Carter information-theoretic cryptography
+  with zero computational hardness assumptions. PhysProofOS (os/ and isolated
+  os-aeneas/) validates the rustc 1.100.0 RV64GC ELF64 machine code of 12
+  #![no_std] Rust helpers (140 insns; five also specified at source level with
+  Charon+Aeneas in isolated os-aeneas/), certificates for shortened RV64IM
+  constant-time SysFramePreserved LP64 C-ABI kernels (including RFC 8439
+  ChaCha20-Poly1305 and FIPS 203 ML-KEM / RFC 7748 X25519 / FIPS 202
+  Keccak-f[1600] post-quantum kernels), compositional ROM splicing, a Stage-3
+  Sv39 two-domain authenticated-IPC microkernel, pure-CIC_0 RV64GC LRAT
+  machine-code validation (Stage0LratValidation), and pure-CIC_0 binary wire
+  reference monitoring and Q4.11 .pcbm compiler validation (PccWireGate0,
+  Q411PcbmCompiler0). PhysProofSoC (silicon/ and integration/) formalizes
+  stratified pure-CIC_0 (zero axioms, zero Quot, zero opaque) SKY130 CMOS
+  static discipline (Cmos0, CmosMutants0, CmosBridge, Buridan metastability
+  no-go, SOC-014), linear-time RUP+Delete LRAT verification (Lrat0), and
+  0-ULP widened Q4.11 MAC tiles (Q411MacTile, SOC-015), a cycle-accurate Lean
+  model of a non-speculative 4-phase SoC core with constant-time
+  noninterference (RtlConstTime), emitted fixed-4-cycle pp_ct_mul_ctrl and
+  Secret Vault gate, verified custom-0 opcodes, Landauer bit-erasure telemetry
+  CSRs, fail-closed adversarial RTL and CMOS hardware mutant kill-gates
+  (21/21: 15 RTL + 6 CMOS), SiliconScopeLedger (SOC-001..SOC-015), emitted
+  Verilog-2005, Verilator/Icarus testbenches, Yosys ECP5 and 11/11 SAT formal
+  equivalence, and a LibreLane 3.0.17 SKY130A demo tile GDSII (5,692 cells,
+  0 DRC, 0 LVS). Consolidated metal/ provides zero-external-dependency
+  bare-metal Rust crates with a <2,500-SLOC (2,433 SLOC) #![no_std] Stage-0
+  PCC verifier core (#![forbid(unsafe_code)] on all non-MMIO library crates:
+  vm-pcbm-format, vm-pcbm-auth PCA1 dual-key Wegman-Carter F_{P61} / Ed25519
+  authentication, stage0-lrat-check, vm-isa-rv64, plus vm-stage0), #![no_std]
+  noetheron-core-bdag and noetheron-ext-edag structural and hash .bdag/.edag
+  validators (noetheron.wasm), quarantined E0 AArch64/x86-64 prototypes, and
+  untrusted metal-smt QF_ABV CDCL + Active L* vm-trace-learn synthesizers. An
+  axiom audit of every constant (proof_gate.py) and 46 reproducibly exported
+  lean4export 3.1.0 proof closures (11 pure-CIC_0 + 35 ISA/OS/SoC/Integration)
+  are independently verified by native and single-threaded browser nanoda_lib
+  0.4.33 (3-axis kernel.wasm gate, arithmetic_gate.py primitive and overflow
+  checks), con-ron, con-leche, and non-Lean co-anchors (Ethos, Carcara,
+  mm0-c, cake_lpr). Built collaboratively by M-Gemini (Mischa directing
+  architecture, security contracts, and hardware signoff, with Gemini via
+  Google Antigravity strictly outside every formal verification TCB).
+references:
+  - type: software
+    title: "PhysProof: Machine-Checked Mathematical Physics, Quantum Information, Operator Theory, and Computational Metatheory in Lean 4"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+    repository-code: "https://github.com/mischa-thisness/PhysProof"
+    url: "https://physproof.thisness.us/"
+    license: CC0-1.0
+    scope: "Upstream Layer-6 mathematical physics library importing isa/ (PhysProofISA) and silicon/ (PhysProofSoC) via versioned Lake require."
+  - type: software
+    title: "PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB & Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+    repository-code: "https://github.com/mischa-thisness/physproof-forge"
+    url: "https://physproof.thisness.us/#engine"
+    license: MIT
+    scope: "Layer 6.5 off-kernel synthesis, primitive-audit guard provenance, and cross-ISA SystemSIM/ForgeSIM transfer."
+  - type: software
+    title: "PhysProof Live: Bare-Metal Rust WebAssembly Formal Verification Observatory, Independent Browser Kernel Checker, and Read-Only Remote MCP Hub"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+    repository-code: "https://github.com/mischa-thisness/physproof-live"
+    url: "https://physproof.thisness.us/"
+    license: MIT
+    scope: "Layers 5 and 7 live observatory hosting #os, #soc, soc.wasm, noetheron.wasm, and in-browser nanoda_lib proof verification."
+  - type: conference-paper
+    title: "The Lean 4 Theorem Prover and Programming Language"
+    authors:
+      - family-names: de Moura
+        given-names: Leonardo
+      - family-names: Ullrich
+        given-names: Sebastian
+    year: 2021
+    collection-title: "Automated Deduction -- CADE 28"
+    volume: 12699
+    start: 625
+    end: 635
+    publisher:
+      name: Springer
+    doi: "10.1007/978-3-030-79876-5_37"
+    scope: "Core zero-Mathlib dependent-type proof kernel (leanprover/lean4:v4.37.0)."
+  - type: software
+    title: "nanoda_lib: Independent Rust Typechecker for Lean 4 Exports"
+    authors:
+      - name: ammkrn
+    repository-code: "https://github.com/ammkrn/nanoda_lib"
+    version: "0.4.33"
+    license: Apache-2.0
+    scope: "Independent native and WebAssembly typechecker enforcing the 3-axis 1T closure gate."
+  - type: software
+    title: "con-ron: Rust External Lean 4 Kernel Port of con-leche"
+    authors:
+      - name: Lean FRO
+    repository-code: "https://github.com/leanprover/con-ron"
+    scope: "Independent Aeneas-verified Rust kernel corroborating exported system closures."
+  - type: standard
+    title: "The RISC-V Instruction Set Manual, Volume II: Privileged Architecture"
+    authors:
+      - family-names: Waterman
+        given-names: Andrew
+      - family-names: Asanovic
+        given-names: Krste
+      - family-names: Hauser
+        given-names: John
+    version: "1.12"
+    url: "https://riscv.org/technical/specifications/"
+    scope: "8-entry Physical Memory Protection (Section 3.7) and Sv39 3-level virtual memory (Section 4.4)."
+  - type: article
+    title: "Aeneas: Rust Verification by Functional Translation"
+    authors:
+      - family-names: Ho
+        given-names: Son
+      - family-names: Protzenko
+        given-names: Jonathan
+    journal: "Proceedings of the ACM on Programming Languages"
+    volume: 6
+    issue: "ICFP"
+    year: 2022
+    doi: "10.1145/3547647"
+    url: "https://github.com/AeneasVerif/aeneas"
+    scope: "Charon + Aeneas Rust-to-Lean 4 functional refinement backend isolated in os-aeneas/."
+  - type: article
+    title: "New Hash Functions and Their Use in Authentication and Set Equality"
+    authors:
+      - family-names: Wegman
+        given-names: Mark N.
+      - family-names: Carter
+        given-names: J. Lawrence
+    journal: "Journal of Computer and System Sciences"
+    volume: 22
+    issue: 3
+    start: 265
+    end: 279
+    year: 1981
+    doi: "10.1016/0022-0000(81)90033-7"
+    scope: "Single- and 244-bit dual-F_{2^61-1} information-theoretic MAC across ISA, OS, RTL, and metal/tcb/vm-pcbm-auth."
+  - type: article
+    title: "The Determination of the Prime or Composite Nature of Large Numbers by Fermat's Theorem"
+    authors:
+      - family-names: Pocklington
+        given-names: Henry Cabourn
+    journal: "Proceedings of the Cambridge Philosophical Society"
+    volume: 18
+    start: 29
+    end: 30
+    year: 1914
+    scope: "Pocklington primality certificate for Mersenne prime P61 = 2^61 - 1 in PhysProofISA.ItsCrypto."
+  - type: article
+    title: "Irreversibility and Heat Generation in the Computing Process"
+    authors:
+      - family-names: Landauer
+        given-names: Rolf
+    journal: "IBM Journal of Research and Development"
+    volume: 5
+    issue: 3
+    start: 183
+    end: 191
+    year: 1961
+    doi: "10.1147/rd.53.0183"
+    scope: "Architectural 1->0 bit-erasure (merasure CSR) and toggle (mtoggle CSR) counters in PhysProofSoC.LandauerTile."
+  - type: conference-paper
+    title: "Efficient Certified RAT Verification"
+    authors:
+      - family-names: Cruz-Filipe
+        given-names: Luís
+      - family-names: Heule
+        given-names: Marijn J. H.
+      - family-names: Hunt
+        given-names: Warren A.
+      - family-names: Kaufmann
+        given-names: Matt
+      - family-names: Schneider-Kamp
+        given-names: Peter
+    year: 2017
+    collection-title: "Automated Deduction -- CADE 26"
+    publisher:
+      name: Springer
+    doi: "10.1007/978-3-319-63046-5_14"
+    scope: "Linear-time RUP+Delete LRAT proof checking in metal/tcb/stage0-lrat-check, PhysProofSoC.Lrat0, and Stage0LratValidation."
+  - type: article
+    title: "Learning Regular Sets from Queries and Counterexamples"
+    authors:
+      - family-names: Angluin
+        given-names: Dana
+    journal: "Information and Computation"
+    volume: 75
+    issue: 2
+    start: 87
+    end: 106
+    year: 1987
+    doi: "10.1016/0890-5401(87)90052-6"
+    scope: "Active L* peripheral Mealy-machine learning in metal/synth/vm-trace-learn."
