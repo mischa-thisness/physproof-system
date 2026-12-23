@@ -3,7 +3,7 @@ import PhysProofISA.Stage3Isa
 import PhysProofISA.ExecView
 
 /-!
-# PhysProofISA.ConstTime — Reflective Constant-Time Leakage Checker for Scalar RV64GC
+# PhysProofISA.ConstTime — Reflective Constant-Time Leakage Checker for Scalar RV64IM
 
 Standalone, zero-`PhysProofOS`-dependency constant-time (CT) side-channel leakage model and
 kernel-verified reflective taint checker over `PhysProofISA.Stage3Isa`, hoisted cleanly into
@@ -11,7 +11,7 @@ Layer 3 `isa/` so both `PhysProofOS` and `PhysProofSoC` share one canonical cons
 specification without violating the 4-package diamond architecture.
 
 ## Threat Model & Honest Scope
-- **Covered (Scalar Architectural RV64GC + `Zkt` Constant-Time):**
+- **Covered (Scalar Architectural RV64IM + `Zkt` Constant-Time):**
   - Control-flow PC traces (`beq`, `bne`, `blt`, `bge`, `bltu`, `bgeu`, `jal`, `jalr` indirect target)
   - Effective memory access addresses (`lb`/`lh`/`lw`/`ld`/`lbu`/`lhu`/`lwu`, `sb`/`sh`/`sw`/`sd`)
   - Variable-latency integer divider/remainder operands (`div`, `divu`, `rem`, `remu` and their `*w` forms)
@@ -33,7 +33,7 @@ open PhysProofISA.Stage3Isa
 
 /-! ### Section 1: Architectural Leakage Event Model -/
 
-/-- Architectural constant-time leakage observation emitted on each RV64GC instruction retirement. -/
+/-- Architectural constant-time leakage observation emitted on each RV64IM instruction retirement. -/
 inductive CtLeakEvent where
   | alu        (pc : BitVec 64)
   | mem        (pc : BitVec 64) (addr : BitVec 64)
@@ -264,7 +264,7 @@ def isBackBranchWithOff (w : BitVec 32) (expectedOff : BitVec 64) : Bool :=
     off.signExtend 64 == expectedOff
   | _ => false
 
-/-- Check a single-entry, single-exit basic block of 32-bit RV64GC words.
+/-- Check a single-entry, single-exit basic block of 32-bit RV64IM words.
     Every non-final instruction MUST satisfy `isStraightLineCtStep` (no internal branches/jumps),
     ruling out internal-branch taint-clearing bypasses structurally; only the final word may be
     a public branch or `jalr`/`ret` terminator. -/
@@ -910,7 +910,7 @@ theorem checkBlockCt_trace_sound_pmp (ws : List (BitVec 32)) :
       exact hRec.2
 
 /-- **Multi-Cycle Trace Equivalence Theorem (`checkBlockCt_trace_sound`):**
-    For ANY straight-line RV64GC ALU/M-ext/W-ext block `ws` accepted by `checkBlockCt ws m = some m'`,
+    For ANY straight-line RV64IM ALU/M-ext/W-ext block `ws` accepted by `checkBlockCt ws m = some m'`,
     ANY two M-mode ROM states `st1`, `st2` executing `ws` that are low-equivalent under `m`
     (with ARBITRARY differing secret keys/plaintexts in tainted registers!) produce BIT-IDENTICAL
     architectural leakage traces `collectCtTrace ws.length st1 = collectCtTrace ws.length st2`

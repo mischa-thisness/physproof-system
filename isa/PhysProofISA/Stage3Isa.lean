@@ -2,7 +2,7 @@ import PhysProofISA.Rv64Isa
 import PhysProofISA.Sv39Mmu
 
 /-!
-# PhysProofISA.Stage3Isa — RV64GC (RV64I + M + W + Zicsr + 8-Entry Locked PMP + Live Sv39 MMU)
+# PhysProofISA.Stage3Isa — RV64IM + Zicsr + 8-Entry Locked PMP + Live Sv39 MMU
 
 Self-contained Stage-3 operational semantics extending `PhysProofISA.Rv64` without modifying any
 Phase-1 / Stage-1 / Stage-2 definitions or proofs:
@@ -189,7 +189,7 @@ def encRemuw  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .remuw rd rs1 rs2
 /-- Supervisor trap return `SRET` (`0x1020_0073`, RISC-V Privileged Spec §3.3.2). -/
 def encSret : BitVec 32 := 0x10200073#32
 
-/-! ### Decoded Stage-3 RV64GC (I + M + W + Zicsr + Priv) AST & Exact Decoder -/
+/-! ### Decoded Stage-3 RV64IM (I + M + Zicsr + Priv) AST & Exact Decoder -/
 
 inductive Stage3Instr where
   | base      (i : Instr)
@@ -212,7 +212,7 @@ inductive Stage3Instr where
   | sret
   deriving DecidableEq, Repr
 
-/-- Exact 32-bit Stage-3 RV64GC decoder extending `PhysProofISA.Rv64.decode`. -/
+/-- Exact 32-bit Stage-3 RV64IM decoder extending `PhysProofISA.Rv64.decode`. -/
 def decodeStage3 (w : BitVec 32) : Stage3Instr :=
   let opcode := w.extractLsb' 0 7
   let rd     := w.extractLsb' 7 5
@@ -739,7 +739,7 @@ def doStore3 (st1 : Stage3State) (nextPc : BitVec 64)
       else trap3 stw CAUSE_STORE_FAULT va
     | _ => trap3 stw CAUSE_STORE_FAULT va
 
-/-- Execute one Stage-3 RV64GC hardware cycle (with live Sv39 + 8-entry PMP + RV64M/W). -/
+/-- Execute one Stage-3 RV64IM hardware cycle (with live Sv39 + 8-entry PMP + RV64M/W). -/
 def stepStage3 (st : Stage3State) : Stage3State :=
   if st.stopped then st
   else

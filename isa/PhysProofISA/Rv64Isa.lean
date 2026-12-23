@@ -288,7 +288,7 @@ inductive Instr where
   | illegal (word : BitVec 32)
   deriving DecidableEq, Repr
 
-/-- Exact 32-bit RV64GC (RV64I + Zicsr + Privileged System) instruction decoder. -/
+/-- Exact 32-bit RV64I (without `fence` and the `*w` instructions) + Zicsr + Privileged System instruction decoder. -/
 def decode (w : BitVec 32) : Instr :=
   let opcode := w.extractLsb' 0 7
   let rd     := w.extractLsb' 7 5
@@ -390,7 +390,7 @@ def decode (w : BitVec 32) : Instr :=
 
 /-! ### Phase-1 M-Mode Boot Verification Model (Preserved Unchanged for Backward Compatibility) -/
 
-/-- Architectural machine state for Phase-1 RV64GC M-mode boot verification. -/
+/-- Architectural machine state for Phase-1 RV64I M-mode boot verification. -/
 structure MachineState where
   pc       : BitVec 64 := RESET_PC
   regs     : BitVec 5 → BitVec 64 := fun _ => 0#64
@@ -433,7 +433,7 @@ def fetchWord (rom : List (BitVec 32)) (pc : BitVec 64) : Option (BitVec 32) :=
     if delta % 4 != 0 then none
     else rom[delta / 4]?
 
-/-- Single-step small-step operational semantics of Phase-1 RV64GC boot execution. -/
+/-- Single-step small-step operational semantics of Phase-1 RV64I boot execution. -/
 def step (rom : List (BitVec 32)) (st : MachineState) : MachineState :=
   if st.halted || st.trapped then st
   else
@@ -498,7 +498,7 @@ structure Stage3Aux where
   instretOff : BitVec 64 := 0#64
   deriving DecidableEq, Repr
 
-/-- Full Stage-1 RV64GC architectural state with unified byte-addressable DRAM,
+/-- Full Stage-1 RV64I architectural state with unified byte-addressable DRAM,
     4-entry hardware-locked PMP (`pmpcfg0`, `pmpaddr0..3`), privilege modes (`M`/`S`/`U`),
     and real `mtvec`/`mepc`/`mcause`/`mtval` trap vectoring. -/
 structure SecureState where
@@ -1013,7 +1013,7 @@ theorem accessFaultAddr_first (allow : BitVec 64 → Bool) (va pa : BitVec 64) (
 def noRetire (st : SecureState) : SecureState :=
   { st with aux := { st.aux with instretOff := st.aux.instretOff - 1#64 } }
 
-/-- Execute one hardware cycle of the full Stage-1 RV64GC machine (`SecureState`). A step that ends in a
+/-- Execute one hardware cycle of the full Stage-1 RV64I machine (`SecureState`). A step that ends in a
     fetch access fault does not advance `mcycle`; every other step of a running machine does. -/
 def stepSecure (st : SecureState) : SecureState :=
   if st.stopped then st

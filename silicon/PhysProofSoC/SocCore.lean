@@ -6,7 +6,7 @@ import PhysProofSoC.Mac61Tile
 import PhysProofSoC.LandauerTile
 
 /-!
-# PhysProofSoC.SocCore — Deterministic 4-Phase Stage-3 RV64GC + Verified `custom-0` SoC RTL Model
+# PhysProofSoC.SocCore — Deterministic 4-Phase Stage-3 RV64IM + Verified `custom-0` SoC RTL Model
 
 Cycle-accurate, strictly non-speculative, cacheless System-on-Chip synchronous FSM (`rtlStep`)
 for `PhysProof-SoC v0.2`:
