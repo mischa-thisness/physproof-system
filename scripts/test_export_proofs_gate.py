@@ -252,18 +252,18 @@ class WasmThreeAxisGateTests(unittest.TestCase):
     def test_zero_axiom_tier_resolution_and_backward_compat(self) -> None:
         import ndjson_signature_gate as nsg  # noqa: E402
 
-        # All 41 SYSTEM_PROOFS: 6 pure-CIC_0 cmos0_* entries default to zero_axiom; 35 kernel_pure default to kernel_pure
-        self.assertEqual(len(ep.SYSTEM_PROOFS), 41)
-        cmos_specs = [s for s in ep.SYSTEM_PROOFS if s["key"].startswith("cmos0_")]
-        non_cmos_specs = [s for s in ep.SYSTEM_PROOFS if not s["key"].startswith("cmos0_")]
-        self.assertEqual(len(cmos_specs), 6)
-        self.assertEqual(len(non_cmos_specs), 35)
-        for spec in cmos_specs:
+        # All 44 SYSTEM_PROOFS: 9 pure-CIC_0 (6 cmos0_* + 3 PP-0260 *_cic0) default to zero_axiom; 35 kernel_pure default to kernel_pure
+        self.assertEqual(len(ep.SYSTEM_PROOFS), 44)
+        zero_ax_specs = [s for s in ep.SYSTEM_PROOFS if s.get("audit_tier") == "zero_axiom"]
+        kernel_pure_specs = [s for s in ep.SYSTEM_PROOFS if s.get("audit_tier") != "zero_axiom"]
+        self.assertEqual(len(zero_ax_specs), 9)
+        self.assertEqual(len(kernel_pure_specs), 35)
+        for spec in zero_ax_specs:
             self.assertEqual(ep.resolve_entry_tier(spec), "zero_axiom")
             self.assertEqual(nsg.resolve_entry_tier(spec), "zero_axiom")
             self.assertTrue(spec.get("zero_axioms"))
             self.assertEqual(spec.get("wasm_profile"), "mobile_instant")
-        for spec in non_cmos_specs:
+        for spec in kernel_pure_specs:
             self.assertEqual(ep.resolve_entry_tier(spec), "kernel_pure")
             self.assertEqual(nsg.resolve_entry_tier(spec), "kernel_pure")
             # CLI --tier zero_axiom overrides any entry to zero_axiom
@@ -302,13 +302,13 @@ class WasmThreeAxisGateTests(unittest.TestCase):
                 for s in ep.SYSTEM_PROOFS
             ]
             merged = ep.canonicalize_merged_proofs(loaded, exported)
-            self.assertEqual(len(merged), 87)
-            self.assertEqual(len({p["key"] for p in merged}), 87)
-            # Deterministic order: [46 PhysProof] + [6 cmos0_*] + [35 system]
+            self.assertEqual(len(merged), 90)
+            self.assertEqual(len({p["key"] for p in merged}), 90)
+            # Deterministic order: [46 PhysProof] + [6 cmos0_*] + [38 system incl. 3 PP-0260 pure-CIC_0]
             self.assertTrue(all(p["key"].startswith("pp_") for p in merged[:46]))
             self.assertTrue(all(p["key"].startswith("cmos0_") for p in merged[46:52]))
             self.assertTrue(all(p["key"].startswith(("leanos_", "soc_", "system_")) for p in merged[52:]))
-            for p in merged[46:52]:
+            for p in merged[46:55]:
                 self.assertIs(p.get("zero_axioms"), True)
                 self.assertEqual(p.get("wasm_profile"), "mobile_instant")
 

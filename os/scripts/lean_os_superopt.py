@@ -934,6 +934,7 @@ def boot_winning_roms() -> dict[str, dict[str, object]]:
         "qemu_isolation_uart": run_qemu_elf(ROOT / "build" / "boot_isolation_superopt.elf", "PMP_OK\n"),
         "qemu_microkernel_uart": run_qemu_elf(ROOT / "build" / "boot_microkernel_superopt.elf", "SYS_OK\n"),
         "qemu_stage3_uart": run_qemu_elf(ROOT / "build" / "boot_stage3_superopt.elf", "IPC_MAC_REJ_MMU_OK\n"),
+        "qemu_pcc_wire_gate_uart": run_qemu_elf(ROOT / "build" / "boot_pcc_wire_gate.elf", "PCC_REJ_GATE_OK\n"),
     }
 
 
@@ -1157,6 +1158,18 @@ def main(argv: list[str] | None = None) -> int:
                 "expected_mmu_walks": 23,
                 "expected_pmpcfg0": "0x00999b9d9b9d1818",
                 "expected_pmpaddrs": stage3_pmpaddrs,
+            },
+            "pcc_wire_gate": {
+                "insns": len(roms.PCC_WIRE_GATE_WORDS),
+                "bytes": len(roms.PCC_WIRE_GATE_WORDS) * 4,
+                "cycles_to_wfi": 203,
+                "words": [f"0x{w:08x}" for w in roms.PCC_WIRE_GATE_WORDS],
+                "umode_offset": hex(roms.UMODE_OFFSET),
+                "umode_words": [f"0x{w:08x}" for w in roms.UMODE_PCC_WIRE_WORDS],
+                "expected_uart": "PCC_REJ_GATE_OK\n",
+                "expected_mcause": 8,
+                "expected_pmpcfg0": "0x000000009b9d1818",
+                "expected_pmpaddrs": stage1_pmpaddrs,
             },
         },
         "security_theorems": verified_theorems,

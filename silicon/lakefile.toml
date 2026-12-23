@@ -12,6 +12,7 @@ defaultTargets = [
   "PhysProofSoC.Cmos0",
   "PhysProofSoC.CmosMutants0",
   "PhysProofSoC.CmosBridge",
+  "PhysProofSoC.Q411MacTile",
   "PhysProofSoC.SiliconScopeLedger"
 ]
 
@@ -33,6 +34,7 @@ roots = [
   "PhysProofSoC.Cmos0",
   "PhysProofSoC.CmosMutants0",
   "PhysProofSoC.CmosBridge",
+  "PhysProofSoC.Q411MacTile",
   "PhysProofSoC.SiliconScopeLedger"
 ]
 
