@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import struct
 import sys
 import unittest
+from unittest import mock
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 OS_DIR = SCRIPT_DIR.parent
@@ -213,6 +215,42 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertEqual(r1.opt_words, r2[name].opt_words)
             self.assertEqual(r1.witness_history, r2[name].witness_history)
             self.assertEqual(r1.iterations, r2[name].iterations)
+
+    def test_z3_gives_up_after_a_time_and_the_result_says_who_checked(self) -> None:
+        # z3 does not finish the queries with a 64-bit product. A stand-in that never answers unless it
+        # has a time limit, and accepts everything for the kernels without a product.
+        class Solver:
+            timeout: "int | None" = None
+
+            def set(self, key: str, value: int) -> None:
+                self.timeout = value if key == "timeout" else None
+
+            def add(self, query: str) -> None:
+                self.hard = query == "with a product"
+
+            def check(self) -> str:
+                if self.hard and not self.timeout:
+                    raise AssertionError("z3 would run without a time limit")
+                return "unknown" if self.hard else "unsat"
+
+        class Expr(str):
+            def __ne__(self, other: object) -> str:  # type: ignore[override]
+                return str(self)
+
+        def expression(_z3: object, words: "list[int]", _regs: object) -> Expr:
+            ops = {sopt.decode_rv64(w)[0] for w in words}
+            return Expr("with a product" if ops & {"mul", "mulhu"} else "easy")
+
+        fake = mock.Mock(Solver=Solver, sat="sat", unsat="unsat", BitVec=lambda name, bits: name)
+        with mock.patch.multiple(cegis, create=True, z3=fake, HAS_Z3=True, z3_eval_rv64_straight_leaf=expression):
+            for name, by in (("p61_mul", "python"), ("ct_eq64", "z3")):
+                spec = dataclasses.replace(self.specs[name], z3_precond=lambda _z, _r: [], z3_spec_expr=lambda _z, _r: Expr())
+                words = self.results[name].opt_words
+                verdict = cegis.verify_candidate(spec, words, "z3")
+                self.assertTrue(verdict.ok)
+                self.assertEqual(verdict.backend, by)
+                with mock.patch.object(cegis, "gen_cegis_candidates", return_value=[words]):
+                    self.assertEqual(cegis.cegis_synthesize_target(spec, backend="z3").backend, by)
 
     def test_z3_symbolic_leaf_evaluator_matches_emulator_on_all_winners(self) -> None:
         fake_z3 = _FakeZ3Module()

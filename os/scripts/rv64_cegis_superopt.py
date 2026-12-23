@@ -20,6 +20,7 @@ The kernels (all branch-free, with the LP64 frame conditions, instruction counts
 
 Backends that look for a counterexample (`--backend auto|z3|python`):
   - `z3`     : equivalence with the specification as a `BitVec(64)` query. Needs the package `z3-solver`.
+               After 20 s without an answer (the kernels with a product) it falls back to `python`.
   - `python` : boundary inputs and seeded random inputs, against the specification and the baseline, and
                a check that callee-saved registers keep their values. Needs nothing.
   - `auto`   : `z3` if it is installed, otherwise `python`.
@@ -364,7 +365,7 @@ class CegisResult:
     baseline_label: str
     baseline_words: List[int]
     opt_words: List[int]
-    backend: str
+    backend: str  # that accepted `opt_words`; for "z3" this can be "python", see `verify_candidate_z3`
     iterations: int
     witness_history: List[Dict[int, int]]
     cegis_trace: List[CegisIteration]
@@ -476,14 +477,20 @@ def z3_eval_rv64_straight_leaf(z3_mod: Any, words: Sequence[int], init_regs: Dic
     return regs[10]
 
 
+# z3 does not finish the queries with a 64-bit product in reasonable time.
+Z3_TIMEOUT_MS = 20_000
+
+
 def verify_candidate_z3(spec: CegisTargetSpec, cand_words: Sequence[int]) -> VerifyResult:
-    """SMT BitVec(64) equivalence verification + counterexample extraction using `z3-solver`."""
+    """Equivalence as a `BitVec(64)` query. If z3 gives up, the Python backend decides by testing, and
+    `backend` in the result says so."""
     if not HAS_Z3:
         raise RuntimeError("z3-solver is not installed")
     if not (check_leaf_abi_frame(cand_words) and is_branchless(cand_words) and check_block_ct_ok(cand_words, spec.secret_regs)):
         return VerifyResult(False, None, "ct_or_abi_violation", 0, "z3")
 
     solver = z3.Solver()
+    solver.set("timeout", Z3_TIMEOUT_MS)
     sym_regs = {r: z3.BitVec(f"x{r}", 64) for r in spec.arg_regs}
     for c in spec.z3_precond(z3, sym_regs):
         solver.add(c)
@@ -497,7 +504,6 @@ def verify_candidate_z3(spec: CegisTargetSpec, cand_words: Sequence[int]) -> Ver
         model = solver.model()
         cex = {r: int(model.eval(sym_regs[r], model_completion=True).as_long()) for r in spec.arg_regs}
         return VerifyResult(False, cex, "z3_smt_counterexample", 1, "z3")
-    # Solver returned unknown -> fall back to deterministic Python counterexample search
     return verify_candidate_python(spec, cand_words)
 
 
@@ -1160,7 +1166,7 @@ def cegis_synthesize_target(
                 baseline_label=spec.baseline_label,
                 baseline_words=list(spec.baseline_words),
                 opt_words=list(chosen),
-                backend=eff_backend,
+                backend=vres.backend,
                 iterations=it,
                 witness_history=witnesses,
                 cegis_trace=trace,
@@ -4361,7 +4367,7 @@ def main() -> int:
         print(
             f"  - {r.target:18s}: {len(r.baseline_words):2d} -> {len(r.opt_words):2d} insns "
             f"(-{r.reduction_pct:4.1f}%) | iters={r.iterations} | W={len(r.witness_history)} "
-            f"| CT={r.baseline_ct_ok}->{r.opt_ct_ok} ABI={r.opt_abi_ok} ({r.elapsed_ms:.1f} ms)"
+            f"| CT={r.baseline_ct_ok}->{r.opt_ct_ok} ABI={r.opt_abi_ok} | checked by {r.backend} ({r.elapsed_ms:.1f} ms)"
         )
     print(
         f"  TOTAL: {tot_b} -> {tot_o} insns ({4 * tot_b} B -> {4 * tot_o} B, "
@@ -4426,6 +4432,7 @@ def main() -> int:
                     "baseline_label": v.baseline_label,
                     "baseline_insns": len(v.baseline_words),
                     "opt_insns": len(v.opt_words),
+                    "checked_by": v.backend,
                     "reduction_pct": round(v.reduction_pct, 2),
                     "cegis_iterations": v.iterations,
                     "witness_count": len(v.witness_history),
