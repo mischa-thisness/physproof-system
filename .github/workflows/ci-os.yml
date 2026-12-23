@@ -7,6 +7,9 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'os-aeneas/**'
+      - 'scripts/check.py'
+      - 'scripts/test_check.py'
+      - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/lean_packages.py'
       - 'scripts/proof_gate.py'
@@ -21,6 +24,9 @@ on:
       - 'isa/**'
       - 'os/**'
       - 'os-aeneas/**'
+      - 'scripts/check.py'
+      - 'scripts/test_check.py'
+      - 'scripts/check_layout.py'
       - 'scripts/check_trust_surface.py'
       - 'scripts/lean_packages.py'
       - 'scripts/proof_gate.py'
@@ -55,26 +61,9 @@ jobs:
       - name: Verify lean-toolchain parity across root and all 5 packages & hoisted PhysProofISA.ConstTime hygiene
         working-directory: .
         run: |
-          for pkg in isa os os-aeneas silicon integration; do
-            diff -u lean-toolchain "${pkg}/lean-toolchain"
-          done
-          python3 - <<'PY'
-          import pathlib, re
-          isa_ct = pathlib.Path("isa/PhysProofISA/ConstTime.lean").read_text(encoding="utf-8")
-          isa_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", isa_ct, re.M)
-          assert isa_imports, "isa/PhysProofISA/ConstTime.lean must declare explicit PhysProofISA imports"
-          bad_isa = [m for m in isa_imports if not m.startswith("PhysProofISA.")]
-          assert not bad_isa, f"isa/PhysProofISA/ConstTime.lean must import strictly PhysProofISA.*, found: {bad_isa}"
-          os_ct = pathlib.Path("os/PhysProofOS/ConstTime.lean").read_text(encoding="utf-8")
-          os_imports = re.findall(r"^\s*import\s+([A-Za-z0-9_.]+)", os_ct, re.M)
-          assert os_imports == ["PhysProofISA.ConstTime"], f"os/PhysProofOS/ConstTime.lean shim must import only PhysProofISA.ConstTime, found: {os_imports}"
-          for pkg in ("isa", "os", "silicon", "integration"):
-              lm = pathlib.Path(pkg) / "lake-manifest.json"
-              if lm.is_file():
-                  assert "mathlib" not in lm.read_text(encoding="utf-8").lower(), f"Zero-Mathlib core violated in {lm}"
-          print(f"Hoisted ConstTime hygiene + zero-Mathlib manifest gate PASSED: isa={isa_imports}, os_shim={os_imports}")
-          PY
-          python3 scripts/check_trust_surface.py --self-test
+          python3 scripts/test_check.py
+          python3 scripts/test_check_layout.py
+          python3 scripts/check.py --require-all layout trust-surface
 
       - name: Cache Lean 4 toolchain & isa/os .lake build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -458,36 +447,8 @@ jobs:
           python3 scripts/rv64_superopt_search.py --check-lean PhysProofOS/SuperoptCerts.lean --emit-qemu-elf build/boot_superopt_certs.elf
           python3 scripts/test_rv64_cegis_superopt.py
           python3 scripts/rv64_cegis_superopt.py --check-lean PhysProofOS/SuperoptCryptoCerts.lean --emit-qemu-elf build/boot_superopt_crypto_certs.elf
-          python3 -c 'import pathlib, sys; sys.path.insert(0, "scripts"); import emit_roms; pathlib.Path("build/boot_superopt_rom_splice.elf").write_bytes(emit_roms.wrap_elf64_riscv(pathlib.Path("build/boot_superopt_rom_splice.bin").read_bytes(), flags=7, memsz=0x4000))'
-          for rom in boot_baseline boot_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "OK"
-          done
-          for rom in boot_isolation boot_isolation_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "PMP_OK"
-          done
-          for rom in boot_microkernel boot_microkernel_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "SYS_OK"
-          done
-          for rom in boot_stage3 boot_stage3_superopt; do
-            OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/${rom}.elf" | tr -d '\r\n' || true)
-            echo "${rom}: [${OUT}]"
-            test "$OUT" = "IPC_MAC_REJ_MMU_OK"
-          done
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_certs.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_certs: [${OUT}]"
-          test "$OUT" = "SOPT_OK"
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_rom_splice.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_rom_splice: [${OUT}]"
-          test "$OUT" = "SPLICE_OK"
-          OUT=$(timeout 2 qemu-system-riscv64 -machine virt -bios none -nographic -monitor none -serial stdio -kernel "build/boot_superopt_crypto_certs.elf" | tr -d '\r\n' || true)
-          echo "boot_superopt_crypto_certs: [${OUT}]"
-          test "$OUT" = "CEGIS_OK"
+          python3 scripts/test_boot_roms.py
+          python3 scripts/boot_roms.py
 
       - name: Run autonomous verification & superopt loop & sync live to physproof.thisness.us
         env:
@@ -497,7 +458,7 @@ jobs:
         run: |
           PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
           export PHYSPROOF_SYNC_URL
-          FLAGS="--out build/lean-os.json"
+          FLAGS="--out build/lean-os.json --require-qemu"
           if [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             if [ -n "$PHYSPROOF_LIVE_TOKEN" ]; then
               FLAGS="$FLAGS --stream"

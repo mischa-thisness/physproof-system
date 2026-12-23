@@ -16,6 +16,7 @@ os-aeneas/.lake/
 scripts/nanoda-verify/target/
 scripts/nanoda-wasm/target/
 build/proofs/
+build/check/
 metal/target/
 metal/Cargo.lock
 metal/**/target/

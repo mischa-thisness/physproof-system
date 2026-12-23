@@ -35,22 +35,38 @@ def ctMulCtrlEarlyExitMutant : RtlModule :=
         ]
   }
 
-/-- MUST FAIL: data-dependent `rs1_val == 0` early-exit breaks operand-independent timing wires. -/
-theorem mutant11_ct_mul_ctrl_operand_independent (env1 env2 : String → BitVec 128)
-    (hRst   : env1 "rst_n"       = env2 "rst_n")
-    (hValid : env1 "op_valid"    = env2 "op_valid")
-    (hMul   : env1 "op_is_mul"   = env2 "op_is_mul")
-    (hMac   : env1 "op_is_mac61" = env2 "op_is_mac61")
-    (hCyc   : env1 "cycle_cnt"   = env2 "cycle_cnt") :
-    let out1 := evalWires env1 ctMulCtrlEarlyExitMutant.wires
-    let out2 := evalWires env2 ctMulCtrlEarlyExitMutant.wires
+/-- Two runs with equal public control inputs have equal timing outputs, whatever the operands. -/
+abbrev Spec (m : RtlModule) : Prop :=
+  ∀ env1 env2 : String → BitVec 128,
+    env1 "rst_n" = env2 "rst_n" →
+    env1 "op_valid" = env2 "op_valid" →
+    env1 "op_is_mul" = env2 "op_is_mul" →
+    env1 "op_is_mac61" = env2 "op_is_mac61" →
+    env1 "cycle_cnt" = env2 "cycle_cnt" →
+    let out1 := evalWires env1 m.wires
+    let out2 := evalWires env2 m.wires
     out1 "mul_busy"       = out2 "mul_busy" ∧
     out1 "mul_stall"      = out2 "mul_stall" ∧
     out1 "mul_done"       = out2 "mul_done" ∧
     out1 "early_exit_en"  = 0#128 ∧
     out2 "early_exit_en"  = 0#128 ∧
-    out1 "next_cycle_cnt" = out2 "next_cycle_cnt" := by
+    out1 "next_cycle_cnt" = out2 "next_cycle_cnt"
+
+-- CONTROL: ctMulCtrlEarlyExitMutant => ctMulCtrlModule
+/-- MUST FAIL: data-dependent `rs1_val == 0` early-exit breaks operand-independent timing wires. -/
+theorem mutant11_ct_mul_ctrl_operand_independent : Spec ctMulCtrlEarlyExitMutant := by
+  intro env1 env2 hRst hValid hMul hMac hCyc
   have hMask1 : widthMask 1 = 1#128 := by decide
   simp [ctMulCtrlEarlyExitMutant, evalWires, evalExpr, hMask1, hRst, hValid, hMul, hMac, hCyc]
+
+/-- Counterexample: a valid multiply in its first cycle, with `rs1_val = 0` and `rs1_val = 1`. -/
+theorem mutant11_counterexample : ¬ Spec ctMulCtrlEarlyExitMutant := by
+  intro h
+  let env (rs1 : BitVec 128) : String → BitVec 128 := fun k =>
+    if k = "rst_n" ∨ k = "op_valid" ∨ k = "op_is_mul" then 1#128
+    else if k = "rs1_val" then rs1 else 0#128
+  have h1 := (h (env 0#128) (env 1#128) rfl rfl rfl rfl rfl).2.1
+  revert h1
+  decide
 
 end PhysProofSoC.Mutants.Mutant11
