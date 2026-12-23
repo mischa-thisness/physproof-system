@@ -1045,8 +1045,16 @@ theorem checkInstrCt_step_load_sound (m m' : TaintMask) (w : BitVec 32)
          h.2.2.2.2.2.1.1.trans hPmp1, h.2.2.2.2.2.2.1.1.trans hPmp2,
          h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2⟩
 
+/-- A trap from M-mode stays in M-mode and does not change the PMP registers. -/
+theorem trap3_mmode_frame (st : Stage3State) (cause tval : BitVec 64) (hPriv : st.privMode = PRIV_M) :
+    PmpRegsEq (trap3 st cause tval) st ∧ (trap3 st cause tval).privMode = PRIV_M := by
+  unfold trap3 PmpRegsEq
+  by_cases h : (st.mtvec != 0#64) = true <;> simp [h, hPriv]
+
 /-- Generalized single-step CT soundness for public indirect jump (`jalr` / `ret`) under ANY
-    `CtMModePmpReady` configuration (including locked Stage-3 `stage3PmpActive`). -/
+    `CtMModePmpReady` configuration (including locked Stage-3 `stage3PmpActive`). The
+    event is the same for every target. A jump to an address that is not a multiple of 4 traps and does
+    not write `rd`, so the statement about the states after the step is for aligned targets. -/
 theorem checkInstrCt_step_jalr_sound_pmp (m m' : TaintMask) (w : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12) (st1 st2 : Stage3State)
     (hLow : RegLowEquiv m st1 st2)
@@ -1057,7 +1065,8 @@ theorem checkInstrCt_step_jalr_sound_pmp (m m' : TaintMask) (w : BitVec 32)
     (hDec : decodeStage3 w = .base (.jalr rd rs1 imm12))
     (hCt : checkInstrCt m w = some m') :
     stepCtEvent st1 w = stepCtEvent st2 w ∧
-    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) ∧
+    (jumpMisaligned ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64) = false →
+      RegLowEquiv m' (stepStage3 st1) (stepStage3 st2)) ∧
     PmpRegsEq (stepStage3 st1) st1 ∧ PmpRegsEq (stepStage3 st2) st2 ∧
     (stepStage3 st1).privMode = PRIV_M := by
   have hEv := checkInstrCt_event_sound m m' w hCt st1 st2 hLow
@@ -1078,8 +1087,12 @@ theorem checkInstrCt_step_jalr_sound_pmp (m m' : TaintMask) (w : BitVec 32)
         0x80000000 ≤ st.pc.toNat → st.pc.toNat + 4 ≤ 0x80001000 →
         CtMModePmpReady st → readU32 st.mem st.pc = w →
         stepStage3 st =
-          { writeReg3 { st with mcycle := st.mcycle + 1 } rd (st.pc + 4#64) with
-            pc := (readReg3 st rs1 + imm12.signExtend 64) &&& ~~~1#64 } := by
+          if jumpMisaligned ((readReg3 st rs1 + imm12.signExtend 64) &&& ~~~1#64) then
+            trap3 { st with mcycle := st.mcycle + 1 } CAUSE_FETCH_MISALIGNED
+              ((readReg3 st rs1 + imm12.signExtend 64) &&& ~~~1#64)
+          else
+            { writeReg3 { st with mcycle := st.mcycle + 1 } rd (st.pc + 4#64) with
+              pc := (readReg3 st rs1 + imm12.signExtend 64) &&& ~~~1#64 } := by
       intro st hp hh ht hlo hhi hpmp hw
       have ⟨hb, htr, hdr⟩ := stepStage3_fetch_mmode_pmpAllow st hp hlo hhi hpmp.1
       have hc : (st.halted || st.trapped) = false := by simp [hh, ht]
@@ -1091,14 +1104,24 @@ theorem checkInstrCt_step_jalr_sound_pmp (m m' : TaintMask) (w : BitVec 32)
         ({ writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := npc }).privMode = st.privMode := by
       intro st v npc; unfold writeReg3 PmpRegsEq; by_cases h : rd == 0#5 <;> simp [h]
     rw [hStepJ st1 hPriv hH hT hLo hHi hPmp1 hW1, hStepJ st2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2 hW2]
-    refine ⟨hEv, ?_, (hMeta st1 _ _).1, (hMeta st2 _ _).1, (hMeta st1 _ _).2.trans hPriv⟩
     rw [← hRs1Eq]
-    exact regLowEquiv_writeReg3_pub hLow rd (st1.pc + 4#64) (st2.pc + 4#64) false
-      (fun _ => by rw [hLow.1]) ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64)
+    cases jumpMisaligned ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64) with
+    | true =>
+      simp only [↓reduceIte]
+      have hf1 := trap3_mmode_frame { st1 with mcycle := st1.mcycle + 1 } CAUSE_FETCH_MISALIGNED
+        ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64) hPriv
+      have hf2 := trap3_mmode_frame { st2 with mcycle := st2.mcycle + 1 } CAUSE_FETCH_MISALIGNED
+        ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64) hPriv2
+      exact ⟨hEv, fun h => (nomatch h), hf1.1, hf2.1, hf1.2⟩
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      refine ⟨hEv, fun _ => ?_, (hMeta st1 _ _).1, (hMeta st2 _ _).1, (hMeta st1 _ _).2.trans hPriv⟩
+      exact regLowEquiv_writeReg3_pub hLow rd (st1.pc + 4#64) (st2.pc + 4#64) false
+        (fun _ => by rw [hLow.1]) ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64)
 
 /-- Single-step CT soundness for public indirect jump (`jalr` / `ret`):
-    when `rs1` (e.g. `ra`) is public, both executions jump to the exact same target PC,
-    emit identical `CtLeakEvent.jalrTarget`, and preserve `RegLowEquiv m'`. -/
+    when `rs1` (e.g. `ra`) is public, both executions emit identical `CtLeakEvent.jalrTarget`. If the
+    target is a multiple of 4, both jump to it and preserve `RegLowEquiv m'`. -/
 theorem checkInstrCt_step_jalr_sound (m m' : TaintMask) (w : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12) (st1 st2 : Stage3State)
     (hLow : RegLowEquiv m st1 st2)
@@ -1109,7 +1132,8 @@ theorem checkInstrCt_step_jalr_sound (m m' : TaintMask) (w : BitVec 32)
     (hDec : decodeStage3 w = .base (.jalr rd rs1 imm12))
     (hCt : checkInstrCt m w = some m') :
     stepCtEvent st1 w = stepCtEvent st2 w ∧
-    RegLowEquiv m' (stepStage3 st1) (stepStage3 st2) :=
+    (jumpMisaligned ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64) = false →
+      RegLowEquiv m' (stepStage3 st1) (stepStage3 st2)) :=
   let h := checkInstrCt_step_jalr_sound_pmp m m' w rd rs1 imm12 st1 st2 hLow hPriv hH hT hLo hHi
     (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2) hW1 hW2 hDec hCt
   ⟨h.1, h.2.1⟩
@@ -1132,7 +1156,9 @@ theorem checkBlockCt_append_singleton (pre : List (BitVec 32)) (tail : BitVec 32
 
 /-- **Generalized Leaf-Function Dynamic CT Trace Soundness (`checkLeafCt_trace_sound_pmp`):**
     Holds under ANY `CtMModePmpReady` configuration (unlocked PMP, locked Stage-1 PMP, or
-    7-entry locked Stage-3 `stage3PmpActive` with arbitrary `satp`). -/
+    7-entry locked Stage-3 `stage3PmpActive` with arbitrary `satp`). The traces are the same for every
+    return address; the states after the return are low-equivalent if that address is a multiple of 4
+    (otherwise the return traps). -/
 theorem checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12) (m m' : TaintMask) (st1 st2 : Stage3State)
     (hLow : RegLowEquiv m st1 st2)
@@ -1145,7 +1171,8 @@ theorem checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitVec 3
     (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
     (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
     collectCtTrace (pre.length + 1) st1 = collectCtTrace (pre.length + 1) st2 ∧
-    RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2) := by
+    (jumpMisaligned ((readReg3 (runStage3 pre.length st1) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false →
+      RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2)) := by
   rcases checkBlockCt_append_singleton pre retWord m m' hPreAlu hCt with ⟨mMid, hPreCt, hRetCt⟩
   have hCodePre1 : ctCodeAt st1.mem st1.pc pre := fun i wi hwi =>
     hCode1 i wi (by rw [List.getElem?_append_left (by
@@ -1238,7 +1265,8 @@ theorem checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitVec 3
     For any `ret`/`jalr`-terminated leaf function `pre ++ [retWord]` where `pre` is pure ALU
     and `checkBlockCt (pre ++ [retWord]) m = some m'`, ANY two M-mode ROM states low-equivalent
     under `m` (with public `ra`) emit BIT-IDENTICAL `(pre.length + 1)`-cycle `collectCtTrace`
-    including the final `jalrTarget` return event, and end in `RegLowEquiv m'` states. -/
+    including the final `jalrTarget` return event, and end in `RegLowEquiv m'` states if the return
+    address is a multiple of 4. -/
 theorem checkLeafCt_trace_sound (pre : List (BitVec 32)) (retWord : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12) (m m' : TaintMask) (st1 st2 : Stage3State)
     (hLow : RegLowEquiv m st1 st2)
@@ -1251,7 +1279,8 @@ theorem checkLeafCt_trace_sound (pre : List (BitVec 32)) (retWord : BitVec 32)
     (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
     (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
     collectCtTrace (pre.length + 1) st1 = collectCtTrace (pre.length + 1) st2 ∧
-    RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2) :=
+    (jumpMisaligned ((readReg3 (runStage3 pre.length st1) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false →
+      RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2)) :=
   checkLeafCt_trace_sound_pmp pre retWord rd rs1 imm12 m m' st1 st2 hLow hPriv hH hT hLo hHi
     (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2)
     hCode1 hCode2 hPreAlu hRetDec hCt
@@ -1271,13 +1300,15 @@ theorem checkLeafCt_trace_sound_stage3Pmp (pre : List (BitVec 32)) (retWord : Bi
     (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
     (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
     collectCtTrace (pre.length + 1) st1 = collectCtTrace (pre.length + 1) st2 ∧
-    RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2) :=
+    (jumpMisaligned ((readReg3 (runStage3 pre.length st1) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false →
+      RegLowEquiv m' (runStage3 (pre.length + 1) st1) (runStage3 (pre.length + 1) st2)) :=
   checkLeafCt_trace_sound_pmp pre retWord rd rs1 imm12 m m' st1 st2 hLow hPriv hH hT hLo hHi
     (ctMModePmpReady_of_stage3PmpActive st1 hPmp1) (ctMModePmpReady_of_stage3PmpActive st2 hPmp2)
     hCode1 hCode2 hPreAlu hRetDec hCt
 
 /-- Generalized single-step CT soundness for a public conditional branch under ANY
-    `CtMModePmpReady` configuration (including locked Stage-3 `stage3PmpActive`). -/
+    `CtMModePmpReady` configuration (including locked Stage-3 `stage3PmpActive`). A taken branch to an
+    address that is not a multiple of 4 traps, so the target must be aligned (`hAl`). -/
 theorem checkInstrCt_step_branch_sound_pmp (m m' : TaintMask) (w : BitVec 32)
     (expectedOff : BitVec 64) (st1 st2 : Stage3State)
     (hLow : RegLowEquiv m st1 st2)
@@ -1286,6 +1317,7 @@ theorem checkInstrCt_step_branch_sound_pmp (m m' : TaintMask) (w : BitVec 32)
     (hPmp1 : CtMModePmpReady st1) (hPmp2 : CtMModePmpReady st2)
     (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
     (hBr : isBackBranchWithOff w expectedOff = true)
+    (hAl : jumpMisaligned (st1.pc + expectedOff) = false)
     (hCt : checkInstrCt m w = some m') :
     m' = m ∧
     stepCtEvent st1 w = stepCtEvent st2 w ∧
@@ -1330,7 +1362,8 @@ theorem checkInstrCt_step_branch_sound_pmp (m m' : TaintMask) (w : BitVec 32)
                                  | _ => !BitVec.ult (readReg3 st1 rs1) (readReg3 st1 rs2))
                              then st1.pc + expectedOff else st1.pc + 4#64 } := by
           unfold stepStage3
-          simp only [hc1, Bool.false_eq_true, ↓reduceIte, hb1, ht1, hd1, Bool.not_true, hW1, hdec, hOff]
+          simp only [hc1, Bool.false_eq_true, ↓reduceIte, hb1, ht1, hd1, Bool.not_true, hW1, hdec, hOff,
+            hAl, Bool.and_false]
           rfl
         have hr1' : (if rs1 == 0#5 then 0#64 else st2.regs rs1) = (if rs1 == 0#5 then 0#64 else st1.regs rs1) := hr1.symm
         have hr2' : (if rs2 == 0#5 then 0#64 else st2.regs rs2) = (if rs2 == 0#5 then 0#64 else st1.regs rs2) := hr2.symm
@@ -1345,7 +1378,9 @@ theorem checkInstrCt_step_branch_sound_pmp (m m' : TaintMask) (w : BitVec 32)
                                  | _ => !BitVec.ult (readReg3 st1 rs1) (readReg3 st1 rs2))
                              then st1.pc + expectedOff else st1.pc + 4#64 } := by
           unfold stepStage3
-          simp only [hc2, Bool.false_eq_true, ↓reduceIte, hb2, ht2, hd2, Bool.not_true, hW2, hdec, hOff, readReg3]
+          have hAl2 : jumpMisaligned (st2.pc + expectedOff) = false := by rw [← hLow.1]; exact hAl
+          simp only [hc2, Bool.false_eq_true, ↓reduceIte, hb2, ht2, hd2, Bool.not_true, hW2, hdec, hOff,
+            hAl2, Bool.and_false, readReg3]
           rw [hr1', hr2', ← hLow.1]
         rw [hStep1, hStep2]
         refine ⟨rfl, hEv, ⟨rfl, congrArg (· + 1) hLow.2.1, hLow.2.2.1, hLow.2.2.2.1, hLow.2.2.2.2.1, fun r hr => hLow.2.2.2.2.2 r hr⟩,
@@ -1373,6 +1408,7 @@ theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
     (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
     (hW1 : readU32 st1.mem st1.pc = w) (hW2 : readU32 st2.mem st2.pc = w)
     (hBr : isBackBranchWithOff w expectedOff = true)
+    (hAl : jumpMisaligned (st1.pc + expectedOff) = false)
     (hCt : checkInstrCt m w = some m') :
     m' = m ∧
     stepCtEvent st1 w = stepCtEvent st2 w ∧
@@ -1382,7 +1418,7 @@ theorem checkInstrCt_step_branch_sound (m m' : TaintMask) (w : BitVec 32)
     (stepStage3 st1).pmpcfg0 = 0#64 ∧ (stepStage3 st2).pmpcfg0 = 0#64 ∧
     (stepStage3 st1).privMode = PRIV_M ∧ (stepStage3 st1).halted = false ∧ (stepStage3 st1).trapped = false := by
   have h := checkInstrCt_step_branch_sound_pmp m m' w expectedOff st1 st2 hLow hPriv hH hT hLo hHi
-    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2) hW1 hW2 hBr hCt
+    (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2) hW1 hW2 hBr hAl hCt
   exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
          h.2.2.2.2.2.2.1.1.trans hPmp1, h.2.2.2.2.2.2.2.1.1.trans hPmp2,
          h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2⟩
@@ -1511,12 +1547,13 @@ theorem checkBlockCt_step_trace_sound (ws : List (BitVec 32)) :
 
 /-- **Generalized Dynamic Multi-Iteration Constant-Time Loop Trace Soundness (`checkLoopCt_sound_pmp`):**
     Holds under ANY `CtMModePmpReady` configuration (unlocked PMP, Stage-1 locked PMP, or
-    7-entry locked Stage-3 `stage3PmpActive` with arbitrary `satp` — Bare or active Sv39!). -/
+    7-entry locked Stage-3 `stage3PmpActive` with arbitrary `satp` — Bare or active Sv39!).
+    The loop starts at a multiple of 4 (`hAlign`), as every program counter of the machine does. -/
 theorem checkLoopCt_sound_pmp (mInit mInv : TaintMask) (preBody : List (BitVec 32)) (backBranch : BitVec 32)
     (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
     (iters : Nat) (basePc : BitVec 64) (st1 st2 : Stage3State)
     (hLowInit : RegLowEquiv mInit st1 st2)
-    (hPcBase : st1.pc = basePc)
+    (hPcBase : st1.pc = basePc) (hAlign : jumpMisaligned basePc = false)
     (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
     (hLo : 0x80000000 ≤ basePc.toNat)
     (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
@@ -1593,7 +1630,13 @@ theorem checkLoopCt_sound_pmp (mInit mInv : TaintMask) (preBody : List (BitVec 3
         have hBr := checkInstrCt_step_branch_sound_pmp mEnd mAfter backBranch
           (-(BitVec.ofNat 64 (4 * preBody.length))) b1 b2 hPre.2.1
           hPre.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.1 hPre.2.2.2.2.2.2.2.2.2
-          (by omega) (by omega) hPmpB1 hPmpB2 hBrW1 hBrW2 hBrOff hBrCt
+          (by omega) (by omega) hPmpB1 hPmpB2 hBrW1 hBrW2 hBrOff
+          (by
+            rw [show b1.pc + -(BitVec.ofNat 64 (4 * preBody.length)) = basePc by
+              rw [show b1.pc = s1.pc + BitVec.ofNat 64 (4 * preBody.length) from hPre.2.2.1, hpc,
+                BitVec.add_assoc, BitVec.add_right_neg, BitVec.add_zero]]
+            exact hAlign)
+          hBrCt
         have hOneTrace : collectCtTrace (preBody.length + 1) s1 = collectCtTrace (preBody.length + 1) s2 := by
           rw [collectCtTrace_add preBody.length 1 s1, collectCtTrace_add preBody.length 1 s2, hPre.1]
           congr 1
@@ -1654,7 +1697,7 @@ theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) 
     (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
     (iters : Nat) (basePc : BitVec 64) (st1 st2 : Stage3State)
     (hLowInit : RegLowEquiv mInit st1 st2)
-    (hPcBase : st1.pc = basePc)
+    (hPcBase : st1.pc = basePc) (hAlign : jumpMisaligned basePc = false)
     (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
     (hLo : 0x80000000 ≤ basePc.toNat)
     (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
@@ -1668,7 +1711,7 @@ theorem checkLoopCt_sound (mInit mInv : TaintMask) (preBody : List (BitVec 32)) 
     RegLowEquiv mInv (runStage3 (iters * (preBody.length + 1)) st1)
                      (runStage3 (iters * (preBody.length + 1)) st2) :=
   checkLoopCt_sound_pmp mInit mInv preBody backBranch hLoop iters basePc st1 st2 hLowInit
-    hPcBase hPriv hH hT hLo hHi
+    hPcBase hAlign hPriv hH hT hLo hHi
     (ctMModePmpReady_of_pmpOff st1 hPmp1) (ctMModePmpReady_of_pmpOff st2 hPmp2)
     hCode1 hCode2 hLoads hBack
 
@@ -1679,7 +1722,7 @@ theorem checkLoopCt_sound_stage3Pmp (mInit mInv : TaintMask) (preBody : List (Bi
     (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
     (iters : Nat) (basePc : BitVec 64) (st1 st2 : Stage3State)
     (hLowInit : RegLowEquiv mInit st1 st2)
-    (hPcBase : st1.pc = basePc)
+    (hPcBase : st1.pc = basePc) (hAlign : jumpMisaligned basePc = false)
     (hPriv : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
     (hLo : 0x80000000 ≤ basePc.toNat)
     (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
@@ -1693,7 +1736,7 @@ theorem checkLoopCt_sound_stage3Pmp (mInit mInv : TaintMask) (preBody : List (Bi
     RegLowEquiv mInv (runStage3 (iters * (preBody.length + 1)) st1)
                      (runStage3 (iters * (preBody.length + 1)) st2) :=
   checkLoopCt_sound_pmp mInit mInv preBody backBranch hLoop iters basePc st1 st2 hLowInit
-    hPcBase hPriv hH hT hLo hHi
+    hPcBase hAlign hPriv hH hT hLo hHi
     (ctMModePmpReady_of_stage3PmpActive st1 hPmp1) (ctMModePmpReady_of_stage3PmpActive st2 hPmp2)
     hCode1 hCode2 hLoads hBack
 

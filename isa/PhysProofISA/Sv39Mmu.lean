@@ -92,6 +92,13 @@ def pteReservedRW (pte : BitVec 64) : Bool :=
 def pteIsLeaf (pte : BitVec 64) : Bool :=
   (pteR pte || pteX pte) && !pteReservedRW pte
 
+/-- A valid entry with a reserved encoding, which ends the walk in a page fault: `R = 0` with `W = 1`, one of
+    the bits `[63:54]` (without Svnapot and Svpbmt), or `D`, `A` or `U` in an entry that points to the next
+    level. -/
+def pteReserved (pte : BitVec 64) : Bool :=
+  pteReservedRW pte || (pte >>> 54) != 0#64 ||
+  (!pteR pte && !pteX pte && (pte &&& 0xD0#64) != 0#64)
+
 /-- Write-XOR-Execute (W^X) safety predicate on a PTE: never simultaneously writable and executable. -/
 def pteWxSafe (pte : BitVec 64) : Bool :=
   !(pteW pte && pteX pte)
@@ -175,7 +182,7 @@ def sv39Lookup (st : SecureState) (va : BitVec 64) : Option (BitVec 64 × BitVec
       none
     else
       let pte2 := readU64 st.mem pteAddr2
-      if !pteValid pte2 || pteReservedRW pte2 then
+      if !pteValid pte2 || pteReserved pte2 then
         none
       else if pteIsLeaf pte2 then
         if (ptePpn pte2).extractLsb' 0 18 != 0#18 then
@@ -193,7 +200,7 @@ def sv39Lookup (st : SecureState) (va : BitVec 64) : Option (BitVec 64 × BitVec
           none
         else
           let pte1 := readU64 st.mem pteAddr1
-          if !pteValid pte1 || pteReservedRW pte1 then
+          if !pteValid pte1 || pteReserved pte1 then
             none
           else if pteIsLeaf pte1 then
             if (ptePpn pte1).extractLsb' 0 9 != 0#9 then
@@ -211,7 +218,7 @@ def sv39Lookup (st : SecureState) (va : BitVec 64) : Option (BitVec 64 × BitVec
               none
             else
               let pte0 := readU64 st.mem pteAddr0
-              if !pteValid pte0 || pteReservedRW pte0 || !pteIsLeaf pte0 then
+              if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 then
                 none
               else
                 let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12

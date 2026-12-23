@@ -39,8 +39,8 @@ def CAUSE_LOAD_PAGE_FAULT  : BitVec 64 := 13#64
 def CAUSE_STORE_PAGE_FAULT : BitVec 64 := 15#64
 
 /-- RISC-V address-misaligned exception cause codes (`mcause`), raised by this model only for an
-    access that crosses a 4 KiB page while Sv39 translation is active (`crossesPageSv39`). -/
-def CAUSE_FETCH_MISALIGNED : BitVec 64 := 0#64
+    access that crosses a 4 KiB page while Sv39 translation is active (`crossesPageSv39`). A jump to a
+    misaligned address raises `CAUSE_FETCH_MISALIGNED` (cause 0, in `Rv64Isa`). -/
 def CAUSE_LOAD_MISALIGNED  : BitVec 64 := 4#64
 def CAUSE_STORE_MISALIGNED : BitVec 64 := 6#64
 
@@ -135,7 +135,8 @@ def decodeStage3 (w : BitVec 32) : Stage3Instr :=
   let rs2    := w.extractLsb' 20 5
   let funct7 := w.extractLsb' 25 7
   if opcode == 0b0001111#7 then
-    .fence
+    -- `fence` and `fence.i`; the other values of `funct3` are reserved or belong to absent extensions
+    if funct3 == 0b000#3 || funct3 == 0b001#3 then .fence else .base (.illegal w)
   else if opcode == 0b1110011#7 && funct3 == 0#3 && funct7 == 0b0001001#7 && rd == 0#5 then
     .sfenceVma rs1 rs2
   else if opcode == 0b0110011#7 && funct7 == 0b0000001#7 then
@@ -258,9 +259,9 @@ def readCsr3 (st : Stage3State) (csr : BitVec 12) : BitVec 64 :=
 
 def writeCsr3 (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) : Stage3State :=
   let mask54 : BitVec 64 := 0x003FFFFFFFFFFFFF#64
-  if csr == CSR_MSTATUS then { st with mstatus := v }
-  else if csr == CSR_MTVEC then { st with mtvec := v }
-  else if csr == CSR_MEPC then { st with mepc := v }
+  if csr == CSR_MSTATUS then { st with mstatus := legalMstatus st.mstatus v }
+  else if csr == CSR_MTVEC then { st with mtvec := legalTvec st.mtvec v }
+  else if csr == CSR_MEPC then { st with mepc := legalEpc v }
   else if csr == CSR_MCAUSE then { st with mcause := v }
   else if csr == CSR_MTVAL then { st with mtval := v }
   else if csr == CSR_PMPCFG0 then
@@ -281,7 +282,7 @@ def writeCsr3 (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) : Stage3State
     if pmpAddrLocked8 st.pmpcfg0 ⟨6, by decide⟩ then st else { st with pmpaddr6 := v &&& mask54 }
   else if csr == CSR_PMPADDR7 then
     if pmpAddrLocked8 st.pmpcfg0 ⟨7, by decide⟩ then st else { st with pmpaddr7 := v &&& mask54 }
-  else if csr == CSR_SATP then { st with satp := v }
+  else if csr == CSR_SATP then { st with satp := legalSatp st.satp v }
   else st
 
 /-- Full 8-entry priority PMP check (`pmp0..pmp7`). -/
@@ -444,7 +445,7 @@ private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) :
       .accessFault
     else
       let pte2 := readU64 st.mem pteAddr2
-      if !pteValid pte2 || pteReservedRW pte2 then .pageFault
+      if !pteValid pte2 || pteReserved pte2 then .pageFault
       else if pteIsLeaf pte2 then
         if (ptePpn pte2).extractLsb' 0 18 != 0#18 then .pageFault
         else if !pteAllowsHw st.privMode mstatusSum pte2 acc then .pageFault
@@ -459,7 +460,7 @@ private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) :
           .accessFault
         else
           let pte1 := readU64 st.mem pteAddr1
-          if !pteValid pte1 || pteReservedRW pte1 then .pageFault
+          if !pteValid pte1 || pteReserved pte1 then .pageFault
           else if pteIsLeaf pte1 then
             if (ptePpn pte1).extractLsb' 0 9 != 0#9 then .pageFault
             else if !pteAllowsHw st.privMode mstatusSum pte1 acc then .pageFault
@@ -474,7 +475,7 @@ private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) :
               .accessFault
             else
               let pte0 := readU64 st.mem pteAddr0
-              if !pteValid pte0 || pteReservedRW pte0 || !pteIsLeaf pte0 then .pageFault
+              if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 then .pageFault
               else if !pteAllowsHw st.privMode mstatusSum pte0 acc then .pageFault
               else
                 let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
@@ -498,8 +499,8 @@ def bumpWalk (st : Stage3State) : Stage3State :=
 def trap3 (st : Stage3State) (cause tval : BitVec 64) : Stage3State :=
   let stBase := { st with mepc := st.pc, mcause := cause, mtval := tval }
   if st.mtvec != 0#64 then
-    let mstatus' := (st.mstatus &&& ~~~0x1800#64) ||| (st.privMode.zeroExtend 64 <<< 11)
-    { stBase with privMode := PRIV_M, mstatus := mstatus', pc := st.mtvec &&& ~~~3#64 }
+    { stBase with
+        privMode := PRIV_M, mstatus := mstatusTrap st.mstatus st.privMode, pc := st.mtvec &&& ~~~3#64 }
   else
     { stBase with trapped := true }
 
@@ -677,28 +678,43 @@ def stepStage3 (st : Stage3State) : Stage3State :=
           | .auipc rd imm20 =>
             { writeReg3 stf rd (st.pc + (imm20 ++ 0#12).signExtend 64) with pc := nextPc }
           | .jal rd off =>
-            { writeReg3 stf rd nextPc with pc := st.pc + off.signExtend 64 }
+            let target := st.pc + off.signExtend 64
+            if jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { writeReg3 stf rd nextPc with pc := target }
           | .jalr rd rs1 imm12 =>
             let target := (readReg3 stf rs1 + imm12.signExtend 64) &&& ~~~1#64
-            { writeReg3 stf rd nextPc with pc := target }
+            if jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { writeReg3 stf rd nextPc with pc := target }
           | .beq rs1 rs2 off =>
             let take := readReg3 stf rs1 == readReg3 stf rs2
-            { stf with pc := if take then st.pc + off.signExtend 64 else nextPc }
+            let target := st.pc + off.signExtend 64
+            if take && jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { stf with pc := if take then target else nextPc }
           | .bne rs1 rs2 off =>
             let take := readReg3 stf rs1 != readReg3 stf rs2
-            { stf with pc := if take then st.pc + off.signExtend 64 else nextPc }
+            let target := st.pc + off.signExtend 64
+            if take && jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { stf with pc := if take then target else nextPc }
           | .blt rs1 rs2 off =>
             let take := BitVec.slt (readReg3 stf rs1) (readReg3 stf rs2)
-            { stf with pc := if take then st.pc + off.signExtend 64 else nextPc }
+            let target := st.pc + off.signExtend 64
+            if take && jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { stf with pc := if take then target else nextPc }
           | .bge rs1 rs2 off =>
             let take := !BitVec.slt (readReg3 stf rs1) (readReg3 stf rs2)
-            { stf with pc := if take then st.pc + off.signExtend 64 else nextPc }
+            let target := st.pc + off.signExtend 64
+            if take && jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { stf with pc := if take then target else nextPc }
           | .bltu rs1 rs2 off =>
             let take := BitVec.ult (readReg3 stf rs1) (readReg3 stf rs2)
-            { stf with pc := if take then st.pc + off.signExtend 64 else nextPc }
+            let target := st.pc + off.signExtend 64
+            if take && jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { stf with pc := if take then target else nextPc }
           | .bgeu rs1 rs2 off =>
             let take := !BitVec.ult (readReg3 stf rs1) (readReg3 stf rs2)
-            { stf with pc := if take then st.pc + off.signExtend 64 else nextPc }
+            let target := st.pc + off.signExtend 64
+            if take && jumpMisaligned target then trap3 stf CAUSE_FETCH_MISALIGNED target
+            else { stf with pc := if take then target else nextPc }
           | .lb  rd rs1 imm12 => doLoad3 stf nextPc rd (readReg3 stf rs1 + imm12.signExtend 64) 1 true
           | .lbu rd rs1 imm12 => doLoad3 stf nextPc rd (readReg3 stf rs1 + imm12.signExtend 64) 1 false
           | .lh  rd rs1 imm12 => doLoad3 stf nextPc rd (readReg3 stf rs1 + imm12.signExtend 64) 2 true
@@ -756,14 +772,14 @@ def stepStage3 (st : Stage3State) : Stage3State :=
           | .and rd rs1 rs2 =>
             { writeReg3 stf rd (readReg3 stf rs1 &&& readReg3 stf rs2) with pc := nextPc }
           | .csrrw rd rs1 csr =>
-            if stf.privMode < csrMinPriv csr || csrReadOnly csr then
+            if stf.privMode < csrMinPriv csr || csrReadOnly csr || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
               let nw  := readReg3 stf rs1
               { writeCsr3 (writeReg3 stf rd old) csr nw with pc := nextPc }
           | .csrrs rd rs1 csr =>
-            if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) then
+            if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old  := readCsr3 stf csr
@@ -772,7 +788,7 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               let st3  := if rs1 != 0#5 then writeCsr3 st2 csr (old ||| mask) else st2
               { st3 with pc := nextPc }
           | .csrrc rd rs1 csr =>
-            if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) then
+            if stf.privMode < csrMinPriv csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old  := readCsr3 stf csr
@@ -781,13 +797,13 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               let st3  := if rs1 != 0#5 then writeCsr3 st2 csr (old &&& ~~~mask) else st2
               { st3 with pc := nextPc }
           | .csrrwi rd zimm csr =>
-            if stf.privMode < csrMinPriv csr || csrReadOnly csr then
+            if stf.privMode < csrMinPriv csr || csrReadOnly csr || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
               { writeCsr3 (writeReg3 stf rd old) csr (zimm.zeroExtend 64) with pc := nextPc }
           | .csrrsi rd zimm csr =>
-            if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) then
+            if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
@@ -795,7 +811,7 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               let st3 := if zimm != 0#5 then writeCsr3 st2 csr (old ||| zimm.zeroExtend 64) else st2
               { st3 with pc := nextPc }
           | .csrrci rd zimm csr =>
-            if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) then
+            if stf.privMode < csrMinPriv csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr then
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let old := readCsr3 stf csr
@@ -820,14 +836,108 @@ def stepStage3 (st : Stage3State) : Stage3State :=
               trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
             else
               let mpp : BitVec 2 := stf.mstatus.extractLsb' 11 2
-              let newMstatus := stf.mstatus &&& ~~~0x1800#64
-              { stf with privMode := mpp, mstatus := newMstatus, pc := stf.mepc }
+              { stf with privMode := mpp, mstatus := mstatusMret stf.mstatus, pc := legalEpc stf.mepc }
           | .illegal _ =>
             trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
 
 def runStage3 : Nat → Stage3State → Stage3State
   | 0, st => st
   | n + 1, st => runStage3 n (stepStage3 st)
+
+/-! ### The program counter stays a multiple of 4 -/
+
+private theorem bumpWalk_pc (st : Stage3State) : (bumpWalk st).pc = st.pc := by
+  unfold bumpWalk; split <;> rfl
+
+private theorem trap3_pc_aligned (st : Stage3State) (cause tval : BitVec 64)
+    (h : jumpMisaligned st.pc = false) : jumpMisaligned (trap3 st cause tval).pc = false := by
+  unfold trap3
+  by_cases hv : (st.mtvec != 0#64) = true
+  · simp only [hv, ↓reduceIte]; exact jumpMisaligned_mask _
+  · simp only [hv, Bool.false_eq_true, ↓reduceIte]; exact h
+
+private theorem doLoad3_pc_aligned (st : Stage3State) (nextPc va : BitVec 64) (rd : BitVec 5)
+    (width : Nat) (signed : Bool) (h : jumpMisaligned st.pc = false) (hn : jumpMisaligned nextPc = false) :
+    jumpMisaligned (doLoad3 st nextPc rd va width signed).pc = false := by
+  rw [← bumpWalk_pc] at h
+  unfold doLoad3
+  dsimp only
+  repeat' split
+  all_goals first | exact hn | exact trap3_pc_aligned _ _ _ h
+
+private theorem doStore3_pc_aligned (st : Stage3State) (nextPc va val : BitVec 64) (width : Nat)
+    (h : jumpMisaligned st.pc = false) (hn : jumpMisaligned nextPc = false) :
+    jumpMisaligned (doStore3 st nextPc va val width).pc = false := by
+  rw [← bumpWalk_pc] at h
+  unfold doStore3
+  dsimp only
+  repeat' split
+  all_goals first | exact hn | exact trap3_pc_aligned _ _ _ h
+
+/-- If the program counter is a multiple of 4, it still is after one step: jumps and taken branches to
+    other addresses trap, and traps and `mret` mask their target. The machine starts at an aligned
+    address, so every program counter it reaches is a multiple of 4. -/
+theorem stepStage3_pc_aligned (st : Stage3State) (h : jumpMisaligned st.pc = false) :
+    jumpMisaligned (stepStage3 st).pc = false := by
+  have hn := jumpMisaligned_next h
+  have hb : jumpMisaligned (bumpWalk { st with mcycle := st.mcycle + 1 }).pc = false := by
+    rw [bumpWalk_pc]; exact h
+  unfold stepStage3
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact trap3_pc_aligned _ _ _ hb
+    · exact trap3_pc_aligned _ _ _ hb
+    · exact trap3_pc_aligned _ _ _ hb
+    · split
+      · exact trap3_pc_aligned _ _ _ hb
+      · generalize decodeStage3 _ = ins
+        cases ins with
+        | sfenceVma _ _ =>
+          dsimp only
+          split
+          · exact trap3_pc_aligned _ _ _ hb
+          · exact hn
+        | base insn =>
+          cases insn with
+          | jal _ _ | jalr _ _ _ =>
+            dsimp only
+            split
+            · exact trap3_pc_aligned _ _ _ hb
+            · next hj => exact Bool.eq_false_iff.mpr hj
+          | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+            dsimp only
+            split
+            · exact trap3_pc_aligned _ _ _ hb
+            · next hj =>
+              dsimp only
+              split
+              · next ht => rw [ht, Bool.true_and] at hj; exact Bool.eq_false_iff.mpr hj
+              · exact hn
+          | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+            exact doLoad3_pc_aligned _ _ _ _ _ _ hb hn
+          | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ => exact doStore3_pc_aligned _ _ _ _ _ hb hn
+          | csrrw _ _ _ | csrrs _ _ _ | csrrc _ _ _ | csrrwi _ _ _ | csrrsi _ _ _ | csrrci _ _ _ | wfi =>
+            dsimp only
+            split
+            · exact trap3_pc_aligned _ _ _ hb
+            · exact hn
+          | ecall | ebreak | illegal _ => exact trap3_pc_aligned _ _ _ hb
+          | mret =>
+            dsimp only
+            split
+            · exact trap3_pc_aligned _ _ _ hb
+            · exact jumpMisaligned_mask (bumpWalk { st with mcycle := st.mcycle + 1 }).mepc
+          | _ => exact hn
+        | _ => exact hn
+
+/-- The program counter is a multiple of 4 after any number of steps. -/
+theorem runStage3_pc_aligned (n : Nat) (st : Stage3State) (h : jumpMisaligned st.pc = false) :
+    jumpMisaligned (runStage3 n st).pc = false := by
+  induction n generalizing st with
+  | zero => exact h
+  | succ n ih => exact ih _ (stepStage3_pc_aligned st h)
 
 /-! ### Kernel-Verified Stage-3 PMP Invariants (Zero `sorryAx`, Zero `ofReduceBool`) -/
 
