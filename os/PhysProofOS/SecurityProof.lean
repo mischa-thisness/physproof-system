@@ -352,13 +352,15 @@ theorem stepSecure_preserves_locked (st : SecureState) (idx : Fin 4)
   dsimp only
   generalize hdec : decode (readU32 st.mem st.pc) = insn
   cases insn with
-  | lui _ _ | auipc _ _ | jal _ _ | jalr _ _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
+  | lui _ _ | auipc _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
   | xori _ _ _ | ori _ _ _ | andi _ _ _ | slli _ _ _ | srli _ _ _ | srai _ _ _
   | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _ | sltu _ _ _ | xor _ _ _
   | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
     exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
+  | jal _ _ | jalr _ _ _
   | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
-    exact ⟨rfl, pmpAddrAt_eq idx rfl rfl rfl rfl⟩
+    apply ite_locked <;>
+      exact ⟨by simp, pmpAddrAt_eq idx (by simp) (by simp) (by simp) (by simp)⟩
   | lb _ _ _ | lbu _ _ _ =>
     dsimp only
     cases loadByteSecure { st with mcycle := st.mcycle + 1 } _ with
@@ -523,14 +525,20 @@ theorem umode_cannot_escalate_or_touch_csrs (st : SecureState) (hU : st.privMode
     · dsimp only
       generalize hdec : decode (readU32 st.mem st.pc) = insn
       cases insn with
-      | lui _ _ | auipc _ _ | jal _ _ | jalr _ _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
+      | lui _ _ | auipc _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
       | xori _ _ _ | ori _ _ _ | andi _ _ _ | slli _ _ _ | srli _ _ _ | srai _ _ _
       | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _ | sltu _ _ _ | xor _ _ _
       | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
         exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
                Or.inl (by simp [hU])⟩
+      | jal _ _ | jalr _ _ _
       | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
-        exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, Or.inl hU⟩
+        dsimp only
+        split
+        · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 trapSecure_umode_priv { st with mcycle := st.mcycle + 1 } _ _ hU⟩
+        · exact ⟨by simp, by simp, by simp, by simp, by simp, by simp, by simp,
+                 Or.inl (by simp [hU])⟩
       | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
         dsimp only
         split
@@ -715,13 +723,14 @@ theorem stepWhileUmode_mem_only_udata (st : SecureState) (a : BitVec 64)
     dsimp only
     generalize hdec : decode (readU32 st.mem st.pc) = insn
     cases insn with
-    | lui _ _ | auipc _ _ | jal _ _ | jalr _ _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
+    | lui _ _ | auipc _ _ | addi _ _ _ | slti _ _ _ | sltiu _ _ _
     | xori _ _ _ | ori _ _ _ | andi _ _ _ | slli _ _ _ | srli _ _ _ | srai _ _ _
     | add _ _ _ | sub _ _ _ | sll _ _ _ | slt _ _ _ | sltu _ _ _ | xor _ _ _
     | srl _ _ _ | sra _ _ _ | or _ _ _ | and _ _ _ =>
       simp
+    | jal _ _ | jalr _ _ _
     | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
-      exact ⟨rfl, rfl⟩
+      apply ite_mem_uart <;> simp
     | lb _ _ _ | lbu _ _ _ =>
       dsimp only
       cases loadByteSecure { st with mcycle := st.mcycle + 1 } _ <;> simp
@@ -964,6 +973,11 @@ private theorem LowEquiv.trap {s1 s2 : SecureState} (h : LowEquiv s1 s2)
           mtval := ht
           trapped := rfl }
 
+private theorem LowEquiv.ite {c : Prop} [Decidable c] {a1 a2 b1 b2 : SecureState}
+    (ha : LowEquiv a1 a2) (hb : LowEquiv b1 b2) :
+    LowEquiv (if c then a1 else b1) (if c then a2 else b2) := by
+  split <;> assumption
+
 private theorem LowEquiv.writeCsr {s1 s2 : SecureState} (h : LowEquiv s1 s2)
     (csr : BitVec 12) {v1 v2 : BitVec 64} (hv : v1 = v2) :
     LowEquiv (writeCsrSecure s1 csr v1) (writeCsrSecure s2 csr v2) := by
@@ -1156,14 +1170,15 @@ theorem stepWhileUmode_preserves_LowEquiv (s1 s2 : SecureState)
         rw [hword]
         generalize hdec : decode (readU32 s1.mem s1.pc) = insn
         cases insn with
-        | lui rd _ | auipc rd _ | jal rd _ | jalr rd _ _
-        | addi rd _ _ | slti rd _ _ | sltiu rd _ _ | xori rd _ _
+        | lui rd _ | auipc rd _ | addi rd _ _ | slti rd _ _ | sltiu rd _ _ | xori rd _ _
         | ori rd _ _ | andi rd _ _ | slli rd _ _ | srli rd _ _ | srai rd _ _
         | add rd _ _ | sub rd _ _ | sll rd _ _ | slt rd _ _ | sltu rd _ _
         | xor rd _ _ | srl rd _ _ | sra rd _ _ | or rd _ _ | and rd _ _ =>
           exact (h1.writeReg rd rfl).withPc rfl
+        | jal rd _ | jalr rd _ _ =>
+          exact .ite (h1.trap rfl rfl) ((h1.writeReg rd rfl).withPc rfl)
         | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
-          exact h1.withPc rfl
+          exact .ite (h1.trap rfl rfl) (h1.withPc rfl)
         | lb rd rs1 imm12 | lbu rd rs1 imm12 =>
           dsimp only
           have haddr : readRegSecure st2 rs1 + imm12.signExtend 64 =

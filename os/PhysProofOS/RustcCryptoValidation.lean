@@ -559,7 +559,8 @@ private theorem dec_ret : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12
 private theorem stepStage3_ret (st : Stage3State)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
-    (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = 0x00008067#32) :
+    (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = 0x00008067#32)
+    (hAl : jumpMisaligned (readReg3 st 1#5 &&& ~~~1#64) = false) :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := (readReg3 st 1#5) &&& (~~~1#64) } := by
   have hcond : (st.halted || st.trapped) = false := by simp [hH, hT]
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
@@ -586,8 +587,12 @@ private theorem stepStage3_ret (st : Stage3State)
     simp only [h0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega), Bool.and_self]
   unfold stepStage3
   simp only [hcond, Bool.false_eq_true, ↓reduceIte, hbump, htrans, hdram, Bool.not_true, hW, dec_ret]
-  unfold writeReg3 readReg3
   have h0s : (0#12).signExtend 64 = 0#64 := by decide
+  have hAl' : jumpMisaligned
+      ((readReg3 { st with mcycle := st.mcycle + 1 } 1#5 + (0#12).signExtend 64) &&& ~~~1#64) = false := by
+    rw [h0s, BitVec.add_zero]; exact hAl
+  simp only [hAl', Bool.false_eq_true, ↓reduceIte]
+  unfold writeReg3 readReg3
   simp [h0s]
 
 private theorem execCryptoFunc_body_ret (body : List (BitVec 32)) (regs regs' : BitVec 5 → BitVec 64)
@@ -672,13 +677,13 @@ private theorem execCryptoFunc_body_ret (body : List (BitVec 32)) (regs regs' : 
     omega
   have hRetWord : readU32 stMid.mem stMid.pc = 0x00008067#32 := by
     exact hLoaded body.length 0x00008067#32 (by simp)
-  have hRetStep := stepStage3_ret stMid rfl rfl rfl
-    (by simp [stMid, MROM_BASE]; omega)
-    (by simp [stMid, MROM_BASE]; omega)
-    rfl hRetWord
   have hRaMid : readReg3 stMid 1#5 = RET_ADDR := by
     change regGet regs' 1#5 = RET_ADDR
     rw [hRaKeep]; exact hRa
+  have hRetStep := stepStage3_ret stMid rfl rfl rfl
+    (by simp [stMid, MROM_BASE]; omega)
+    (by simp [stMid, MROM_BASE]; omega)
+    rfl hRetWord (by rw [hRaMid]; decide)
   have hMaskRet : RET_ADDR &&& (~~~1#64) = RET_ADDR := by decide
   change let st' := execCryptoFunc 1 stMid
          st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧ st'.regs = regs' ∧
