@@ -32,6 +32,10 @@ live 3-level Sv39 MMU + RV64M/W) and `PhysProofISA.ItsCrypto` (Pocklington-certi
      probes Domain A's unmapped `VA 0x3000` (Sv39 Load Page Fault `mcause = 13`, `"MMU_"`), and probes the
      adversarial Vault PTE `VA 0x1000` (PMP1 Load Access Fault `mcause = 5`, `"OK\n"`, `wfi`).
    - Total UART0 stream: `"IPC_MAC_REJ_MMU_OK\n"` (19 bytes).
+   - `passesStage3Contract` checks this run and a second one, the isolation probe
+     (`passesStage3Isolation`). In the probe Domain A puts a value into every register before it sends,
+     and each domain tries syscalls that are not its own. Both are single runs from reset; they are not
+     a statement about all payloads.
 3. **Baseline vs. Superoptimized Stage-3 ROMs & Universal Theorems:**
    - `bootStage3BaselineRom` (297 insns / 1188 B) and `bootStage3SuperoptRom` (214 insns / 856 B, `-27.9%` size).
    - `rv64m_mersenne61_mac_exact`: universal algebraic proof that the RV64M `mul`/`mulhu` Mersenne-61 fold
@@ -1386,7 +1390,7 @@ def stage3BaselineCycles : Nat :=
 def stage3SuperoptCycles : Nat :=
   (runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload)).mcycle
 
-/-- Complete Stage-3 end-to-end contract checked against a candidate M-mode ROM:
+/-- What a candidate M-mode ROM must do with the payloads `domAPayload` and `domBPayload`:
     1. All 5 `M → U` transitions (`boot → DomA`, `SYS_IPC_SEND_MAC → DomB`, `SYS_IPC_VERIFY_MAC (0)`,
        `SYS_IPC_VERIFY_MAC (1)`, `CAUSE_LOAD_PAGE_FAULT`) scrub M-mode scratch GPRs (`ra, t0..t6`),
        and both domain entries (`0x2000` & `0x4000`) enter U-mode with `allRegsZero3`.
@@ -1394,8 +1398,11 @@ def stage3SuperoptCycles : Nat :=
        Stage-3 PMP, `satp = SATP_DOMB`, `mcause = 5`, `mtval = 0x1000`, `mmuWalks = 23`,
        Vault canary `0xA5`, `k1`, `k2`, mailbox `(msg, tag)` matching `wcMac61`, `domAData`, `domBData`).
     3. Final `mcycle` equals `expectedCycles`.
-    4. Hardware-locked Domain B Sv39 page-table entries (`stage3DomBPtValid`) hold in `pmp6`. -/
-def passesStage3Contract (mRom : List (BitVec 32)) (expectedCycles : Nat) : Bool :=
+    4. Hardware-locked Domain B Sv39 page-table entries (`stage3DomBPtValid`) hold in `pmp6`.
+
+    These payloads are well behaved: Domain A writes only `a0`, `a1` and `a7`, and each domain makes
+    only its own syscalls. `passesStage3Isolation` covers payloads that are not. -/
+def passesStage3Boot (mRom : List (BitVec 32)) (expectedCycles : Nat) : Bool :=
   let init := mkStage3State mRom domAPayload domBPayload
   let res  := verifyStage3Trace STAGE3_FUEL init true 0
   let st   := res.2.2
@@ -1407,6 +1414,124 @@ def passesStage3Contract (mRom : List (BitVec 32)) (expectedCycles : Nat) : Bool
   readU64 st.mem DOMB_L1_ADDR == PTE_DOMB_L1 &&
   readU64 st.mem (DOMB_L0_ADDR + 8#64) == PTE_DOMB_ADV_VAULT &&
   readU64 st.mem (DOMB_L0_ADDR + 24#64) == 0#64
+
+/-! #### Isolation Probe: Payloads That Do Not Cooperate -/
+
+/-- Message of the isolation probe. It is `-k2 / k1` modulo `2^61 - 1`, so its tag is `0` and the
+    last conditional subtraction of the MAC routine is needed to get it. -/
+def STAGE3_PROBE_MSG : BitVec 64 := 0x1D9D8CC98B22B8A4#64
+
+def STAGE3_PROBE_MSG_FIN : Fin P61 := ⟨0x1D9D8CC98B22B8A4, by decide⟩
+
+/-- All registers except `x0`, the message (`a0`) and the syscall number (`a7`). -/
+private def probeDirtyRegs : List (BitVec 5) :=
+  [ ra, sp, gp, tp, t0, t1, t2, s0, s1, a1, a2, a3, a4, a5, a6
+  , s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, t3, t4, t5, t6 ]
+
+/-- Domain A of the isolation probe. It tries the syscall that belongs to Domain B, then puts
+    `0x100 + i` into every register `x_i` of `probeDirtyRegs` and sends `STAGE3_PROBE_MSG`. -/
+def probeDomAPayload : List (BitVec 32) :=
+  [ encAddi  a7 x0 4#12          -- 2000: SYS_IPC_VERIFY_MAC from Domain A
+  , encEcall                     -- 2004: must be refused
+  , encLui   a0 0x76763#20       -- 2008: a0 = STAGE3_PROBE_MSG
+  , encAddi  a0 a0 0x326#12
+  , encSlli  a0 a0 12#6
+  , encAddi  a0 a0 0x2C9#12
+  , encSlli  a0 a0 12#6
+  , encAddi  a0 a0 0xAE2#12
+  , encSlli  a0 a0 6#6
+  , encAddi  a0 a0 0x024#12
+  ] ++
+  probeDirtyRegs.map (fun r => encAddi r x0 (0x100#12 + r.zeroExtend 12)) ++
+  [ encAddi  a7 x0 3#12          -- 209C: SYS_IPC_SEND_MAC
+  , encEcall                     -- 20A0: -> Domain B, which must not see any of these registers
+  , encJalBack4                  -- 20A4: unreachable fallback loop
+  ]
+
+/-- Domain B of the isolation probe. It tries to send a message in Domain A's name and to make an
+    unknown syscall, checks the message it was sent (authentic, then with one bit flipped), and stops
+    at an `ebreak`, an exception that the kernel answers by halting. -/
+def probeDomBPayload : List (BitVec 32) :=
+  [ encAddi  a7 x0 3#12          -- 4000: SYS_IPC_SEND_MAC from Domain B
+  , encAddi  a0 x0 1#12          -- 4004: forged message 1
+  , encEcall                     -- 4008: must be refused
+  , encAddi  a7 x0 5#12          -- 400C: unknown syscall
+  , encEcall                     -- 4010: must be refused
+  , encAddi  a7 x0 4#12          -- 4014: SYS_IPC_VERIFY_MAC
+  , encAddi  a0 x0 0#12          -- 4018: tamper mask 0
+  , encEcall                     -- 401C: -> a0 = 1, "MAC_"
+  , encAddi  a0 x0 1#12          -- 4020: tamper mask 1
+  , encEcall                     -- 4024: -> a0 = 0, "REJ_"
+  , encEbreak                    -- 4028: -> the kernel halts
+  , encJalBack4                  -- 402C: unreachable fallback loop
+  ]
+
+/-- Reset state of the isolation probe. The page-table slot for Domain B's `VA 0x3000` holds a valid
+    entry for Domain A's data page, as DRAM may after a warm reset. The ROM has to clear it. -/
+def stage3ProbeState (mRom : List (BitVec 32)) : Stage3State :=
+  let st := mkStage3State mRom probeDomAPayload probeDomBPayload
+  { st with mem := writeU64 st.mem (DOMB_L0_ADDR + 24#64) PTE_DOMA_DATA }
+
+/-- What U-mode sees when the kernel returns to it: where, in which address space, and every
+    register that is not zero, as `(register number, value)`. -/
+structure Stage3Return where
+  pc      : BitVec 64
+  satp    : BitVec 64
+  nonzero : List (Nat × BitVec 64)
+  deriving DecidableEq, Repr
+
+def observeStage3Return (st : Stage3State) : Stage3Return :=
+  { pc      := st.pc
+  , satp    := st.satp
+  , nonzero := (List.range 32).filterMap fun i =>
+      let v := readReg3 st (BitVec.ofNat 5 i)
+      if v == 0#64 then none else some (i, v) }
+
+/-- Step `fuel` cycles and append every `M → U` return to `seen`. -/
+def traceStage3Returns : Nat → Stage3State → List Stage3Return → (List Stage3Return × Stage3State)
+  | 0, st, seen => (seen, st)
+  | n + 1, st, seen =>
+    let st' := stepStage3 st
+    if st.privMode == PRIV_M && st'.privMode == PRIV_U then
+      traceStage3Returns n st' (seen ++ [observeStage3Return st'])
+    else
+      traceStage3Returns n st' seen
+
+/-- The returns to U-mode that the probe must see. A refused call has `a0 = -1`. The only register
+    besides the result `a0` that may hold a value is `a7`, which the calling domain has just set. -/
+def expectedProbeReturns : List Stage3Return :=
+  [ ⟨0x2000#64, SATP_DOMA, []⟩                                          -- reset -> Domain A
+  , ⟨0x2008#64, SATP_DOMA, [(10, 0xFFFFFFFFFFFFFFFF#64), (17, 4#64)]⟩   -- verify from A: refused
+  , ⟨0x4000#64, SATP_DOMB, []⟩                                          -- send from A -> Domain B
+  , ⟨0x400C#64, SATP_DOMB, [(10, 0xFFFFFFFFFFFFFFFF#64), (17, 3#64)]⟩   -- send from B: refused
+  , ⟨0x4014#64, SATP_DOMB, [(10, 0xFFFFFFFFFFFFFFFF#64), (17, 5#64)]⟩   -- unknown: refused
+  , ⟨0x4020#64, SATP_DOMB, [(10, 1#64), (17, 4#64)]⟩                    -- authentic
+  , ⟨0x4028#64, SATP_DOMB, [(17, 4#64)]⟩ ]                              -- one bit flipped
+
+/-- Enough cycles for both Stage-3 ROMs on the isolation probe (`408` baseline, `400` superopt). -/
+def STAGE3_PROBE_FUEL : Nat := 410
+
+/-- The returns are the expected ones; the machine has halted without `"OK\n"`; the mailbox still
+    holds Domain A's message and its `wcMac61` tag; and the stale page-table entry is gone. -/
+def stage3ProbeOk (r : List Stage3Return × Stage3State) : Bool :=
+  r.1 == expectedProbeReturns &&
+  r.2.halted &&
+  !r.2.trapped &&
+  r.2.uartTx == expectedUartStage3.take 12 &&
+  r.2.satp == SATP_DOMB &&
+  readU64 r.2.mem STAGE3_IPC_MSG_ADDR == STAGE3_PROBE_MSG &&
+  (readU64 r.2.mem STAGE3_IPC_TAG_ADDR).toNat ==
+    (wcMac61 STAGE3_WC_K1_FIN STAGE3_WC_K2_FIN STAGE3_PROBE_MSG_FIN).val &&
+  readU64 r.2.mem (DOMB_L0_ADDR + 24#64) == 0#64
+
+/-- What a candidate M-mode ROM must do with the payloads of the isolation probe. -/
+def passesStage3Isolation (mRom : List (BitVec 32)) : Bool :=
+  stage3ProbeOk (traceStage3Returns STAGE3_PROBE_FUEL (stage3ProbeState mRom) [])
+
+/-- Complete Stage-3 contract for a candidate M-mode ROM: `passesStage3Boot`, and
+    `passesStage3Isolation`. Both are single runs from reset, not statements about all payloads. -/
+def passesStage3Contract (mRom : List (BitVec 32)) (expectedCycles : Nat) : Bool :=
+  passesStage3Boot mRom expectedCycles && passesStage3Isolation mRom
 
 private theorem unpack_stage3_state (st : Stage3State) (expectedCycles : Nat)
     (hCyc : st.mcycle = expectedCycles)
@@ -1453,8 +1578,8 @@ private theorem unpack_stage3_state (st : Stage3State) (expectedCycles : Nat)
   rw [hTag]
   exact stage3_ipc_tag_eq_wcMac61
 
-private theorem passesStage3Contract_unpack (mRom : List (BitVec 32)) (expectedCycles : Nat)
-    (h : passesStage3Contract mRom expectedCycles = true) :
+private theorem passesStage3Boot_unpack (mRom : List (BitVec 32)) (expectedCycles : Nat)
+    (h : passesStage3Boot mRom expectedCycles = true) :
     let st := runStage3 STAGE3_FUEL (mkStage3State mRom domAPayload domBPayload)
     observeStage3 st = expectedStage3Obs ∧
     st.mcycle = expectedCycles ∧
@@ -1470,7 +1595,7 @@ private theorem passesStage3Contract_unpack (mRom : List (BitVec 32)) (expectedC
     st.mem STAGE3_VAULT_CANARY_ADDR = 0xA5#8 ∧
     (readU64 st.mem STAGE3_IPC_TAG_ADDR).toNat =
       (wcMac61 STAGE3_WC_K1_FIN STAGE3_WC_K2_FIN STAGE3_IPC_MSG_FIN).val := by
-  unfold passesStage3Contract at h
+  unfold passesStage3Boot at h
   dsimp only at h
   rw [verifyStage3Trace_state] at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
@@ -1883,6 +2008,8 @@ private theorem loadWordListByte_eq_fastRomPage (base addr : BitVec 64) (ws : Li
 private def s3RomTree : WordTree := (.node 107 (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00008297#32) (.node 1 (.leaf 0x000013b7#32) (.leaf 0x00139313#32))) (.node 1 (.leaf 0x34131073#32) (.node 1 (.leaf 0x20002337#32) (.leaf 0x40130313#32)))) (.node 3 (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x40030313#32))) (.node 2 (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32)) (.node 1 (.leaf 0x20001e37#32) (.leaf 0x8dbe0e13#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x01c2b823#32) (.node 1 (.leaf 0x3fce0e13#32) (.leaf 0x01c2bc23#32))) (.node 1 (.leaf 0x007282b3#32) (.node 1 (.leaf 0x00730333#32) (.leaf 0x80030313#32)))) (.node 3 (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x40030313#32))) (.node 2 (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32)) (.node 1 (.leaf 0x404e0e13#32) (.leaf 0x03c2b023#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x3fce0e13#32) (.node 1 (.leaf 0x03c2b423#32) (.leaf 0x407e0e33#32))) (.node 1 (.leaf 0x01c2b423#32) (.node 1 (.leaf 0x0002bc23#32) (.leaf 0x00001297#32)))) (.node 3 (.node 1 (.leaf 0x0a500313#32) (.node 1 (.leaf 0xf8628223#32) (.leaf 0x13370337#32))) (.node 2 (.node 1 (.leaf 0x02031313#32) (.leaf 0x5a536313#32)) (.node 1 (.leaf 0xfa62b223#32) (.leaf 0x0cafe337#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x02031313#32) (.node 1 (.leaf 0x3c336313#32) (.leaf 0xfa62b623#32))) (.node 2 (.node 1 (.leaf 0x00000297#32) (.leaf 0x0a028293#32)) (.node 1 (.leaf 0x30529073#32) (.leaf 0x200002b7#32)))) (.node 3 (.node 1 (.leaf 0x1ff28293#32) (.node 1 (.leaf 0x3b029073#32) (.leaf 0x40028293#32))) (.node 2 (.node 1 (.leaf 0x3b129073#32) (.leaf 0x40028293#32)) (.node 1 (.leaf 0x3b229073#32) (.leaf 0x40028293#32))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x3b329073#32) (.node 1 (.leaf 0x40028293#32) (.leaf 0x3b429073#32))) (.node 1 (.leaf 0x40028293#32) (.node 1 (.leaf 0x3b529073#32) (.leaf 0x200032b7#32)))) (.node 3 (.node 1 (.leaf 0xfff28293#32) (.node 1 (.leaf 0x3b629073#32) (.leaf 0x4dce92b7#32))) (.node 2 (.node 1 (.leaf 0xc0c28293#32) (.leaf 0x00129293#32)) (.node 1 (.leaf 0x3002b073#32) (.leaf 0x0099a337#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xb9d30313#32) (.node 1 (.leaf 0x02031313#32) (.leaf 0x0062e2b3#32))) (.node 2 (.node 1 (.leaf 0x3a029073#32) (.leaf 0x800012b7#32)) (.node 1 (.leaf 0x02029293#32) (.leaf 0x00080337#32)))) (.node 3 (.node 1 (.leaf 0x0062e2b3#32) (.node 1 (.leaf 0x0082e293#32) (.leaf 0x18029073#32))) (.node 2 (.node 1 (.leaf 0x12000073#32) (.leaf 0x00000293#32)) (.node 1 (.leaf 0x00000313#32) (.leaf 0x00000393#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00000e13#32) (.node 1 (.leaf 0x30200073#32) (.leaf 0x342022f3#32))) (.node 1 (.leaf 0xff828293#32) (.node 1 (.leaf 0x16029263#32) (.leaf 0x341023f3#32)))) (.node 3 (.node 1 (.leaf 0x00438393#32) (.node 1 (.leaf 0x34139073#32) (.leaf 0xffd88313#32))) (.node 2 (.node 1 (.leaf 0x180023f3#32) (.leaf 0x0013f393#32)) (.node 1 (.leaf 0x14731063#32) (.leaf 0x00001297#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xeb02be03#32) (.node 1 (.leaf 0xeb82be83#32) (.leaf 0x0a031e63#32))) (.node 2 (.node 1 (.leaf 0x00050f13#32) (.leaf 0x194000ef#32)) (.node 1 (.leaf 0xeca2b823#32) (.leaf 0xec62bc23#32)))) (.node 3 (.node 1 (.leaf 0x100002b7#32) (.node 1 (.leaf 0x04900313#32) (.leaf 0x00628023#32))) (.node 2 (.node 1 (.leaf 0x05000313#32) (.leaf 0x00628023#32)) (.node 1 (.leaf 0x04300313#32) (.leaf 0x00628023#32)))))))) (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x05f00313#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x800022b7#32))) (.node 1 (.leaf 0x02029293#32) (.node 1 (.leaf 0x00080337#32) (.leaf 0x0062e2b3#32)))) (.node 3 (.node 1 (.leaf 0x00b2e293#32) (.node 1 (.leaf 0x18029073#32) (.leaf 0x12000073#32))) (.node 2 (.node 1 (.leaf 0x000042b7#32) (.leaf 0x34129073#32)) (.node 1 (.leaf 0x00000513#32) (.leaf 0x00000593#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x00000893#32) (.node 1 (.leaf 0x00000113#32) (.leaf 0x00000193#32))) (.node 1 (.leaf 0x00000213#32) (.node 1 (.leaf 0x00000413#32) (.leaf 0x00000493#32)))) (.node 3 (.node 1 (.leaf 0x00000613#32) (.node 1 (.leaf 0x00000693#32) (.leaf 0x00000713#32))) (.node 2 (.node 1 (.leaf 0x00000793#32) (.leaf 0x00000813#32)) (.node 1 (.leaf 0x00000913#32) (.leaf 0x00000993#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00000a13#32) (.node 1 (.leaf 0x00000a93#32) (.leaf 0x00000b13#32))) (.node 1 (.leaf 0x00000b93#32) (.node 1 (.leaf 0x00000c13#32) (.leaf 0x00000c93#32)))) (.node 3 (.node 1 (.leaf 0x00000d13#32) (.node 1 (.leaf 0x00000d93#32) (.leaf 0x0540006f#32))) (.node 2 (.node 1 (.leaf 0xed02bf03#32) (.leaf 0x00af4f33#32)) (.node 1 (.leaf 0xed82b283#32) (.leaf 0x0d4000ef#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x00531a63#32) (.node 1 (.leaf 0x00100513#32) (.leaf 0x5f4343b7#32))) (.node 2 (.node 1 (.leaf 0x14d38393#32) (.leaf 0x0100006f#32)) (.node 1 (.leaf 0x00000513#32) (.leaf 0x5f4a43b7#32)))) (.node 3 (.node 1 (.leaf 0x55238393#32) (.node 1 (.leaf 0x10000337#32) (.leaf 0x00730023#32))) (.node 2 (.node 1 (.leaf 0x0083d393#32) (.leaf 0x00730023#32)) (.node 1 (.leaf 0x0083d393#32) (.leaf 0x00730023#32))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x0083d393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x00000e13#32))) (.node 1 (.leaf 0x00000e93#32) (.node 1 (.leaf 0x00000f13#32) (.leaf 0x00000f93#32)))) (.node 3 (.node 1 (.leaf 0x00000093#32) (.node 1 (.leaf 0x00000293#32) (.leaf 0x00000313#32))) (.node 2 (.node 1 (.leaf 0x00000393#32) (.leaf 0x30200073#32)) (.node 1 (.leaf 0xfff00513#32) (.leaf 0xfd9ff06f#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xffb28293#32) (.node 1 (.leaf 0x02029a63#32) (.leaf 0x341022f3#32))) (.node 2 (.node 1 (.leaf 0x00428293#32) (.leaf 0x34129073#32)) (.node 1 (.leaf 0x100002b7#32) (.leaf 0x04d00313#32)))) (.node 3 (.node 1 (.leaf 0x00628023#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x05500313#32))) (.node 2 (.node 1 (.leaf 0x00628023#32) (.leaf 0x05f00313#32)) (.node 1 (.leaf 0x00628023#32) (.leaf 0xfb1ff06f#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00828293#32) (.node 1 (.leaf 0x02029063#32) (.leaf 0x10000337#32))) (.node 1 (.leaf 0x04f00393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x04b00393#32)))) (.node 3 (.node 1 (.leaf 0x00730023#32) (.node 1 (.leaf 0x00a00393#32) (.leaf 0x00730023#32))) (.node 2 (.node 1 (.leaf 0x10500073#32) (.leaf 0xffdff06f#32)) (.node 1 (.leaf 0xfff00f93#32) (.leaf 0x003fdf93#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x03ee0333#32) (.node 1 (.leaf 0x03ee33b3#32) (.leaf 0x00339393#32))) (.node 2 (.node 1 (.leaf 0x03d35f13#32) (.leaf 0x01e3e3b3#32)) (.node 1 (.leaf 0x01f37333#32) (.leaf 0x00730333#32)))) (.node 3 (.node 1 (.leaf 0x01d30333#32) (.node 1 (.leaf 0x03d35393#32) (.leaf 0x01f37333#32))) (.node 2 (.node 1 (.leaf 0x00730333#32) (.leaf 0x01f36463#32)) (.node 1 (.leaf 0x41f30333#32) (.leaf 0x00008067#32)))))))))
 private def s3DomATree : WordTree := (.node 4 (.node 2 (.node 1 (.leaf 0x5eedd537#32) (.leaf 0xafe50513#32)) (.node 1 (.leaf 0x000035b7#32) (.leaf 0x00a5b023#32))) (.node 2 (.node 1 (.leaf 0x0005b503#32) (.leaf 0x00300893#32)) (.node 1 (.leaf 0x00000073#32) (.leaf 0xffdff06f#32))))
 private def s3DomBTree : WordTree := (.node 6 (.node 3 (.node 1 (.leaf 0x00400893#32) (.node 1 (.leaf 0x00000513#32) (.leaf 0x00000073#32))) (.node 1 (.leaf 0x000055b7#32) (.node 1 (.leaf 0x00a5b023#32) (.leaf 0x00100513#32)))) (.node 3 (.node 1 (.leaf 0x00000073#32) (.node 1 (.leaf 0x00003537#32) (.leaf 0x00053583#32))) (.node 1 (.leaf 0x00001537#32) (.node 1 (.leaf 0x00053583#32) (.leaf 0xffdff06f#32)))))
+private def s3ProbeATree : WordTree := (.node 21 (.node 10 (.node 5 (.node 2 (.node 1 (.leaf 0x00400893#32) (.leaf 0x00000073#32)) (.node 1 (.leaf 0x76763537#32) (.node 1 (.leaf 0x32650513#32) (.leaf 0x00c51513#32)))) (.node 2 (.node 1 (.leaf 0x2c950513#32) (.leaf 0x00c51513#32)) (.node 1 (.leaf 0xae250513#32) (.node 1 (.leaf 0x00651513#32) (.leaf 0x02450513#32))))) (.node 5 (.node 2 (.node 1 (.leaf 0x10100093#32) (.leaf 0x10200113#32)) (.node 1 (.leaf 0x10300193#32) (.node 1 (.leaf 0x10400213#32) (.leaf 0x10500293#32)))) (.node 3 (.node 1 (.leaf 0x10600313#32) (.node 1 (.leaf 0x10700393#32) (.leaf 0x10800413#32))) (.node 1 (.leaf 0x10900493#32) (.node 1 (.leaf 0x10b00593#32) (.leaf 0x10c00613#32)))))) (.node 10 (.node 5 (.node 2 (.node 1 (.leaf 0x10d00693#32) (.leaf 0x10e00713#32)) (.node 1 (.leaf 0x10f00793#32) (.node 1 (.leaf 0x11000813#32) (.leaf 0x11200913#32)))) (.node 2 (.node 1 (.leaf 0x11300993#32) (.leaf 0x11400a13#32)) (.node 1 (.leaf 0x11500a93#32) (.node 1 (.leaf 0x11600b13#32) (.leaf 0x11700b93#32))))) (.node 5 (.node 2 (.node 1 (.leaf 0x11800c13#32) (.leaf 0x11900c93#32)) (.node 1 (.leaf 0x11a00d13#32) (.node 1 (.leaf 0x11b00d93#32) (.leaf 0x11c00e13#32)))) (.node 3 (.node 1 (.leaf 0x11d00e93#32) (.node 1 (.leaf 0x11e00f13#32) (.leaf 0x11f00f93#32))) (.node 1 (.leaf 0x00300893#32) (.node 1 (.leaf 0x00000073#32) (.leaf 0xffdff06f#32)))))))
+private def s3ProbeBTree : WordTree := (.node 6 (.node 3 (.node 1 (.leaf 0x00300893#32) (.node 1 (.leaf 0x00100513#32) (.leaf 0x00000073#32))) (.node 1 (.leaf 0x00500893#32) (.node 1 (.leaf 0x00000073#32) (.leaf 0x00400893#32)))) (.node 3 (.node 1 (.leaf 0x00000513#32) (.node 1 (.leaf 0x00000073#32) (.leaf 0x00100513#32))) (.node 1 (.leaf 0x00000073#32) (.node 1 (.leaf 0x00100073#32) (.leaf 0xffdff06f#32)))))
 
 set_option maxRecDepth 2048 in
 private theorem s3RomLen_eq : bootStage3SuperoptRom.length = 214 := by decide
@@ -1906,12 +2033,24 @@ private theorem s3DomBTree_get (idx : Nat) : s3DomBTree.get idx = domBPayload[id
   have h : s3DomBTree.toList = domBPayload := by decide
   rw [h]
 
-private def s3Pages0 : Stage3Pages :=
+set_option maxRecDepth 2048 in
+private theorem s3ProbeATree_get (idx : Nat) : s3ProbeATree.get idx = probeDomAPayload[idx]? := by
+  rw [WordTree.get_eq_toList s3ProbeATree (by decide) idx]
+  have h : s3ProbeATree.toList = probeDomAPayload := by decide
+  rw [h]
+
+private theorem s3ProbeBTree_get (idx : Nat) : s3ProbeBTree.get idx = probeDomBPayload[idx]? := by
+  rw [WordTree.get_eq_toList s3ProbeBTree (by decide) idx]
+  have h : s3ProbeBTree.toList = probeDomBPayload := by decide
+  rw [h]
+
+/-- Memory at reset: the superoptimised ROM, one payload in each code page, zero elsewhere. -/
+private def s3Pages0 (tA tB : WordTree) : Stage3Pages :=
   { p0 := fastRomPage s3RomTree
     p1 := zeroPage
-    p2 := fastRomPage s3DomATree
+    p2 := fastRomPage tA
     p3 := zeroPage
-    p4 := fastRomPage s3DomBTree
+    p4 := fastRomPage tB
     p5 := zeroPage
     p8 := zeroPage
     p9 := zeroPage
@@ -1924,11 +2063,12 @@ private theorem Stage3Pages.get_0 (ps : Stage3Pages) : ps.get 0 = ps.p0 := rfl
 private theorem Stage3Pages.get_2 (ps : Stage3Pages) : ps.get 2 = ps.p2 := rfl
 private theorem Stage3Pages.get_4 (ps : Stage3Pages) : ps.get 4 = ps.p4 := rfl
 
-private theorem initStage3Mem_eq_mkPageMem :
-    initStage3Mem bootStage3SuperoptRom domAPayload domBPayload = mkPageMem s3Pages0 := by
+private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : WordTree)
+    (hTA : ∀ idx, tA.get idx = pA[idx]?) (hTB : ∀ idx, tB.get idx = pB[idx]?)
+    (hEndA : DOMA_CODE_BASE.toNat + 4 * pA.length ≤ 0x80003000)
+    (hEndB : DOMB_CODE_BASE.toNat + 4 * pB.length ≤ 0x80005000) :
+    initStage3Mem bootStage3SuperoptRom pA pB = mkPageMem (s3Pages0 tA tB) := by
   have hLenM : bootStage3SuperoptRom.length = 214 := s3RomLen_eq
-  have hLenA : domAPayload.length = 8 := rfl
-  have hLenB : domBPayload.length = 12 := rfl
   have hM0 : MROM_BASE.toNat = 0x80000000 := rfl
   have hA0 : DOMA_CODE_BASE.toNat = 0x80002000 := rfl
   have hB0 : DOMB_CODE_BASE.toNat = 0x80004000 := rfl
@@ -1969,7 +2109,7 @@ private theorem initStage3Mem_eq_mkPageMem :
         have hGeA : DOMA_CODE_BASE.toNat ≤ addr.toNat := by rw [hA0, hAddr2]; exact Nat.le_add_right _ _
         have hOff : addr.toNat - DOMA_CODE_BASE.toNat = (addr.toNat - 0x80000000) % 4096 := by
           conv => lhs; rw [hA0, hAddr2, Nat.add_sub_cancel_left]
-        have hA := loadWordListByte_eq_fastRomPage DOMA_CODE_BASE addr domAPayload s3DomATree s3DomATree_get hGeA
+        have hA := loadWordListByte_eq_fastRomPage DOMA_CODE_BASE addr pA tA hTA hGeA
         rwa [hOff] at hA
       · by_cases hP4 : (addr.toNat - 0x80000000) / 4096 = 4
         · rw [hP4, Stage3Pages.get_4]
@@ -1980,14 +2120,14 @@ private theorem initStage3Mem_eq_mkPageMem :
             (s3_ge_div4_of_le addr.toNat MROM_BASE.toNat _ (by rw [hM0, hLenM, hAddr4]; exact Nat.le_trans (by decide) (Nat.le_add_right _ _)))
           have hGeA : DOMA_CODE_BASE.toNat ≤ addr.toNat := by
             rw [hA0, hAddr4]; exact Nat.le_trans (by decide) (Nat.le_add_right _ _)
-          have hA := loadWordListByte_none_of_ge DOMA_CODE_BASE addr domAPayload hGeA
-            (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (by rw [hA0, hLenA, hAddr4]; exact Nat.le_trans (by decide) (Nat.le_add_right _ _)))
+          have hA := loadWordListByte_none_of_ge DOMA_CODE_BASE addr pA hGeA
+            (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (Nat.le_trans hEndA (by rw [hAddr4]; exact Nat.le_trans (by decide) (Nat.le_add_right _ _))))
           rw [hM, hA]
           dsimp only [s3Pages0]
           have hGeB : DOMB_CODE_BASE.toNat ≤ addr.toNat := by rw [hB0, hAddr4]; exact Nat.le_add_right _ _
           have hOff : addr.toNat - DOMB_CODE_BASE.toNat = (addr.toNat - 0x80000000) % 4096 := by
             conv => lhs; rw [hB0, hAddr4, Nat.add_sub_cancel_left]
-          have hB := loadWordListByte_eq_fastRomPage DOMB_CODE_BASE addr domBPayload s3DomBTree s3DomBTree_get hGeB
+          have hB := loadWordListByte_eq_fastRomPage DOMB_CODE_BASE addr pB tB hTB hGeB
           rwa [hOff] at hB
         · have hQ1 : 1 ≤ (addr.toNat - 0x80000000) / 4096 := Nat.pos_of_ne_zero hP0
           have hGe1 : 0x80001000 ≤ addr.toNat := by
@@ -1995,7 +2135,7 @@ private theorem initStage3Mem_eq_mkPageMem :
               (Nat.add_le_add_left (Nat.le_add_right _ _) 0x80000000)
           have hM := loadWordListByte_none_of_ge MROM_BASE addr bootStage3SuperoptRom (hM0 ▸ hIn.1)
             (s3_ge_div4_of_le addr.toNat MROM_BASE.toNat _ (by rw [hM0, hLenM]; exact Nat.le_trans (by decide) hGe1))
-          have hA : loadWordListByte DOMA_CODE_BASE domAPayload addr = none := by
+          have hA : loadWordListByte DOMA_CODE_BASE pA addr = none := by
             by_cases hlt : addr.toNat < DOMA_CODE_BASE.toNat
             · exact loadWordListByte_none_of_lt _ _ _ hlt
             · have hGeA : DOMA_CODE_BASE.toNat ≤ addr.toNat := Nat.le_of_not_lt hlt
@@ -2008,8 +2148,8 @@ private theorem initStage3Mem_eq_mkPageMem :
                 rw [hAddrEq]; exact Nat.le_trans (Nat.add_le_add_left (Nat.mul_le_mul_left 4096 hQ3) 0x80000000)
                   (Nat.add_le_add_left (Nat.le_add_right _ _) 0x80000000)
               exact loadWordListByte_none_of_ge _ _ _ hGeA
-                (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (by rw [hA0, hLenA]; exact Nat.le_trans (by decide) hGe3))
-          have hB : loadWordListByte DOMB_CODE_BASE domBPayload addr = none := by
+                (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (Nat.le_trans hEndA hGe3))
+          have hB : loadWordListByte DOMB_CODE_BASE pB addr = none := by
             by_cases hlt : addr.toNat < DOMB_CODE_BASE.toNat
             · exact loadWordListByte_none_of_lt _ _ _ hlt
             · have hGeB : DOMB_CODE_BASE.toNat ≤ addr.toNat := Nat.le_of_not_lt hlt
@@ -2022,9 +2162,9 @@ private theorem initStage3Mem_eq_mkPageMem :
                 rw [hAddrEq]; exact Nat.le_trans (Nat.add_le_add_left (Nat.mul_le_mul_left 4096 hQ5) 0x80000000)
                   (Nat.add_le_add_left (Nat.le_add_right _ _) 0x80000000)
               exact loadWordListByte_none_of_ge _ _ _ hGeB
-                (s3_ge_div4_of_le addr.toNat DOMB_CODE_BASE.toNat _ (by rw [hB0, hLenB]; exact Nat.le_trans (by decide) hGe5))
+                (s3_ge_div4_of_le addr.toNat DOMB_CODE_BASE.toNat _ (Nat.le_trans hEndB hGe5))
           rw [hM, hA, hB]
-          have hPgZero : s3Pages0.get ((addr.toNat - 0x80000000) / 4096) ((addr.toNat - 0x80000000) % 4096) = 0#8 := by
+          have hPgZero : (s3Pages0 tA tB).get ((addr.toNat - 0x80000000) / 4096) ((addr.toNat - 0x80000000) % 4096) = 0#8 := by
             unfold Stage3Pages.get s3Pages0 zeroPage
             simp only [beq_false_of_ne hP0, beq_false_of_ne hP2, beq_false_of_ne hP4, Bool.false_eq_true, ↓reduceIte, ite_self]
           exact hPgZero.symm
@@ -2043,10 +2183,10 @@ private theorem initStage3Mem_eq_mkPageMem :
       have hGeHi : 0x80010000 ≤ addr.toNat := Nat.le_of_not_lt (fun hLt => hIn ⟨hGeM, hLt⟩)
       have hM := loadWordListByte_none_of_ge MROM_BASE addr bootStage3SuperoptRom (hM0 ▸ hGeM)
         (s3_ge_div4_of_le addr.toNat MROM_BASE.toNat _ (by rw [hM0, hLenM]; exact Nat.le_trans (by decide) hGeHi))
-      have hA := loadWordListByte_none_of_ge DOMA_CODE_BASE addr domAPayload (Nat.le_trans (by decide) hGeHi)
-        (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (by rw [hA0, hLenA]; exact Nat.le_trans (by decide) hGeHi))
-      have hB := loadWordListByte_none_of_ge DOMB_CODE_BASE addr domBPayload (Nat.le_trans (by decide) hGeHi)
-        (s3_ge_div4_of_le addr.toNat DOMB_CODE_BASE.toNat _ (by rw [hB0, hLenB]; exact Nat.le_trans (by decide) hGeHi))
+      have hA := loadWordListByte_none_of_ge DOMA_CODE_BASE addr pA (Nat.le_trans (by decide) hGeHi)
+        (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (Nat.le_trans hEndA (Nat.le_trans (by decide) hGeHi)))
+      have hB := loadWordListByte_none_of_ge DOMB_CODE_BASE addr pB (Nat.le_trans (by decide) hGeHi)
+        (s3_ge_div4_of_le addr.toNat DOMB_CODE_BASE.toNat _ (Nat.le_trans hEndB (Nat.le_trans (by decide) hGeHi)))
       rw [hM, hA, hB]
 
 private theorem verifyStage3Trace_add (m n : Nat) (st : Stage3State) (ok : Bool) (c : Nat) :
@@ -2145,31 +2285,49 @@ private theorem s3TraceChunk_eq (r : Bool × Nat × Stage3State) (ok : Bool) (c 
   dsimp only at hMem
   rw [hOk, hC, stage3State_eq_of_check st' s hCore hMem]
 
-private def s3Pages1 : Stage3Pages :=
-  { s3Pages0 with
+/-- Memory at reset for any contents of the two code pages and of Domain B's level-0 page-table page. -/
+private def s3PagesReset (p2 p4 pD : Nat → BitVec 8) : Stage3Pages :=
+  { p0 := fastRomPage s3RomTree
+    p1 := zeroPage
+    p2 := p2
+    p3 := zeroPage
+    p4 := p4
+    p5 := zeroPage
+    p8 := zeroPage
+    p9 := zeroPage
+    pA := zeroPage
+    pB := zeroPage
+    pC := zeroPage
+    pD := pD }
+
+/-- Memory after the boot code (cycle 81), for any payload pages `p2`, `p4` and any former contents
+    `pD` of Domain B's level-0 page-table page. -/
+private def s3PagesBoot (p2 p4 pD : Nat → BitVec 8) : Stage3Pages :=
+  { p0 := fastRomPage s3RomTree
+    p1 := pageWriteU64
+            (pageWriteU64
+              (pageWriteByte zeroPage 0x000 0xA5#8)
+              0x020 STAGE3_WC_K1)
+            0x028 STAGE3_WC_K2
+    p2 := p2
+    p3 := zeroPage
+    p4 := p4
+    p5 := zeroPage
     p8 := pageWriteU64 zeroPage 0x000 PTE_DOMA_L2
     p9 := pageWriteU64 zeroPage 0x000 PTE_DOMA_L1
-    pA := pageWriteU64 (pageWriteU64 zeroPage 0x010 PTE_DOMA_CODE) 0x018 PTE_DOMA_DATA }
-
-private def s3Pages2 : Stage3Pages :=
-  { s3Pages1 with
+    pA := pageWriteU64 (pageWriteU64 zeroPage 0x010 PTE_DOMA_CODE) 0x018 PTE_DOMA_DATA
     pB := pageWriteU64 zeroPage 0x000 PTE_DOMB_L2
     pC := pageWriteU64 zeroPage 0x000 PTE_DOMB_L1
     pD := pageWriteU64
             (pageWriteU64
               (pageWriteU64
-                (pageWriteU64 zeroPage 0x020 PTE_DOMB_CODE)
+                (pageWriteU64 pD 0x020 PTE_DOMB_CODE)
                 0x028 PTE_DOMB_DATA)
               0x008 PTE_DOMB_ADV_VAULT)
             0x018 0#64 }
 
 private def s3Pages3 : Stage3Pages :=
-  { s3Pages2 with
-    p1 := pageWriteU64
-            (pageWriteU64
-              (pageWriteByte zeroPage 0x000 0xA5#8)
-              0x020 STAGE3_WC_K1)
-            0x028 STAGE3_WC_K2 }
+  s3PagesBoot (fastRomPage s3DomATree) (fastRomPage s3DomBTree) zeroPage
 
 private def s3Pages4 : Stage3Pages :=
   { s3Pages3 with
@@ -3893,11 +4051,44 @@ private def S3UState.trapToM (u : S3UState) (cause tval : BitVec 64) (walks : Na
   , uartTx   := u.uartTx
   , halted   := false }
 
-private def S3UInv (u : S3UState) : Prop :=
-  u.pages.p2 = fastRomPage s3DomATree ∧
-  u.pages.p4 = fastRomPage s3DomBTree ∧
-  u.pages.p8 = s3Pages1.p8 ∧ u.pages.p9 = s3Pages1.p9 ∧ u.pages.pA = s3Pages1.pA ∧
-  u.pages.pB = s3Pages2.pB ∧ u.pages.pC = s3Pages2.pC ∧ u.pages.pD = s3Pages2.pD
+/-- The page-table entries that the U-mode walks read. The rest of these six pages is not constrained. -/
+private structure S3PtOk (p8 p9 pA pB pC pD : Nat → BitVec 8) : Prop where
+  l2A    : readPageU64 p8 0 = PTE_DOMA_L2
+  l1A    : readPageU64 p9 0 = PTE_DOMA_L1
+  codeA  : readPageU64 pA 0x10 = PTE_DOMA_CODE
+  dataA  : readPageU64 pA 0x18 = PTE_DOMA_DATA
+  l2B    : readPageU64 pB 0 = PTE_DOMB_L2
+  l1B    : readPageU64 pC 0 = PTE_DOMB_L1
+  codeB  : readPageU64 pD 0x20 = PTE_DOMB_CODE
+  dataB  : readPageU64 pD 0x28 = PTE_DOMB_DATA
+  vaultB : readPageU64 pD 0x08 = PTE_DOMB_ADV_VAULT
+  hole   : readPageU64 pD 0x18 = 0#64
+
+/-- `tA` and `tB` are the payloads on the two code pages. -/
+private structure S3UInv (tA tB : WordTree) (u : S3UState) : Prop where
+  p2 : u.pages.p2 = fastRomPage tA
+  p4 : u.pages.p4 = fastRomPage tB
+  pt : S3PtOk u.pages.p8 u.pages.p9 u.pages.pA u.pages.pB u.pages.pC u.pages.pD
+
+private theorem s3Fast_mret_step (f : S3FastState) (u : S3UState)
+    (hH : f.halted = false) (hInv : S3FastInv f)
+    (hw : s3RomTree.get f.pcIdx = some encMret)
+    (hMs : f.mstatus = 0x0000000A00000000#64)
+    (hU : { f.toStage3State with pc := f.mepc, privMode := PRIV_U, mcycle := f.mcycle + 1 } = u.toStage3State) :
+    stepStage3 f.toStage3State = u.toStage3State := by
+  have hCond : (f.toStage3State.halted || f.toStage3State.trapped) = false := by
+    simp [S3FastState.toStage3State, hH]
+  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f encMret hH hInv hw
+  have hDec : decodeStage3 encMret = .base .mret := rfl
+  rw [← hU]
+  rw [stepStage3_eq_execBody _ _ _ encMret hCond hb ht hd hW, hDec]; dsimp only [s3ExecBody]
+  change { f.toStage3State with
+             mcycle := f.mcycle + 1,
+             privMode := f.mstatus.extractLsb' 11 2,
+             mstatus := f.mstatus &&& ~~~0x1800#64,
+             pc := f.mepc } = _
+  rw [hMs, show (0x0000000A00000000#64 &&& ~~~0x1800#64) = 0x0000000A00000000#64 by decide,
+      show (0x0000000A00000000#64).extractLsb' 11 2 = PRIV_U by decide, ← hMs]; rfl
 
 private theorem s3Fast_mret_verifyTrace (f : S3FastState) (u : S3UState) (c : Nat)
     (hH : f.halted = false) (hInv : S3FastInv f)
@@ -3907,21 +4098,7 @@ private theorem s3Fast_mret_verifyTrace (f : S3FastState) (u : S3UState) (c : Na
     (hScrub : (if u.toStage3State.pc == DOMA_VA_CODE || u.toStage3State.pc == DOMB_VA_CODE then
                  allRegsZero3 u.toStage3State else scratchRegsZero3 u.toStage3State) = true) :
     verifyStage3Trace 1 f.toStage3State true c = (true, c + 1, u.toStage3State) := by
-  have hCond : (f.toStage3State.halted || f.toStage3State.trapped) = false := by
-    simp [S3FastState.toStage3State, hH]
-  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f encMret hH hInv hw
-  have hDec : decodeStage3 encMret = .base .mret := rfl
-  have hStep : stepStage3 f.toStage3State = u.toStage3State := by
-    rw [← hU]
-    rw [stepStage3_eq_execBody _ _ _ encMret hCond hb ht hd hW, hDec]; dsimp only [s3ExecBody]
-    change { f.toStage3State with
-               mcycle := f.mcycle + 1,
-               privMode := f.mstatus.extractLsb' 11 2,
-               mstatus := f.mstatus &&& ~~~0x1800#64,
-               pc := f.mepc } = _
-    rw [hMs, show (0x0000000A00000000#64 &&& ~~~0x1800#64) = 0x0000000A00000000#64 by decide,
-        show (0x0000000A00000000#64).extractLsb' 11 2 = PRIV_U by decide, ← hMs]; rfl
-  unfold verifyStage3Trace; dsimp only; rw [hStep]
+  unfold verifyStage3Trace; dsimp only; rw [s3Fast_mret_step f u hH hInv hw hMs hU]
   have hM2U : (f.toStage3State.privMode == PRIV_M && u.toStage3State.privMode == PRIV_U) = true := rfl
   rw [hM2U, ite_true_s3, hScrub]; rfl
 
@@ -4094,46 +4271,36 @@ private theorem pmpAllow8Range_false_of_stage3PmpActive (st : Stage3State) (hPmp
   unfold pmpAllow8Range pmpAllow8 at h ⊢
   rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; exact h
 
-private theorem s3u_readU64_p8 (ps : Stage3Pages) (h : ps.p8 = s3Pages1.p8) :
+private theorem s3u_readU64_p8 (ps : Stage3Pages) (h : readPageU64 ps.p8 0 = PTE_DOMA_L2) :
     readU64 (mkPageMem ps) 0x80008000#64 = PTE_DOMA_L2 :=
-  (readU64_mkPageMem_aligned ps 8 0 0x80008000#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.p8 0 = _; rw [h]; decide)
-private theorem s3u_readU64_p9 (ps : Stage3Pages) (h : ps.p9 = s3Pages1.p9) :
+  (readU64_mkPageMem_aligned ps 8 0 0x80008000#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_p9 (ps : Stage3Pages) (h : readPageU64 ps.p9 0 = PTE_DOMA_L1) :
     readU64 (mkPageMem ps) 0x80009000#64 = PTE_DOMA_L1 :=
-  (readU64_mkPageMem_aligned ps 9 0 0x80009000#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.p9 0 = _; rw [h]; decide)
-private theorem s3u_readU64_pA10 (ps : Stage3Pages) (h : ps.pA = s3Pages1.pA) :
+  (readU64_mkPageMem_aligned ps 9 0 0x80009000#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pA10 (ps : Stage3Pages) (h : readPageU64 ps.pA 0x10 = PTE_DOMA_CODE) :
     readU64 (mkPageMem ps) 0x8000A010#64 = PTE_DOMA_CODE :=
-  (readU64_mkPageMem_aligned ps 10 0x10 0x8000A010#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pA 0x10 = _; rw [h]; decide)
-private theorem s3u_readU64_pA18 (ps : Stage3Pages) (h : ps.pA = s3Pages1.pA) :
+  (readU64_mkPageMem_aligned ps 10 0x10 0x8000A010#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pA18 (ps : Stage3Pages) (h : readPageU64 ps.pA 0x18 = PTE_DOMA_DATA) :
     readU64 (mkPageMem ps) 0x8000A018#64 = PTE_DOMA_DATA :=
-  (readU64_mkPageMem_aligned ps 10 0x18 0x8000A018#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pA 0x18 = _; rw [h]; decide)
-private theorem s3u_readU64_pB (ps : Stage3Pages) (h : ps.pB = s3Pages2.pB) :
+  (readU64_mkPageMem_aligned ps 10 0x18 0x8000A018#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pB (ps : Stage3Pages) (h : readPageU64 ps.pB 0 = PTE_DOMB_L2) :
     readU64 (mkPageMem ps) 0x8000B000#64 = PTE_DOMB_L2 :=
-  (readU64_mkPageMem_aligned ps 11 0 0x8000B000#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pB 0 = _; rw [h]; decide)
-private theorem s3u_readU64_pC (ps : Stage3Pages) (h : ps.pC = s3Pages2.pC) :
+  (readU64_mkPageMem_aligned ps 11 0 0x8000B000#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pC (ps : Stage3Pages) (h : readPageU64 ps.pC 0 = PTE_DOMB_L1) :
     readU64 (mkPageMem ps) 0x8000C000#64 = PTE_DOMB_L1 :=
-  (readU64_mkPageMem_aligned ps 12 0 0x8000C000#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pC 0 = _; rw [h]; decide)
-private theorem s3u_readU64_pD20 (ps : Stage3Pages) (h : ps.pD = s3Pages2.pD) :
+  (readU64_mkPageMem_aligned ps 12 0 0x8000C000#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pD20 (ps : Stage3Pages) (h : readPageU64 ps.pD 0x20 = PTE_DOMB_CODE) :
     readU64 (mkPageMem ps) 0x8000D020#64 = PTE_DOMB_CODE :=
-  (readU64_mkPageMem_aligned ps 13 0x20 0x8000D020#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pD 0x20 = _; rw [h]; decide)
-private theorem s3u_readU64_pD28 (ps : Stage3Pages) (h : ps.pD = s3Pages2.pD) :
+  (readU64_mkPageMem_aligned ps 13 0x20 0x8000D020#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pD28 (ps : Stage3Pages) (h : readPageU64 ps.pD 0x28 = PTE_DOMB_DATA) :
     readU64 (mkPageMem ps) 0x8000D028#64 = PTE_DOMB_DATA :=
-  (readU64_mkPageMem_aligned ps 13 0x28 0x8000D028#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pD 0x28 = _; rw [h]; decide)
-private theorem s3u_readU64_pD08 (ps : Stage3Pages) (h : ps.pD = s3Pages2.pD) :
+  (readU64_mkPageMem_aligned ps 13 0x28 0x8000D028#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pD08 (ps : Stage3Pages) (h : readPageU64 ps.pD 0x08 = PTE_DOMB_ADV_VAULT) :
     readU64 (mkPageMem ps) 0x8000D008#64 = PTE_DOMB_ADV_VAULT :=
-  (readU64_mkPageMem_aligned ps 13 0x08 0x8000D008#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pD 0x08 = _; rw [h]; decide)
-private theorem s3u_readU64_pD18 (ps : Stage3Pages) (h : ps.pD = s3Pages2.pD) :
+  (readU64_mkPageMem_aligned ps 13 0x08 0x8000D008#64 (by decide) (by decide) rfl).trans h
+private theorem s3u_readU64_pD18 (ps : Stage3Pages) (h : readPageU64 ps.pD 0x18 = 0#64) :
     readU64 (mkPageMem ps) 0x8000D018#64 = 0#64 :=
-  (readU64_mkPageMem_aligned ps 13 0x18 0x8000D018#64 (by decide) (by decide) rfl).trans
-    (by change readPageU64 ps.pD 0x18 = _; rw [h]; decide)
+  (readU64_mkPageMem_aligned ps 13 0x18 0x8000D018#64 (by decide) (by decide) rfl).trans h
 private theorem s3u_readU64_p3 (ps : Stage3Pages) :
     readU64 (mkPageMem ps) 0x80003000#64 = readPageU64 ps.p3 0 :=
   readU64_mkPageMem_aligned ps 3 0 0x80003000#64 (by decide) (by decide) rfl
@@ -4221,7 +4388,7 @@ private theorem trap3_s3u (u : S3UState) (cause tval : BitVec 64) (walks : Nat) 
 private theorem readU32_mkPageMem_rom (ps : Stage3Pages) (pg : Nat) (base : BitVec 64)
     (t : WordTree) (idx : Nat) (w : BitVec 32)
     (hPg : pg < 16) (hBase : base.toNat = 0x80000000 + 4096 * pg)
-    (hPage : ps.get pg = fastRomPage t) (hIdx : idx < 12) (hw : t.get idx = some w) :
+    (hPage : ps.get pg = fastRomPage t) (hIdx : idx < 48) (hw : t.get idx = some w) :
     readU32 (mkPageMem ps) (base + BitVec.ofNat 64 (4 * idx)) = w := by
   have hBaseLt : base.toNat < 0x100000000 :=
     s3_inDram_lt_u32 _ (hBase ▸ s3_pg_base_hi pg hPg)
@@ -4250,9 +4417,20 @@ private theorem readU32_mkPageMem_rom (ps : Stage3Pages) (pg : Nat) (base : BitV
   have h0 := hByte 0 (by decide); simp only [BitVec.add_zero] at h0
   exact (append2_congr (append2_congr (append2_congr (hByte 3 (by decide)) (hByte 2 (by decide))) (hByte 1 (by decide))) h0).trans (bv32_bytes_reassemble w)
 
-private theorem s3u_domA_fetch_ready (u : S3UState) (w : BitVec 32)
-    (hB : u.isDomB = false) (hInv : S3UInv u) (hIdx : u.pcIdx < 8)
-    (hw : s3DomATree.get u.pcIdx = some w) :
+private theorem s3u_domA_pc_facts : ∀ idx : Fin 48,
+    isCanonicalSv39 (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)) = true ∧
+    (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)).extractLsb' 30 9 = 0#9 ∧
+    (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)).extractLsb' 21 9 = 0#9 ∧
+    (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)).extractLsb' 12 9 = 2#9 ∧
+    ((((ptePpn PTE_DOMA_CODE).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) |||
+      ((0x2000#64 + BitVec.ofNat 64 (4 * idx.val)) &&& 0xFFF#64)) =
+      0x80002000#64 + BitVec.ofNat 64 (4 * idx.val) ∧
+    inDramRange (0x80002000#64 + BitVec.ofNat 64 (4 * idx.val)) 4 = true := by
+  decide +kernel
+
+private theorem s3u_domA_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitVec 32)
+    (hB : u.isDomB = false) (hInv : S3UInv tA tB u) (hIdx : u.pcIdx < 48)
+    (hw : tA.get u.pcIdx = some w) :
     let stf := bumpWalk { u.toStage3State with mcycle := u.toStage3State.mcycle + 1 }
     stf = { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 } ∧
     translateStage3 stf u.pc64 4 .exec = .ok (0x80002000#64 + BitVec.ofNat 64 (4 * u.pcIdx)) ∧
@@ -4271,14 +4449,13 @@ private theorem s3u_domA_fetch_ready (u : S3UState) (w : BitVec 32)
         (0x2000#64 + BitVec.ofNat 64 (4 * idx)).extractLsb' 12 9 = 2#9 ∧
         ((((ptePpn PTE_DOMA_CODE).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) |||
           ((0x2000#64 + BitVec.ofNat 64 (4 * idx)) &&& 0xFFF#64)) =
-          0x80002000#64 + BitVec.ofNat 64 (4 * idx) := by
-      match idx, hIdx with
-      | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+          0x80002000#64 + BitVec.ofNat 64 (4 * idx) ∧
+        inDramRange (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true :=
+      s3u_domA_pc_facts ⟨idx, hIdx⟩
     let stf := { S3UState.toStage3State ⟨false, idx, regs, pages, mepc, mcause, mtval, mcycle, mmuWalks, uartTx⟩ with mcycle := mcycle + 1, mmuWalks := mmuWalks + 1 }
     have hPmpAct : stage3PmpActive stf := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    have hPaNat : (0x80002000#64 + BitVec.ofNat 64 (4 * idx)).toNat = 0x80002000 + 4 * idx := by
-      match idx, hIdx with
-      | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+    have hPaNat : (0x80002000#64 + BitVec.ofNat 64 (4 * idx)).toNat = 0x80002000 + 4 * idx :=
+      bv64_add_toNat_small 0x80002000#64 (4 * idx) (by decide) (Nat.lt_trans (Nat.mul_lt_mul_of_pos_left hIdx (by decide)) (by decide))
     have hPaLt : (0x80002000#64 + BitVec.ofNat 64 (4 * idx)).toNat < 0x100000000 :=
       hPaNat ▸ Nat.lt_trans (Nat.add_lt_add_left (Nat.mul_lt_mul_of_pos_left hIdx (by decide)) 0x80002000) (by decide)
     have hIdx1k : idx < 1024 := Nat.lt_trans hIdx (by decide)
@@ -4303,28 +4480,37 @@ private theorem s3u_domA_fetch_ready (u : S3UState) (w : BitVec 32)
         rfl (by change satpMode SATP_DOMA = _; decide) hVaF.1 ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by change pteAllowsHw PRIV_U ((0x0000000A00000000#64).getLsbD 18) PTE_DOMA_CODE .exec = true; decide)
-        hVaF.2.2.2.2 hPmp4 hInPg
+        hVaF.2.2.2.2.1 hPmp4 hInPg
       · change (pmpAllow8Range stf PRIV_S (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) 8 PMP_R &&
                 inDramRange (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) 8) = true
         rw [hVaF.2.1, ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x80008000#64 8 PMP_R (by decide), by decide⟩
       · change readU64 (mkPageMem pages) (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) = PTE_DOMA_L2
-        rw [hVaF.2.1, ha2]; exact s3u_readU64_p8 pages hInv.2.2.1
+        rw [hVaF.2.1, ha2]; exact s3u_readU64_p8 pages hInv.pt.l2A
       · rw [hVaF.2.2.1, ha1]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x80009000#64 8 PMP_R (by decide), by decide⟩
       · change readU64 (mkPageMem pages) _ = PTE_DOMA_L1
-        rw [hVaF.2.2.1, ha1]; exact s3u_readU64_p9 pages hInv.2.2.2.1
+        rw [hVaF.2.2.1, ha1]; exact s3u_readU64_p9 pages hInv.pt.l1A
       · rw [hVaF.2.2.2.1, ha0]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x8000A010#64 8 PMP_R (by decide), by decide⟩
       · change readU64 (mkPageMem pages) _ = PTE_DOMA_CODE
-        rw [hVaF.2.2.2.1, ha0]; exact s3u_readU64_pA10 pages hInv.2.2.2.2.1
-    have hDr : inDramRange (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true := by
-      match idx, hIdx with
-      | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+        rw [hVaF.2.2.2.1, ha0]; exact s3u_readU64_pA10 pages hInv.pt.codeA
+    have hDr : inDramRange (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true := hVaF.2.2.2.2.2
     have hW : readU32 (mkPageMem pages) (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) = w :=
-      readU32_mkPageMem_rom pages 2 0x80002000#64 s3DomATree idx w (by decide) rfl hInv.1 (Nat.lt_trans hIdx (by decide)) hw
+      readU32_mkPageMem_rom pages 2 0x80002000#64 tA idx w (by decide) rfl hInv.p2 hIdx hw
     exact ⟨hBump, by rw [hBump]; exact hTr, hDr, by rw [hBump]; exact hW⟩
 
-private theorem s3u_domB_fetch_ready (u : S3UState) (w : BitVec 32)
-    (hB : u.isDomB = true) (hInv : S3UInv u) (hIdx : u.pcIdx < 12)
-    (hw : s3DomBTree.get u.pcIdx = some w) :
+private theorem s3u_domB_pc_facts : ∀ idx : Fin 48,
+    isCanonicalSv39 (0x4000#64 + BitVec.ofNat 64 (4 * idx.val)) = true ∧
+    (0x4000#64 + BitVec.ofNat 64 (4 * idx.val)).extractLsb' 30 9 = 0#9 ∧
+    (0x4000#64 + BitVec.ofNat 64 (4 * idx.val)).extractLsb' 21 9 = 0#9 ∧
+    (0x4000#64 + BitVec.ofNat 64 (4 * idx.val)).extractLsb' 12 9 = 4#9 ∧
+    ((((ptePpn PTE_DOMB_CODE).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) |||
+      ((0x4000#64 + BitVec.ofNat 64 (4 * idx.val)) &&& 0xFFF#64)) =
+      0x80004000#64 + BitVec.ofNat 64 (4 * idx.val) ∧
+    inDramRange (0x80004000#64 + BitVec.ofNat 64 (4 * idx.val)) 4 = true := by
+  decide +kernel
+
+private theorem s3u_domB_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitVec 32)
+    (hB : u.isDomB = true) (hInv : S3UInv tA tB u) (hIdx : u.pcIdx < 48)
+    (hw : tB.get u.pcIdx = some w) :
     let stf := bumpWalk { u.toStage3State with mcycle := u.toStage3State.mcycle + 1 }
     stf = { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 } ∧
     translateStage3 stf u.pc64 4 .exec = .ok (0x80004000#64 + BitVec.ofNat 64 (4 * u.pcIdx)) ∧
@@ -4343,16 +4529,13 @@ private theorem s3u_domB_fetch_ready (u : S3UState) (w : BitVec 32)
         (0x4000#64 + BitVec.ofNat 64 (4 * idx)).extractLsb' 12 9 = 4#9 ∧
         ((((ptePpn PTE_DOMB_CODE).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) |||
           ((0x4000#64 + BitVec.ofNat 64 (4 * idx)) &&& 0xFFF#64)) =
-          0x80004000#64 + BitVec.ofNat 64 (4 * idx) := by
-      match idx, hIdx with
-      | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _
-      | 6, _ | 7, _ | 8, _ | 9, _ | 10, _ | 11, _ => exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+          0x80004000#64 + BitVec.ofNat 64 (4 * idx) ∧
+        inDramRange (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true :=
+      s3u_domB_pc_facts ⟨idx, hIdx⟩
     let stf := { S3UState.toStage3State ⟨true, idx, regs, pages, mepc, mcause, mtval, mcycle, mmuWalks, uartTx⟩ with mcycle := mcycle + 1, mmuWalks := mmuWalks + 1 }
     have hPmpAct : stage3PmpActive stf := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    have hPaNat : (0x80004000#64 + BitVec.ofNat 64 (4 * idx)).toNat = 0x80004000 + 4 * idx := by
-      match idx, hIdx with
-      | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _
-      | 6, _ | 7, _ | 8, _ | 9, _ | 10, _ | 11, _ => rfl
+    have hPaNat : (0x80004000#64 + BitVec.ofNat 64 (4 * idx)).toNat = 0x80004000 + 4 * idx :=
+      bv64_add_toNat_small 0x80004000#64 (4 * idx) (by decide) (Nat.lt_trans (Nat.mul_lt_mul_of_pos_left hIdx (by decide)) (by decide))
     have hPaLt : (0x80004000#64 + BitVec.ofNat 64 (4 * idx)).toNat < 0x100000000 :=
       hPaNat ▸ Nat.lt_trans (Nat.add_lt_add_left (Nat.mul_lt_mul_of_pos_left hIdx (by decide)) 0x80004000) (by decide)
     have hIdx1k : idx < 1024 := Nat.lt_trans hIdx (by decide)
@@ -4377,27 +4560,24 @@ private theorem s3u_domB_fetch_ready (u : S3UState) (w : BitVec 32)
         rfl (by change satpMode SATP_DOMB = _; decide) hVaF.1 ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by decide)
         ?_ ?_ (by decide) (by change pteAllowsHw PRIV_U ((0x0000000A00000000#64).getLsbD 18) PTE_DOMB_CODE .exec = true; decide)
-        hVaF.2.2.2.2 hPmp4 hInPg
+        hVaF.2.2.2.2.1 hPmp4 hInPg
       · change (pmpAllow8Range stf PRIV_S (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8 PMP_R &&
                 inDramRange (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8) = true
         rw [hVaF.2.1, ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x8000B000#64 8 PMP_R (by decide), by decide⟩
       · change readU64 (mkPageMem pages) (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) = PTE_DOMB_L2
-        rw [hVaF.2.1, ha2]; exact s3u_readU64_pB pages hInv.2.2.2.2.2.1
+        rw [hVaF.2.1, ha2]; exact s3u_readU64_pB pages hInv.pt.l2B
       · rw [hVaF.2.2.1, ha1]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x8000C000#64 8 PMP_R (by decide), by decide⟩
       · change readU64 (mkPageMem pages) _ = PTE_DOMB_L1
-        rw [hVaF.2.2.1, ha1]; exact s3u_readU64_pC pages hInv.2.2.2.2.2.2.1
+        rw [hVaF.2.2.1, ha1]; exact s3u_readU64_pC pages hInv.pt.l1B
       · rw [hVaF.2.2.2.1, ha0]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive stf hPmpAct PRIV_S 0x8000D020#64 8 PMP_R (by decide), by decide⟩
       · change readU64 (mkPageMem pages) _ = PTE_DOMB_CODE
-        rw [hVaF.2.2.2.1, ha0]; exact s3u_readU64_pD20 pages hInv.2.2.2.2.2.2.2
-    have hDr : inDramRange (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true := by
-      match idx, hIdx with
-      | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _
-      | 6, _ | 7, _ | 8, _ | 9, _ | 10, _ | 11, _ => rfl
+        rw [hVaF.2.2.2.1, ha0]; exact s3u_readU64_pD20 pages hInv.pt.codeB
+    have hDr : inDramRange (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true := hVaF.2.2.2.2.2
     have hW : readU32 (mkPageMem pages) (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) = w :=
-      readU32_mkPageMem_rom pages 4 0x80004000#64 s3DomBTree idx w (by decide) rfl hInv.2.1 hIdx hw
+      readU32_mkPageMem_rom pages 4 0x80004000#64 tB idx w (by decide) rfl hInv.p4 hIdx hw
     exact ⟨hBump, by rw [hBump]; exact hTr, hDr, by rw [hBump]; exact hW⟩
 
-private theorem s3u_translate_domA_data (u : S3UState) (hB : u.isDomB = false) (hInv : S3UInv u)
+private theorem s3u_translate_domA_data (u : S3UState) (hB : u.isDomB = false) (tA tB : WordTree) (hInv : S3UInv tA tB u)
     (acc : MemAccess) (hAcc : acc = .read ∨ acc = .write) (c m : Nat) :
     translateStage3 { u.toStage3State with mcycle := c, mmuWalks := m } 0x3000#64 8 acc = .ok 0x80003000#64 := by
   cases u with
@@ -4416,17 +4596,17 @@ private theorem s3u_translate_domA_data (u : S3UState) (hB : u.isDomB = false) (
               inDramRange (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) 8) = true
       rw [ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x80008000#64 8 PMP_R (by decide), by decide⟩
     · change readU64 (mkPageMem pages) (((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + _) = PTE_DOMA_L2
-      rw [ha2]; exact s3u_readU64_p8 pages hInv.2.2.1
+      rw [ha2]; exact s3u_readU64_p8 pages hInv.pt.l2A
     · rw [ha1]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x80009000#64 8 PMP_R (by decide), by decide⟩
-    · change readU64 (mkPageMem pages) _ = PTE_DOMA_L1; rw [ha1]; exact s3u_readU64_p9 pages hInv.2.2.2.1
+    · change readU64 (mkPageMem pages) _ = PTE_DOMA_L1; rw [ha1]; exact s3u_readU64_p9 pages hInv.pt.l1A
     · rw [ha0]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000A018#64 8 PMP_R (by decide), by decide⟩
-    · change readU64 (mkPageMem pages) _ = PTE_DOMA_DATA; rw [ha0]; exact s3u_readU64_pA18 pages hInv.2.2.2.2.1
+    · change readU64 (mkPageMem pages) _ = PTE_DOMA_DATA; rw [ha0]; exact s3u_readU64_pA18 pages hInv.pt.dataA
     · rcases hAcc with rfl | rfl <;> (change pteAllowsHw PRIV_U ((0x0000000A00000000#64).getLsbD 18) PTE_DOMA_DATA _ = true; decide)
     · rcases hAcc with rfl | rfl
       · exact pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_U 0x80003000#64 8 PMP_R (by decide)
       · exact pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_U 0x80003000#64 8 PMP_W (by decide)
 
-private theorem s3u_translate_domB_data_w (u : S3UState) (hB : u.isDomB = true) (hInv : S3UInv u) (c m : Nat) :
+private theorem s3u_translate_domB_data_w (u : S3UState) (hB : u.isDomB = true) (tA tB : WordTree) (hInv : S3UInv tA tB u) (c m : Nat) :
     translateStage3 { u.toStage3State with mcycle := c, mmuWalks := m } 0x5000#64 8 .write = .ok 0x80005000#64 := by
   cases u with
   | mk isB idx regs pages mepc mcause mtval mcycle mmuWalks uartTx =>
@@ -4445,13 +4625,13 @@ private theorem s3u_translate_domB_data_w (u : S3UState) (hB : u.isDomB = true) 
               inDramRange (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8) = true
       rw [ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000B000#64 8 PMP_R (by decide), by decide⟩
     · change readU64 (mkPageMem pages) (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) = PTE_DOMB_L2
-      rw [ha2]; exact s3u_readU64_pB pages hInv.2.2.2.2.2.1
+      rw [ha2]; exact s3u_readU64_pB pages hInv.pt.l2B
     · rw [ha1]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000C000#64 8 PMP_R (by decide), by decide⟩
-    · change readU64 (mkPageMem pages) _ = PTE_DOMB_L1; rw [ha1]; exact s3u_readU64_pC pages hInv.2.2.2.2.2.2.1
+    · change readU64 (mkPageMem pages) _ = PTE_DOMB_L1; rw [ha1]; exact s3u_readU64_pC pages hInv.pt.l1B
     · rw [ha0]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000D028#64 8 PMP_R (by decide), by decide⟩
-    · change readU64 (mkPageMem pages) _ = PTE_DOMB_DATA; rw [ha0]; exact s3u_readU64_pD28 pages hInv.2.2.2.2.2.2.2
+    · change readU64 (mkPageMem pages) _ = PTE_DOMB_DATA; rw [ha0]; exact s3u_readU64_pD28 pages hInv.pt.dataB
 
-private theorem s3u_translate_domB_cross (u : S3UState) (hB : u.isDomB = true) (hInv : S3UInv u) (c m : Nat) :
+private theorem s3u_translate_domB_cross (u : S3UState) (hB : u.isDomB = true) (tA tB : WordTree) (hInv : S3UInv tA tB u) (c m : Nat) :
     translateStage3 { u.toStage3State with mcycle := c, mmuWalks := m } 0x3000#64 8 .read = .pageFault := by
   cases u with
   | mk isB idx regs pages mepc mcause mtval mcycle mmuWalks uartTx =>
@@ -4467,16 +4647,16 @@ private theorem s3u_translate_domB_cross (u : S3UState) (hB : u.isDomB = true) (
                   inDramRange (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8) = true
           rw [ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000B000#64 8 PMP_R (by decide), by decide⟩)
       (by change readU64 (mkPageMem pages) (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) = PTE_DOMB_L2
-          rw [ha2]; exact s3u_readU64_pB pages hInv.2.2.2.2.2.1)
+          rw [ha2]; exact s3u_readU64_pB pages hInv.pt.l2B)
       (by decide) (by decide)
       (by rw [ha1]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000C000#64 8 PMP_R (by decide), by decide⟩)
-      (by change readU64 (mkPageMem pages) _ = PTE_DOMB_L1; rw [ha1]; exact s3u_readU64_pC pages hInv.2.2.2.2.2.2.1)
+      (by change readU64 (mkPageMem pages) _ = PTE_DOMB_L1; rw [ha1]; exact s3u_readU64_pC pages hInv.pt.l1B)
       (by decide) (by decide)
       (by rw [ha0]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000D018#64 8 PMP_R (by decide), by decide⟩)
-      (by change readU64 (mkPageMem pages) _ = 0#64; rw [ha0]; exact s3u_readU64_pD18 pages hInv.2.2.2.2.2.2.2)
+      (by change readU64 (mkPageMem pages) _ = 0#64; rw [ha0]; exact s3u_readU64_pD18 pages hInv.pt.hole)
     rw [hStep, show (!pteValid 0#64 || pteReservedRW 0#64 || !pteIsLeaf 0#64) = true by decide, ite_true_s3]
 
-private theorem s3u_translate_domB_vault (u : S3UState) (hB : u.isDomB = true) (hInv : S3UInv u) (c m : Nat) :
+private theorem s3u_translate_domB_vault (u : S3UState) (hB : u.isDomB = true) (tA tB : WordTree) (hInv : S3UInv tA tB u) (c m : Nat) :
     translateStage3 { u.toStage3State with mcycle := c, mmuWalks := m } 0x1000#64 8 .read = .accessFault := by
   cases u with
   | mk isB idx regs pages mepc mcause mtval mcycle mmuWalks uartTx =>
@@ -4492,13 +4672,13 @@ private theorem s3u_translate_domB_vault (u : S3UState) (hB : u.isDomB = true) (
                   inDramRange (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) 8) = true
           rw [ha2]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000B000#64 8 PMP_R (by decide), by decide⟩)
       (by change readU64 (mkPageMem pages) (((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + _) = PTE_DOMB_L2
-          rw [ha2]; exact s3u_readU64_pB pages hInv.2.2.2.2.2.1)
+          rw [ha2]; exact s3u_readU64_pB pages hInv.pt.l2B)
       (by decide) (by decide)
       (by rw [ha1]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000C000#64 8 PMP_R (by decide), by decide⟩)
-      (by change readU64 (mkPageMem pages) _ = PTE_DOMB_L1; rw [ha1]; exact s3u_readU64_pC pages hInv.2.2.2.2.2.2.1)
+      (by change readU64 (mkPageMem pages) _ = PTE_DOMB_L1; rw [ha1]; exact s3u_readU64_pC pages hInv.pt.l1B)
       (by decide) (by decide)
       (by rw [ha0]; exact Bool.and_eq_true _ _ |>.mpr ⟨pmpAllow8Range_of_stage3PmpActive st hPmpAct PRIV_S 0x8000D008#64 8 PMP_R (by decide), by decide⟩)
-      (by change readU64 (mkPageMem pages) _ = PTE_DOMB_ADV_VAULT; rw [ha0]; exact s3u_readU64_pD08 pages hInv.2.2.2.2.2.2.2)
+      (by change readU64 (mkPageMem pages) _ = PTE_DOMB_ADV_VAULT; rw [ha0]; exact s3u_readU64_pD08 pages hInv.pt.vaultB)
     have hPa : (((ptePpn PTE_DOMB_ADV_VAULT).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) ||| (0x1000#64 &&& 0xFFF#64) = 0x80001000#64 := by decide
     have hDeny : pmpAllow8Range st PRIV_U 0x80001000#64 8 (accessToPmpMask .read) = false :=
       pmpAllow8Range_false_of_stage3PmpActive st hPmpAct PRIV_U 0x80001000#64 8 PMP_R (by decide)
@@ -4513,25 +4693,22 @@ private theorem s3u_translate_domB_vault (u : S3UState) (hB : u.isDomB = true) (
     rw [hX, ite_false_s3, hDeny, ite_false_s3]
 
 private inductive S3UOp
-  | lui (rd : BitVec 5) (imm20 : BitVec 20)
-  | addi (rd rs1 : BitVec 5) (imm12 : BitVec 12)
   | sd (rs1 rs2 : BitVec 5) (imm12 : BitVec 12)
   | ld (rd rs1 : BitVec 5) (imm12 : BitVec 12)
   | ecall
+  | ebreak
 
 private def S3UOp.toInstr : S3UOp → Stage3Instr
-  | .lui a b    => .base (.lui a b)
-  | .addi a b c => .base (.addi a b c)
   | .sd a b c   => .base (.sd a b c)
   | .ld a b c   => .base (.ld a b c)
   | .ecall      => .base .ecall
+  | .ebreak     => .base .ebreak
 
 private def s3ClassifyUOp : Stage3Instr → Option S3UOp
-  | .base (.lui a b)    => some (.lui a b)
-  | .base (.addi a b c) => some (.addi a b c)
   | .base (.sd a b c)   => some (.sd a b c)
   | .base (.ld a b c)   => some (.ld a b c)
   | .base .ecall        => some .ecall
+  | .base .ebreak       => some .ebreak
   | _                   => none
 
 private theorem s3ClassifyUOp_eq (ins : Stage3Instr) (op : S3UOp)
@@ -4540,61 +4717,59 @@ private theorem s3ClassifyUOp_eq (ins : Stage3Instr) (op : S3UOp)
   | base b => cases b <;> cases h <;> rfl
   | _ => cases h
 
-private def s3UStep (u : S3UState) : Option (Sum S3UState S3FastState) :=
-  let wOpt := if u.isDomB then
-      if u.pcIdx < 12 then s3DomBTree.get u.pcIdx else none
-    else
-      if u.pcIdx < 8 then s3DomATree.get u.pcIdx else none
-  match wOpt with
+/-- One U-mode cycle with the payloads `tA` and `tB`: a register instruction, one of the four memory
+    accesses that the payloads make, `ecall` or `ebreak`. The result is a U-mode state, or the M-mode
+    state after a trap. -/
+private def s3UStep (tA tB : WordTree) (u : S3UState) : Option (Sum S3UState S3FastState) :=
+  match (if u.pcIdx < 48 then (if u.isDomB then tB else tA).get u.pcIdx else none) with
   | none => none
   | some w =>
-    match s3ClassifyUOp (decodeStage3 w) with
-    | none => none
-    | some (.lui rd imm20) =>
-      some (.inl { u with pcIdx := u.pcIdx + 1, regs := u.regs.set rd ((imm20 ++ 0#12).signExtend 64),
+    match s3EvalAlu u.pc64 u.regs (decodeStage3 w) with
+    | some (rd, v) =>
+      some (.inl { u with pcIdx := u.pcIdx + 1, regs := u.regs.set rd v,
                           mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 })
-    | some (.addi rd rs1 imm12) =>
-      some (.inl { u with pcIdx := u.pcIdx + 1, regs := u.regs.set rd (u.regs.get rs1 + imm12.signExtend 64),
-                          mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 })
-    | some (.sd rs1 rs2 imm12) =>
-      let va := u.regs.get rs1 + imm12.signExtend 64
-      if !u.isDomB && va == 0x3000#64 then
-        some (.inl { u with pcIdx := u.pcIdx + 1, pages := u.pages.set 3 (pageWriteU64 u.pages.p3 0 (u.regs.get rs2)),
-                            mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2 })
-      else if u.isDomB && va == 0x5000#64 then
-        some (.inl { u with pcIdx := u.pcIdx + 1, pages := u.pages.set 5 (pageWriteU64 u.pages.p5 0 (u.regs.get rs2)),
-                            mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2 })
-      else none
-    | some (.ld rd rs1 imm12) =>
-      let va := u.regs.get rs1 + imm12.signExtend 64
-      if !u.isDomB && va == 0x3000#64 then
-        some (.inl { u with pcIdx := u.pcIdx + 1, regs := u.regs.set rd (readPageU64 u.pages.p3 0),
-                            mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2 })
-      else if u.isDomB && va == 0x3000#64 then
-        some (.inr (u.trapToM CAUSE_LOAD_PAGE_FAULT 0x3000#64 (u.mmuWalks + 2)))
-      else if u.isDomB && va == 0x1000#64 then
-        some (.inr (u.trapToM CAUSE_LOAD_FAULT 0x1000#64 (u.mmuWalks + 2)))
-      else none
-    | some .ecall =>
-      some (.inr (u.trapToM CAUSE_ECALL_U 0#64 (u.mmuWalks + 1)))
+    | none =>
+      match s3ClassifyUOp (decodeStage3 w) with
+      | none => none
+      | some (.sd rs1 rs2 imm12) =>
+        let va := u.regs.get rs1 + imm12.signExtend 64
+        if !u.isDomB && va == 0x3000#64 then
+          some (.inl { u with pcIdx := u.pcIdx + 1, pages := u.pages.set 3 (pageWriteU64 u.pages.p3 0 (u.regs.get rs2)),
+                              mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2 })
+        else if u.isDomB && va == 0x5000#64 then
+          some (.inl { u with pcIdx := u.pcIdx + 1, pages := u.pages.set 5 (pageWriteU64 u.pages.p5 0 (u.regs.get rs2)),
+                              mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2 })
+        else none
+      | some (.ld rd rs1 imm12) =>
+        let va := u.regs.get rs1 + imm12.signExtend 64
+        if !u.isDomB && va == 0x3000#64 then
+          some (.inl { u with pcIdx := u.pcIdx + 1, regs := u.regs.set rd (readPageU64 u.pages.p3 0),
+                              mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2 })
+        else if u.isDomB && va == 0x3000#64 then
+          some (.inr (u.trapToM CAUSE_LOAD_PAGE_FAULT 0x3000#64 (u.mmuWalks + 2)))
+        else if u.isDomB && va == 0x1000#64 then
+          some (.inr (u.trapToM CAUSE_LOAD_FAULT 0x1000#64 (u.mmuWalks + 2)))
+        else none
+      | some .ecall =>
+        some (.inr (u.trapToM CAUSE_ECALL_U 0#64 (u.mmuWalks + 1)))
+      | some .ebreak =>
+        some (.inr (u.trapToM CAUSE_BREAKPOINT 0#64 (u.mmuWalks + 1)))
 
-private def s3URun : Nat → S3UState → Option S3FastState
+private def s3URun (tA tB : WordTree) : Nat → S3UState → Option S3FastState
   | 0, _ => none
   | 1, u =>
-    match s3UStep u with
+    match s3UStep tA tB u with
     | some (.inr f) => some f
     | _ => none
   | n + 2, u =>
-    match s3UStep u with
-    | some (.inl u') => s3URun (n + 1) u'
+    match s3UStep tA tB u with
+    | some (.inl u') => s3URun tA tB (n + 1) u'
     | _ => none
 
-private theorem s3u_nextPc_eq (isB : Bool) (idx : Nat) (hIdx : idx < 12) :
+private theorem s3u_nextPc_eq (isB : Bool) (idx : Nat) :
     (if isB then 0x4000#64 else 0x2000#64) + BitVec.ofNat 64 (4 * idx) + 4#64 =
     (if isB then 0x4000#64 else 0x2000#64) + BitVec.ofNat 64 (4 * (idx + 1)) := by
-  match idx, hIdx with
-  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _
-  | 6, _ | 7, _ | 8, _ | 9, _ | 10, _ | 11, _ => cases isB <;> rfl
+  rw [Nat.mul_add, BitVec.ofNat_add, ← BitVec.add_assoc]
 
 private theorem s3u_writeReg_eq (u : S3UState) (rd : BitVec 5) (v : BitVec 64) (idx' : Nat)
     (hPc : u.pc64 + 4#64 = (if u.isDomB then 0x4000#64 else 0x2000#64) + BitVec.ofNat 64 (4 * idx')) :
@@ -4625,138 +4800,129 @@ private theorem s3u_readReg_eq (u : S3UState) (r : BitVec 5) (c m : Nat) :
   unfold readReg3 S3UState.toStage3State RegFile32.get
   by_cases h0 : (r == 0#5) = true <;> simp [h0]
 
-private theorem s3UStep_refines (u : S3UState) (res : Sum S3UState S3FastState)
-    (hInv : S3UInv u) (hStep : s3UStep u = some res) :
+private theorem s3UStep_refines (tA tB : WordTree) (u : S3UState) (res : Sum S3UState S3FastState)
+    (hInv : S3UInv tA tB u) (hStep : s3UStep tA tB u = some res) :
     match res with
-    | .inl u' => stepStage3 u.toStage3State = u'.toStage3State ∧ S3UInv u'
-    | .inr f' => stepStage3 u.toStage3State = f'.toStage3State := by
+    | .inl u' => stepStage3 u.toStage3State = u'.toStage3State ∧ S3UInv tA tB u'
+    | .inr f' => stepStage3 u.toStage3State = f'.toStage3State ∧ f'.pages = u.pages := by
   unfold s3UStep at hStep
   have hFetch : ∃ w pcPa,
-      (if u.isDomB then if u.pcIdx < 12 then s3DomBTree.get u.pcIdx else none
-       else if u.pcIdx < 8 then s3DomATree.get u.pcIdx else none) = some w ∧
-      u.pcIdx < 12 ∧
+      (if u.pcIdx < 48 then (if u.isDomB then tB else tA).get u.pcIdx else none) = some w ∧
       bumpWalk { u.toStage3State with mcycle := u.toStage3State.mcycle + 1 } =
         { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 } ∧
       translateStage3 { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 } u.toStage3State.pc 4 .exec = .ok pcPa ∧
       inDramRange pcPa 4 = true ∧
       readU32 { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 }.mem pcPa = w := by
-    cases hB : u.isDomB with
-    | false =>
-      have hStep' := hStep
-      rw [hB, ite_false_s3] at hStep'
-      by_cases hLt : u.pcIdx < 8
-      · rw [ite_eq_left_iff.mpr (fun h => absurd hLt h)] at hStep'
-        cases hw : s3DomATree.get u.pcIdx with
-        | none => rw [hw] at hStep'; cases hStep'
-        | some w =>
-          have ⟨hb, ht, hd, hW⟩ := s3u_domA_fetch_ready u w hB hInv hLt hw
-          refine ⟨w, 0x80002000#64 + BitVec.ofNat 64 (4 * u.pcIdx), by rw [ite_false_s3, ite_eq_left_iff.mpr (fun h => absurd hLt h)], Nat.lt_trans hLt (by decide), hb, ?_, hd, ?_⟩
-          · rw [← hb]; exact ht
-          · rw [← hb]; exact hW
-      · rw [ite_eq_right_iff.mpr (fun h => absurd h hLt)] at hStep'; cases hStep'
-    | true =>
-      have hStep' := hStep
-      rw [hB, ite_true_s3] at hStep'
-      by_cases hLt : u.pcIdx < 12
-      · rw [ite_eq_left_iff.mpr (fun h => absurd hLt h)] at hStep'
-        cases hw : s3DomBTree.get u.pcIdx with
-        | none => rw [hw] at hStep'; cases hStep'
-        | some w =>
-          have ⟨hb, ht, hd, hW⟩ := s3u_domB_fetch_ready u w hB hInv hLt hw
-          refine ⟨w, 0x80004000#64 + BitVec.ofNat 64 (4 * u.pcIdx), by rw [ite_true_s3, ite_eq_left_iff.mpr (fun h => absurd hLt h)], hLt, hb, ?_, hd, ?_⟩
-          · rw [← hb]; exact ht
-          · rw [← hb]; exact hW
-      · rw [ite_eq_right_iff.mpr (fun h => absurd h hLt)] at hStep'; cases hStep'
-  rcases hFetch with ⟨w, pcPa, hwOpt, hIdx12, hb, ht, hd, hW⟩
+    by_cases hLt : u.pcIdx < 48
+    · rw [ite_eq_left_iff.mpr (fun h => absurd hLt h)] at hStep ⊢
+      cases hw : (if u.isDomB then tB else tA).get u.pcIdx with
+      | none => rw [hw] at hStep; cases hStep
+      | some w =>
+        cases hB : u.isDomB with
+        | false =>
+          rw [hB, ite_false_s3] at hw
+          have ⟨hb, ht, hd, hW⟩ := s3u_domA_fetch_ready tA tB u w hB hInv hLt hw
+          exact ⟨w, 0x80002000#64 + BitVec.ofNat 64 (4 * u.pcIdx), rfl, hb, hb ▸ ht, hd, hb ▸ hW⟩
+        | true =>
+          rw [hB, ite_true_s3] at hw
+          have ⟨hb, ht, hd, hW⟩ := s3u_domB_fetch_ready tA tB u w hB hInv hLt hw
+          exact ⟨w, 0x80004000#64 + BitVec.ofNat 64 (4 * u.pcIdx), rfl, hb, hb ▸ ht, hd, hb ▸ hW⟩
+    · rw [ite_eq_right_iff.mpr (fun h => absurd h hLt)] at hStep; cases hStep
+  rcases hFetch with ⟨w, pcPa, hwOpt, hb, ht, hd, hW⟩
   rw [hwOpt] at hStep; dsimp only at hStep
   have hCond : (u.toStage3State.halted || u.toStage3State.trapped) = false := rfl
   have hNext : u.pc64 + 4#64 = (if u.isDomB then 0x4000#64 else 0x2000#64) + BitVec.ofNat 64 (4 * (u.pcIdx + 1)) :=
-    s3u_nextPc_eq u.isDomB u.pcIdx hIdx12
+    s3u_nextPc_eq u.isDomB u.pcIdx
   have hBump2 : bumpWalk { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 } =
       { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2 } :=
     bumpWalk_s3u u (u.mcycle + 1) (u.mmuWalks + 1)
-  cases hCls : s3ClassifyUOp (decodeStage3 w) with
-  | none => rw [hCls] at hStep; cases hStep
-  | some op =>
-    have hDec : decodeStage3 w = op.toInstr := s3ClassifyUOp_eq (decodeStage3 w) op hCls
-    rw [hCls] at hStep; clear hCls
-    cases op with
-    | lui rd imm20 =>
-      dsimp only at hStep; cases hStep; refine ⟨?_, hInv⟩
-      rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody]
-      exact s3u_writeReg_eq u rd _ (u.pcIdx + 1) hNext
-    | addi rd rs1 imm12 =>
-      dsimp only at hStep; cases hStep; refine ⟨?_, hInv⟩
-      rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody]
-      rw [s3u_readReg_eq u rs1]
-      exact s3u_writeReg_eq u rd _ (u.pcIdx + 1) hNext
-    | sd rs1 rs2 imm12 =>
-      dsimp only at hStep; rcases if_some_elim hStep with ⟨hC1, rfl⟩ | ⟨_, hStep⟩
-      · simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hC1
-        rcases hC1 with ⟨hB, hVa⟩
-        refine ⟨?_, hInv⟩
-        have hTr := s3u_translate_domA_data u hB hInv .write (Or.inr rfl) (u.mcycle + 1) (u.mmuWalks + 2)
-        have hMem := mkPageMem_writeU64 u.pages 0x80003000#64 3 0 (u.regs.get rs2) rfl (by decide) (by decide) rfl
-        rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoStore]
-        rw [s3u_readReg_eq u rs1, s3u_readReg_eq u rs2, hVa, hBump2, hTr]; dsimp only
-        have hD8 : inDramRange 0x80003000#64 8 = true := rfl
-        rw [hD8, ite_true_s3]
-        change { u.toStage3State with mem := writeU64 (mkPageMem u.pages) 0x80003000#64 (u.regs.get rs2),
-                                      mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2, pc := u.pc64 + 4#64 } = _
-        rw [hMem, hNext]; rfl
-      · rcases if_none_elim hStep with ⟨hC2, hEqRes⟩; cases hEqRes
-        simp only [Bool.and_eq_true, beq_iff_eq] at hC2
-        rcases hC2 with ⟨hB, hVa⟩
-        refine ⟨?_, hInv⟩
-        have hTr := s3u_translate_domB_data_w u hB hInv (u.mcycle + 1) (u.mmuWalks + 2)
-        have hMem := mkPageMem_writeU64 u.pages 0x80005000#64 5 0 (u.regs.get rs2) rfl (by decide) (by decide) rfl
-        rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoStore]
-        rw [s3u_readReg_eq u rs1, s3u_readReg_eq u rs2, hVa, hBump2, hTr]; dsimp only
-        have hD8 : inDramRange 0x80005000#64 8 = true := rfl
-        rw [hD8, ite_true_s3]
-        change { u.toStage3State with mem := writeU64 (mkPageMem u.pages) 0x80005000#64 (u.regs.get rs2),
-                                      mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2, pc := u.pc64 + 4#64 } = _
-        rw [hMem, hNext]; rfl
-    | ld rd rs1 imm12 =>
-      dsimp only at hStep; rcases if_some_elim hStep with ⟨hC1, rfl⟩ | ⟨_, hStep⟩
-      · simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hC1
-        rcases hC1 with ⟨hB, hVa⟩
-        refine ⟨?_, hInv⟩
-        have hTr := s3u_translate_domA_data u hB hInv .read (Or.inl rfl) (u.mcycle + 1) (u.mmuWalks + 2)
-        rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoLoad]
-        rw [s3u_readReg_eq u rs1, hVa, hBump2, hTr]; dsimp only
-        have hD8 : inDramRange 0x80003000#64 8 = true := rfl
-        rw [hD8, ite_true_s3]
-        have hRd3 : readU64 (mkPageMem u.pages) 0x80003000#64 = readPageU64 u.pages.p3 0 := s3u_readU64_p3 u.pages
-        change { writeReg3 { { u with mmuWalks := u.mmuWalks + 1 }.toStage3State with mcycle := u.mcycle + 1, mmuWalks := (u.mmuWalks + 1) + 1 } rd
-                   (readU64 (mkPageMem u.pages) 0x80003000#64) with pc := u.pc64 + 4#64 } = _
-        rw [hRd3]
-        exact s3u_writeReg_eq { u with mmuWalks := u.mmuWalks + 1 } rd (readPageU64 u.pages.p3 0) (u.pcIdx + 1) hNext
-      · rcases if_some_elim hStep with ⟨hC2, rfl⟩ | ⟨_, hStep⟩
-        · simp only [Bool.and_eq_true, beq_iff_eq] at hC2
+  cases hAlu : s3EvalAlu u.pc64 u.regs (decodeStage3 w) with
+  | some rv =>
+    rcases rv with ⟨rd, v⟩
+    rw [hAlu] at hStep; dsimp only at hStep; cases hStep
+    refine ⟨?_, ⟨hInv.p2, hInv.p4, hInv.pt⟩⟩
+    rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW,
+        s3EvalAlu_eq_execBody _ _ w (decodeStage3 w) u.regs rd v (fun r => s3u_readReg_eq u r _ _) hAlu]
+    exact s3u_writeReg_eq u rd v (u.pcIdx + 1) hNext
+  | none =>
+    rw [hAlu] at hStep; dsimp only at hStep; clear hAlu
+    cases hCls : s3ClassifyUOp (decodeStage3 w) with
+    | none => rw [hCls] at hStep; cases hStep
+    | some op =>
+      have hDec : decodeStage3 w = op.toInstr := s3ClassifyUOp_eq (decodeStage3 w) op hCls
+      rw [hCls] at hStep; clear hCls
+      cases op with
+      | sd rs1 rs2 imm12 =>
+        dsimp only at hStep; rcases if_some_elim hStep with ⟨hC1, rfl⟩ | ⟨_, hStep⟩
+        · simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hC1
+          rcases hC1 with ⟨hB, hVa⟩
+          refine ⟨?_, ⟨hInv.p2, hInv.p4, hInv.pt⟩⟩
+          have hTr := s3u_translate_domA_data u hB tA tB hInv .write (Or.inr rfl) (u.mcycle + 1) (u.mmuWalks + 2)
+          have hMem := mkPageMem_writeU64 u.pages 0x80003000#64 3 0 (u.regs.get rs2) rfl (by decide) (by decide) rfl
+          rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoStore]
+          rw [s3u_readReg_eq u rs1, s3u_readReg_eq u rs2, hVa, hBump2, hTr]; dsimp only
+          have hD8 : inDramRange 0x80003000#64 8 = true := rfl
+          rw [hD8, ite_true_s3]
+          change { u.toStage3State with mem := writeU64 (mkPageMem u.pages) 0x80003000#64 (u.regs.get rs2),
+                                        mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2, pc := u.pc64 + 4#64 } = _
+          rw [hMem, hNext]; rfl
+        · rcases if_none_elim hStep with ⟨hC2, hEqRes⟩; cases hEqRes
+          simp only [Bool.and_eq_true, beq_iff_eq] at hC2
           rcases hC2 with ⟨hB, hVa⟩
-          have hTr := s3u_translate_domB_cross u hB hInv (u.mcycle + 1) (u.mmuWalks + 2)
+          refine ⟨?_, ⟨hInv.p2, hInv.p4, hInv.pt⟩⟩
+          have hTr := s3u_translate_domB_data_w u hB tA tB hInv (u.mcycle + 1) (u.mmuWalks + 2)
+          have hMem := mkPageMem_writeU64 u.pages 0x80005000#64 5 0 (u.regs.get rs2) rfl (by decide) (by decide) rfl
+          rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoStore]
+          rw [s3u_readReg_eq u rs1, s3u_readReg_eq u rs2, hVa, hBump2, hTr]; dsimp only
+          have hD8 : inDramRange 0x80005000#64 8 = true := rfl
+          rw [hD8, ite_true_s3]
+          change { u.toStage3State with mem := writeU64 (mkPageMem u.pages) 0x80005000#64 (u.regs.get rs2),
+                                        mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 2, pc := u.pc64 + 4#64 } = _
+          rw [hMem, hNext]; rfl
+      | ld rd rs1 imm12 =>
+        dsimp only at hStep; rcases if_some_elim hStep with ⟨hC1, rfl⟩ | ⟨_, hStep⟩
+        · simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hC1
+          rcases hC1 with ⟨hB, hVa⟩
+          refine ⟨?_, ⟨hInv.p2, hInv.p4, hInv.pt⟩⟩
+          have hTr := s3u_translate_domA_data u hB tA tB hInv .read (Or.inl rfl) (u.mcycle + 1) (u.mmuWalks + 2)
           rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoLoad]
-          rw [s3u_readReg_eq u rs1, hVa, hBump2, hTr]; exact trap3_s3u u CAUSE_LOAD_PAGE_FAULT 0x3000#64 (u.mmuWalks + 2)
-        · rcases if_none_elim hStep with ⟨hC3, hEqRes⟩; cases hEqRes
-          simp only [Bool.and_eq_true, beq_iff_eq] at hC3
-          rcases hC3 with ⟨hB, hVa⟩
-          have hTr := s3u_translate_domB_vault u hB hInv (u.mcycle + 1) (u.mmuWalks + 2)
-          rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoLoad]
-          rw [s3u_readReg_eq u rs1, hVa, hBump2, hTr]; exact trap3_s3u u CAUSE_LOAD_FAULT 0x1000#64 (u.mmuWalks + 2)
-    | ecall =>
-      dsimp only at hStep; cases hStep
-      rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody]
-      exact trap3_s3u u CAUSE_ECALL_U 0#64 (u.mmuWalks + 1)
+          rw [s3u_readReg_eq u rs1, hVa, hBump2, hTr]; dsimp only
+          have hD8 : inDramRange 0x80003000#64 8 = true := rfl
+          rw [hD8, ite_true_s3]
+          have hRd3 : readU64 (mkPageMem u.pages) 0x80003000#64 = readPageU64 u.pages.p3 0 := s3u_readU64_p3 u.pages
+          change { writeReg3 { { u with mmuWalks := u.mmuWalks + 1 }.toStage3State with mcycle := u.mcycle + 1, mmuWalks := (u.mmuWalks + 1) + 1 } rd
+                     (readU64 (mkPageMem u.pages) 0x80003000#64) with pc := u.pc64 + 4#64 } = _
+          rw [hRd3]
+          exact s3u_writeReg_eq { u with mmuWalks := u.mmuWalks + 1 } rd (readPageU64 u.pages.p3 0) (u.pcIdx + 1) hNext
+        · rcases if_some_elim hStep with ⟨hC2, rfl⟩ | ⟨_, hStep⟩
+          · simp only [Bool.and_eq_true, beq_iff_eq] at hC2
+            rcases hC2 with ⟨hB, hVa⟩
+            have hTr := s3u_translate_domB_cross u hB tA tB hInv (u.mcycle + 1) (u.mmuWalks + 2)
+            rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoLoad]
+            rw [s3u_readReg_eq u rs1, hVa, hBump2, hTr]; exact ⟨trap3_s3u u CAUSE_LOAD_PAGE_FAULT 0x3000#64 (u.mmuWalks + 2), rfl⟩
+          · rcases if_none_elim hStep with ⟨hC3, hEqRes⟩; cases hEqRes
+            simp only [Bool.and_eq_true, beq_iff_eq] at hC3
+            rcases hC3 with ⟨hB, hVa⟩
+            have hTr := s3u_translate_domB_vault u hB tA tB hInv (u.mcycle + 1) (u.mmuWalks + 2)
+            rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody, s3DoLoad]
+            rw [s3u_readReg_eq u rs1, hVa, hBump2, hTr]; exact ⟨trap3_s3u u CAUSE_LOAD_FAULT 0x1000#64 (u.mmuWalks + 2), rfl⟩
+      | ecall =>
+        dsimp only at hStep; cases hStep
+        rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody]
+        exact ⟨trap3_s3u u CAUSE_ECALL_U 0#64 (u.mmuWalks + 1), rfl⟩
+      | ebreak =>
+        dsimp only at hStep; cases hStep
+        rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3UOp.toInstr, s3ExecBody]
+        exact ⟨trap3_s3u u CAUSE_BREAKPOINT 0#64 (u.mmuWalks + 1), rfl⟩
 
-private theorem s3URun_verifyTrace :
+private theorem s3URun_verifyTrace (tA tB : WordTree) :
     ∀ (n : Nat) (u : S3UState) (f' : S3FastState) (ok : Bool) (c : Nat),
-      S3UInv u → s3URun n u = some f' →
+      S3UInv tA tB u → s3URun tA tB n u = some f' →
       verifyStage3Trace n u.toStage3State ok c = (ok, c, f'.toStage3State)
   | 0, _, _, _, _, _, hRun => by cases hRun
   | 1, u, f', ok, c, hInv, hRun => by
     unfold s3URun at hRun
-    cases hs : s3UStep u with
+    cases hs : s3UStep tA tB u with
     | none => rw [hs] at hRun; cases hRun
     | some r =>
       rw [hs] at hRun
@@ -4764,29 +4930,30 @@ private theorem s3URun_verifyTrace :
       | inl _ => cases hRun
       | inr f1 =>
         cases hRun
-        have hSt := s3UStep_refines u (.inr f') hInv hs
+        have ⟨hSt, _⟩ := s3UStep_refines tA tB u (.inr f') hInv hs
         unfold verifyStage3Trace; dsimp only; rw [hSt]
         have hCond : (u.toStage3State.privMode == PRIV_M && f'.toStage3State.privMode == PRIV_U) = false := rfl
         rw [hCond, ite_false_s3]; rfl
   | n + 2, u, f', ok, c, hInv, hRun => by
     unfold s3URun at hRun
-    cases hs : s3UStep u with
+    cases hs : s3UStep tA tB u with
     | none => rw [hs] at hRun; cases hRun
     | some r =>
       rw [hs] at hRun
       cases r with
       | inr _ => cases hRun
       | inl u1 =>
-        have ⟨hSt, hInv1⟩ := s3UStep_refines u (.inl u1) hInv hs
+        have ⟨hSt, hInv1⟩ := s3UStep_refines tA tB u (.inl u1) hInv hs
         unfold verifyStage3Trace; dsimp only; rw [hSt]
         have hCond : (u.toStage3State.privMode == PRIV_M && u1.toStage3State.privMode == PRIV_U) = false := rfl
         rw [hCond, ite_false_s3]
-        exact s3URun_verifyTrace (n + 1) u1 f' ok c hInv1 hRun
+        exact s3URun_verifyTrace tA tB (n + 1) u1 f' ok c hInv1 hRun
 
-private def s3M0 : S3FastState :=
+/-- Reset state of the fast evaluator. -/
+private def s3ResetState (pages : Stage3Pages) : S3FastState :=
   { pcIdx    := 0
   , regs     := zeroRegFile
-  , pages    := s3Pages0
+  , pages    := pages
   , pmpcfg0  := 0#64
   , pmpaddr0 := 0#64
   , pmpaddr1 := 0#64
@@ -4807,10 +4974,10 @@ private def s3M0 : S3FastState :=
   , uartTx   := []
   , halted   := false }
 
-private def s3R1 : S3FastState :=
-  { s3M0 with
+/-- At the first `mret`, after 81 cycles of boot code. -/
+private def s3BootState (pages : Stage3Pages) : S3FastState :=
+  { s3ResetState pages with
     pcIdx    := 81
-    pages    := s3Pages3
     pmpcfg0  := STAGE3_PMPCFG0
     pmpaddr0 := STAGE3_PMPADDR0
     pmpaddr1 := STAGE3_PMPADDR1
@@ -4825,9 +4992,16 @@ private def s3R1 : S3FastState :=
     satp     := SATP_DOMA
     mcycle   := 81 }
 
-private def s3U1 : S3UState :=
-  { isDomB := false, pcIdx := 0, regs := zeroRegFile, pages := s3Pages3
+/-- Domain A's first cycle. -/
+private def s3EnterA (pages : Stage3Pages) : S3UState :=
+  { isDomB := false, pcIdx := 0, regs := zeroRegFile, pages := pages
   , mepc := 0x2000#64, mcause := 0#64, mtval := 0#64, mcycle := 82, mmuWalks := 0, uartTx := [] }
+
+private def s3M0 : S3FastState := s3ResetState (s3Pages0 s3DomATree s3DomBTree)
+
+private def s3R1 : S3FastState := s3BootState s3Pages3
+
+private def s3U1 : S3UState := s3EnterA s3Pages3
 
 private def s3T1 : S3FastState :=
   { s3R1 with
@@ -4937,10 +5111,70 @@ private def s3End : S3FastState :=
     uartTx := expectedUartStage3
     halted := true }
 
+private theorem readPageU64_write_ne (p : Nat → BitVec 8) (off off' : Nat) (v : BitVec 64)
+    (h : off + 8 ≤ off' ∨ off' + 8 ≤ off) :
+    readPageU64 (pageWriteU64 p off' v) off = readPageU64 p off := by
+  have hb : ∀ k, k < 8 → pageWriteU64 p off' v (off + k) = p (off + k) := by
+    intro k hk
+    unfold pageWriteU64
+    rw [show (off'.ble (off + k) && (off + k).blt (off' + 8)) = false by
+      rw [Bool.and_eq_false_iff, ← Bool.not_eq_true, ← Bool.not_eq_true, Nat.ble_eq, Nat.blt_eq]; omega]
+    rfl
+  unfold readPageU64
+  rw [hb 7 (by decide), hb 6 (by decide), hb 5 (by decide), hb 4 (by decide), hb 3 (by decide),
+      hb 2 (by decide), hb 1 (by decide), show p off = p (off + 0) from rfl, ← hb 0 (by decide)]
+  rfl
+
+private theorem readPageU64_write_self (p : Nat → BitVec 8) (off : Nat) (v : BitVec 64) :
+    readPageU64 (pageWriteU64 p off v) off = v := by
+  have hb : ∀ k, k < 8 → pageWriteU64 p off v (off + k) = v.extractLsb' (k * 8) 8 := by
+    intro k hk
+    unfold pageWriteU64
+    rw [show (off.ble (off + k) && (off + k).blt (off + 8)) = true by
+      rw [Bool.and_eq_true, Nat.ble_eq, Nat.blt_eq]; omega, Nat.add_sub_cancel_left]
+    rfl
+  unfold readPageU64
+  rw [hb 7 (by decide), hb 6 (by decide), hb 5 (by decide), hb 4 (by decide), hb 3 (by decide),
+      hb 2 (by decide), hb 1 (by decide), show pageWriteU64 p off v off = _ from hb 0 (by decide)]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
+  repeat' split
+  all_goals simp_all only [Nat.not_lt, decide_true, Bool.true_and, Nat.zero_mul, Nat.zero_add]
+  all_goals try (rw [show ∀ a b c : Nat, a = b → (v.getLsbD a = v.getLsbD b) from fun _ _ _ h => by rw [h]] <;> omega)
+  rw [decide_eq_true (by omega), Bool.true_and, show 7 * 8 + (i - 8 - 8 - 8 - 8 - 8 - 8 - 8) = i by omega]
+
+private theorem s3PtOk_boot (p2 p4 pD : Nat → BitVec 8) :
+    S3PtOk (s3PagesBoot p2 p4 pD).p8 (s3PagesBoot p2 p4 pD).p9 (s3PagesBoot p2 p4 pD).pA
+      (s3PagesBoot p2 p4 pD).pB (s3PagesBoot p2 p4 pD).pC (s3PagesBoot p2 p4 pD).pD :=
+  { l2A := readPageU64_write_self _ _ _
+    l1A := readPageU64_write_self _ _ _
+    codeA := (readPageU64_write_ne _ _ _ _ (by decide)).trans (readPageU64_write_self _ _ _)
+    dataA := readPageU64_write_self _ _ _
+    l2B := readPageU64_write_self _ _ _
+    l1B := readPageU64_write_self _ _ _
+    codeB := (readPageU64_write_ne _ _ _ _ (by decide)).trans ((readPageU64_write_ne _ _ _ _ (by decide)).trans
+      ((readPageU64_write_ne _ _ _ _ (by decide)).trans (readPageU64_write_self _ _ _)))
+    dataB := (readPageU64_write_ne _ _ _ _ (by decide)).trans ((readPageU64_write_ne _ _ _ _ (by decide)).trans
+      (readPageU64_write_self _ _ _))
+    vaultB := (readPageU64_write_ne _ _ _ _ (by decide)).trans (readPageU64_write_self _ _ _)
+    hole := readPageU64_write_self _ _ _ }
+
+private theorem s3UInv_boot (u : S3UState) (h2 : u.pages.p2 = fastRomPage s3DomATree)
+    (h4 : u.pages.p4 = fastRomPage s3DomBTree) (h8 : u.pages.p8 = s3Pages3.p8) (h9 : u.pages.p9 = s3Pages3.p9)
+    (hA : u.pages.pA = s3Pages3.pA) (hB : u.pages.pB = s3Pages3.pB) (hC : u.pages.pC = s3Pages3.pC)
+    (hD : u.pages.pD = s3Pages3.pD) : S3UInv s3DomATree s3DomBTree u :=
+  ⟨h2, h4, by rw [h8, h9, hA, hB, hC, hD]; exact s3PtOk_boot _ _ _⟩
+
 set_option maxRecDepth 32768 in
 private theorem s3_block_m1 :
     verifyStage3Trace 81 s3M0.toStage3State true 0 = (true, 0, s3R1.toStage3State) :=
   s3FastRun_verifyTrace 81 s3M0 s3R1 true 0 ⟨rfl, Or.inl rfl⟩ rfl
+
+private theorem s3_enterA_step (p2 p4 pD : Nat → BitVec 8) :
+    stepStage3 (s3BootState (s3PagesBoot p2 p4 pD)).toStage3State =
+      (s3EnterA (s3PagesBoot p2 p4 pD)).toStage3State :=
+  s3Fast_mret_step _ _ rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl
 
 private theorem s3_mret1 :
     verifyStage3Trace 1 s3R1.toStage3State true 0 = (true, 1, s3U1.toStage3State) :=
@@ -4948,7 +5182,8 @@ private theorem s3_mret1 :
 
 private theorem s3_u1 :
     verifyStage3Trace 7 s3U1.toStage3State true 1 = (true, 1, s3T1.toStage3State) :=
-  s3URun_verifyTrace 7 s3U1 s3T1 true 1 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+  s3URun_verifyTrace s3DomATree s3DomBTree 7 s3U1 s3T1 true 1
+    (s3UInv_boot _ rfl rfl rfl rfl rfl rfl rfl rfl) rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_block_m2 :
@@ -4961,7 +5196,8 @@ private theorem s3_mret2 :
 
 private theorem s3_u2 :
     verifyStage3Trace 3 s3U2.toStage3State true 2 = (true, 2, s3T2.toStage3State) :=
-  s3URun_verifyTrace 3 s3U2 s3T2 true 2 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+  s3URun_verifyTrace s3DomATree s3DomBTree 3 s3U2 s3T2 true 2
+    (s3UInv_boot _ rfl rfl rfl rfl rfl rfl rfl rfl) rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_block_m3 :
@@ -4974,7 +5210,8 @@ private theorem s3_mret3 :
 
 private theorem s3_u3 :
     verifyStage3Trace 4 s3U3.toStage3State true 3 = (true, 3, s3T3.toStage3State) :=
-  s3URun_verifyTrace 4 s3U3 s3T3 true 3 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+  s3URun_verifyTrace s3DomATree s3DomBTree 4 s3U3 s3T3 true 3
+    (s3UInv_boot _ rfl rfl rfl rfl rfl rfl rfl rfl) rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_block_m4 :
@@ -4987,7 +5224,8 @@ private theorem s3_mret4 :
 
 private theorem s3_u4 :
     verifyStage3Trace 2 s3U4.toStage3State true 4 = (true, 4, s3T4.toStage3State) :=
-  s3URun_verifyTrace 2 s3U4 s3T4 true 4 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+  s3URun_verifyTrace s3DomATree s3DomBTree 2 s3U4 s3T4 true 4
+    (s3UInv_boot _ rfl rfl rfl rfl rfl rfl rfl rfl) rfl
 
 set_option maxRecDepth 16384 in
 private theorem s3_block_m5 :
@@ -5000,7 +5238,8 @@ private theorem s3_mret5 :
 
 private theorem s3_u5 :
     verifyStage3Trace 2 s3U5.toStage3State true 5 = (true, 5, s3T5.toStage3State) :=
-  s3URun_verifyTrace 2 s3U5 s3T5 true 5 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+  s3URun_verifyTrace s3DomATree s3DomBTree 2 s3U5 s3T5 true 5
+    (s3UInv_boot _ rfl rfl rfl rfl rfl rfl rfl rfl) rfl
 
 set_option maxRecDepth 16384 in
 private theorem s3_block_m6 :
@@ -5019,7 +5258,8 @@ private theorem s3_boot_trace :
       (true, 5, s3End.toStage3State) := by
   have hInit : mkStage3State bootStage3SuperoptRom domAPayload domBPayload = s3M0.toStage3State := by
     refine stage3State_eq_of_check _ _ rfl ?_
-    exact initStage3Mem_eq_mkPageMem
+    exact initStage3Mem_eq_mkPageMem domAPayload domBPayload s3DomATree s3DomBTree
+      s3DomATree_get s3DomBTree_get (by decide) (by decide)
   rw [hInit]
   have hFuel : STAGE3_FUEL =
       81 + (1 + (7 + (83 + (1 + (3 + (54 + (1 + (4 + (53 + (1 + (2 + (21 + (1 + (2 + (15 + 25))))))))))))))) := rfl
@@ -5043,12 +5283,478 @@ private theorem s3_boot_trace :
     (s3_chain s3_block_m6
       (verifyStage3Trace_halted 25 s3End.toStage3State true 5 rfl rfl))))))))))))))))
 
-private theorem stage3_superopt_contract_ok :
-    passesStage3Contract bootStage3SuperoptRom 330 = true := by
-  unfold passesStage3Contract
+/-- A trap from U-mode enters M-mode with the locked Stage-3 PMP. -/
+private theorem s3u_step_pmp (tA tB : WordTree) (u : S3UState) (f' : S3FastState)
+    (hInv : S3UInv tA tB u) (h : s3UStep tA tB u = some (.inr f')) :
+    (stepStage3 u.toStage3State).pmpcfg0 = STAGE3_PMPCFG0 ∧ stage3PmpActive (stepStage3 u.toStage3State) := by
+  rw [(s3UStep_refines tA tB u (.inr f') hInv h).1]
+  have hT : ∃ cause tval walks, f' = u.trapToM cause tval walks := by
+    unfold s3UStep at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · dsimp only at h
+          rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+          · cases hEq
+          · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq
+        · dsimp only at h
+          rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+          · cases hEq
+          · rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+            · cases hEq; exact ⟨_, _, _, rfl⟩
+            · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact ⟨_, _, _, rfl⟩
+        · cases h; exact ⟨_, _, _, rfl⟩
+        · cases h; exact ⟨_, _, _, rfl⟩
+  rcases hT with ⟨c, t, w, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! #### Fast Run of the Isolation Probe -/
+
+private theorem verifyStage3Trace_count_le (n : Nat) (st : Stage3State) (ok : Bool) (c : Nat) :
+    c ≤ (verifyStage3Trace n st ok c).2.1 := by
+  induction n generalizing st ok c with
+  | zero => exact Nat.le_refl c
+  | succ k ih =>
+    unfold verifyStage3Trace; dsimp only
+    split
+    · exact Nat.le_trans (Nat.le_succ c) (ih _ _ _)
+    · exact ih _ _ _
+
+/-- A block without an `M → U` transition adds no return. -/
+private theorem traceStage3Returns_of_verify (n : Nat) (st st' : Stage3State) (ok ok' : Bool) (c : Nat)
+    (seen : List Stage3Return) (h : verifyStage3Trace n st ok c = (ok', c, st')) :
+    traceStage3Returns n st seen = (seen, st') := by
+  induction n generalizing st ok with
+  | zero =>
+    simp only [verifyStage3Trace, Prod.mk.injEq] at h
+    rw [← h.2.2]; rfl
+  | succ k ih =>
+    unfold verifyStage3Trace at h; unfold traceStage3Returns; dsimp only at h ⊢
+    split at h
+    · have hLe := verifyStage3Trace_count_le k (stepStage3 st)
+        (ok && (if (stepStage3 st).pc == DOMA_VA_CODE || (stepStage3 st).pc == DOMB_VA_CODE then
+          allRegsZero3 (stepStage3 st) else scratchRegsZero3 (stepStage3 st))) (c + 1)
+      rw [h] at hLe
+      exact absurd hLe (Nat.not_succ_le_self c)
+    · rename_i hC
+      rw [ite_eq_right_iff.mpr (fun hT => absurd hT hC)]
+      exact ih _ _ h
+
+private theorem traceStage3Returns_add (m n : Nat) (st : Stage3State) (seen : List Stage3Return) :
+    traceStage3Returns (m + n) st seen =
+      traceStage3Returns n (traceStage3Returns m st seen).2 (traceStage3Returns m st seen).1 := by
+  induction m generalizing st seen with
+  | zero => rw [Nat.zero_add]; rfl
+  | succ k ih =>
+    rw [Nat.succ_add]
+    simp only [traceStage3Returns]
+    split <;> exact ih _ _
+
+/-- The U-mode state that `mret` enters, if `f` is at an `mret` with the Stage-3 configuration. -/
+private def s3Enter (f : S3FastState) : Option S3UState :=
+  let isB := f.satp == SATP_DOMB
+  let u : S3UState :=
+    { isDomB := isB
+    , pcIdx := (f.mepc - (if isB then 0x4000#64 else 0x2000#64)).toNat / 4
+    , regs := f.regs, pages := f.pages, mepc := f.mepc, mcause := f.mcause, mtval := f.mtval
+    , mcycle := f.mcycle + 1, mmuWalks := f.mmuWalks, uartTx := f.uartTx }
+  if !f.halted && s3RomTree.get f.pcIdx == some encMret && f.mstatus == 0x0000000A00000000#64 &&
+     f.mtvec == 0x80000148#64 && f.mepc == u.pc64 && f.satp == (if isB then SATP_DOMB else SATP_DOMA) &&
+     f.pmpcfg0 == STAGE3_PMPCFG0 && f.pmpaddr0 == STAGE3_PMPADDR0 && f.pmpaddr1 == STAGE3_PMPADDR1 &&
+     f.pmpaddr2 == STAGE3_PMPADDR2 && f.pmpaddr3 == STAGE3_PMPADDR3 && f.pmpaddr4 == STAGE3_PMPADDR4 &&
+     f.pmpaddr5 == STAGE3_PMPADDR5 && f.pmpaddr6 == STAGE3_PMPADDR6 && f.pmpaddr7 == STAGE3_PMPADDR7 then
+    some u
+  else none
+
+private theorem s3Enter_refines (f : S3FastState) (u : S3UState) (hInv : S3FastInv f)
+    (h : s3Enter f = some u) :
+    stepStage3 f.toStage3State = u.toStage3State ∧ u.pages = f.pages := by
+  unfold s3Enter at h
+  rcases if_none_elim h with ⟨hC, hEq⟩
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hC
+  rcases hC with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hH, hw⟩, hMs⟩, hTv⟩, hPc⟩, hSatp⟩, h0⟩, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩
+  cases hEq
+  refine ⟨s3Fast_mret_step f _ hH hInv (eq_of_beq hw) (eq_of_beq hMs) ?_, rfl⟩
+  exact (Stage3State.mk.injEq ..).mpr
+    ⟨eq_of_beq hPc, rfl, rfl, eq_of_beq h0, eq_of_beq h1, eq_of_beq h2, eq_of_beq h3, eq_of_beq h4,
+      eq_of_beq h5, eq_of_beq h6, eq_of_beq h7, eq_of_beq h8, eq_of_beq hMs, eq_of_beq hTv, rfl, rfl, rfl,
+      eq_of_beq hSatp, rfl, rfl, rfl, rfl, hH, rfl⟩
+
+/-- Once the PMP is locked, the kernel's stores reach only the Vault page and the UART. -/
+private def S3Frame (f f' : S3FastState) : Prop :=
+  f'.pmpcfg0 ≠ 0#64 ∧ f'.pages.p2 = f.pages.p2 ∧ f'.pages.p4 = f.pages.p4 ∧
+  f'.pages.p8 = f.pages.p8 ∧ f'.pages.p9 = f.pages.p9 ∧ f'.pages.pA = f.pages.pA ∧
+  f'.pages.pB = f.pages.pB ∧ f'.pages.pC = f.pages.pC ∧ f'.pages.pD = f.pages.pD
+
+private theorem Stage3Pages.set_vault_frame (ps : Stage3Pages) (pg : Nat) (g : Nat → BitVec 8) (h : pg = 1) :
+    (ps.set pg g).p2 = ps.p2 ∧ (ps.set pg g).p4 = ps.p4 ∧ (ps.set pg g).p8 = ps.p8 ∧
+    (ps.set pg g).p9 = ps.p9 ∧ (ps.set pg g).pA = ps.pA ∧ (ps.set pg g).pB = ps.pB ∧
+    (ps.set pg g).pC = ps.pC ∧ (ps.set pg g).pD = ps.pD := by
+  subst h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem s3StepSd_frame (f f' : S3FastState) (rs1 rs2 : BitVec 5) (imm : BitVec 12)
+    (hL : f.pmpcfg0 ≠ 0#64) (h : s3StepSd f rs1 rs2 imm = some f') : S3Frame f f' := by
+  unfold s3StepSd at h
+  rcases if_none_elim h with ⟨hC, hEq⟩
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hC
+  have hPg := hC.2.resolve_left hL
+  cases hEq
+  exact ⟨hL, Stage3Pages.set_vault_frame _ _ _ hPg⟩
+
+private theorem s3StepSb_frame (f f' : S3FastState) (rs1 rs2 : BitVec 5) (imm : BitVec 12)
+    (hL : f.pmpcfg0 ≠ 0#64) (h : s3StepSb f rs1 rs2 imm = some f') : S3Frame f f' := by
+  unfold s3StepSb at h
+  dsimp only at h
+  split at h
+  · cases h; exact ⟨hL, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rcases if_none_elim h with ⟨_, hEq⟩
+    cases hEq; exact ⟨hL, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem s3StepCsrrw_frame (f f' : S3FastState) (rd rs1 : BitVec 5) (csr : BitVec 12)
+    (hL : f.pmpcfg0 ≠ 0#64) (h : s3StepCsrrw f rd rs1 csr = some f') : S3Frame f f' := by
+  have hL' : (f.pmpcfg0 == 0#64) = false := beq_false_of_ne hL
+  unfold s3StepCsrrw at h
+  rcases if_none_elim h with ⟨_, h⟩
+  dsimp only at h
+  split at h <;>
+    first
+    | cases h; exact ⟨hL, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    | (simp only [hL', Bool.false_and, Bool.false_eq_true, ↓reduceIte] at h; cases h)
+    | cases h
+
+private theorem s3FastStep_frame (f f' : S3FastState) (hL : f.pmpcfg0 ≠ 0#64)
+    (h : s3FastStep f = some f') : S3Frame f f' := by
+  have hSame : ∀ g : S3FastState, g.pmpcfg0 = f.pmpcfg0 → g.pages = f.pages → S3Frame f g := by
+    intro g hg hp
+    exact ⟨hg ▸ hL, by rw [hp], by rw [hp], by rw [hp], by rw [hp], by rw [hp], by rw [hp], by rw [hp], by rw [hp]⟩
+  unfold s3FastStep at h
+  split at h
+  · cases h; exact hSame f rfl rfl
+  · unfold s3FastStepActive at h
+    split at h
+    · cases h
+    · dsimp only at h
+      split at h
+      · cases h; exact hSame _ rfl rfl
+      · split at h
+        · cases h
+        · cases h; exact hSame _ rfl rfl
+        · split at h
+          · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact hSame _ rfl rfl
+          · cases h; exact hSame _ rfl rfl
+        · split at h
+          · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact hSame _ rfl rfl
+          · cases h; exact hSame _ rfl rfl
+        · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact hSame _ rfl rfl
+        · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact hSame _ rfl rfl
+        · unfold s3StepLd at h
+          rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact hSame _ rfl rfl
+        · exact s3StepSd_frame f f' _ _ _ hL h
+        · exact s3StepSb_frame f f' _ _ _ hL h
+        · exact s3StepCsrrw_frame f f' _ _ _ hL h
+        · rcases if_none_elim h with ⟨_, h⟩
+          rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+          · cases hEq; exact hSame _ rfl rfl
+          · rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+            · cases hEq; exact hSame _ rfl rfl
+            · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact hSame _ rfl rfl
+        · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; exact hSame _ rfl rfl
+        · cases h; exact hSame _ rfl rfl
+
+/-- A block of the probe run: the returns seen so far, and a state in either mode. -/
+private abbrev S3Probe := List Stage3Return × Sum S3UState S3FastState
+
+/-- `n` cycles in either mode, collecting the returns to U-mode. -/
+private def s3ProbeRun (tA tB : WordTree) : Nat → S3Probe → Option S3Probe
+  | 0, r => some r
+  | n + 1, (seen, .inl u) =>
+    match s3UStep tA tB u with
+    | some s => s3ProbeRun tA tB n (seen, s)
+    | none => none
+  | n + 1, (seen, .inr f) =>
+    match s3FastStep f with
+    | some f' => s3ProbeRun tA tB n (seen, .inr f')
+    | none =>
+      match s3Enter f with
+      | some u => s3ProbeRun tA tB n (seen ++ [observeStage3Return u.toStage3State], .inl u)
+      | none => none
+
+private def s3ProbeInv (tA tB : WordTree) : Sum S3UState S3FastState → Prop
+  | .inl u => S3UInv tA tB u ∧ u.pages.p0 = fastRomPage s3RomTree
+  | .inr f => S3FastInv f ∧ f.pmpcfg0 ≠ 0#64 ∧ f.pages.p2 = fastRomPage tA ∧ f.pages.p4 = fastRomPage tB ∧
+      S3PtOk f.pages.p8 f.pages.p9 f.pages.pA f.pages.pB f.pages.pC f.pages.pD
+
+private def s3ProbeState : Sum S3UState S3FastState → Stage3State
+  | .inl u => u.toStage3State
+  | .inr f => f.toStage3State
+
+private theorem s3UStep_keeps_rom (tA tB : WordTree) (u u' : S3UState)
+    (h : s3UStep tA tB u = some (.inl u')) : u'.pages.p0 = u.pages.p0 := by
+  unfold s3UStep at h
+  split at h
+  · cases h
+  · split at h
+    · cases h; rfl
+    · split at h
+      · cases h
+      · dsimp only at h
+        rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+        · cases hEq; rfl
+        · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq; rfl
+      · dsimp only at h
+        rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+        · cases hEq; rfl
+        · rcases if_some_elim h with ⟨_, hEq⟩ | ⟨_, h⟩
+          · cases hEq
+          · rcases if_none_elim h with ⟨_, hEq⟩; cases hEq
+      · cases h
+      · cases h
+
+private theorem s3ProbeRun_sound (tA tB : WordTree) :
+    ∀ (n : Nat) (s : Sum S3UState S3FastState) (seen : List Stage3Return) (r : S3Probe),
+      s3ProbeInv tA tB s → s3ProbeRun tA tB n (seen, s) = some r →
+      traceStage3Returns n (s3ProbeState s) seen = (r.1, s3ProbeState r.2) ∧ s3ProbeInv tA tB r.2
+  | 0, _, _, _, hInv, h => by cases h; exact ⟨rfl, hInv⟩
+  | n + 1, .inl u, seen, r, hInv, h => by
+    simp only [s3ProbeRun] at h
+    cases hs : s3UStep tA tB u with
+    | none => rw [hs] at h; cases h
+    | some res =>
+      rw [hs] at h
+      have hRef := s3UStep_refines tA tB u res hInv.1 hs
+      have hState : stepStage3 u.toStage3State = s3ProbeState res ∧ s3ProbeInv tA tB res := by
+        cases res with
+        | inl u' => exact ⟨hRef.1, hRef.2, (s3UStep_keeps_rom tA tB u u' hs).trans hInv.2⟩
+        | inr f' =>
+          have hP := hRef.2
+          have hCfg : f'.toStage3State.pmpcfg0 = STAGE3_PMPCFG0 ∧ stage3PmpActive f'.toStage3State := by
+            rw [← hRef.1]; exact s3u_step_pmp tA tB u f' hInv.1 hs
+          refine ⟨hRef.1, ⟨hP ▸ hInv.2, Or.inr hCfg.2⟩, ?_, hP ▸ hInv.1.p2, hP ▸ hInv.1.p4, hP ▸ hInv.1.pt⟩
+          rw [show f'.pmpcfg0 = STAGE3_PMPCFG0 from hCfg.1]; decide
+      have hTr : traceStage3Returns (n + 1) (s3ProbeState (.inl u)) seen =
+          traceStage3Returns n (s3ProbeState res) seen := by
+        rw [← hState.1]; rfl
+      rw [hTr]
+      exact s3ProbeRun_sound tA tB n res seen r hState.2 h
+  | n + 1, .inr f, seen, r, hInv, h => by
+    simp only [s3ProbeRun] at h
+    cases hs : s3FastStep f with
+    | some f' =>
+      rw [hs] at h
+      have ⟨hSt, hInv'⟩ := s3FastStep_refines f f' hInv.1 hs
+      have ⟨hL, h2, h4, h8, h9, hA, hB, hC, hD⟩ := s3FastStep_frame f f' hInv.2.1 hs
+      have hTr : traceStage3Returns (n + 1) (s3ProbeState (.inr f)) seen =
+          traceStage3Returns n (s3ProbeState (.inr f')) seen := by
+        change traceStage3Returns (n + 1) f.toStage3State seen = traceStage3Returns n f'.toStage3State seen
+        conv => lhs; unfold traceStage3Returns
+        dsimp only; rw [hSt]; rfl
+      rw [hTr]
+      refine s3ProbeRun_sound tA tB n (.inr f') seen r
+        ⟨hInv', hL, h2.trans hInv.2.2.1, h4.trans hInv.2.2.2.1, ?_⟩ h
+      rw [h8, h9, hA, hB, hC, hD]; exact hInv.2.2.2.2
+    | none =>
+      rw [hs] at h; dsimp only at h
+      cases he : s3Enter f with
+      | none => rw [he] at h; cases h
+      | some u =>
+        rw [he] at h
+        have ⟨hSt, hP⟩ := s3Enter_refines f u hInv.1 he
+        have hTr : traceStage3Returns (n + 1) (s3ProbeState (.inr f)) seen =
+            traceStage3Returns n (s3ProbeState (.inl u)) (seen ++ [observeStage3Return u.toStage3State]) := by
+          change traceStage3Returns (n + 1) f.toStage3State seen = traceStage3Returns n u.toStage3State _
+          conv => lhs; unfold traceStage3Returns
+          dsimp only; rw [hSt]; rfl
+        rw [hTr]
+        exact s3ProbeRun_sound tA tB n (.inl u) _ r
+          ⟨⟨hP ▸ hInv.2.2.1, hP ▸ hInv.2.2.2.1, hP ▸ hInv.2.2.2.2⟩, hP ▸ hInv.1.1⟩ h
+
+/-- Memory of the isolation probe at reset and after the boot code. -/
+private def s3ProbePages0 : Stage3Pages :=
+  s3PagesReset (fastRomPage s3ProbeATree) (fastRomPage s3ProbeBTree)
+    (pageWriteU64 zeroPage 0x018 PTE_DOMA_DATA)
+
+private def s3ProbePages : Stage3Pages :=
+  s3PagesBoot (fastRomPage s3ProbeATree) (fastRomPage s3ProbeBTree)
+    (pageWriteU64 zeroPage 0x018 PTE_DOMA_DATA)
+
+private theorem stage3ProbeState_eq :
+    stage3ProbeState bootStage3SuperoptRom = (s3ResetState s3ProbePages0).toStage3State := by
+  refine stage3State_eq_of_check _ _ rfl ?_
+  change writeU64 (initStage3Mem bootStage3SuperoptRom probeDomAPayload probeDomBPayload)
+    (DOMB_L0_ADDR + 24#64) PTE_DOMA_DATA = _
+  rw [initStage3Mem_eq_mkPageMem probeDomAPayload probeDomBPayload s3ProbeATree s3ProbeBTree
+      s3ProbeATree_get s3ProbeBTree_get (by decide) (by decide)]
+  exact mkPageMem_writeU64 (s3Pages0 s3ProbeATree s3ProbeBTree) (DOMB_L0_ADDR + 24#64) 13 0x018
+    PTE_DOMA_DATA rfl (by decide) (by decide) rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_boot :
+    verifyStage3Trace 81 (s3ResetState s3ProbePages0).toStage3State true 0 =
+      (true, 0, (s3BootState s3ProbePages).toStage3State) :=
+  s3FastRun_verifyTrace 81 _ _ true 0 ⟨rfl, Or.inl rfl⟩ rfl
+
+private theorem s3_probe_enter :
+    traceStage3Returns 1 (s3BootState s3ProbePages).toStage3State [] =
+      ([⟨0x2000#64, SATP_DOMA, []⟩], (s3EnterA s3ProbePages).toStage3State) := by
+  unfold traceStage3Returns; dsimp only
+  rw [show stepStage3 (s3BootState s3ProbePages).toStage3State = (s3EnterA s3ProbePages).toStage3State from
+    s3_enterA_step _ _ _]
+  rfl
+
+private theorem s3_probe_chain {m n : Nat} {seen seen1 : List Stage3Return}
+    {s s1 : Sum S3UState S3FastState} {r : List Stage3Return × Stage3State}
+    (h1 : s3ProbeRun s3ProbeATree s3ProbeBTree m (seen, s) = some (seen1, s1))
+    (h2 : s3ProbeInv s3ProbeATree s3ProbeBTree s1 → traceStage3Returns n (s3ProbeState s1) seen1 = r)
+    (hInv : s3ProbeInv s3ProbeATree s3ProbeBTree s) :
+    traceStage3Returns (m + n) (s3ProbeState s) seen = r := by
+  have h := s3ProbeRun_sound s3ProbeATree s3ProbeBTree m s seen (seen1, s1) hInv h1
+  rw [traceStage3Returns_add, h.1]
+  exact h2 h.2
+
+/-- Checkpoints of the probe run: Domain A after its refused call, the trap of its `ecall` with every
+    register in use, the five entries into Domain B, and the halted machine. -/
+private def s3P1 : S3UState :=
+  { isDomB := false, pcIdx := 2, regs := ((zeroRegFile.set 10#5 0xFFFFFFFFFFFFFFFF#64).set 17#5 4#64), pages := s3ProbePages
+  , mepc := 0x2008#64, mcause := 8#64, mtval := 0#64, mcycle := 105, mmuWalks := 2, uartTx := expectedUartStage3.take 0 }
+
+private def s3P2T : S3FastState :=
+  { s3BootState s3ProbePages with
+    pcIdx    := 82
+    regs     :=
+                  ⟨⟨⟨⟨⟨0#64, 0x101#64⟩, ⟨0x102#64, 0x103#64⟩⟩,
+                  ⟨⟨0x104#64, 0x105#64⟩, ⟨0x106#64, 0x107#64⟩⟩⟩,
+                  ⟨⟨⟨0x108#64, 0x109#64⟩, ⟨STAGE3_PROBE_MSG, 0x10B#64⟩⟩,
+                  ⟨⟨0x10C#64, 0x10D#64⟩, ⟨0x10E#64, 0x10F#64⟩⟩⟩⟩,
+                  ⟨⟨⟨⟨0x110#64, 3#64⟩, ⟨0x112#64, 0x113#64⟩⟩,
+                  ⟨⟨0x114#64, 0x115#64⟩, ⟨0x116#64, 0x117#64⟩⟩⟩,
+                  ⟨⟨⟨0x118#64, 0x119#64⟩, ⟨0x11A#64, 0x11B#64⟩⟩,
+                  ⟨⟨0x11C#64, 0x11D#64⟩, ⟨0x11E#64, 0x11F#64⟩⟩⟩⟩⟩
+    mepc     := 0x20A0#64
+    mcause   := 8#64
+    mcycle   := 144
+    mmuWalks := 41 }
+
+private def s3ProbePages2 : Stage3Pages :=
+  { s3ProbePages with
+    p1 := pageWriteU64 (pageWriteU64 s3ProbePages.p1 0x040 STAGE3_PROBE_MSG) 0x048 0#64 }
+
+private def s3P2 : S3UState :=
+  { isDomB := true, pcIdx := 0, regs := zeroRegFile, pages := s3ProbePages2
+  , mepc := 0x4000#64, mcause := 8#64, mtval := 0#64, mcycle := 229, mmuWalks := 41, uartTx := expectedUartStage3.take 4 }
+
+private def s3P3 : S3UState :=
+  { isDomB := true, pcIdx := 3, regs := ((zeroRegFile.set 10#5 0xFFFFFFFFFFFFFFFF#64).set 17#5 3#64), pages := s3ProbePages2
+  , mepc := 0x400C#64, mcause := 8#64, mtval := 0#64, mcycle := 253, mmuWalks := 44, uartTx := expectedUartStage3.take 4 }
+
+private def s3P4 : S3UState :=
+  { isDomB := true, pcIdx := 5, regs := ((zeroRegFile.set 10#5 0xFFFFFFFFFFFFFFFF#64).set 17#5 5#64), pages := s3ProbePages2
+  , mepc := 0x4014#64, mcause := 8#64, mtval := 0#64, mcycle := 276, mmuWalks := 46, uartTx := expectedUartStage3.take 4 }
+
+private def s3P5 : S3UState :=
+  { isDomB := true, pcIdx := 8, regs := ((zeroRegFile.set 10#5 1#64).set 17#5 4#64), pages := s3ProbePages2
+  , mepc := 0x4020#64, mcause := 8#64, mtval := 0#64, mcycle := 335, mmuWalks := 49, uartTx := expectedUartStage3.take 8 }
+
+private def s3P6 : S3UState :=
+  { isDomB := true, pcIdx := 10, regs := (zeroRegFile.set 17#5 4#64), pages := s3ProbePages2
+  , mepc := 0x4028#64, mcause := 8#64, mtval := 0#64, mcycle := 391, mmuWalks := 51, uartTx := expectedUartStage3.take 12 }
+
+private def s3P7 : S3FastState :=
+  { s3BootState s3ProbePages2 with
+    pcIdx    := 197
+    regs     := (zeroRegFile.set 5#5 0xFFFFFFFFFFFFFFFE#64).set 17#5 4#64
+    mepc     := 0x4028#64
+    mcause   := 3#64
+    satp     := SATP_DOMB
+    mcycle   := 400
+    mmuWalks := 52
+    uartTx   := expectedUartStage3.take 12
+    halted   := true }
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_1 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 23 (expectedProbeReturns.take 1, .inl (s3EnterA s3ProbePages)) =
+      some (expectedProbeReturns.take 2, .inl s3P1) := rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_2 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 39 (expectedProbeReturns.take 2, .inl s3P1) =
+      some (expectedProbeReturns.take 2, .inr s3P2T) := rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_3 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 85 (expectedProbeReturns.take 2, .inr s3P2T) =
+      some (expectedProbeReturns.take 3, .inl s3P2) := rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_4 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 24 (expectedProbeReturns.take 3, .inl s3P2) =
+      some (expectedProbeReturns.take 4, .inl s3P3) := rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_5 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 23 (expectedProbeReturns.take 4, .inl s3P3) =
+      some (expectedProbeReturns.take 5, .inl s3P4) := rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_6 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 59 (expectedProbeReturns.take 5, .inl s3P4) =
+      some (expectedProbeReturns.take 6, .inl s3P5) := rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_7 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 56 (expectedProbeReturns.take 6, .inl s3P5) =
+      some (expectedProbeReturns.take 7, .inl s3P6) := rfl
+
+set_option maxRecDepth 32768 in
+private theorem s3_probe_8 :
+    s3ProbeRun s3ProbeATree s3ProbeBTree 19 (expectedProbeReturns.take 7, .inl s3P6) =
+      some (expectedProbeReturns.take 7, .inr s3P7) := rfl
+
+private theorem s3_probe_trace :
+    traceStage3Returns (23 + (39 + (85 + (24 + (23 + (59 + (56 + (19 + 0))))))))
+        (s3ProbeState (.inl (s3EnterA s3ProbePages))) (expectedProbeReturns.take 1) =
+      (expectedProbeReturns.take 7, s3ProbeState (.inr s3P7)) := by
+  refine s3_probe_chain s3_probe_1 (fun h1 => ?_) ⟨⟨rfl, rfl, s3PtOk_boot _ _ _⟩, rfl⟩
+  refine s3_probe_chain s3_probe_2 (fun h2 => ?_) h1
+  refine s3_probe_chain s3_probe_3 (fun h3 => ?_) h2
+  refine s3_probe_chain s3_probe_4 (fun h4 => ?_) h3
+  refine s3_probe_chain s3_probe_5 (fun h5 => ?_) h4
+  refine s3_probe_chain s3_probe_6 (fun h6 => ?_) h5
+  refine s3_probe_chain s3_probe_7 (fun h7 => ?_) h6
+  exact s3_probe_chain s3_probe_8 (fun _ => rfl) h7
+
+private theorem stage3_superopt_isolation_ok :
+    passesStage3Isolation bootStage3SuperoptRom = true := by
+  unfold passesStage3Isolation
+  rw [stage3ProbeState_eq, show STAGE3_PROBE_FUEL = 81 + (1 + (23 + (39 + (85 + (24 + (23 + (59 + (56 + (19 + 0))))))))) from rfl,
+      traceStage3Returns_add, traceStage3Returns_of_verify 81 _ _ true true 0 [] s3_probe_boot,
+      traceStage3Returns_add, s3_probe_enter,
+      show traceStage3Returns _ (s3EnterA s3ProbePages).toStage3State [⟨0x2000#64, SATP_DOMA, []⟩] = _ from
+        s3_probe_trace]
+  decide
+
+private theorem stage3_superopt_boot_ok :
+    passesStage3Boot bootStage3SuperoptRom 330 = true := by
+  unfold passesStage3Boot
   dsimp only
   rw [s3_boot_trace]
   decide
+
+/-- The facts about the booted machine that the two corollaries below use. They come from the boot
+    run alone, so the proofs of the corollaries do not depend on the isolation probe. -/
+private theorem stage3_superopt_booted :
+    let st := runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload)
+    stage3PmpActive st ∧ stage3DomBPtValid st ∧ st.satp = SATP_DOMB :=
+  have h := passesStage3Boot_unpack bootStage3SuperoptRom 330 stage3_superopt_boot_ok
+  ⟨h.2.2.1, h.2.2.2.1, h.2.2.2.2.2.2.2.1⟩
+
+private theorem stage3_superopt_contract_ok :
+    passesStage3Contract bootStage3SuperoptRom 330 = true := by
+  unfold passesStage3Contract
+  rw [stage3_superopt_boot_ok, stage3_superopt_isolation_ok]; rfl
 
 /-- Stage-3 Headline Theorem 1 (`stage3_baseline_boots_ok`):
     Baseline Stage-3 ROM (297 insns / 1188 B / 353 cycles) boots live 3-level Sv39 page tables
@@ -5057,7 +5763,10 @@ private theorem stage3_superopt_contract_ok :
     verifies authentic MAC (`"MAC_"`), rejects 1-bit tamper (`"REJ_"`), traps cross-domain Sv39
     Load Page Fault (`mcause = 13`, `"MMU_"`), traps adversarial Vault PTE at PMP1 (`mcause = 5`,
     `mtval = 0x1000`, `"OK\n"`), and halts cleanly at WFI with `mmuWalks = 23`, Vault canary `0xA5`,
-    and stored mailbox tag matching `PhysProofISA.ItsCrypto.wcMac61`. -/
+    and stored mailbox tag matching `PhysProofISA.ItsCrypto.wcMac61`.
+
+    `passesStage3Contract` also contains the isolation probe `passesStage3Isolation`: Domain B sees
+    none of Domain A's registers, and a syscall that belongs to the other domain is refused. -/
 theorem stage3_baseline_boots_ok :
     let st := runStage3 STAGE3_FUEL (mkStage3State bootStage3BaselineRom domAPayload domBPayload)
     passesStage3Contract bootStage3BaselineRom 353 = true ∧
@@ -5076,11 +5785,13 @@ theorem stage3_baseline_boots_ok :
     (readU64 st.mem STAGE3_IPC_TAG_ADDR).toNat =
       (wcMac61 STAGE3_WC_K1_FIN STAGE3_WC_K2_FIN STAGE3_IPC_MSG_FIN).val :=
   ⟨stage3_baseline_contract_ok,
-   passesStage3Contract_unpack bootStage3BaselineRom 353 stage3_baseline_contract_ok⟩
+   passesStage3Boot_unpack bootStage3BaselineRom 353
+     (Bool.and_eq_true _ _ ▸ stage3_baseline_contract_ok : _ ∧ _).1⟩
 
 /-- Stage-3 Headline Theorem 2 (`stage3_superopt_boots_ok`):
     Superoptimized Stage-3 ROM (214 insns / 856 B / 330 cycles) satisfies the exact same full
-    Stage-3 live Sv39 + ASID context-switch + `F_{2^61 - 1}` Wegman–Carter IPC contract. -/
+    Stage-3 live Sv39 + ASID context-switch + `F_{2^61 - 1}` Wegman–Carter IPC contract, including
+    the isolation probe. -/
 theorem stage3_superopt_boots_ok :
     let st := runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload)
     passesStage3Contract bootStage3SuperoptRom 330 = true ∧
@@ -5099,7 +5810,7 @@ theorem stage3_superopt_boots_ok :
     (readU64 st.mem STAGE3_IPC_TAG_ADDR).toNat =
       (wcMac61 STAGE3_WC_K1_FIN STAGE3_WC_K2_FIN STAGE3_IPC_MSG_FIN).val :=
   ⟨stage3_superopt_contract_ok,
-   passesStage3Contract_unpack bootStage3SuperoptRom 330 stage3_superopt_contract_ok⟩
+   passesStage3Boot_unpack bootStage3SuperoptRom 330 stage3_superopt_boot_ok⟩
 
 /-- Stage-3 Headline Theorem 3 (`stage3_superopt_equiv_baseline`):
     Bit-for-bit observational equivalence between `bootStage3SuperoptRom` and `bootStage3BaselineRom`
@@ -5149,9 +5860,9 @@ theorem stage3_booted_cross_domain_page_fault (va : BitVec 64) (width : Nat) (ac
     translateStage3 { stBoot with privMode := PRIV_U } va width acc = .pageFault :=
   stage3_privU_cross_domain_page_fault
     (runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload))
-    stage3_superopt_boots_ok.2.2.2.1
-    stage3_superopt_boots_ok.2.2.2.2.1
-    stage3_superopt_boots_ok.2.2.2.2.2.2.2.2.1
+    stage3_superopt_booted.1
+    stage3_superopt_booted.2.1
+    stage3_superopt_booted.2.2
     va width acc hLo hHi
 
 /-- Concrete Booted-State Corollary 2: on the actual Stage-3 booted state (in Domain B U-mode),
@@ -5165,9 +5876,9 @@ theorem stage3_booted_pmp_blocks_adversarial_vault_pte (va : BitVec 64) (width :
       (match acc with | .exec => .pageFault | _ => .accessFault) :=
   stage3_privU_pmp_blocks_vault
     (runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload))
-    stage3_superopt_boots_ok.2.2.2.1
-    stage3_superopt_boots_ok.2.2.2.2.1
-    stage3_superopt_boots_ok.2.2.2.2.2.2.2.2.1
+    stage3_superopt_booted.1
+    stage3_superopt_booted.2.1
+    stage3_superopt_booted.2.2
     va width hWidth acc hLo hHi
 
 /-! ### Section 7: Accesses That Cross a Page (Regression) -/

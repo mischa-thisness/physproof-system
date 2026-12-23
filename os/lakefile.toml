@@ -15,6 +15,7 @@ defaultTargets = [
   "PhysProofOS.SuperoptCryptoCerts",
   "PhysProofOS.SuperoptChaChaPoly",
   "PhysProofOS.Stage3Sv39Ipc",
+  "PhysProofOS.Stage3Regression",
   "PhysProofOS.Stage0LratValidation"
 ]
 
@@ -39,5 +40,6 @@ roots = [
   "PhysProofOS.SuperoptCryptoCerts",
   "PhysProofOS.SuperoptChaChaPoly",
   "PhysProofOS.Stage3Sv39Ipc",
+  "PhysProofOS.Stage3Regression",
   "PhysProofOS.Stage0LratValidation"
 ]

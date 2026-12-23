@@ -1289,8 +1289,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 17,
       "bytes": 68,
-      "verify_ms": 230.6,
-      "detail": "Phase 1: Direct lowering of firmware/src/lib.rs encode_pmp_cfg (ADDI/ORI/CSRRW chain + UART OK) [230.6ms]"
+      "verify_ms": 415.4,
+      "detail": "Phase 1: Direct lowering of firmware/src/lib.rs encode_pmp_cfg (ADDI/ORI/CSRRW chain + UART OK) [415.4ms]"
     },
     {
       "candidate": "cand1_drop_pmp_cfg",
@@ -1299,8 +1299,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 11,
       "bytes": 44,
-      "verify_ms": 226.3,
-      "detail": "Phase 1 mutant: Aggressive elimination of CSR_PMPCFG0 write -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   observe (run candRom 20 { }) = expectedBootObs is false) [226.3ms]"
+      "verify_ms": 224.7,
+      "detail": "Phase 1 mutant: Aggressive elimination of CSR_PMPCFG0 write -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   observe (run candRom 20 { }) = expectedBootObs is false) [224.7ms]"
     },
     {
       "candidate": "cand2_wrong_uart_char",
@@ -1309,8 +1309,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 12,
       "bytes": 48,
-      "verify_ms": 224.5,
-      "detail": "Phase 1 mutant: Immediate mutation ('K' 0x4B -> 'J' 0x4A) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   observe (run candRom 20 { }) = expectedBootObs is false) [224.5ms]"
+      "verify_ms": 215.9,
+      "detail": "Phase 1 mutant: Immediate mutation ('K' 0x4B -> 'J' 0x4A) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   observe (run candRom 20 { }) = expectedBootObs is false) [215.9ms]"
     },
     {
       "candidate": "superopt_csrrwi_warl",
@@ -1319,8 +1319,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 12,
       "bytes": 48,
-      "verify_ms": 396.5,
-      "detail": "Phase 1 winner: Zicsr CSRRWI 5->1 PMP fusion + 54-bit WARL NAPOT write (-29.4% size, -31.25% cycles) [396.5ms]"
+      "verify_ms": 200.6,
+      "detail": "Phase 1 winner: Zicsr CSRRWI 5->1 PMP fusion + 54-bit WARL NAPOT write (-29.4% size, -31.25% cycles) [200.6ms]"
     },
     {
       "candidate": "isolation_baseline",
@@ -1329,8 +1329,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 58,
       "bytes": 232,
-      "verify_ms": 1371.0,
-      "detail": "Stage 1 baseline: 4-entry locked PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK [1371.0ms]"
+      "verify_ms": 929.0,
+      "detail": "Stage 1 baseline: 4-entry locked PMP (0x9B9D1818) + 5-GPR scrub + U-mode vault attack trap (mcause=5) -> PMP_OK [929.0ms]"
     },
     {
       "candidate": "cand3_drop_pmp_lock",
@@ -1339,8 +1339,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 44,
       "bytes": 176,
-      "verify_ms": 458.6,
-      "detail": "Stage 1 mutant: Drops hardware L=1 lock bits on U-mode PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [458.6ms]"
+      "verify_ms": 338.8,
+      "detail": "Stage 1 mutant: Drops hardware L=1 lock bits on U-mode PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [338.8ms]"
     },
     {
       "candidate": "cand4_leak_vault_to_umode",
@@ -1349,8 +1349,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 44,
       "bytes": 176,
-      "verify_ms": 461.6,
-      "detail": "Stage 1 mutant: Grants U-mode Read on PMP1 Secret Vault (cfg1=0x19 -> vault canary exfiltrated without trap) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [461.6ms]"
+      "verify_ms": 371.9,
+      "detail": "Stage 1 mutant: Grants U-mode Read on PMP1 Secret Vault (cfg1=0x19 -> vault canary exfiltrated without trap) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [371.9ms]"
     },
     {
       "candidate": "cand5_skip_reg_scrub",
@@ -1359,8 +1359,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 42,
       "bytes": 168,
-      "verify_ms": 434.9,
-      "detail": "Stage 1 mutant: Skips pre-mret GPR scrub (prints PMP_OK but leaks secret canary 0xA5 in t1 to U-mode) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [434.9ms]"
+      "verify_ms": 289.2,
+      "detail": "Stage 1 mutant: Skips pre-mret GPR scrub (prints PMP_OK but leaks secret canary 0xA5 in t1 to U-mode) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesIsolationContract candRom = true is false) [289.2ms]"
     },
     {
       "candidate": "isolation_superopt",
@@ -1369,8 +1369,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 44,
       "bytes": 176,
-      "verify_ms": 947.5,
-      "detail": "Stage 1 winner: Shared +0x400 pmpaddr + half-shift pmpcfg0 + CSRRC MPP reuse + 2-reg scrub (-24.1% size, -23.7% cycles) [947.5ms]"
+      "verify_ms": 773.1,
+      "detail": "Stage 1 winner: Shared +0x400 pmpaddr + half-shift pmpcfg0 + CSRRC MPP reuse + 2-reg scrub (-24.1% size, -23.7% cycles) [773.1ms]"
     },
     {
       "candidate": "microkernel_baseline",
@@ -1379,8 +1379,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 96,
       "bytes": 384,
-      "verify_ms": 3180.3,
-      "detail": "Stage 2 baseline: Capability ECALL microkernel (SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap) -> SYS_OK [3180.3ms]"
+      "verify_ms": 2975.5,
+      "detail": "Stage 2 baseline: Capability ECALL microkernel (SYS_OTP_SEAL + zeroize + 3x SYS_UART_PUTC + 5/5 scrubs + Vault trap) -> SYS_OK [2975.5ms]"
     },
     {
       "candidate": "cand6_skip_ecall_scrub",
@@ -1389,8 +1389,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 72,
       "bytes": 288,
-      "verify_ms": 1501.1,
-      "detail": "Stage 2 mutant: Drops t1 scratch scrub after SYS_OTP_SEAL (prints SYS_OK but leaks Vault OTP key 0x5A into U-mode t1) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [1501.1ms]"
+      "verify_ms": 1554.5,
+      "detail": "Stage 2 mutant: Drops t1 scratch scrub after SYS_OTP_SEAL (prints SYS_OK but leaks Vault OTP key 0x5A into U-mode t1) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [1554.5ms]"
     },
     {
       "candidate": "cand7_skip_otp_zeroize",
@@ -1399,8 +1399,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 72,
       "bytes": 288,
-      "verify_ms": 1555.6,
-      "detail": "Stage 2 mutant: Omits Vault OTP slot zeroization after SYS_OTP_SEAL (leaves consumed key 0x5A in DRAM -> breaks forward secrecy) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [1555.6ms]"
+      "verify_ms": 1272.8,
+      "detail": "Stage 2 mutant: Omits Vault OTP slot zeroization after SYS_OTP_SEAL (leaves consumed key 0x5A in DRAM -> breaks forward secrecy) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [1272.8ms]"
     },
     {
       "candidate": "cand8_drop_stage2_pmp_lock",
@@ -1409,8 +1409,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 72,
       "bytes": 288,
-      "verify_ms": 405.2,
-      "detail": "Stage 2 mutant: Drops hardware L=1 lock bits on Stage-2 PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [405.2ms]"
+      "verify_ms": 401.3,
+      "detail": "Stage 2 mutant: Drops hardware L=1 lock bits on Stage-2 PMP2/PMP3 (pmpcfg0=0x1B1D1818) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesMicrokernelContract candRom = true is false) [401.3ms]"
     },
     {
       "candidate": "microkernel_superopt",
@@ -1419,8 +1419,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 72,
       "bytes": 288,
-      "verify_ms": 2820.4,
-      "detail": "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-25.0% size, -17.4% cycles) [2820.4ms]"
+      "verify_ms": 2333.3,
+      "detail": "Stage 2 winner: Shared vault ptr + 2-reg syscall handler + PC-relative AUIPC offsets + shared mret epilogue (-25.0% size, -17.4% cycles) [2333.3ms]"
     },
     {
       "candidate": "stage3_baseline",
@@ -1429,8 +1429,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 297,
       "bytes": 1188,
-      "verify_ms": 24216.0,
-      "detail": "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry locked PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK [24216.0ms]"
+      "verify_ms": 74593.1,
+      "detail": "Stage 3 baseline: 3-level Sv39 (23 walks, ASID 1->2) + 7-entry locked PMP + RV64M F_{2^61-1} Wegman-Carter IPC MAC + cross-domain PF (mcause=13) + Vault PMP trap (mcause=5) -> IPC_MAC_REJ_MMU_OK [74593.1ms]"
     },
     {
       "candidate": "cand9_drop_pmp6_lock",
@@ -1439,8 +1439,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 214,
       "bytes": 856,
-      "verify_ms": 55641.2,
-      "detail": "Stage 3 mutant: Drops hardware L=1 lock bit on PMP6 Sv39 page-table arena (0x99 -> 0x19, allowing post-boot page-table tampering) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 330 = true is false) [55641.2ms]"
+      "verify_ms": 74878.9,
+      "detail": "Stage 3 mutant: Drops hardware L=1 lock bit on PMP6 Sv39 page-table arena (0x99 -> 0x19, allowing post-boot page-table tampering) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 330 = true is false) [74878.9ms]"
     },
     {
       "candidate": "cand10_skip_stage3_scrub",
@@ -1449,8 +1449,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 214,
       "bytes": 856,
-      "verify_ms": 45059.7,
-      "detail": "Stage 3 mutant: Omits t3 GPR scrub prior to Domain A Sv39 entry (leaks M-mode page-table state into U-mode) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 330 = true is false) [45059.7ms]"
+      "verify_ms": 64798.0,
+      "detail": "Stage 3 mutant: Omits t3 GPR scrub prior to Domain A Sv39 entry (leaks M-mode page-table state into U-mode) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 330 = true is false) [64798.0ms]"
     },
     {
       "candidate": "cand11_corrupt_p61_mulhu",
@@ -1459,8 +1459,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 214,
       "bytes": 856,
-      "verify_ms": 41448.6,
-      "detail": "Stage 3 mutant: Eliminates RV64M mulhu high-product fold in F_{2^61-1} Wegman-Carter MAC kernel (produces wrong MAC tag) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 330 = true is false) [41448.6ms]"
+      "verify_ms": 58049.1,
+      "detail": "Stage 3 mutant: Eliminates RV64M mulhu high-product fold in F_{2^61-1} Wegman-Carter MAC kernel (produces wrong MAC tag) -> Lean kernel counterexample (error: Tactic `decide` proved that the proposition   passesStage3Contract candRom 330 = true is false) [58049.1ms]"
     },
     {
       "candidate": "stage3_superopt",
@@ -1469,8 +1469,8 @@
       "verification_scope": "concrete_single_trace",
       "insns": 214,
       "bytes": 856,
-      "verify_ms": 16125.8,
-      "detail": "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-27.9% size, -6.5% cycles, 330 vs 353 cyc) [16125.8ms]"
+      "verify_ms": 67083.6,
+      "detail": "Stage 3 winner: Shared wc_mac61 subroutine + fused PTE/PMP stepping + 4-byte packed UART emits (-27.9% size, -6.5% cycles, 330 vs 353 cyc) [67083.6ms]"
     }
   ]
 }
