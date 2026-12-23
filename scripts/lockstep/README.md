@@ -128,8 +128,10 @@ With `sail_riscv_sim` on `PATH`, `python3 scripts/check.py lockstep-sail` does b
 `sail.py` configures the simulator as the machine of `Stage3Isa`, puts a program into an ELF file, and turns the log into a trace.
 A few instructions outside the RAM of the program set the start state. A line of the log that it does not know is an error.
 `lean-isa` and `lean-soc` are both compared with it, under the rules with the pairs `SPECS` in `compare.py`. These say where the Lean models
-differ from the specification. Before any rule is asked, the step of the reference has to be one that its instruction can
-make, so a rule cannot hide an unrelated difference. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
+differ from the specification. Before any rule is asked, the step of each side has to be one that its instruction can
+make. A rule then checks that the Lean model does what the entry says. For loads, stores and fetches it uses a second description of
+PMP and Sv39 in `compare.py`. The other side is checked less closely: the result of an instruction that `Stage3Isa` does not have,
+for example, is not checked against `sail` for `lean-isa`. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
 lists what the comparison has shown.
 
 ## Adding another reference

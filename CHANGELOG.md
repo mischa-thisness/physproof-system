@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `lockstep.py run --sail PATH` runs `stepStage3` and `SocCore` step by step against the simulator that is built from the official Sail model. `lockstep.py roms --sail PATH` does the same with the kernel images of `os/build/`. The simulator is not part of the repository, and CI does not run it. With `sail_riscv_sim` on `PATH`, `scripts/check.py lockstep-sail` does.
   - With release 0.17.1, 1599 programs and all 11 images show no difference that `isa/DEVIATIONS.md` does not list. This is a test and no proof.
   - New entries: `mtval` holds the start of a misaligned access and not the part that faults (DEV-ISA-024), and `mcause` keeps values that are no trap numbers (DEV-ISA-025). DEV-ISA-007 and DEV-ISA-017 now name the S-mode CSRs of `SocCore`.
-  - No rule can accept a change that the instruction cannot make. The comparison also tells a UART byte 0 from no byte.
+  - A rule accepts a difference only if both steps are possible for the instruction and the Lean model does what the entry says. A second description of PMP and Sv39 in `compare.py` checks its loads, stores and fetches. The comparison also tells a UART byte 0 from no byte.
 
 ### Added & Hardened
 - **Arithmetic gate for exported proofs (`scripts/arithmetic_gate.py`, `scripts/kernel_primitives.py`, `scripts/export_proofs.py`, `scripts/test_export_proofs_gate.py`, `.github/workflows/ci-proofs.yml` — 2026-12-22):**
