@@ -481,7 +481,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.Microkernel",
         "name": "roundtrip_ecall_noninterference",
-        "property": "Stage-2 P=NP-invariant round-trip U -> ecall -> M -> mret -> U noninterference across arbitrary U-mode programs and step counts",
+        "property": "Stage-2 round-trip U -> ecall -> M -> mret -> U noninterference of the ECALL model for arbitrary U-mode programs and step counts: user mode learns only the capability mask and, if it calls SYS_OTP_SEAL, the pad byte",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_roundtrip_ni",

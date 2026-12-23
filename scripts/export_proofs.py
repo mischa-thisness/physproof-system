@@ -301,7 +301,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Stage 2",
         "module": "PhysProofOS.Microkernel",
         "decl": "PhysProofOS.Microkernel.roundtrip_ecall_noninterference",
-        "summary": "P=NP-invariant round-trip U -> ecall -> M -> mret -> U information-theoretic noninterference over arbitrary U-mode programs.",
+        "summary": "Round-trip U -> ecall -> M -> mret -> U noninterference of the Stage-2 ECALL model for arbitrary U-mode programs: user mode learns only the capability mask and, if it calls SYS_OTP_SEAL, the pad byte.",
     },
     {
         "key": "leanos_sv39_pmp",
