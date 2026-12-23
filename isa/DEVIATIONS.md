@@ -15,7 +15,12 @@ most SoC proofs. A row says so when it is about another model:
   Stage-2B theorems. `stepSecure` itself does not call it.
 - `PhysProofSoC.SocCore`: the model of the SoC core.
 - `silicon/crates/soc-wasm`: the Rust version of the SoC core. No proof connects it to the Lean
-  model; its tests compare single behaviours.
+  model.
+- `metal/tcb/vm-isa-rv64`: the emulator of the metal/ workspace. It has its own table below.
+
+CI runs `stepStage3`, `SocCore`, the Rust version and the emulator on the same programs and accepts only
+differences that are listed here ([`scripts/lockstep`](../scripts/lockstep/README.md)). That finds differences
+between the models, not differences between all of them and the specification.
 
 Status:
 
@@ -52,8 +57,23 @@ new difference gets the next free number; numbers are not reused.
 | DEV-ISA-019 | The TLB may hold old translations until `sfence.vma`. Other harts, caches and memory ordering have their own rules. | One hart with sequential memory and no TLB. A change to a page table has effect at once; `fence` and `sfence.vma` only advance `pc` (`sfence.vma` traps in U-mode). | scope | This is one allowed behaviour. A missing `sfence.vma` in the firmware would not be noticed. |
 | DEV-ISA-020 | (`stepSecure`) As above. | `stepSecure` ignores `satp`, has 4 PMP entries and has no `FENCE`, no RV64M and none of the `*w` instructions of RV64I. | scope | Stage-1 and Stage-2 theorems hold for `satp` in bare mode. `rtl_inst_refines_stepSecure` has this as a premise. |
 | DEV-ISA-021 | (`step`) As above. | `step` covers the few instructions of the first boot ROM. It stores PMP registers but does not check accesses or lock bits, and any trap ends the run. | scope | Theorems about `step` say that the boot sequence runs. They say nothing about protection. |
-| DEV-ISA-022 | (`SocCore`) Devices and extra checks on memory are up to the platform. | `SocCore` and the Rust version return 0 when a load outside M-mode reads the vault, even if PMP allows the load. In M-mode, 8-byte loads and stores from `0x10001000` to `0x10001047` reach the MAC unit and the vault zeroizer. `Stage3Isa` has neither: the load returns the memory contents, and the device addresses raise an access fault. | scope | Allowed by the specification, but `SocCore` and `Stage3Isa` differ. `isStandardStage3Step` excludes both cases by a premise. |
+| DEV-ISA-022 | (`SocCore`) Devices and extra checks on memory are up to the platform. | `SocCore` and the Rust version return 0 when a load outside M-mode reads the vault, even if PMP allows the load. In M-mode, 8-byte loads and stores from `0x10001000` to `0x10001047` reach the MAC unit and the vault zeroizer. `Stage3Isa` has neither: the load returns the memory contents, and the device addresses raise an access fault. | scope | The check for the vault looks only at the first byte of a load. A misaligned load that starts below the vault returns the vault bytes that it reaches if PMP allows it, so PMP has to protect the vault. Allowed by the specification, but `SocCore` and `Stage3Isa` differ. `isStandardStage3Step` excludes both cases by a premise. |
 | DEV-ISA-023 | (`translateSv39`) If `A` is clear, or `D` is clear on a store, the access ends in a page fault or hardware sets the bit. | `translateSv39` does not look at `A` and `D`. It also ignores the bits named in DEV-ISA-003 and DEV-ISA-004. It has no access width, so its result is about one address. | open | The model translates addresses that hardware refuses. The Stage-2B theorems that start from a successful translation therefore cover more than hardware allows. |
+
+## Differences of the emulator `vm-isa-rv64`
+
+The emulator runs the programs of `metal/`, and the fuzz test of their gates uses it as the oracle. This table lists
+where it differs from `Stage3Isa`. The emulator already does what the specification says in DEV-ISA-002,
+DEV-ISA-005b and DEV-ISA-006, and in DEV-ISA-008 for `mscratch`, `mie` and `mip`. No theorem is about it.
+
+| ID | `Stage3Isa` | Emulator | Status | Consequence |
+|---|---|---|---|---|
+| DEV-VM-001 | Has `divu`, `remu`, `subw`, `sllw`, `srlw`, `sraw`, `slliw`, `srliw`, `sraiw`, `csrrsi`, `csrrci` and `sfence.vma`. | They are illegal instructions, as are the nine of DEV-ISA-013. | scope | A program that contains one traps. The emulator is not a complete RV64I machine. |
+| DEV-VM-002 | Has S-mode as a privilege level. | Only M-mode and U-mode. `mret` with `MPP = 1` or `2` enters U-mode. | scope | The programs of `metal/` do not use S-mode. A machine without S-mode cannot hold these values in `MPP`. |
+| DEV-VM-003 | Translates addresses under Sv39. | `satp` can be written and read, but addresses are never translated. | scope | Only PMP protects memory in the emulator. A machine without address translation reads 0 from `satp`. |
+| DEV-VM-004 | The UART is one transmit register at `0x10000000`. | The UART covers 4 KiB from `0x10000000`, takes accesses of every width, returns what was written to its first 8 registers, and reports an empty transmit queue in register 5. | scope | Up to the platform. |
+| DEV-VM-005 | `misa` reports I, S and U, and `minstret` counts steps. | Both read 0. | open | 0 is allowed for `misa`, not for `minstret` after an instruction. The programs of `metal/` read neither. |
+| DEV-VM-006 | `ebreak` sets `mtval` to 0. | `ebreak` sets `mtval` to its own address. | scope | The specification allows both. |
 
 ## Choices that the specification leaves open
 
@@ -72,6 +92,6 @@ differently.
 
 ## What would close the open points
 
-A lockstep comparison with the Sail model and Spike, instruction by instruction and for each boot
-ROM, would find differences that are missing here. The open rows above are the differences it is
-expected to report.
+A comparison with the official Sail model, instruction by instruction, would find differences that are missing
+here. The open rows of the first table are the differences it is expected to report. The lockstep test has a trace format and
+an option for such a reference, but no comparison with one has been made yet.

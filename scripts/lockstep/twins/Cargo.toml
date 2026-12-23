@@ -1,0 +1,18 @@
+[package]
+name = "lockstep-twins"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Traces of the two Rust machine models for the lockstep test"
+
+[workspace]
+
+[dependencies]
+physproof-soc-wasm = { path = "../../../silicon/crates/soc-wasm" }
+vm-isa-rv64 = { path = "../../../metal/tcb/vm-isa-rv64" }
+
+[profile.release]
+opt-level = 2
+overflow-checks = true
+debug = "line-tables-only"

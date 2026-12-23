@@ -180,6 +180,11 @@ impl Rv64Emulator {
         self.ram.get(off).copied()
     }
 
+    /// All of physical DRAM, starting at `0x8000_0000` (test inspection helper).
+    pub fn ram(&self) -> &[u8] {
+        &self.ram
+    }
+
     /// Access all bytes transmitted via NS16550A UART0 (`0x1000_0000`).
     pub fn uart_output(&self) -> &[u8] {
         &self.uart_tx
