@@ -15,7 +15,7 @@ most SoC proofs. A row says so when it is about another model:
   Stage-2B theorems. `stepSecure` itself does not call it.
 - `PhysProofSoC.SocCore`: the model of the SoC core.
 - `silicon/crates/soc-wasm`: the Rust version of the SoC core. No proof connects it to the Lean
-  model.
+  model. Its UART log keeps the first 65,536 bytes; `SocCore` keeps all.
 - `metal/synth/vm-rv64-emu`: the emulator of the metal/ workspace. It has its own table below.
 
 CI runs `stepStage3`, `SocCore`, the Rust version and the emulator on the same programs and accepts only
@@ -52,7 +52,7 @@ new difference gets the next free number; numbers are not reused.
 | DEV-ISA-013 | The M extension has 13 instructions on RV64. | `Stage3Isa` decodes `mul`, `mulhu`, `divu` and `remu`. The other nine (`mulh`, `mulhsu`, `div`, `rem`, `mulw`, `divw`, `divuw`, `remw`, `remuw`) are illegal there, but `SocCore` and the Rust version execute them. `misa` does not report M. | open | The refinement theorems exclude the nine words by a premise. No theorem says what they compute in `SocCore`. Compiled code that contains one traps in `Stage3Isa`. |
 | DEV-ISA-014 | S-mode has `sstatus`, `stvec`, `sscratch`, `sepc`, `scause`, `stval` and `sret`. | `Stage3Isa` has S-mode as a privilege level only: these CSRs read 0 and `sret` is illegal. `SocCore` and the Rust version have them. All traps go to M-mode, since there is no `medeleg`. | open | No theorem covers an S-mode kernel that handles traps. The refinement theorems exclude these CSRs and `sret` by a premise. |
 | DEV-ISA-015 | Interrupts. | Not modelled. `wfi` in M-mode or S-mode stops the machine (`halted`). | scope | No theorem covers a trap that comes from outside the program. In the boot theorems `wfi` marks the end of the run. |
-| DEV-ISA-016 | A trap jumps to the address in `mtvec`, also if it is 0. | If `mtvec = 0`, the machine stops (`trapped`). | open | A trap before the firmware has set `mtvec` ends the run in the model. The Stage-3 boot theorem states `trapped = false`, so this does not happen in it. |
+| DEV-ISA-016 | A trap jumps to the address in `mtvec`, also if it is 0. | If `mtvec = 0`, the machine stops (`trapped`): `mepc`, `mcause` and `mtval` hold the trap, and no further step changes the state. The Rust version and the emulator do the same. | open | A trap before the firmware has set `mtvec` ends the run in the model. The Stage-3 boot theorem states `trapped = false`, so this does not happen in it. |
 | DEV-ISA-017 | `satp`, `mstatus`, `mepc` and `mtvec` are WARL. A `satp` write with an unsupported mode has no effect, `MPP` cannot hold an unsupported mode, the bits of `mstatus` for features that the machine does not have are read-only, and the low two bits of `mepc` read as zero without the C extension. | Values were stored as written, also `sstatus`, `stvec` and `sepc` in `SocCore`. `mret` with `MPP = 2` entered privilege mode 2. Now a write stores a legal value, the same one as in the Sail model (`legalSatp`, `legalMstatus`, `legalEpc`, `legalTvec`). `CsrLegal` holds after reset (`csrLegal_reset`) and in every state that a program reaches (`runStage3_csrLegal`). | fixed | Theorems over arbitrary CSR values still cover states that hardware cannot reach. |
 | DEV-ISA-018 | `mcycle` counts clock cycles and `minstret` counts retired instructions. Both can be written. | Both read the same counter. It advances by one per step, including steps that trap. Writes are ignored. | open | Theorems about `mcycle` count steps of the model, not clock cycles. |
 | DEV-ISA-019 | The TLB may hold old translations until `sfence.vma`, and with them the results of older PMP checks. Other harts, caches and memory ordering have their own rules. | One hart with sequential memory and no TLB. A change to a page table or to PMP has effect at once; `fence` and `sfence.vma` only advance `pc` (`sfence.vma` traps in U-mode). | scope | This is one allowed behaviour. A missing `sfence.vma` in the firmware, after a change to a page table or to PMP, would not be noticed. |
@@ -67,18 +67,20 @@ new difference gets the next free number; numbers are not reused.
 ## Differences of the emulator `vm-rv64-emu`
 
 The emulator runs the programs of `metal/`, and the fuzz test of their gates uses it as the oracle. This table lists
-where it differs from `Stage3Isa`. The emulator already does what the specification says in DEV-ISA-008 for `mscratch`,
-`mie` and `mip`. No theorem is about it.
+where it differs from `Stage3Isa`. For DEV-ISA-008, `mscratch` holds every value in the emulator, `mie` keeps only the bits
+3, 7 and 11, and `mip` is always 0. These are legal values for a machine without S-mode (DEV-VM-002), and the Sail model
+without S-mode gives the same. No theorem is about the emulator.
 
 | ID | `Stage3Isa` | Emulator | Status | Consequence |
 |---|---|---|---|---|
 | DEV-VM-001 | Has `divu`, `remu`, `subw`, `sllw`, `srlw`, `sraw`, `slliw`, `srliw`, `sraiw`, `csrrsi`, `csrrci` and `sfence.vma`. | They are illegal instructions, as are the nine of DEV-ISA-013. | scope | A program that contains one traps. The emulator is not a complete RV64I machine. |
-| DEV-VM-002 | Has S-mode as a privilege level. | Only M-mode and U-mode. `mret` with `MPP = 1` enters U-mode. | scope | The programs of `metal/` do not use S-mode. A machine without S-mode cannot hold this value in `MPP`. |
+| DEV-VM-002 | Has S-mode as a privilege level. | Only M-mode and U-mode. `mret` with `MPP = 1` enters U-mode. | scope | The programs of `metal/` do not use S-mode. A machine without S-mode cannot hold this value in `MPP`. The emulator also accepts the addresses of the S-mode CSRs and of `medeleg` and `mideleg`, which do not exist on such a machine. |
 | DEV-VM-003 | Translates addresses under Sv39. | `satp` can be written and read, but addresses are never translated. | scope | Only PMP protects memory in the emulator. A machine without address translation reads 0 from `satp`. |
 | DEV-VM-004 | The UART is one transmit register at `0x10000000`. | The UART covers 4 KiB from `0x10000000`, takes accesses of every width, returns what was written to its first 8 registers, and reports an empty transmit queue in register 5. | scope | Up to the platform. |
 | DEV-VM-005 | `misa` reports I, S and U, and `minstret` counts steps. | Both read 0. | open | 0 is allowed for `misa`, not for `minstret` after an instruction. The programs of `metal/` read neither. |
 | DEV-VM-006 | `ebreak` sets `mtval` to 0. | `ebreak` sets `mtval` to its own address. | scope | The specification allows both. |
 | DEV-VM-007 | `mstatus` is `0xa00001800` after reset: `MPP = 3`, 64-bit S-mode and U-mode. | `mstatus` is 0 after reset. | scope | The specification fixes only `MIE`, `MPRV` and `MBE` after reset, and they are 0 in both. The lockstep test starts the emulator with the value of `Stage3Isa`, so it does not show this. |
+| DEV-VM-008 | RAM is 64 KiB from `0x80000000`. | RAM is 256 KiB by default. | scope | Up to the platform. The lockstep test creates the emulator with 64 KiB, so it does not show this. |
 
 ## Differences of the setup of the Sail simulator
 
