@@ -106,6 +106,9 @@ pub struct Rv64Emulator {
     pub pc: u64,
     pub priv_mode: PrivMode,
     pub cycles: u64,
+    /// Set by `wfi` in M-mode and by a trap while `mtvec` is 0. The machine then makes no further step.
+    /// A host that starts another program on the same machine sets it to `None`.
+    pub stopped: Option<HaltReason>,
 
     // Machine-mode CSRs.
     pub mstatus: u64,
@@ -174,6 +177,7 @@ impl Rv64Emulator {
             pc: STAGE0_MONITOR_BASE,
             priv_mode: PrivMode::Machine,
             cycles: 0,
+            stopped: None,
             mstatus: 0,
             mie: 0,
             mtvec: 0,
@@ -281,6 +285,7 @@ impl Rv64Emulator {
         self.regs[crate::decode::reg::A0 as usize] = a0_input;
         self.regs[crate::decode::reg::A1 as usize] = a1_input;
         self.mtvec = 0;
+        self.stopped = None;
         self.run(max_cycles)
     }
 
@@ -306,8 +311,11 @@ impl Rv64Emulator {
     }
 
     /// Execute a single cycle-accurate RV64IM instruction.
-    /// Returns `Some(HaltReason)` if execution should terminate.
+    /// Returns `Some(HaltReason)` if execution should terminate. A machine that has stopped gives the same reason again.
     pub fn step(&mut self) -> Option<HaltReason> {
+        if self.stopped.is_some() {
+            return self.stopped;
+        }
         let pc = self.pc;
         self.cycles = self.cycles.wrapping_add(1);
 
@@ -603,7 +611,8 @@ impl Rv64Emulator {
                 }
                 self.pc = next_pc;
                 self.regs[0] = 0;
-                return Some(HaltReason::MmodeWfi);
+                self.stopped = Some(HaltReason::MmodeWfi);
+                return self.stopped;
             }
         }
 
@@ -632,19 +641,21 @@ impl Rv64Emulator {
 
     fn raise_trap(&mut self, cause: TrapCause, tval: u64) -> Option<HaltReason> {
         let pc = self.pc;
-        if self.mtvec == 0 {
-            if cause == TrapCause::EnvCallFromUmode {
-                return Some(HaltReason::UmodeEcall {
-                    syscall_id: self.reg(crate::decode::reg::A7),
-                    exit_code: self.reg(crate::decode::reg::A0),
-                });
-            }
-            return Some(HaltReason::Trap { cause, pc, tval });
-        }
-
         self.mepc = pc;
         self.mcause = cause as u64;
         self.mtval = tval;
+        if self.mtvec == 0 {
+            self.stopped = Some(if cause == TrapCause::EnvCallFromUmode {
+                HaltReason::UmodeEcall {
+                    syscall_id: self.reg(crate::decode::reg::A7),
+                    exit_code: self.reg(crate::decode::reg::A0),
+                }
+            } else {
+                HaltReason::Trap { cause, pc, tval }
+            });
+            return self.stopped;
+        }
+
         let old_mie = (self.mstatus >> 3) & 1;
         let prev_priv = self.priv_mode as u64;
         self.mstatus &= !((1 << 3) | (1 << 7) | (0b11 << 11));
@@ -683,13 +694,14 @@ impl Rv64Emulator {
     pub fn write_csr_mmode(&mut self, addr: u16, val: u64) {
         match addr {
             csr::MSTATUS => self.mstatus = legal_mstatus(self.mstatus, val),
-            csr::MIE => self.mie = val,
+            // Without S-mode only the enable bits of the M-mode interrupts exist, and no bit of `mip` can be written.
+            csr::MIE => self.mie = val & 0x888,
             csr::MTVEC => self.mtvec = legal_mtvec(self.mtvec, val),
             csr::MSCRATCH => self.mscratch = val,
             csr::MEPC => self.mepc = val & !0b11,
             csr::MCAUSE => self.mcause = val,
             csr::MTVAL => self.mtval = val,
-            csr::MIP => self.mip = val,
+            csr::MIP => {}
             csr::SATP => self.satp = legal_satp(self.satp, val),
             csr::PMPCFG0 => {
                 let mut next = self.pmpcfg0;
