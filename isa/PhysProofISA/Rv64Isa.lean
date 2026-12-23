@@ -1,3 +1,4 @@
+import PhysProofISA.Bits
 /-!
 # PhysProofISA.Rv64Isa — Formal RISC-V `rv64gc` (RV64I + Zicsr + 4-Entry Locked PMP + NS16550A UART)
 
@@ -755,33 +756,13 @@ def pmpSplitsDword (st : SecureState) (base : BitVec 64) : Bool :=
 theorem pmpEntryMatch_dword (cfg : BitVec 8) (prev cur pa : BitVec 64)
     (hA : (cfg >>> 3) &&& 3#8 = 0#8 ∨ (cfg >>> 3) &&& 3#8 = 3#8) (hAl : pa &&& 7#64 = 0#64) :
     pmpEntryMatch cfg prev cur (pa + 4#64) = pmpEntryMatch cfg prev cur pa := by
+  have hNapot : napotMatch cur (pa + 4#64) = napotMatch cur pa := by
+    unfold napotMatch; dsimp only
+    rw [Bits.napot_dword cur pa hAl]
+  unfold pmpEntryMatch; dsimp only
   rcases hA with h | h
-  · simp [pmpEntryMatch, h]
-  · have hAnd : pa &&& 4#64 = 0#64 := by
-      rw [show 4#64 = 7#64 &&& 4#64 from by decide, ← BitVec.and_assoc, hAl, BitVec.zero_and]
-    have hBit0 : (cur + 1#64)[0] = !cur[0] := by
-      simp only [← BitVec.getLsbD_eq_getElem, BitVec.getLsbD, Nat.testBit_zero, BitVec.toNat_add,
-        BitVec.toNat_ofNat]
-      by_cases hc : cur.toNat % 2 = 1
-      · rw [decide_eq_true hc, Bool.not_true, decide_eq_false (by omega)]
-      · rw [decide_eq_false hc, Bool.not_false, decide_eq_true (by omega)]
-    have h4 : ∀ i, i < 64 → i ≠ 2 → (4#64).getLsbD i = false := by decide
-    have hNapot : napotMatch cur (pa + 4#64) = napotMatch cur pa := by
-      unfold napotMatch
-      split
-      · rfl
-      · dsimp only
-        congr 1
-        rw [BitVec.add_eq_or_of_and_eq_zero _ _ hAnd]
-        apply BitVec.eq_of_getLsbD_eq
-        intro i hi
-        simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor, BitVec.getLsbD_or, BitVec.getLsbD_not,
-          BitVec.getLsbD_shiftLeft, hi, decide_true, Bool.true_and]
-        by_cases h2 : i = 2
-        · subst h2
-          simp [hBit0]
-        · rw [h4 i hi h2, Bool.or_false]
-    simp [pmpEntryMatch, h, hNapot]
+  · rw [h]; rfl
+  · rw [h]; exact hNapot
 
 /-- Multi-byte PMP check: every byte of a `1/2/4/8`-byte access must satisfy PMP, and an aligned
     8-byte access must not be split between entries. -/
@@ -1173,7 +1154,7 @@ def runUmode : Nat → SecureState → SecureState
 theorem jumpMisaligned_eq_false_iff (a : BitVec 64) :
     jumpMisaligned a = false ↔ a.toNat % 4 = 0 := by
   have h3 : (a &&& 3#64).toNat = a.toNat % 4 := by
-    rw [BitVec.toNat_and]; exact Nat.and_two_pow_sub_one_eq_mod a.toNat 2
+    exact Bits.and_three a.toNat
   rw [jumpMisaligned, bne_eq_false_iff_eq, ← h3]
   exact ⟨fun h => by rw [h]; rfl, fun h => BitVec.eq_of_toNat_eq h⟩
 
@@ -1270,103 +1251,22 @@ theorem pmp_cfg_fusion_bv :
 theorem encJal_back4_eq : encJal 0#5 (-4#21) = encJalBack4 := by
   decide
 
-/-- Pure kernel-checked bit-vector identity (zero `ofReduceBool`): clearing low 12 bits via
-    `&&& 0xFFFFFFFFFFFFF000#64` equals `(x.toNat / 4096) * 4096`. -/
-private theorem bv64_and_mask4k_toNat (x : BitVec 64) :
-    (x &&& 0xFFFFFFFFFFFFF000#64).toNat = (x.toNat / 4096) * 4096 := by
-  have hEq : (x &&& 0xFFFFFFFFFFFFF000#64) = (x >>> 12) <<< 12 := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi]
-    by_cases hlt : i < 12
-    · have hmask : (0xFFFFFFFFFFFFF000#64).getLsbD i = false := by
-        have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨
-               i = 6 ∨ i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 := by omega
-        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-      have hge : ¬ (12 ≤ i) := by omega
-      simp [hmask, hge]
-    · have hge : 12 ≤ i := by omega
-      have hmask : (0xFFFFFFFFFFFFF000#64).getLsbD i = true := by
-        have hnot : (0xFFFFFFFFFFFFF000#64) = ~~~(0xFFF#64) := by decide
-        rw [hnot, BitVec.getLsbD_not]
-        have hpow : 4096 ≤ 2 ^ i := by
-          have : 2 ^ 12 ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
-          omega
-        have hzero : (0xFFF#64)[i] = false := by
-          rw [BitVec.getElem_eq_testBit_toNat]
-          exact Nat.testBit_lt_two_pow (by change 4095 < 2 ^ i; omega)
-        simp [hi, hzero]
-      simp [hmask, hge]
-  rw [hEq]
-  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight,
-             Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]
-  have hlt : x.toNat < 2 ^ 64 := x.isLt
-  have hmul : x.toNat / 2 ^ 12 * 2 ^ 12 < 2 ^ 64 := by omega
-  rw [Nat.mod_eq_of_lt hmul]
-
-private theorem napot_4k_iff_toNat (a c : BitVec 64) :
-    (((a ^^^ c) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) =
-      decide (a.toNat / 4096 = c.toNat / 4096) := by
-  have hdist : (a ^^^ c) &&& 0xFFFFFFFFFFFFF000#64 =
-      (a &&& 0xFFFFFFFFFFFFF000#64) ^^^ (c &&& 0xFFFFFFFFFFFFF000#64) := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor]
-    cases a.getLsbD i <;> cases c.getLsbD i <;> cases (0xFFFFFFFFFFFFF000#64).getLsbD i <;> rfl
-  rw [hdist]
-  cases h : ((a &&& 0xFFFFFFFFFFFFF000#64) ^^^ (c &&& 0xFFFFFFFFFFFFF000#64) == 0#64)
-  · symm
-    rw [decide_eq_false_iff_not]
-    intro hdiv
-    have htoNat : (a &&& 0xFFFFFFFFFFFFF000#64).toNat = (c &&& 0xFFFFFFFFFFFFF000#64).toNat := by
-      rw [bv64_and_mask4k_toNat, bv64_and_mask4k_toNat, hdiv]
-    have heq : (a &&& 0xFFFFFFFFFFFFF000#64) = (c &&& 0xFFFFFFFFFFFFF000#64) :=
-      BitVec.eq_of_toNat_eq htoNat
-    rw [heq, BitVec.xor_self] at h
-    simp at h
-  · symm
-    rw [decide_eq_true_eq]
-    have hzero : (a &&& 0xFFFFFFFFFFFFF000#64) ^^^ (c &&& 0xFFFFFFFFFFFFF000#64) = 0#64 :=
-      beq_iff_eq.mp h
-    have heq : (a &&& 0xFFFFFFFFFFFFF000#64) = (c &&& 0xFFFFFFFFFFFFF000#64) :=
-      BitVec.xor_eq_zero_iff.mp hzero
-    have htoNat : (a &&& 0xFFFFFFFFFFFFF000#64).toNat = (c &&& 0xFFFFFFFFFFFFF000#64).toNat :=
-      congrArg BitVec.toNat heq
-    rw [bv64_and_mask4k_toNat, bv64_and_mask4k_toNat] at htoNat
-    omega
-
 /-- Pure kernel-checked proofs (zero `ofReduceBool`): Stage-1 4 KB NAPOT entries match exact intervals. -/
 theorem stage1_napot0_iff (a : BitVec 64) :
     napotMatch STAGE1_PMPADDR0 a = inMModeRom a := by
-  change (((a ^^^ 0x800007FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inMModeRom a
-  rw [napot_4k_iff_toNat]
-  unfold inMModeRom
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 4096 = 0x800007FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 12 52 0x80000000 0x80000FFF a 0x800007FC#64 0xFFFFFFFFFFFFF000#64 rfl rfl rfl rfl
 
 theorem stage1_napot1_iff (a : BitVec 64) :
     napotMatch STAGE1_PMPADDR1 a = inVault a := by
-  change (((a ^^^ 0x800017FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inVault a
-  rw [napot_4k_iff_toNat]
-  unfold inVault
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 4096 = 0x800017FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 12 52 0x80001000 0x80001FFF a 0x800017FC#64 0xFFFFFFFFFFFFF000#64 rfl rfl rfl rfl
 
 theorem stage1_napot2_iff (a : BitVec 64) :
     napotMatch STAGE1_PMPADDR2 a = inUCode a := by
-  change (((a ^^^ 0x800027FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inUCode a
-  rw [napot_4k_iff_toNat]
-  unfold inUCode
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 4096 = 0x800027FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 12 52 0x80002000 0x80002FFF a 0x800027FC#64 0xFFFFFFFFFFFFF000#64 rfl rfl rfl rfl
 
 theorem stage1_napot3_iff (a : BitVec 64) :
     napotMatch STAGE1_PMPADDR3 a = inUData a := by
-  change (((a ^^^ 0x800037FC#64) &&& 0xFFFFFFFFFFFFF000#64) == 0#64) = inUData a
-  rw [napot_4k_iff_toNat]
-  unfold inUData
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 4096 = 0x800037FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 12 52 0x80003000 0x80003FFF a 0x800037FC#64 0xFFFFFFFFFFFFF000#64 rfl rfl rfl rfl
 
 theorem inUCode_not_inVault (a : BitVec 64) (h : inUCode a = true) : inVault a = false := by
   simp only [inUCode, inVault, Bool.and_eq_true, Bool.and_eq_false_iff,

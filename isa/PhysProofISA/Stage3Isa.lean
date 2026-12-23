@@ -952,7 +952,7 @@ theorem pmpAllow8_eq_pmpAllowRaw_when_hi_off (priv : BitVec 2)
     pmpAllow8Raw priv pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 paddr accessMask =
       pmpAllowRaw priv pmpcfg0 a0 a1 a2 a3 paddr accessMask := by
   unfold pmpAllow8Raw pmpAllowRaw
-  simp [h4, h5, h6, h7, pmpEntryMatch]
+  rw [h4, h5, h6, h7]; rfl
 
 /-- Pure kernel-checked bit-vector identity: clearing low `k` bits equals `(x.toNat / 2^k) * 2^k`. -/
 private theorem bv64_and_not_mask_toNat (x : BitVec 64) (k : Nat) (_hk : k ≤ 64) :
@@ -986,58 +986,17 @@ private theorem bv64_and_not_mask_toNat (x : BitVec 64) (k : Nat) (_hk : k ≤ 6
   have hmul : x.toNat / 2 ^ k * 2 ^ k ≤ x.toNat := Nat.div_mul_le_self x.toNat (2 ^ k)
   rw [Nat.mod_eq_of_lt (by omega)]
 
-private theorem napot_pow2_iff_toNat (a c : BitVec 64) (k : Nat) (hk : k ≤ 64) :
-    (((a ^^^ c) &&& ~~~(BitVec.ofNat 64 (2 ^ k - 1))) == 0#64) =
-      decide (a.toNat / 2 ^ k = c.toNat / 2 ^ k) := by
-  let m := ~~~(BitVec.ofNat 64 (2 ^ k - 1))
-  have hdist : (a ^^^ c) &&& m = (a &&& m) ^^^ (c &&& m) := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor]
-    cases a.getLsbD i <;> cases c.getLsbD i <;> cases m.getLsbD i <;> rfl
-  change (((a ^^^ c) &&& m) == 0#64) = _
-  rw [hdist]
-  cases h : ((a &&& m) ^^^ (c &&& m) == 0#64)
-  · symm; rw [decide_eq_false_iff_not]
-    intro hdiv
-    have htoNat : (a &&& m).toNat = (c &&& m).toNat := by
-      dsimp only [m]
-      rw [bv64_and_not_mask_toNat a k hk, bv64_and_not_mask_toNat c k hk, hdiv]
-    have heq : (a &&& m) = (c &&& m) := BitVec.eq_of_toNat_eq htoNat
-    rw [heq, BitVec.xor_self] at h
-    simp at h
-  · symm; rw [decide_eq_true_eq]
-    have hzero : (a &&& m) ^^^ (c &&& m) = 0#64 := beq_iff_eq.mp h
-    have heq : (a &&& m) = (c &&& m) := BitVec.xor_eq_zero_iff.mp hzero
-    have htoNat : (a &&& m).toNat = (c &&& m).toNat := congrArg BitVec.toNat heq
-    dsimp only [m] at htoNat
-    rw [bv64_and_not_mask_toNat a k hk, bv64_and_not_mask_toNat c k hk] at htoNat
-    have hpos : 0 < 2 ^ k := Nat.pow_pos (by omega)
-    exact Nat.eq_of_mul_eq_mul_right hpos htoNat
-
 theorem stage3_napot4_iff (a : BitVec 64) :
     napotMatch STAGE3_PMPADDR4 a = inDomBCode a := by
-  change (((a ^^^ 0x800047FC#64) &&& ~~~(BitVec.ofNat 64 (2 ^ 12 - 1))) == 0#64) = inDomBCode a
-  rw [napot_pow2_iff_toNat a 0x800047FC#64 12 (by omega)]
-  unfold inDomBCode
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 4096 = 0x800047FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 12 52 0x80004000 0x80004FFF a 0x800047FC#64 0xFFFFFFFFFFFFF000#64 rfl rfl rfl rfl
 
 theorem stage3_napot5_iff (a : BitVec 64) :
     napotMatch STAGE3_PMPADDR5 a = inDomBData a := by
-  change (((a ^^^ 0x800057FC#64) &&& ~~~(BitVec.ofNat 64 (2 ^ 12 - 1))) == 0#64) = inDomBData a
-  rw [napot_pow2_iff_toNat a 0x800057FC#64 12 (by omega)]
-  unfold inDomBData
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 4096 = 0x800057FC % 2 ^ 64 / 4096 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 12 52 0x80005000 0x80005FFF a 0x800057FC#64 0xFFFFFFFFFFFFF000#64 rfl rfl rfl rfl
 
 theorem stage3_napot6_iff (a : BitVec 64) :
     napotMatch STAGE3_PMPADDR6 a = inStage3Pt a := by
-  change (((a ^^^ 0x8000BFFC#64) &&& ~~~(BitVec.ofNat 64 (2 ^ 15 - 1))) == 0#64) = inStage3Pt a
-  rw [napot_pow2_iff_toNat a 0x8000BFFC#64 15 (by omega)]
-  unfold inStage3Pt
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 32768 = 0x8000BFFC % 2 ^ 64 / 32768 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 15 49 0x80008000 0x8000FFFF a 0x8000BFFC#64 0xFFFFFFFFFFFF8000#64 rfl rfl rfl rfl
 
 /-- Stage-3 Hardware Defense-in-Depth: under `stage3PmpActive`, NO non-M-mode access (`PRIV_S` or
     `PRIV_U`) can EVER read, write, or execute any byte of M-mode ROM (`0x8000_0000..0x8000_0FFF`)

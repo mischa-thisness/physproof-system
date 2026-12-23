@@ -403,7 +403,7 @@ theorem runStage3_preserves_abiFrame (words : List (BitVec 32)) :
             fun a ha => (hRec.2.2.2.1 a ha).trans (congrFun hStep.2.1 a),
             sysFramePreserved_trans hStep.2.2.2.2.2.2.2.2 hRec.2.2.2.2⟩
 
-private theorem dec_ret_abi : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+private theorem dec_ret_abi : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
 private theorem ret_addr_aligned_abi :
     (RustcValidation.RET_ADDR + (0#12).signExtend 64) &&& ~~~1#64 = RustcValidation.RET_ADDR := by decide
 
@@ -984,12 +984,12 @@ private theorem sv39_bittable_exact (nib : BitVec 4) :
       boolToBv64 (sv39LeafLow4 nib) := by
   revert nib; decide
 
-private theorem dec_sv39_0 : decodeStage3 (encAndi 10#5 10#5 15#12) = .base (.andi 10#5 10#5 15#12) := by decide
-private theorem dec_sv39_1 : decodeStage3 (encLui 11#5 0x9#20) = .base (.lui 11#5 0x9#20) := by decide
-private theorem dec_sv39_2 : decodeStage3 (encAddi 11#5 11#5 (BitVec.ofInt 12 (-1400))) = .base (.addi 11#5 11#5 (BitVec.ofInt 12 (-1400))) := by decide
-private theorem dec_sv39_3 : decodeStage3 (encSrl 10#5 11#5 10#5) = .base (.srl 10#5 11#5 10#5) := by decide
-private theorem dec_sv39_4 : decodeStage3 (encAndi 10#5 10#5 1#12) = .base (.andi 10#5 10#5 1#12) := by decide
-private theorem dec_sv39_5 : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+private theorem dec_sv39_0 : decodeStage3 (encAndi 10#5 10#5 15#12) = .base (.andi 10#5 10#5 15#12) := rfl
+private theorem dec_sv39_1 : decodeStage3 (encLui 11#5 0x9#20) = .base (.lui 11#5 0x9#20) := rfl
+private theorem dec_sv39_2 : decodeStage3 (encAddi 11#5 11#5 (BitVec.ofInt 12 (-1400))) = .base (.addi 11#5 11#5 (BitVec.ofInt 12 (-1400))) := rfl
+private theorem dec_sv39_3 : decodeStage3 (encSrl 10#5 11#5 10#5) = .base (.srl 10#5 11#5 10#5) := rfl
+private theorem dec_sv39_4 : decodeStage3 (encAndi 10#5 10#5 1#12) = .base (.andi 10#5 10#5 1#12) := rfl
+private theorem dec_sv39_5 : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
 
 private theorem sv39_const_8a88 :
     ((0x9#20 ++ 0#12).signExtend 64 + (BitVec.ofInt 12 (-1400)).signExtend 64) = 0x8A88#64 := by
@@ -1512,7 +1512,7 @@ private theorem mutSv39_w2 : readU32 mutantSv39Mem 0x80000008#64 = encAddi 11#5 
 private theorem mutSv39_w3 : readU32 mutantSv39Mem 0x8000000C#64 = encSrl 10#5 11#5 10#5 := by decide
 private theorem mutSv39_w4 : readU32 mutantSv39Mem 0x80000010#64 = encAndi 10#5 10#5 1#12 := by decide
 private theorem mutSv39_w5 : readU32 mutantSv39Mem 0x80000014#64 = 0x00008067#32 := by decide
-private theorem dec_mutSv39_2 : decodeStage3 (encAddi 11#5 11#5 (BitVec.ofInt 12 (-1368))) = .base (.addi 11#5 11#5 (BitVec.ofInt 12 (-1368))) := by decide
+private theorem dec_mutSv39_2 : decodeStage3 (encAddi 11#5 11#5 (BitVec.ofInt 12 (-1368))) = .base (.addi 11#5 11#5 (BitVec.ofInt 12 (-1368))) := rfl
 
 /-- Mutant 1 REJECTED in pure kernel: `mutant_sv39_reserved_rw_words` disagrees with real `rustc`
     `rv64_sv39_pte_is_valid_leaf_words` on reserved `V|W` (`0x5`) PTE! -/
@@ -1680,7 +1680,7 @@ private theorem stepStage3_ld_a2_exact (st : Stage3State)
                 regs := fastRegSet st.regs 12#5 (readU64 st.mem (readReg3 st 13#5)) } := by
   have ⟨hb, ht, hd, hw⟩ := sv39_step_bare st (encLd 12#5 13#5 0#12) hP hH hT hLo hHi hPmp hW
   have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
-  have hDec : decodeStage3 (encLd 12#5 13#5 0#12) = .base (.ld 12#5 13#5 0#12) := by decide
+  have hDec : decodeStage3 (encLd 12#5 13#5 0#12) = .base (.ld 12#5 13#5 0#12) := rfl
   unfold stepStage3
   simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw, hDec]
   cases st with
@@ -1720,7 +1720,7 @@ private theorem stepStage3_bne_a4_exact (st : Stage3State)
                 pc := if readReg3 st 14#5 != 0#64 then st.pc + (-104#13).signExtend 64 else st.pc + 4#64 } := by
   have ⟨hb, ht, hd, hw⟩ := sv39_step_bare st hornerMac61BackBranch hP hH hT hLo hHi hPmp hW
   have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
-  have hDec : decodeStage3 hornerMac61BackBranch = .base (.bne 14#5 0#5 (-104#13)) := by decide
+  have hDec : decodeStage3 hornerMac61BackBranch = .base (.bne 14#5 0#5 (-104#13)) := rfl
   unfold stepStage3
   simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw, hDec, hAl, Bool.and_false]
   rfl
@@ -1735,13 +1735,13 @@ private theorem fastRunAlu_hornerAdd (regs : BitVec 5 → BitVec 64) :
       fastRunAlu ([encAddi 28#5 0#5 (-1#12), encSrli 28#5 28#5 3#6] ++ wcMac61AddTail) regs = some rOut ∧
       fastRegGet rOut 10#5 = p61CondSub (fastRegGet regs 10#5 + fastRegGet regs 12#5) ∧
       ∀ r, r ≠ 5#5 → r ≠ 10#5 → r ≠ 28#5 → fastRegGet rOut r = fastRegGet regs r := by
-  have d0 : decodeStage3 (encAddi 28#5 0#5 (-1#12)) = .base (.addi 28#5 0#5 (-1#12)) := by decide
-  have d1 : decodeStage3 (encSrli 28#5 28#5 3#6) = .base (.srli 28#5 28#5 3#6) := by decide
-  have d2 : decodeStage3 (encAdd REG_A0 REG_A0 REG_A2) = .base (.add 10#5 10#5 12#5) := by decide
-  have d3 : decodeStage3 (encSltu REG_T0 REG_A0 REG_T3) = .base (.sltu 5#5 10#5 28#5) := by decide
-  have d4 : decodeStage3 (encAddi REG_T0 REG_T0 (-1#12)) = .base (.addi 5#5 5#5 (-1#12)) := by decide
-  have d5 : decodeStage3 (encAnd REG_T0 REG_T0 REG_T3) = .base (.and 5#5 5#5 28#5) := by decide
-  have d6 : decodeStage3 (encSub REG_A0 REG_A0 REG_T0) = .base (.sub 10#5 10#5 5#5) := by decide
+  have d0 : decodeStage3 (encAddi 28#5 0#5 (-1#12)) = .base (.addi 28#5 0#5 (-1#12)) := rfl
+  have d1 : decodeStage3 (encSrli 28#5 28#5 3#6) = .base (.srli 28#5 28#5 3#6) := rfl
+  have d2 : decodeStage3 (encAdd REG_A0 REG_A0 REG_A2) = .base (.add 10#5 10#5 12#5) := rfl
+  have d3 : decodeStage3 (encSltu REG_T0 REG_A0 REG_T3) = .base (.sltu 5#5 10#5 28#5) := rfl
+  have d4 : decodeStage3 (encAddi REG_T0 REG_T0 (-1#12)) = .base (.addi 5#5 5#5 (-1#12)) := rfl
+  have d5 : decodeStage3 (encAnd REG_T0 REG_T0 REG_T3) = .base (.and 5#5 5#5 28#5) := rfl
+  have d6 : decodeStage3 (encSub REG_A0 REG_A0 REG_T0) = .base (.sub 10#5 10#5 5#5) := rfl
   have hP61 : (0#64 + (-1#12 : BitVec 12).signExtend 64) >>> 3 = P61_BV := by decide
   let r1 := fastRegSet regs 28#5 (0#64 + (-1#12).signExtend 64)
   let r2 := fastRegSet r1 28#5 P61_BV
@@ -1832,8 +1832,8 @@ private theorem fastRunAlu_hornerPtrCnt (regs : BitVec 5 → BitVec 64) :
       fastRegGet rOut 13#5 = fastRegGet regs 13#5 + 8#64 ∧
       fastRegGet rOut 14#5 = fastRegGet regs 14#5 + (-1#12).signExtend 64 ∧
       ∀ r, r ≠ 13#5 → r ≠ 14#5 → fastRegGet rOut r = fastRegGet regs r := by
-  have d0 : decodeStage3 (encAddi 13#5 13#5 8#12) = .base (.addi 13#5 13#5 8#12) := by decide
-  have d1 : decodeStage3 (encAddi 14#5 14#5 (-1#12)) = .base (.addi 14#5 14#5 (-1#12)) := by decide
+  have d0 : decodeStage3 (encAddi 13#5 13#5 8#12) = .base (.addi 13#5 13#5 8#12) := rfl
+  have d1 : decodeStage3 (encAddi 14#5 14#5 (-1#12)) = .base (.addi 14#5 14#5 (-1#12)) := rfl
   have h8 : (8#12 : BitVec 12).signExtend 64 = 8#64 := by decide
   let r1 := fastRegSet regs 13#5 (fastRegGet regs 13#5 + 8#64)
   let r2 := fastRegSet r1 14#5 (fastRegGet regs 14#5 + (-1#12).signExtend 64)
@@ -2228,7 +2228,7 @@ theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVe
       | zero =>
         simp only [hornerMac61PreBody, List.cons_append, List.getElem?_cons_zero, Option.some.injEq] at hwi
         subst hwi
-        have hd0 : decodeStage3 (encLd 12#5 13#5 0#12) = .base (.ld 12#5 13#5 0#12) := by decide
+        have hd0 : decodeStage3 (encLd 12#5 13#5 0#12) = .base (.ld 12#5 13#5 0#12) := rfl
         rw [hd0] at hdec; cases hdec
         simp only [runStage3, sa3, show (0#12 : BitVec 12).signExtend 64 = 0#64 from by decide, BitVec.add_zero]
         exact hb0.1

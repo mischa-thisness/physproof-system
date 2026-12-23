@@ -669,7 +669,7 @@ theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
       { mem := m, regs := r, mcycle := c + 1,
         pc := (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } 1#5 + 0#64) &&& ~~~1#64 } := by
-  have hDec : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+  have hDec : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
   have h0 : (0#12).signExtend 64 = 0#64 := by decide
   unfold stepStage3
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
@@ -693,9 +693,9 @@ theorem readReg3_withAbiRegs_preserved (base : BitVec 5 → BitVec 64)
 
 local macro "rv_step" t:term : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
-  all_goals first | decide | skip
+  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   rw [$t:term]
-  all_goals first | decide | skip
+  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   simp only [readReg3_0_bare, readReg3_1_bare, readReg3_10_bare, readReg3_11_bare,
              readReg3_12_bare, readReg3_13_bare, readReg3_14_bare,
              writeReg3_10_bare, writeReg3_11_bare, writeReg3_12_bare,
@@ -704,9 +704,9 @@ local macro "rv_step" t:term : tactic => `(tactic| (
 
 local macro "rv_ret" : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
-  all_goals first | decide | skip
+  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   rw [stepStage3_bare_ret]
-  all_goals first | decide | (rw [readReg3_1_bare]; decide) | skip
+  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | (rw [readReg3_1_bare]; decide) | skip
   rw [readReg3_1_bare]
   have hpc_ret : (RET_ADDR + 0#64) &&& ~~~1#64 = RET_ADDR := by decide
   rw [hpc_ret, execRv64Func_at_ret _ _ rfl]

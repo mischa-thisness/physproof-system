@@ -1,5 +1,6 @@
 import PhysProofISA.Rv64Isa
 import PhysProofISA.Stage3Isa
+import PhysProofISA.ExecView
 
 /-!
 # PhysProofISA.ConstTime — Reflective Constant-Time Leakage Checker for Scalar RV64GC
@@ -603,6 +604,31 @@ private theorem ite_false_eq {α : Sort u} {b : Bool} {a c : α} (h : b = false)
 private theorem ite_not_true_eq {α : Sort u} {b : Bool} {a c : α} (h : b = true) :
     (if (!b) = true then a else c) = c := by rw [h]; rfl
 
+/-- One instruction at a time: the goal of each case names only this predicate. -/
+private def AluOk (st stf : Stage3State) (w : BitVec 32) (ins : Stage3Instr) : Prop :=
+  ∀ rd v, evalCtAluStep stf ins = some (rd, v) →
+    s3ExecBody st stf w ins = { writeReg3 stf rd v with pc := st.pc + 4#64 }
+
+private theorem aluOk_some {st stf : Stage3State} {w : BitVec 32} {ins : Stage3Instr} (rd : BitVec 5) (v : BitVec 64)
+    (h : evalCtAluStep stf ins = some (rd, v))
+    (k : s3ExecBody st stf w ins = { writeReg3 stf rd v with pc := st.pc + 4#64 }) : AluOk st stf w ins := by
+  intro rd' v' h'
+  cases h.symm.trans h'; exact k
+
+private theorem aluOk_none {st stf : Stage3State} {w : BitVec 32} {ins : Stage3Instr}
+    (h : evalCtAluStep stf ins = none) : AluOk st stf w ins := by
+  intro _ _ h'; rw [h] at h'; cases h'
+
+private theorem aluOk (st stf : Stage3State) (hPc : stf.pc = st.pc) (w : BitVec 32) (ins : Stage3Instr) :
+    AluOk st stf w ins := by
+  cases ins with
+  | base b =>
+    cases b <;> first
+      | exact aluOk_none rfl
+      | exact aluOk_some _ _ rfl rfl
+      | exact aluOk_some _ _ (congrArg (fun p => some (_, p + _)) hPc) rfl
+  | _ => first | exact aluOk_none rfl | exact aluOk_some _ _ rfl rfl
+
 theorem stepStage3_eq_of_evalCtAluStep_pmpAllow (st : Stage3State) (w : BitVec 32)
     (rd : BitVec 5) (v : BitVec 64)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
@@ -610,32 +636,10 @@ theorem stepStage3_eq_of_evalCtAluStep_pmpAllow (st : Stage3State) (w : BitVec 3
     (hPmpAllow : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hW : readU32 st.mem st.pc = w)
     (hEval : evalCtAluStep st (decodeStage3 w) = some (rd, v)) :
-    stepStage3 st = { writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 } := by
+    stepStage3 st = { writeReg3 { st with mcycle := st.mcycle + 1 } rd v with pc := st.pc + 4#64 } :=
   have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpAllow st hPriv hLo hHi hPmpAllow
-  have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
-  have hEval' : evalCtAluStep { st with mcycle := st.mcycle + 1 } (decodeStage3 w) = some (rd, v) := hEval
-  have hW' : readU32 ({ st with mcycle := st.mcycle + 1 }).mem st.pc = w := hW
-  have hPc' : ({ st with mcycle := st.mcycle + 1 }).pc = st.pc := rfl
-  clear hPriv hH hT hLo hHi hPmpAllow hEval hW
-  unfold stepStage3
-  rw [ite_false_eq hc, hb]
-  generalize ({ st with mcycle := st.mcycle + 1 } : Stage3State) = stf at ht hEval' hW' hPc' ⊢
-  dsimp only
-  rw [ht]
-  dsimp only
-  rw [ite_not_true_eq hd, hW']
-  clear hc hb ht hd hW'
-  generalize decodeStage3 w = ins at hEval' ⊢
-  unfold evalCtAluStep at hEval'
-  cases ins with
-  | mul _ _ _ | mulhu _ _ _
-  | addiw _ _ _ | slliw _ _ _ | srliw _ _ _ | sraiw _ _ _
-  | addw _ _ _ | subw _ _ _ | sllw _ _ _ | srlw _ _ _ | sraw _ _ _ =>
-    dsimp only at hEval' ⊢; cases hEval'; rfl
-  | divu _ _ _ | remu _ _ _ | sfenceVma _ _ | fence =>
-    dsimp only at hEval' ⊢; cases hEval'
-  | base b =>
-    cases b <;> (dsimp only at hEval' ⊢; first | (cases hEval'; rw [hPc']) | (cases hEval'; rfl) | cases hEval')
+  (stepStage3_eq_execBody st _ _ w (by rw [hH, hT]; rfl) hb ht hd hW).trans
+    (aluOk st { st with mcycle := st.mcycle + 1 } rfl w (decodeStage3 w) rd v hEval)
 
 theorem stepStage3_eq_of_evalCtAluStep (st : Stage3State) (w : BitVec 32)
     (rd : BitVec 5) (v : BitVec 64)

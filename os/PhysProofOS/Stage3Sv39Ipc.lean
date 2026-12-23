@@ -1281,7 +1281,20 @@ structure Stage3Observable where
   mmuWalks    : Nat
   halted      : Bool
   trapped     : Bool
-  deriving DecidableEq, Repr
+  deriving Repr
+
+/-! `deriving DecidableEq` writes 0.6 MB of terms for 25 fields, so the comparison goes through a tuple. -/
+
+private def Stage3Observable.toTuple (o : Stage3Observable) :=
+  (o.uartTx, o.pmpcfg0, o.pmpaddr0, o.pmpaddr1, o.pmpaddr2, o.pmpaddr3, o.pmpaddr4, o.pmpaddr5, o.pmpaddr6, o.pmpaddr7, o.satp, o.mcause, o.mtval, o.mepc, o.privMode, o.vaultCanary, o.vaultK1, o.vaultK2, o.ipcMsg, o.ipcTag, o.domAData, o.domBData, o.mmuWalks, o.halted, o.trapped)
+
+private theorem Stage3Observable.toTuple_inj {a b : Stage3Observable} (h : a.toTuple = b.toTuple) : a = b :=
+  congrArg (fun p => (⟨p.1, p.2.1, p.2.2.1, p.2.2.2.1, p.2.2.2.2.1, p.2.2.2.2.2.1, p.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩ : Stage3Observable)) h
+
+instance : DecidableEq Stage3Observable := fun a b =>
+  match ((@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance (@instDecidableEqProd _ _ inferInstance inferInstance))))))))))))))))))))))))) a.toTuple b.toTuple with
+  | isTrue h => isTrue (Stage3Observable.toTuple_inj h)
+  | isFalse h => isFalse fun e => h (congrArg Stage3Observable.toTuple e)
 
 def observeStage3 (st : Stage3State) : Stage3Observable :=
   { uartTx      := st.uartTx
@@ -1595,7 +1608,7 @@ private theorem unpack_stage3_state (st : Stage3State) (expectedCycles : Nat)
   have hTrap  : st.trapped = false := congrArg Stage3Observable.trapped hObs
   refine ⟨hObs, hCyc, ⟨hCfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩,
           ⟨hL2, hL1, hAdv, hUnmap⟩, hHalt, hTrap, hUart, hSatp, hCause, hTval,
-          by omega, hCan, ?_⟩
+          hWalks ▸ (by decide : 23 > 0), hCan, ?_⟩
   rw [hTag]
   exact stage3_ipc_tag_eq_wcMac61
 
@@ -1666,6 +1679,23 @@ private def WordTree.wellFormed : WordTree → Bool
   | .leaf _ => true
   | .node mid l r => mid == l.size && l.wellFormed && r.wellFormed
 
+private theorem getElem?_append_lt {α : Type} : ∀ (l r : List α) (i : Nat), i < l.length → (l ++ r)[i]? = l[i]?
+  | [], _, i, h => absurd h (Nat.not_lt_zero i)
+  | _ :: _, _, 0, _ => rfl
+  | _ :: l, r, i + 1, h => getElem?_append_lt l r i (Nat.lt_of_succ_lt_succ h)
+
+private theorem getElem?_append_ge {α : Type} : ∀ (l r : List α) (i : Nat), l.length ≤ i → (l ++ r)[i]? = r[i - l.length]?
+  | [], _, _, _ => rfl
+  | _ :: _, _, 0, h => absurd h (Nat.not_succ_le_zero _)
+  | _ :: l, r, i + 1, h => by
+    rw [show (_ :: l).length = l.length + 1 from rfl, Nat.add_sub_add_right]
+    exact getElem?_append_ge l r i (Nat.le_of_succ_le_succ h)
+
+private theorem getElem?_ge {α : Type} : ∀ (l : List α) (i : Nat), l.length ≤ i → l[i]? = none
+  | [], _, _ => rfl
+  | _ :: _, 0, h => absurd h (Nat.not_succ_le_zero _)
+  | _ :: l, i + 1, h => getElem?_ge l i (Nat.le_of_succ_le_succ h)
+
 private theorem WordTree.get_eq_toList (t : WordTree) (hWf : t.wellFormed = true) (idx : Nat) :
     t.get idx = t.toList[idx]? := by
   induction t generalizing idx with
@@ -1681,11 +1711,11 @@ private theorem WordTree.get_eq_toList (t : WordTree) (hWf : t.wellFormed = true
     split
     · rename_i hlt
       rw [Nat.blt_eq, hMid] at hlt
-      rw [ihl hL idx, List.getElem?_append_left hlt]
+      rw [ihl hL idx, getElem?_append_lt _ _ _ hlt]
     · rename_i hge
       rw [Nat.blt_eq, hMid] at hge
       have hle : l.toList.length ≤ idx := Nat.le_of_not_lt hge
-      rw [ihr hR (idx - mid), hMid, List.getElem?_append_right hle]
+      rw [ihr hR (idx - mid), hMid, getElem?_append_ge _ _ _ hle]
 
 /-- `toList` with an accumulator. The kernel computes it in one pass, without `++` at every level. -/
 private def WordTree.prepend : WordTree → List (BitVec 32) → List (BitVec 32)
@@ -1780,29 +1810,34 @@ private theorem Stage3Pages.get_set_self (ps : Stage3Pages) (pg : Nat) (f : Nat 
   rcases h with (((((((((((h | h) | h) | h) | h) | h) | h) | h) | h) | h) | h) | h) <;>
     (subst h; rfl)
 
+private theorem ite_leaf_ne {α : Type} {q k : Nat} (h : q ≠ k) (a b c : α) :
+    (if q == k then a else c) = (if q == k then b else c) := by
+  rw [beq_false_of_ne h]; rfl
+
+private theorem ite_then_congr {α : Type} {b : Bool} {x y z : α} (h : x = y) :
+    (if b then x else z) = (if b then y else z) := h ▸ rfl
+
+private theorem ite_else_congr {α : Type} {b : Bool} {x y z : α} (h : x = y) :
+    (if b then z else x) = (if b then z else y) := h ▸ rfl
+
 private theorem Stage3Pages.get_set_ne (ps : Stage3Pages) (pg q : Nat) (f : Nat → BitVec 8)
     (hne : q ≠ pg) : (ps.set pg f).get q = ps.get q := by
   match pg with
-  | 0  => rw [show ps.set 0 f = { ps with p0 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 1  => rw [show ps.set 1 f = { ps with p1 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 2  => rw [show ps.set 2 f = { ps with p2 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 3  => rw [show ps.set 3 f = { ps with p3 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 4  => rw [show ps.set 4 f = { ps with p4 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 5  => rw [show ps.set 5 f = { ps with p5 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
+  | 0  => exact ite_then_congr (ite_then_congr (ite_then_congr (ite_leaf_ne hne _ _ _)))
+  | 1  => exact ite_then_congr (ite_then_congr (ite_then_congr (ite_else_congr (ite_leaf_ne hne _ _ _))))
+  | 2  => exact ite_then_congr (ite_then_congr (ite_else_congr (ite_leaf_ne hne _ _ _)))
+  | 3  => exact ite_then_congr (ite_then_congr (ite_else_congr (ite_else_congr (ite_leaf_ne hne _ _ _))))
+  | 4  => exact ite_then_congr (ite_else_congr (ite_leaf_ne hne _ _ _))
+  | 5  => exact ite_then_congr (ite_else_congr (ite_else_congr (ite_leaf_ne hne _ _ _)))
   | 6  => rfl
   | 7  => rfl
-  | 8  => rw [show ps.set 8 f = { ps with p8 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 9  => rw [show ps.set 9 f = { ps with p9 := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 10 => rw [show ps.set 10 f = { ps with pA := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 11 => rw [show ps.set 11 f = { ps with pB := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 12 => rw [show ps.set 12 f = { ps with pC := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | 13 => rw [show ps.set 13 f = { ps with pD := f } from rfl]; simp only [Stage3Pages.get, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
-  | n + 14 =>
-    have h8 : (n + 14).blt 8 = false := by cases h : (n + 14).blt 8; rfl; rw [Nat.blt_eq] at h; omega
-    have h12 : (n + 14).blt 12 = false := by cases h : (n + 14).blt 12; rfl; rw [Nat.blt_eq] at h; omega
-    have h12e : (n + 14 == 12) = false := beq_false_of_ne (by omega)
-    have h13e : (n + 14 == 13) = false := beq_false_of_ne (by omega)
-    simp only [Stage3Pages.set, h8, h12, h12e, h13e, Bool.false_eq_true, ↓reduceIte]
+  | 8  => exact ite_else_congr (ite_then_congr (ite_then_congr (ite_leaf_ne hne _ _ _)))
+  | 9  => exact ite_else_congr (ite_then_congr (ite_then_congr (ite_else_congr (ite_leaf_ne hne _ _ _))))
+  | 10 => exact ite_else_congr (ite_then_congr (ite_else_congr (ite_leaf_ne hne _ _ _)))
+  | 11 => exact ite_else_congr (ite_then_congr (ite_else_congr (ite_else_congr (ite_leaf_ne hne _ _ _))))
+  | 12 => exact ite_else_congr (ite_else_congr (ite_leaf_ne hne _ _ _))
+  | 13 => exact ite_else_congr (ite_else_congr (ite_else_congr (ite_leaf_ne hne _ _ _)))
+  | _ + 14 => rfl
 
 private theorem Stage3Pages.set_rest (ps : Stage3Pages) (pg : Nat) (f : Nat → BitVec 8)
     (h : isValidS3Page pg = true) : (ps.set pg f).rest = ps.rest := by
@@ -2026,6 +2061,13 @@ private theorem mkPageMem_writeU64 (ps : Stage3Pages) (pa : BitVec 64) (pg off :
   | 6, _ => exact h6
   | 7, _ => exact h7
 
+private theorem bv64_toNat_sub (a b : BitVec 64) (h : b.toNat ≤ a.toNat) : (a - b).toNat = a.toNat - b.toNat := by
+  show (2 ^ 64 - b.toNat + a.toNat) % 2 ^ 64 = _
+  have h1 : 2 ^ 64 - b.toNat + a.toNat = a.toNat - b.toNat + 2 ^ 64 := by
+    rw [← Nat.sub_add_comm (Nat.le_of_lt b.isLt), Nat.add_comm, Nat.sub_add_comm h]
+  rw [h1, Nat.add_mod_right]
+  exact Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) a.isLt)
+
 private theorem loadWordListByte_none_of_lt (base addr : BitVec 64) (ws : List (BitVec 32))
     (h : addr.toNat < base.toNat) : loadWordListByte base ws addr = none := by
   unfold loadWordListByte
@@ -2038,9 +2080,8 @@ private theorem loadWordListByte_none_of_ge (base addr : BitVec 64) (ws : List (
   unfold loadWordListByte
   have hNotLt : ¬ (addr < base) := by simp [BitVec.lt_def]; exact hGe
   simp only [hNotLt, ↓reduceIte]
-  have hDelta : (addr - base).toNat = addr.toNat - base.toNat := by
-    rw [BitVec.toNat_sub_of_le (BitVec.le_def.mpr hGe)]
-  rw [hDelta, List.getElem?_eq_none hOut]
+  have hDelta : (addr - base).toNat = addr.toNat - base.toNat := bv64_toNat_sub _ _ hGe
+  rw [hDelta, getElem?_ge _ _ hOut]
 
 private theorem loadWordListByte_eq_fastRomPage (base addr : BitVec 64) (ws : List (BitVec 32))
     (tree : WordTree) (hTree : ∀ idx, tree.get idx = ws[idx]?)
@@ -2050,8 +2091,7 @@ private theorem loadWordListByte_eq_fastRomPage (base addr : BitVec 64) (ws : Li
   unfold loadWordListByte fastRomPage
   have hNotLt : ¬ (addr < base) := by simp [BitVec.lt_def]; exact hLo
   simp only [hNotLt, ↓reduceIte]
-  have hDelta : (addr - base).toNat = addr.toNat - base.toNat := by
-    rw [BitVec.toNat_sub_of_le (BitVec.le_def.mpr hLo)]
+  have hDelta : (addr - base).toNat = addr.toNat - base.toNat := bv64_toNat_sub _ _ hLo
   rw [hDelta, hTree]
   cases ws[(addr.toNat - base.toNat) / 4]? <;> rfl
 
@@ -2283,7 +2323,7 @@ private theorem s3_bv5_funext_aux (f g : BitVec 5 → BitVec 64) :
     simp only [checkRegs3Aux, Bool.and_eq_true, beq_iff_eq] at h
     by_cases heq : k = n
     · subst heq; exact h.1
-    · exact s3_bv5_funext_aux f g n h.2 k (by omega)
+    · exact s3_bv5_funext_aux f g n h.2 k (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hk) heq)
 
 private theorem s3_bv5_funext (f g : BitVec 5 → BitVec 64)
     (h : checkRegs3Aux f g 32 = true) : f = g := by
@@ -2450,6 +2490,17 @@ private theorem RegFile32.getRaw_setRaw_self (rf : RegFile32) (r : BitVec 5) (v 
   unfold RegFile32.getRaw RegFile32.setRaw
   simp only [RPair.get_set_eq]
 
+/-- A register number is determined by its five bits. -/
+private theorem bv5_ext (a b : BitVec 5) (h0 : a.getLsbD 0 = b.getLsbD 0) (h1 : a.getLsbD 1 = b.getLsbD 1)
+    (h2 : a.getLsbD 2 = b.getLsbD 2) (h3 : a.getLsbD 3 = b.getLsbD 3) (h4 : a.getLsbD 4 = b.getLsbD 4) : a = b := by
+  have key : ∀ x : Fin 32, x.val = (BitVec.ofFin (w := 5) x |>.getLsbD 0).toNat + 2 * ((BitVec.ofFin (w := 5) x |>.getLsbD 1).toNat +
+      2 * ((BitVec.ofFin (w := 5) x |>.getLsbD 2).toNat + 2 * ((BitVec.ofFin (w := 5) x |>.getLsbD 3).toNat +
+        2 * (BitVec.ofFin (w := 5) x |>.getLsbD 4).toNat))) := by decide
+  apply BitVec.eq_of_toNat_eq
+  refine (key a.toFin).trans (Eq.trans ?_ (key b.toFin).symm)
+  show (a.getLsbD 0).toNat + 2 * ((a.getLsbD 1).toNat + 2 * ((a.getLsbD 2).toNat + 2 * ((a.getLsbD 3).toNat + 2 * (a.getLsbD 4).toNat))) = _
+  rw [h0, h1, h2, h3, h4]
+
 private theorem RegFile32.getRaw_setRaw_ne (rf : RegFile32) (r1 r2 : BitVec 5) (v : BitVec 64)
     (hne : r2 ≠ r1) : (rf.setRaw r1 v).getRaw r2 = rf.getRaw r2 := by
   unfold RegFile32.getRaw RegFile32.setRaw
@@ -2461,18 +2512,7 @@ private theorem RegFile32.getRaw_setRaw_ne (rf : RegFile32) (r1 r2 : BitVec 5) (
       · rw [h2, RPair.get_set_eq]
         by_cases h1 : r1.getLsbD 1 = r2.getLsbD 1
         · rw [h1, RPair.get_set_eq]
-          have h0 : r1.getLsbD 0 ≠ r2.getLsbD 0 := by
-            intro h0
-            apply hne
-            apply BitVec.eq_of_getLsbD_eq
-            intro i hi
-            have hc : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
-            rcases hc with rfl | rfl | rfl | rfl | rfl
-            · exact h0.symm
-            · exact h1.symm
-            · exact h2.symm
-            · exact h3.symm
-            · exact h4.symm
+          have h0 : r1.getLsbD 0 ≠ r2.getLsbD 0 := fun h0 => hne (bv5_ext r1 r2 h0 h1 h2 h3 h4).symm
           rw [RPair.get_set_ne _ _ _ _ h0]
         · rw [RPair.get_set_ne _ _ _ _ h1]
       · rw [RPair.get_set_ne _ _ _ _ h2]
@@ -2484,9 +2524,13 @@ private def readPageU64 (p : Nat → BitVec 8) (off : Nat) : BitVec 64 :=
   p (off + 3) ++ p (off + 2) ++ p (off + 1) ++ p off
 
 private structure S3FastState where
-  pcIdx    : Nat
-  regs     : RegFile32
-  pages    : Stage3Pages
+  pmpaddr7 : BitVec 64
+  mtval    : BitVec 64
+  mcause   : BitVec 64
+  mmuWalks : Nat
+  mcycle   : Nat
+  uartTx   : List (BitVec 8)
+  halted   : Bool
   pmpcfg0  : BitVec 64
   pmpaddr0 : BitVec 64
   pmpaddr1 : BitVec 64
@@ -2495,17 +2539,13 @@ private structure S3FastState where
   pmpaddr4 : BitVec 64
   pmpaddr5 : BitVec 64
   pmpaddr6 : BitVec 64
-  pmpaddr7 : BitVec 64
-  mstatus  : BitVec 64
-  mtvec    : BitVec 64
   mepc     : BitVec 64
-  mcause   : BitVec 64
-  mtval    : BitVec 64
+  mtvec    : BitVec 64
   satp     : BitVec 64
-  mcycle   : Nat
-  mmuWalks : Nat
-  uartTx   : List (BitVec 8)
-  halted   : Bool
+  pages    : Stage3Pages
+  mstatus  : BitVec 64
+  pcIdx    : Nat
+  regs     : RegFile32
 
 private def S3FastState.toStage3State (f : S3FastState) : Stage3State :=
   { pc       := MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx)
@@ -2577,6 +2617,146 @@ private theorem s3Dec_ne {w : BitVec 32} {i j : Nat} (c : BitVec 32) {k : BitVec
   rw [← h, he, Nat.beq_refl] at hc
   cases hc
 
+/-- `decode` as a function of the parts that the proof below knows. A step of that proof then rewrites
+    five arguments and not a copy of the whole decoder. -/
+private def s3DecodeBaseBy (w : BitVec 32) (isWfi isMret isEcall : Bool) (opcode : BitVec 7) (funct3 : BitVec 3) : Instr :=
+  let rd     := w.extractLsb' 7 5
+  let rs1    := w.extractLsb' 15 5
+  let rs2    := w.extractLsb' 20 5
+  let funct7 := w.extractLsb' 25 7
+  if isWfi then
+    .wfi
+  else if isMret then
+    .mret
+  else if isEcall then
+    .ecall
+  else if opcode == 0b0110111#7 then
+    .lui rd (w.extractLsb' 12 20)
+  else if opcode == 0b0010111#7 then
+    .auipc rd (w.extractLsb' 12 20)
+  else if opcode == 0b1101111#7 then
+    let b20    := w.extractLsb' 31 1
+    let b10_1  := w.extractLsb' 21 10
+    let b11    := w.extractLsb' 20 1
+    let b19_12 := w.extractLsb' 12 8
+    let off : BitVec 21 := b20 ++ b19_12 ++ b11 ++ b10_1 ++ 0#1
+    .jal rd off
+  else if opcode == 0b1100111#7 && funct3 == 0b000#3 then
+    .jalr rd rs1 (w.extractLsb' 20 12)
+  else if opcode == 0b1100011#7 then
+    let b12   := w.extractLsb' 31 1
+    let b11   := w.extractLsb' 7 1
+    let b10_5 := w.extractLsb' 25 6
+    let b4_1  := w.extractLsb' 8 4
+    let off : BitVec 13 := b12 ++ b11 ++ b10_5 ++ b4_1 ++ 0#1
+    if funct3 == 0b000#3 then .beq rs1 rs2 off
+    else if funct3 == 0b001#3 then .bne rs1 rs2 off
+    else if funct3 == 0b100#3 then .blt rs1 rs2 off
+    else if funct3 == 0b101#3 then .bge rs1 rs2 off
+    else if funct3 == 0b110#3 then .bltu rs1 rs2 off
+    else if funct3 == 0b111#3 then .bgeu rs1 rs2 off
+    else .illegal w
+  else if opcode == 0b0000011#7 then
+    let imm12 := w.extractLsb' 20 12
+    if funct3 == 0b000#3 then .lb rd rs1 imm12
+    else if funct3 == 0b001#3 then .lh rd rs1 imm12
+    else if funct3 == 0b010#3 then .lw rd rs1 imm12
+    else if funct3 == 0b011#3 then .ld rd rs1 imm12
+    else if funct3 == 0b100#3 then .lbu rd rs1 imm12
+    else if funct3 == 0b101#3 then .lhu rd rs1 imm12
+    else if funct3 == 0b110#3 then .lwu rd rs1 imm12
+    else .illegal w
+  else if opcode == 0b0100011#7 then
+    let imm12 : BitVec 12 := w.extractLsb' 25 7 ++ w.extractLsb' 7 5
+    if funct3 == 0b000#3 then .sb rs1 rs2 imm12
+    else if funct3 == 0b001#3 then .sh rs1 rs2 imm12
+    else if funct3 == 0b010#3 then .sw rs1 rs2 imm12
+    else if funct3 == 0b011#3 then .sd rs1 rs2 imm12
+    else .illegal w
+  else if opcode == 0b0010011#7 then
+    let imm12 := w.extractLsb' 20 12
+    let shHi  := w.extractLsb' 26 6
+    let shamt := w.extractLsb' 20 6
+    if funct3 == 0b000#3 then .addi rd rs1 imm12
+    else if funct3 == 0b010#3 then .slti rd rs1 imm12
+    else if funct3 == 0b011#3 then .sltiu rd rs1 imm12
+    else if funct3 == 0b100#3 then .xori rd rs1 imm12
+    else if funct3 == 0b110#3 then .ori rd rs1 imm12
+    else if funct3 == 0b111#3 then .andi rd rs1 imm12
+    else if funct3 == 0b001#3 && shHi == 0#6 then .slli rd rs1 shamt
+    else if funct3 == 0b101#3 && shHi == 0#6 then .srli rd rs1 shamt
+    else if funct3 == 0b101#3 && shHi == 0b010000#6 then .srai rd rs1 shamt
+    else .illegal w
+  else if opcode == 0b0110011#7 then
+    if funct7 == 0b0000000#7 then
+      if funct3 == 0b000#3 then .add rd rs1 rs2
+      else if funct3 == 0b001#3 then .sll rd rs1 rs2
+      else if funct3 == 0b010#3 then .slt rd rs1 rs2
+      else if funct3 == 0b011#3 then .sltu rd rs1 rs2
+      else if funct3 == 0b100#3 then .xor rd rs1 rs2
+      else if funct3 == 0b101#3 then .srl rd rs1 rs2
+      else if funct3 == 0b110#3 then .or rd rs1 rs2
+      else if funct3 == 0b111#3 then .and rd rs1 rs2
+      else .illegal w
+    else if funct7 == 0b0100000#7 then
+      if funct3 == 0b000#3 then .sub rd rs1 rs2
+      else if funct3 == 0b101#3 then .sra rd rs1 rs2
+      else .illegal w
+    else .illegal w
+  else if opcode == 0b1110011#7 then
+    let csr := w.extractLsb' 20 12
+    if funct3 == 0b001#3 then .csrrw rd rs1 csr
+    else if funct3 == 0b010#3 then .csrrs rd rs1 csr
+    else if funct3 == 0b011#3 then .csrrc rd rs1 csr
+    else if funct3 == 0b101#3 then .csrrwi rd rs1 csr
+    else if funct3 == 0b110#3 then .csrrsi rd rs1 csr
+    else if funct3 == 0b111#3 then .csrrci rd rs1 csr
+    else if w == encEbreak then .ebreak
+    else .illegal w
+  else
+    .illegal w
+
+private def s3DecodeBy (w : BitVec 32) (isWfi isMret isEcall : Bool) (opcode : BitVec 7) (funct3 : BitVec 3) : Stage3Instr :=
+  let rd     := w.extractLsb' 7 5
+  let rs1    := w.extractLsb' 15 5
+  let rs2    := w.extractLsb' 20 5
+  let funct7 := w.extractLsb' 25 7
+  if opcode == 0b0001111#7 then
+    -- `fence` and `fence.i`; the other values of `funct3` are reserved or belong to absent extensions
+    if funct3 == 0b000#3 || funct3 == 0b001#3 then .fence else .base (.illegal w)
+  else if opcode == 0b1110011#7 && funct3 == 0#3 && funct7 == 0b0001001#7 && rd == 0#5 then
+    .sfenceVma rs1 rs2
+  else if opcode == 0b0110011#7 && funct7 == 0b0000001#7 then
+    if funct3 == 0b000#3 then .mul rd rs1 rs2
+    else if funct3 == 0b011#3 then .mulhu rd rs1 rs2
+    else if funct3 == 0b101#3 then .divu rd rs1 rs2
+    else if funct3 == 0b111#3 then .remu rd rs1 rs2
+    else .base (.illegal w)
+  else if opcode == 0b0011011#7 then
+    let imm12 := w.extractLsb' 20 12
+    let shamt := w.extractLsb' 20 5
+    if funct3 == 0b000#3 then .addiw rd rs1 imm12
+    else if funct3 == 0b001#3 && funct7 == 0b0000000#7 then .slliw rd rs1 shamt
+    else if funct3 == 0b101#3 && funct7 == 0b0000000#7 then .srliw rd rs1 shamt
+    else if funct3 == 0b101#3 && funct7 == 0b0100000#7 then .sraiw rd rs1 shamt
+    else .base (.illegal w)
+  else if opcode == 0b0111011#7 then
+    if funct7 == 0b0000000#7 then
+      if funct3 == 0b000#3 then .addw rd rs1 rs2
+      else if funct3 == 0b001#3 then .sllw rd rs1 rs2
+      else if funct3 == 0b101#3 then .srlw rd rs1 rs2
+      else .base (.illegal w)
+    else if funct7 == 0b0100000#7 then
+      if funct3 == 0b000#3 then .subw rd rs1 rs2
+      else if funct3 == 0b101#3 then .sraw rd rs1 rs2
+      else .base (.illegal w)
+    else .base (.illegal w)
+  else
+    .base (s3DecodeBaseBy w isWfi isMret isEcall opcode funct3)
+
+private theorem decodeStage3_eq_by (w : BitVec 32) :
+    decodeStage3 w = s3DecodeBy w (w == encWfi) (w == encMret) (w == encEcall) (w.extractLsb' 0 7) (w.extractLsb' 12 3) := rfl
+
 private theorem s3Decode_eq (w : BitVec 32) : s3Decode w = decodeStage3 w := by
   have sys : ∀ {i j : Nat} {k : BitVec j}, w.extractLsb' i j = k →
       (encWfi.extractLsb' i j).toNat.beq k.toNat = false → (encMret.extractLsb' i j).toNat.beq k.toNat = false →
@@ -2590,15 +2770,13 @@ private theorem s3Decode_eq (w : BitVec 32) : s3Decode w = decodeStage3 w := by
     have ho := s3Dec_op h.1
     have hf := s3Dec_f3 h.2
     obtain ⟨a, b, c⟩ := sys ho rfl rfl rfl
-    unfold decodeStage3 decode; dsimp only
-    rw [a, b, c, ho, hf]; rfl
+    rw [decodeStage3_eq_by, a, b, c, ho, hf]; rfl
   | false =>
   cases h2 : (w.toNat % 128).beq 0x37 with
   | true =>
     have ho := s3Dec_op h2
     obtain ⟨a, b, c⟩ := sys ho rfl rfl rfl
-    unfold decodeStage3 decode; dsimp only
-    rw [a, b, c, ho]; rfl
+    rw [decodeStage3_eq_by, a, b, c, ho]; rfl
   | false =>
   cases h3 : (w.toNat % 128).beq 0x73 && (w.toNat / 4096 % 8).beq 1 with
   | true =>
@@ -2606,8 +2784,7 @@ private theorem s3Decode_eq (w : BitVec 32) : s3Decode w = decodeStage3 w := by
     have ho := s3Dec_op h.1
     have hf := s3Dec_f3 h.2
     obtain ⟨a, b, c⟩ := sys hf rfl rfl rfl
-    unfold decodeStage3 decode; dsimp only
-    rw [a, b, c, ho, hf]; rfl
+    rw [decodeStage3_eq_by, a, b, c, ho, hf]; rfl
   | false =>
   cases h4 : (w.toNat % 128).beq 0x23 && (w.toNat / 4096 % 8).beq 0 with
   | true =>
@@ -2615,8 +2792,7 @@ private theorem s3Decode_eq (w : BitVec 32) : s3Decode w = decodeStage3 w := by
     have ho := s3Dec_op h.1
     have hf := s3Dec_f3 h.2
     obtain ⟨a, b, c⟩ := sys ho rfl rfl rfl
-    unfold decodeStage3 decode; dsimp only
-    rw [a, b, c, ho, hf]; rfl
+    rw [decodeStage3_eq_by, a, b, c, ho, hf]; rfl
   | false =>
   cases h5 : (w.toNat % 128).beq 0x23 && (w.toNat / 4096 % 8).beq 3 with
   | true =>
@@ -2624,8 +2800,7 @@ private theorem s3Decode_eq (w : BitVec 32) : s3Decode w = decodeStage3 w := by
     have ho := s3Dec_op h.1
     have hf := s3Dec_f3 h.2
     obtain ⟨a, b, c⟩ := sys ho rfl rfl rfl
-    unfold decodeStage3 decode; dsimp only
-    rw [a, b, c, ho, hf]; rfl
+    rw [decodeStage3_eq_by, a, b, c, ho, hf]; rfl
   | false => rfl
 
 private def s3EvalAlu (pc64 : BitVec 64) (regs : RegFile32) : Stage3Instr → Option (BitVec 5 × BitVec 64)
@@ -2670,19 +2845,14 @@ private def s3ClassifyCsrrw (csr : BitVec 12) : Option S3CsrrwDst :=
 
 private theorem s3ClassifyCsrrw_eq (csr : BitVec 12) (d : S3CsrrwDst)
     (h : s3ClassifyCsrrw csr = some d) : csr = d.toBv := by
-  unfold s3ClassifyCsrrw at h
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  split at h; · cases h; exact beq_iff_eq.mp ‹_›
-  cases h
+  have step : ∀ {k : BitVec 12} {o : S3CsrrwDst} {r : Option S3CsrrwDst},
+      (if csr == k then some o else r) = some d → k = o.toBv → (r = some d → csr = d.toBv) → csr = d.toBv := by
+    intro k o r h hk hr
+    cases hc : csr == k with
+    | true => rw [hc] at h; exact (beq_iff_eq.mp hc).trans (hk.trans (congrArg S3CsrrwDst.toBv (Option.some.inj h)))
+    | false => rw [hc] at h; exact hr h
+  exact step h rfl fun h => step h rfl fun h => step h rfl fun h => step h rfl fun h => step h rfl fun h => step h rfl
+    fun h => step h rfl fun h => step h rfl fun h => step h rfl fun h => step h rfl fun h => step h rfl fun h => nomatch h
 
 private def s3StepCsrrw (f : S3FastState) (rd rs1 : BitVec 5) (csr : BitVec 12) : Option S3FastState :=
   if rd == 0#5 then
@@ -2789,10 +2959,13 @@ private def s3ClassifyMOp : Stage3Instr → Option S3MOp
 
 private theorem s3ClassifyMOp_eq (ins : Stage3Instr) (op : S3MOp)
     (h : s3ClassifyMOp ins = some op) : ins = op.toInstr := by
-  cases ins with
-  | sfenceVma a b => cases h; rfl
-  | base b => cases b <;> cases h <;> rfl
-  | _ => cases h
+  have key : ∀ ins : Stage3Instr, match s3ClassifyMOp ins with | none => True | some op => ins = op.toInstr := by
+    intro ins
+    cases ins with
+    | base b => cases b <;> first | exact trivial | exact rfl
+    | _ => first | exact trivial | exact rfl
+  have k := key ins
+  rw [h] at k; exact k
 
 private def s3FastStepActive (f : S3FastState) : Option S3FastState :=
   match s3RomTree.get f.pcIdx with
@@ -3147,16 +3320,21 @@ private theorem add_bv64_toNat_small (a : BitVec 64) (k : Nat)
   bv64_add_toNat_small a k ha hk
 
 /-- Two neighbouring byte fields of `v` are one field of `v`. -/
+private theorem mod_mul_pow (x M : Nat) (hM : 0 < M) : x % (256 * M) = 256 * (x / 256 % M) + x % 256 := by
+  have h1 : x = 256 * M * (x / 256 / M) + (256 * (x / 256 % M) + x % 256) := by
+    rw [Nat.mul_assoc, ← Nat.add_assoc, ← Nat.mul_add, Nat.div_add_mod, Nat.div_add_mod]
+  have h2 : 256 * (x / 256 % M) + x % 256 < 256 * M := by
+    have h3 : 256 * (x / 256 % M + 1) ≤ 256 * M := Nat.mul_le_mul_left 256 (Nat.mod_lt _ hM)
+    exact Nat.lt_of_lt_of_le (Nat.add_lt_add_left (Nat.mod_lt _ (by decide)) _) h3
+  conv => lhs; rw [h1, Nat.mul_add_mod, Nat.mod_eq_of_lt h2]
+
 private theorem bv_byte_append {w : Nat} (v : BitVec w) (s n : Nat) :
     v.extractLsb' (s + 8) n ++ v.extractLsb' s 8 = v.extractLsb' s (n + 8) := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  rw [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb', BitVec.getLsbD_extractLsb', BitVec.getLsbD_extractLsb',
-      decide_eq_true hi, Bool.true_and]
-  by_cases h : i < 8
-  · rw [ite_eq_left h, decide_eq_true h, Bool.true_and]
-  · have h8 := Nat.le_of_not_lt h
-    rw [ite_eq_right h, decide_eq_true (Nat.sub_lt_right_of_lt_add h8 hi), Bool.true_and, Nat.add_assoc, Nat.add_sub_of_le h8]
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_append, BitVec.extractLsb'_toNat, BitVec.extractLsb'_toNat, BitVec.extractLsb'_toNat, Nat.shiftRight_add,
+    Nat.shiftLeft_eq, Nat.mul_comm, PhysProofISA.Bits.mul_or 8 _ _ (Nat.mod_lt _ (by decide)), Nat.shiftRight_eq_div_pow _ 8,
+    Nat.pow_add, Nat.mul_comm (2 ^ n)]
+  exact (mod_mul_pow _ _ (Nat.pow_pos (by decide))).symm
 
 private theorem bv32_bytes_reassemble (w : BitVec 32) :
     w.extractLsb' 24 8 ++ w.extractLsb' 16 8 ++ w.extractLsb' 8 8 ++ w.extractLsb' 0 8 = w :=
@@ -3722,10 +3900,20 @@ private theorem stepStage3_eq_execBody (st stf : Stage3State) (pcPa : BitVec 64)
     (hDr : inDramRange pcPa 4 = true)
     (hW : readU32 stf.mem pcPa = w) :
     stepStage3 st = s3ExecBody st stf w (decodeStage3 w) := by
-  unfold stepStage3
-  rw [hCond, ite_false_s3, hStf]; dsimp only
-  rw [hTr]; dsimp only
-  rw [hDr, Bool.not_true, ite_false_s3, hW]; rfl
+  have hShape : stepStage3 st =
+      if st.halted || st.trapped then st
+      else
+        match translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec with
+        | .pageFault   => trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_FETCH_PAGE_FAULT st.pc
+        | .accessFault => trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_FETCH_FAULT st.pc
+        | .misaligned  => trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_FETCH_MISALIGNED st.pc
+        | .ok pa =>
+          if !inDramRange pa 4 then trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_FETCH_FAULT st.pc
+          else s3ExecBody st (bumpWalk { st with mcycle := st.mcycle + 1 })
+            (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pa)
+            (decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pa)) := rfl
+  rw [hShape, hCond, ite_false_s3, hStf, hTr]; dsimp only
+  rw [hDr, Bool.not_true, ite_false_s3, hW]
 
 private theorem if_none_elim {α : Type} {b : Bool} {x : Option α} {z : α}
     (h : (if b then x else none) = some z) :
@@ -3741,26 +3929,40 @@ private theorem if_some_elim {α : Type} {b : Bool} {x : α} {y : Option α} {z 
   · exact Or.inr ⟨rfl, h⟩
   · cases h; exact Or.inl ⟨rfl, rfl⟩
 
+private def s3EvalAluF (pc64 : BitVec 64) (get : BitVec 5 → BitVec 64) : Stage3Instr → Option (BitVec 5 × BitVec 64)
+  | .mul rd rs1 rs2            => some (rd, get rs1 * get rs2)
+  | .mulhu rd rs1 rs2          => some (rd, BitVec.ofNat 64 (((get rs1).toNat * (get rs2).toNat) >>> 64))
+  | .base (.lui rd imm20)      => some (rd, (imm20 ++ 0#12).signExtend 64)
+  | .base (.auipc rd imm20)    => some (rd, pc64 + (imm20 ++ 0#12).signExtend 64)
+  | .base (.addi rd rs1 imm12) => some (rd, get rs1 + imm12.signExtend 64)
+  | .base (.ori rd rs1 imm12)  => some (rd, get rs1 ||| imm12.signExtend 64)
+  | .base (.andi rd rs1 imm12) => some (rd, get rs1 &&& imm12.signExtend 64)
+  | .base (.slli rd rs1 shamt) => some (rd, get rs1 <<< shamt.toNat)
+  | .base (.srli rd rs1 shamt) => some (rd, get rs1 >>> shamt.toNat)
+  | .base (.add rd rs1 rs2)    => some (rd, get rs1 + get rs2)
+  | .base (.sub rd rs1 rs2)    => some (rd, get rs1 - get rs2)
+  | .base (.xor rd rs1 rs2)    => some (rd, get rs1 ^^^ get rs2)
+  | .base (.or rd rs1 rs2)     => some (rd, get rs1 ||| get rs2)
+  | .base (.and rd rs1 rs2)    => some (rd, get rs1 &&& get rs2)
+  | _                          => none
+
+private theorem s3EvalAluF_eq_execBody (st stf : Stage3State) (w : BitVec 32) (ins : Stage3Instr) :
+    match s3EvalAluF st.pc (readReg3 stf) ins with
+    | none => True
+    | some (rd, v) => s3ExecBody st stf w ins = { writeReg3 stf rd v with pc := st.pc + 4#64 } := by
+  cases ins with
+  | base b => cases b <;> first | exact trivial | exact rfl
+  | _ => first | exact trivial | exact rfl
+
 private theorem s3EvalAlu_eq_execBody (st stf : Stage3State) (w : BitVec 32)
     (ins : Stage3Instr) (regs : RegFile32) (rd : BitVec 5) (v : BitVec 64)
     (hRd : ∀ r, readReg3 stf r = regs.get r)
     (hAlu : s3EvalAlu st.pc regs ins = some (rd, v)) :
     s3ExecBody st stf w ins = { writeReg3 stf rd v with pc := st.pc + 4#64 } := by
-  cases ins with
-  | mul rd' _ _ | mulhu rd' _ _ =>
-    simp only [s3EvalAlu, Option.some.injEq, Prod.mk.injEq] at hAlu
-    rcases hAlu with ⟨rfl, rfl⟩; dsimp only [s3ExecBody]; simp only [hRd]
-  | base b =>
-    cases b with
-    | lui rd' _ | auipc rd' _ =>
-      simp only [s3EvalAlu, Option.some.injEq, Prod.mk.injEq] at hAlu
-      rcases hAlu with ⟨rfl, rfl⟩; rfl
-    | addi rd' _ _ | ori rd' _ _ | andi rd' _ _ | slli rd' _ _ | srli rd' _ _
-    | add rd' _ _ | sub rd' _ _ | xor rd' _ _ | or rd' _ _ | and rd' _ _ =>
-      simp only [s3EvalAlu, Option.some.injEq, Prod.mk.injEq] at hAlu
-      rcases hAlu with ⟨rfl, rfl⟩; dsimp only [s3ExecBody]; simp only [hRd]
-    | _ => cases hAlu
-  | _ => cases hAlu
+  have k := s3EvalAluF_eq_execBody st stf w ins
+  have h : s3EvalAluF st.pc regs.get ins = some (rd, v) := hAlu
+  rw [show readReg3 stf = regs.get from funext hRd, h] at k
+  exact k
 
 private theorem s3Fast_alu_step (f : S3FastState) (w : BitVec 32) (rd : BitVec 5) (v : BitVec 64)
     (hH : f.halted = false) (hInv : S3FastInv f) (hw : s3RomTree.get f.pcIdx = some w)
@@ -3981,7 +4183,7 @@ private theorem s3_sd_arith (n : Nat) (hLo : 0x80000000 ≤ n) (hHi : n + 8 ≤ 
     rw [Nat.add_assoc, hdm, Nat.add_sub_of_le hLo]
   have hLt64k : n - 0x80000000 < 16 * 4096 :=
     Nat.sub_lt_left_of_lt_add hLo (Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right (by decide)) hHi)
-  have hPgLt : (n - 0x80000000) / 4096 < 16 := Nat.div_lt_of_lt_mul (Nat.mul_comm 4096 16 ▸ hLt64k)
+  have hPgLt : (n - 0x80000000) / 4096 < 16 := (Nat.div_lt_iff_lt_mul (by decide)).mpr hLt64k
   refine ⟨hEq, hPgLt, fun h1 h2 => ?_⟩
   have hN1 : n = 0x80001000 + (n - 0x80000000) % 4096 := by
     conv => lhs; rw [hEq, h1, show 0x80000000 + 4096 * 1 = 0x80001000 by decide]
@@ -4561,7 +4763,7 @@ private theorem translateStage3_sv39_leaf0 (st : Stage3State) (va : BitVec 64) (
     (hIn : va.toNat % 4096 + width ≤ 4096) :
     translateStage3 st va width acc = .ok pa := by
   have hX : crossesPageSv39 st va width = false := by
-    unfold crossesPageSv39; rw [decide_eq_false (by omega), Bool.and_false]
+    unfold crossesPageSv39; rw [decide_eq_false (Nat.not_lt.mpr hIn), Bool.and_false]
   rw [translateStage3_sv39_l0_step st va width acc pte2 pte1 pte0 hPriv hSatpMode hCan
         hPtw2 hRead2 h2v h2l hPtw1 hRead1 h1v h1l hPtw0 hRead0]
   rw [h0v, ite_false_s3, h0all, Bool.not_true, ite_false_s3, hPa]; dsimp only; rw [hX, ite_false_s3, hPmp, ite_true_s3]
@@ -4752,6 +4954,12 @@ private theorem readU32_mkPageMem_rom (ps : Stage3Pages) (pg : Nat) (base : BitV
   have h0 := hByte 0 (by decide); simp only [BitVec.add_zero] at h0
   exact (append2_congr (append2_congr (append2_congr (hByte 3 (by decide)) (hByte 2 (by decide))) (hByte 1 (by decide))) h0).trans (bv32_bytes_reassemble w)
 
+private theorem s3u_pc_inPage2 : ∀ idx : Fin 48, (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)).toNat % 4096 + 4 ≤ 4096 := by
+  decide +kernel
+
+private theorem s3u_pc_inPage4 : ∀ idx : Fin 48, (0x4000#64 + BitVec.ofNat 64 (4 * idx.val)).toNat % 4096 + 4 ≤ 4096 := by
+  decide +kernel
+
 private theorem s3u_domA_pc_facts : ∀ idx : Fin 48,
     isCanonicalSv39 (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)) = true ∧
     (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)).extractLsb' 30 9 = 0#9 ∧
@@ -4807,8 +5015,7 @@ private theorem s3u_domA_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitV
     have ha2 : ((satpPpn SATP_DOMA).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x80008000#64 := by decide
     have ha1 : ((ptePpn PTE_DOMA_L2).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x80009000#64 := by decide
     have ha0 : ((ptePpn PTE_DOMA_L1).zeroExtend 64 <<< 12) + ((2#9).zeroExtend 64 <<< 3) = 0x8000A010#64 := by decide
-    have hInPg : (0x2000#64 + BitVec.ofNat 64 (4 * idx)).toNat % 4096 + 4 ≤ 4096 := by
-      simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    have hInPg : (0x2000#64 + BitVec.ofNat 64 (4 * idx)).toNat % 4096 + 4 ≤ 4096 := s3u_pc_inPage2 ⟨idx, hIdx⟩
     have hTr : translateStage3 stf (0x2000#64 + BitVec.ofNat 64 (4 * idx)) 4 .exec =
         .ok (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) := by
       refine translateStage3_sv39_leaf0 stf _ 4 .exec PTE_DOMA_L2 PTE_DOMA_L1 PTE_DOMA_CODE _
@@ -4887,8 +5094,7 @@ private theorem s3u_domB_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitV
     have ha2 : ((satpPpn SATP_DOMB).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x8000B000#64 := by decide
     have ha1 : ((ptePpn PTE_DOMB_L2).zeroExtend 64 <<< 12) + ((0#9).zeroExtend 64 <<< 3) = 0x8000C000#64 := by decide
     have ha0 : ((ptePpn PTE_DOMB_L1).zeroExtend 64 <<< 12) + ((4#9).zeroExtend 64 <<< 3) = 0x8000D020#64 := by decide
-    have hInPg : (0x4000#64 + BitVec.ofNat 64 (4 * idx)).toNat % 4096 + 4 ≤ 4096 := by
-      simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    have hInPg : (0x4000#64 + BitVec.ofNat 64 (4 * idx)).toNat % 4096 + 4 ≤ 4096 := s3u_pc_inPage4 ⟨idx, hIdx⟩
     have hTr : translateStage3 stf (0x4000#64 + BitVec.ofNat 64 (4 * idx)) 4 .exec =
         .ok (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) := by
       refine translateStage3_sv39_leaf0 stf _ 4 .exec PTE_DOMB_L2 PTE_DOMB_L1 PTE_DOMB_CODE _
@@ -5048,9 +5254,13 @@ private def s3ClassifyUOp : Stage3Instr → Option S3UOp
 
 private theorem s3ClassifyUOp_eq (ins : Stage3Instr) (op : S3UOp)
     (h : s3ClassifyUOp ins = some op) : ins = op.toInstr := by
-  cases ins with
-  | base b => cases b <;> cases h <;> rfl
-  | _ => cases h
+  have key : ∀ ins : Stage3Instr, match s3ClassifyUOp ins with | none => True | some op => ins = op.toInstr := by
+    intro ins
+    cases ins with
+    | base b => cases b <;> first | exact trivial | exact rfl
+    | _ => first | exact trivial | exact rfl
+  have k := key ins
+  rw [h] at k; exact k
 
 /-- One U-mode cycle with the payloads `tA` and `tB`: a register instruction, one of the four memory
     accesses that the payloads make, `ecall` or `ebreak`. The result is a U-mode state, or the M-mode
@@ -5453,7 +5663,9 @@ private theorem readPageU64_write_ne (p : Nat → BitVec 8) (off off' : Nat) (v 
     intro k hk
     unfold pageWriteU64
     rw [show (off'.ble (off + k) && (off + k).blt (off' + 8)) = false by
-      rw [Bool.and_eq_false_iff, ← Bool.not_eq_true, ← Bool.not_eq_true, Nat.ble_eq, Nat.blt_eq]; omega]
+      rw [Bool.and_eq_false_iff, ← Bool.not_eq_true, ← Bool.not_eq_true, Nat.ble_eq, Nat.blt_eq]
+      exact h.elim (fun h => .inl (Nat.not_le.mpr (Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk off) h)))
+        (fun h => .inr (Nat.not_lt.mpr (Nat.le_trans h (Nat.le_add_right off k))))]
     rfl
   unfold readPageU64
   rw [hb 7 (by decide), hb 6 (by decide), hb 5 (by decide), hb 4 (by decide), hb 3 (by decide),
