@@ -868,11 +868,9 @@ theorem rtl_inst_refines_stepStage3 (s : SocState)
           | jal _ off =>
             dsimp only
             cases jumpMisaligned (s.arch.pc + off.signExtend 64) <;> rfl
-          | jalr _ rs1 imm12 =>
+          | jalr _ _ _ =>
             dsimp only
-            cases jumpMisaligned
-              ((readReg3 (bumpWalk { s.arch with mcycle := s.arch.mcycle + 1 }) rs1 + imm12.signExtend 64) &&&
-                ~~~1#64) <;> rfl
+            split <;> rfl
           | beq _ _ off | bne _ _ off | blt _ _ off | bge _ _ off | bltu _ _ off | bgeu _ _ off =>
             dsimp only
             split <;> rfl
@@ -4005,11 +4003,9 @@ theorem rtl_umode_inst_refines_stepStage3 (s : SocState)
           | jal _ off =>
             dsimp only
             cases jumpMisaligned (s.arch.pc + off.signExtend 64) <;> rfl
-          | jalr _ rs1 imm12 =>
+          | jalr _ _ _ =>
             dsimp only
-            cases jumpMisaligned
-              ((readReg3 (bumpWalk { s.arch with mcycle := s.arch.mcycle + 1 }) rs1 + imm12.signExtend 64) &&&
-                ~~~1#64) <;> rfl
+            split <;> rfl
           | beq _ _ off | bne _ _ off | blt _ _ off | bge _ _ off | bltu _ _ off | bgeu _ _ off =>
             dsimp only
             split <;> rfl
