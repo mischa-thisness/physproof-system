@@ -37,6 +37,13 @@ pub const PMP_NAPOT_ALL: u64 = 0x003F_FFFF_FFFF_FFFF;
 /// Bits of a `pmpaddr` CSR that exist: bits 55..2 of an address.
 const PMPADDR_BITS: u64 = (1 << 54) - 1;
 
+/// Address of the CSR `minstret`.
+#[cfg(any(feature = "std", test))]
+const MINSTRET: u16 = 0xB02;
+/// Bit 17 of `mstatus`: loads and stores in M-mode are checked as in the mode in `MPP`.
+#[cfg(any(feature = "std", test))]
+const MSTATUS_MPRV: u64 = 1 << 17;
+
 /// Default static RAM span starting at `0x8000_0000` (256 KiB covering Monitor + Code + Arena).
 pub const DEFAULT_RAM_SIZE: usize = 256 * 1024;
 
@@ -105,7 +112,10 @@ pub struct Rv64Emulator {
     pub regs: [u64; 32],
     pub pc: u64,
     pub priv_mode: PrivMode,
+    /// Steps since the start. The CSR `mcycle` reads this plus `cycle_off`, and `minstret` this plus `instret_off`.
     pub cycles: u64,
+    cycle_off: u64,
+    instret_off: u64,
     /// Set by `wfi` in M-mode and by a trap while `mtvec` is 0. The machine then makes no further step.
     /// A host that starts another program on the same machine sets it to `None`.
     pub stopped: Option<HaltReason>,
@@ -177,6 +187,8 @@ impl Rv64Emulator {
             pc: STAGE0_MONITOR_BASE,
             priv_mode: PrivMode::Machine,
             cycles: 0,
+            cycle_off: 0,
+            instret_off: 0,
             stopped: None,
             mstatus: 0x2_0000_0000, // UXL = 2: U-mode has 64 bits
             mie: 0,
@@ -384,78 +396,78 @@ impl Rv64Emulator {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 match self.load_bytes(addr, 1) {
                     Ok(v) => self.set_reg(rd, (v as u8 as i8 as i64) as u64),
-                    Err(c) => return self.raise_trap(c, addr),
+                    Err((cause, tval)) => return self.raise_trap(cause, tval),
                 }
             }
             Instruction::Lh { rd, rs1, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 match self.load_bytes(addr, 2) {
                     Ok(v) => self.set_reg(rd, (v as u16 as i16 as i64) as u64),
-                    Err(c) => return self.raise_trap(c, addr),
+                    Err((cause, tval)) => return self.raise_trap(cause, tval),
                 }
             }
             Instruction::Lw { rd, rs1, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 match self.load_bytes(addr, 4) {
                     Ok(v) => self.set_reg(rd, (v as u32 as i32 as i64) as u64),
-                    Err(c) => return self.raise_trap(c, addr),
+                    Err((cause, tval)) => return self.raise_trap(cause, tval),
                 }
             }
             Instruction::Ld { rd, rs1, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 match self.load_bytes(addr, 8) {
                     Ok(v) => self.set_reg(rd, v),
-                    Err(c) => return self.raise_trap(c, addr),
+                    Err((cause, tval)) => return self.raise_trap(cause, tval),
                 }
             }
             Instruction::Lbu { rd, rs1, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 match self.load_bytes(addr, 1) {
                     Ok(v) => self.set_reg(rd, v & 0xFF),
-                    Err(c) => return self.raise_trap(c, addr),
+                    Err((cause, tval)) => return self.raise_trap(cause, tval),
                 }
             }
             Instruction::Lhu { rd, rs1, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 match self.load_bytes(addr, 2) {
                     Ok(v) => self.set_reg(rd, v & 0xFFFF),
-                    Err(c) => return self.raise_trap(c, addr),
+                    Err((cause, tval)) => return self.raise_trap(cause, tval),
                 }
             }
             Instruction::Lwu { rd, rs1, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 match self.load_bytes(addr, 4) {
                     Ok(v) => self.set_reg(rd, v & 0xFFFF_FFFF),
-                    Err(c) => return self.raise_trap(c, addr),
+                    Err((cause, tval)) => return self.raise_trap(cause, tval),
                 }
             }
 
             Instruction::Sb { rs1, rs2, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 let val = self.reg(rs2);
-                if let Err(c) = self.store_bytes(addr, 1, val) {
-                    return self.raise_trap(c, addr);
+                if let Err((cause, tval)) = self.store_bytes(addr, 1, val) {
+                    return self.raise_trap(cause, tval);
                 }
             }
             Instruction::Sh { rs1, rs2, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 let val = self.reg(rs2);
-                if let Err(c) = self.store_bytes(addr, 2, val) {
-                    return self.raise_trap(c, addr);
+                if let Err((cause, tval)) = self.store_bytes(addr, 2, val) {
+                    return self.raise_trap(cause, tval);
                 }
             }
             Instruction::Sw { rs1, rs2, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 let val = self.reg(rs2);
-                if let Err(c) = self.store_bytes(addr, 4, val) {
-                    return self.raise_trap(c, addr);
+                if let Err((cause, tval)) = self.store_bytes(addr, 4, val) {
+                    return self.raise_trap(cause, tval);
                 }
             }
             Instruction::Sd { rs1, rs2, imm } => {
                 let addr = self.reg(rs1).wrapping_add((imm as i64) as u64);
                 let val = self.reg(rs2);
-                if let Err(c) = self.store_bytes(addr, 8, val) {
-                    return self.raise_trap(c, addr);
+                if let Err((cause, tval)) = self.store_bytes(addr, 8, val) {
+                    return self.raise_trap(cause, tval);
                 }
             }
 
@@ -601,7 +613,7 @@ impl Rv64Emulator {
                 self.mstatus &= !((1 << 3) | (1 << 7) | (0b11 << 11));
                 self.mstatus |= (mpie << 3) | (1 << 7);
                 if self.priv_mode != PrivMode::Machine {
-                    self.mstatus &= !(1 << 17); // MPRV
+                    self.mstatus &= !MSTATUS_MPRV;
                 }
                 next_pc = self.mepc & !0b11;
             }
@@ -644,6 +656,7 @@ impl Rv64Emulator {
         self.mepc = pc;
         self.mcause = cause as u64;
         self.mtval = tval;
+        self.instret_off = self.instret_off.wrapping_sub(1); // a step that traps does not count in `minstret`
         if self.mtvec == 0 {
             self.stopped = Some(if cause == TrapCause::EnvCallFromUmode {
                 HaltReason::UmodeEcall {
@@ -683,7 +696,8 @@ impl Rv64Emulator {
             csr::MTVAL => self.mtval,
             csr::MIP => self.mip,
             csr::SATP => self.satp,
-            csr::MCYCLE => self.cycles,
+            csr::MCYCLE => self.cycles.wrapping_add(self.cycle_off),
+            MINSTRET => self.cycles.wrapping_add(self.instret_off),
             csr::PMPCFG0 => self.pmpcfg0,
             csr::PMPADDR0..=csr::PMPADDR7 => self.pmpaddr[(addr - csr::PMPADDR0) as usize],
             _ => 0,
@@ -702,6 +716,10 @@ impl Rv64Emulator {
             csr::MCAUSE => self.mcause = val,
             csr::MTVAL => self.mtval = val,
             csr::MIP => {}
+            // `cycles` includes the step that writes. The next instruction reads `val` from `minstret`, since the write
+            // replaces the count of the writing instruction, and `val + 1` from `mcycle`.
+            csr::MCYCLE => self.cycle_off = val.wrapping_sub(self.cycles),
+            MINSTRET => self.instret_off = val.wrapping_sub(self.cycles).wrapping_sub(1),
             csr::SATP => self.satp = legal_satp(self.satp, val),
             csr::PMPCFG0 => {
                 let mut next = self.pmpcfg0;
@@ -786,13 +804,25 @@ impl Rv64Emulator {
         (0..8).find(|&idx| self.pmp_entry_matches(idx, self.pmp_cfg(idx), byte_addr))
     }
 
+    /// The mode whose rights an access has. For loads and stores in M-mode with `MPRV = 1` it is the mode in `MPP`,
+    /// as in `PhysProofISA.Rv64.effectivePriv`. PMP treats S-mode like U-mode.
+    fn effective_priv(&self, kind: AccessKind) -> PrivMode {
+        let mprv = kind != AccessKind::Exec && self.mstatus & MSTATUS_MPRV != 0;
+        if self.priv_mode == PrivMode::Machine && mprv && (self.mstatus >> 11) & 0b11 != 3 {
+            PrivMode::User
+        } else {
+            self.priv_mode
+        }
+    }
+
     fn check_pmp_byte(&self, byte_addr: u64, kind: AccessKind) -> bool {
+        let priv_mode = self.effective_priv(kind);
         // Default policy when no PMP entry matches: M-mode allowed, U-mode denied.
         let Some(idx) = self.pmp_first_match(byte_addr) else {
-            return self.priv_mode == PrivMode::Machine;
+            return priv_mode == PrivMode::Machine;
         };
         let cfg = self.pmp_cfg(idx);
-        if self.priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {
+        if priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {
             return true;
         }
         let need = match kind {
@@ -878,25 +908,39 @@ impl Rv64Emulator {
         Ok(())
     }
 
-    fn load_bytes(&self, addr: u64, width: u64) -> Result<u64, TrapCause> {
-        self.check_pmp_range(addr, width, AccessKind::Read)?;
+    /// `mtval` after an access fault of a load or store: the address of the first byte that PMP refuses. It is `addr` for
+    /// an aligned access, and for one that is not inside RAM. `PhysProofISA.Rv64.accessFaultAddr` does the same.
+    fn access_fault_addr(&self, addr: u64, width: u64, kind: AccessKind) -> u64 {
+        let mut bytes = (0..width).map(|i| addr.wrapping_add(i));
+        if addr % width == 0 || !bytes.clone().all(|a| self.peek_ram(a).is_some()) {
+            return addr;
+        }
+        bytes.find(|&a| !self.check_pmp_byte(a, kind)).unwrap_or(addr)
+    }
+
+    /// The error is the cause of the trap and its `mtval`.
+    fn load_bytes(&self, addr: u64, width: u64) -> Result<u64, (TrapCause, u64)> {
+        self.check_pmp_range(addr, width, AccessKind::Read)
+            .map_err(|cause| (cause, self.access_fault_addr(addr, width, AccessKind::Read)))?;
         let mut out = 0u64;
         for i in 0..width {
-            let b = self.read_byte_bus(addr + i)?;
+            let b = self.read_byte_bus(addr + i).map_err(|cause| (cause, addr))?;
             out |= (b as u64) << (i * 8);
         }
         Ok(out)
     }
 
-    fn store_bytes(&mut self, addr: u64, width: u64, val: u64) -> Result<(), TrapCause> {
-        self.check_pmp_range(addr, width, AccessKind::Write)?;
+    /// The error is the cause of the trap and its `mtval`.
+    fn store_bytes(&mut self, addr: u64, width: u64, val: u64) -> Result<(), (TrapCause, u64)> {
+        self.check_pmp_range(addr, width, AccessKind::Write)
+            .map_err(|cause| (cause, self.access_fault_addr(addr, width, AccessKind::Write)))?;
         // A store that faults must not leave a part of its bytes behind.
         if !(0..width).all(|i| self.is_mapped(addr + i)) {
-            return Err(TrapCause::StoreAccessFault);
+            return Err((TrapCause::StoreAccessFault, addr));
         }
         for i in 0..width {
             let b = ((val >> (i * 8)) & 0xFF) as u8;
-            self.write_byte_bus(addr + i, b)?;
+            self.write_byte_bus(addr + i, b).map_err(|cause| (cause, addr))?;
         }
         Ok(())
     }
