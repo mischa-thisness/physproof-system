@@ -3,6 +3,8 @@
 
     lockstep.py run                          the CI run: fixed programs and random ones from a fixed seed
     lockstep.py run --seed 7 --programs 50000
+    lockstep.py run --sail PATH              also compare with the simulator of the official Sail model
+    lockstep.py roms --sail PATH             run the kernel images of os/build/ to their end and compare every step
     lockstep.py replay FILE                  only the programs in FILE, for example a reported one
     lockstep.py replay FILE --reference NAME=TRACE   also compare a trace from another simulator
     lockstep.py generate FILE                write the programs of the CI run to a file
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -28,8 +31,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare as cmp  # noqa: E402
+import sail  # noqa: E402
 from faults import FAULTS  # noqa: E402
-from generate import Program, directed_programs, parse, random_programs  # noqa: E402
+from generate import DRAM, Program, directed_programs, parse, random_programs  # noqa: E402
 from rv64 import TABLE, WORDS, disassemble  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -45,7 +49,7 @@ CI_PROGRAMS = 1500
 SHARD = 124
 
 # What the CI run must have executed, so that a change of the generator cannot make the test empty.
-MIN_STEPS = {cmp.ISA_SOC: 100_000, cmp.SOC_TWIN: 150_000, cmp.ISA_VM: 80_000}
+MIN_STEPS = {cmp.ISA_SOC: 100_000, cmp.SOC_TWIN: 150_000, cmp.ISA_VM: 80_000, **dict.fromkeys(cmp.SAIL_PAIRS, 80_000)}
 MIN_RETIRED = 10
 MIN_TRAPS = 2
 TRAPS = [
@@ -65,8 +69,15 @@ class Models:
 
     lean: str = str(REPO / "silicon" / ".lake" / "build" / "bin" / "lockstep_trace")
     twins: str = str(OUT / "target" / "release" / "lockstep-twins")
+    sail: str | None = None
+
+    @property
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        return (*cmp.PAIRS, *cmp.SAIL_PAIRS) if self.sail else cmp.PAIRS
 
     def trace(self, model: str, programs: Path) -> dict[str, Trace]:
+        if model == "sail":
+            return sail.Simulator(self.sail).trace(parse(programs.read_text(encoding="utf-8")), programs.parent)
         command = [self.lean, model, str(programs), str(SHARD)] if model.startswith("lean-") else [self.twins, model, str(programs)]
         proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if proc.returncode != 0:
@@ -103,14 +114,14 @@ def write_programs(path: Path, programs: list[Program]) -> Path:
     return path
 
 
-def run_programs(programs: list[Program], path: Path, references: dict[str, dict[str, Trace]] | None = None) -> ShardResult:
+def run_programs(programs: list[Program], path: Path, models: Models, references: dict[str, dict[str, Trace]] | None = None) -> ShardResult:
     write_programs(path, programs)
-    traces = {model: Models().trace(model, path) for model in dict.fromkeys(m for pair in cmp.PAIRS for m in pair)}
+    traces = {model: models.trace(model, path) for model in dict.fromkeys(m for pair in models.pairs for m in pair)}
     traces |= references or {}
     result = ShardResult(cmp.Tally(), Counter(), [])
     coverage = cmp.Coverage()
     for program in programs:
-        for pair in (*cmp.PAIRS, *(("lean-isa", name) for name in references or {})):
+        for pair in (*models.pairs, *(("lean-isa", name) for name in references or {})):
             ta, tb = (traces[model].get(program.name) for model in pair)
             if ta is None or tb is None:
                 raise RuntimeError(f"{pair[0 if ta is None else 1]} has no trace of program {program.name}")
@@ -130,21 +141,23 @@ def shard_programs(seed: int, count: int, shard: int) -> list[Program]:
     return random_programs(seed, range(start, min(start + SHARD, count)))
 
 
-def run_shard(seed: int, count: int, shard: int) -> ShardResult:
+def run_shard(seed: int, count: int, shard: int, models: Models) -> ShardResult:
     path = OUT / "programs" / f"{seed}-{shard}.txt"
-    result = run_programs(shard_programs(seed, count, shard), path)
+    result = run_programs(shard_programs(seed, count, shard), path, models)
     path.unlink()
     return result
 
 
-def missing_coverage(tally: cmp.Tally, coverage: Counter) -> list[str]:
+def missing_coverage(tally: cmp.Tally, coverage: Counter, pairs: tuple[tuple[str, str], ...] = cmp.PAIRS) -> list[str]:
     names = [*TABLE, "fence", "fence.i", "sfence.vma", "mret", "sret", "wfi"]
     wanted = {name: MIN_RETIRED for name in names if name not in ("ecall", "ebreak")}
     wanted |= {f"trap {cause} in mode {mode}": MIN_TRAPS for cause, mode in TRAPS}
     missing = [f"{name}: {coverage[name]} times instead of {least}" for name, least in wanted.items() if coverage[name] < least]
-    missing += [f"{a} and {b}: {tally.steps[a, b]} equal steps instead of {least}" for (a, b), least in MIN_STEPS.items() if tally.steps[a, b] < least]
+    missing += [f"{a} and {b}: {tally.steps[a, b]} equal steps instead of {least}" for a, b in pairs if tally.steps[a, b] < (least := MIN_STEPS[a, b])]
     for rule in cmp.RULES:
-        for pair in rule.pairs - {cmp.SPEC}:
+        for pair in pairs:
+            if cmp.SAIL_PAIRS.get(pair, pair) not in rule.pairs:
+                continue
             if not tally.rules[pair, rule.explain.__name__]:
                 missing.append(f"{pair[0]} and {pair[1]}: no program shows {rule.entry} ({rule.about})")
     return missing
@@ -209,9 +222,10 @@ def listing(program: Program) -> str:
 
 def report(divergence: cmp.Divergence, models: Models | None = None, small: bool = True) -> None:
     print(divergence.report())
-    if not small or not all(m.startswith("lean-") or m in ("soc-wasm", "vm-isa-rv64") for m in divergence.pair):
+    models = models or Models()
+    if not small or divergence.pair not in models.pairs:
         return
-    smaller = minimise(divergence, pair_check(models or Models(), divergence.pair))
+    smaller = minimise(divergence, pair_check(models, divergence.pair))
     smaller.program.name = f"minimised-{divergence.program.name}"
     path = write_programs(OUT / f"{'-'.join(divergence.pair)}-{divergence.program.name}.txt", [smaller.program])
     print(f"\nA smaller program ({path.relative_to(REPO)}), without its `nop`s:\n{listing(smaller.program)}")
@@ -231,7 +245,7 @@ def summary(tally: cmp.Tally) -> None:
             print(f"    {rule.entry}: accepted {uses} times. {rule.about}")
 
 
-def finish(result: ShardResult, missing: list[str]) -> int:
+def finish(result: ShardResult, missing: list[str], models: Models) -> int:
     summary(result.tally)
     unknown = cmp.unknown_entries(DEVIATIONS.read_text(encoding="utf-8"))
     for entry in unknown:
@@ -242,19 +256,30 @@ def finish(result: ShardResult, missing: list[str]) -> int:
     for divergence in result.divergences:
         kind = (divergence.pair, tuple(divergence.items))
         if kind not in seen and len(seen) < 5:  # one program of each kind is enough to start with
-            report(divergence)
+            report(divergence, models)
         seen.add(kind)
     if result.divergences:
         print(f"LOCKSTEP ERROR: {len(result.divergences)} programs show a difference that no rule in compare.py accepts", file=sys.stderr)
     return 1 if unknown or missing or result.divergences else 0
 
 
+def with_sail(path: Path | None) -> Models:
+    if path is None:
+        return Models()
+    version = sail.Simulator(str(path)).version()
+    print(f"sail is version {version} of the simulator of the official Sail model")
+    if version != sail.VERSION:
+        print(f"The rules in compare.py were written for version {sail.VERSION}")
+    return Models(sail=str(path))
+
+
 def command_run(args: argparse.Namespace) -> int:
     start = time.monotonic()
+    models = with_sail(args.sail)
     shards = 1 + -(-args.programs // SHARD)
     total = ShardResult(cmp.Tally(), Counter(), [])
     with ProcessPoolExecutor(args.jobs) as pool:
-        tasks = [pool.submit(run_shard, args.seed, args.programs, shard) for shard in range(shards)]
+        tasks = [pool.submit(run_shard, args.seed, args.programs, shard, models) for shard in range(shards)]
         for task in as_completed(tasks):
             result = task.result()
             total.tally.steps += result.tally.steps
@@ -263,7 +288,7 @@ def command_run(args: argparse.Namespace) -> int:
             total.divergences += result.divergences
     print(f"{args.programs} random programs with seed {args.seed} and the fixed ones, in {time.monotonic() - start:.0f} s:")
     small = args.programs < CI_PROGRAMS
-    status = finish(total, [] if small else missing_coverage(total.tally, total.coverage))
+    status = finish(total, [] if small else missing_coverage(total.tally, total.coverage, models.pairs), models)
     if args.coverage:
         for name, count in sorted(total.coverage.items()):
             print(f"  {count:8} {name}")
@@ -280,9 +305,48 @@ def command_replay(args: argparse.Namespace) -> int:
         name, _, path = item.partition("=")
         with open(path, encoding="utf-8") as lines:
             references[name] = {program: (steps, end) for program, steps, end in cmp.read_trace(lines)}
-    status = finish(run_programs(programs, OUT / "programs" / f"replay-{os.getpid()}.txt", references), [])
+    models = with_sail(args.sail)
+    status = finish(run_programs(programs, OUT / "programs" / f"replay-{os.getpid()}.txt", models, references), [], models)
     print("LOCKSTEP FAILED" if status else "LOCKSTEP OK: the models agree except for the accepted differences")
     return status
+
+
+ROM_STEPS = 20_000  # more than any image needs
+
+
+def rom_program(path: Path) -> Program:
+    data = path.read_bytes()
+    words = struct.unpack(f"<{-(-len(data) // 4)}I", data + bytes(-len(data) % 4))
+    return Program(path.stem, ROM_STEPS, {DRAM + 4 * i: word for i, word in enumerate(words) if word})
+
+
+def command_roms(args: argparse.Namespace) -> int:
+    """The images have to agree up to their last instruction, so a rule that ends a comparison is a failure here."""
+    images = sorted(args.images or (REPO / "os" / "build").glob("*.bin"))
+    if not images:
+        raise SystemExit("LOCKSTEP ERROR: os/build/ has no images")
+    models = with_sail(args.sail)
+    pairs = [pair for pair in models.pairs if pair != cmp.ISA_VM]  # the emulator has no S-mode and no Sv39
+    programs = [rom_program(path) for path in images]
+    path = write_programs(OUT / "programs" / f"roms-{os.getpid()}.txt", programs)
+    traces = {model: models.trace(model, path) for model in dict.fromkeys(m for pair in pairs for m in pair)}
+    path.unlink()
+    failed = 0
+    for program in programs:
+        steps, end = traces["lean-isa"][program.name]
+        output = bytes(int(item[5:], 16) for line in steps for item in line.split() if item.startswith("uart="))
+        problems = [] if end.startswith("end halt") else [f"lean-isa does not reach `wfi`: {end}"]
+        for pair in pairs:
+            tally = cmp.Tally()
+            if divergence := cmp.compare(program, pair, *(traces[model][program.name] for model in pair), tally):
+                problems.append(divergence.report())
+            elif tally.steps[pair] != len(steps):
+                problems.append(f"{pair[0]} and {pair[1]} are compared for {tally.steps[pair]} steps only, up to {[name for _, name in tally.rules]}")
+        print(f"{'FAILED' if problems else 'equal '}  {program.name:32} {len(steps):6} steps  {output.decode('ascii', 'replace')!r}")
+        print("\n".join(problems), end="\n" if problems else "")
+        failed += bool(problems)
+    print(f"{len(programs) - failed} of {len(programs)} images behave in the same way in {', '.join(traces)}")
+    return 1 if failed else 0
 
 
 def command_generate(args: argparse.Namespace) -> int:
@@ -358,17 +422,21 @@ def command_faults(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, function in (("run", command_run), ("replay", command_replay), ("generate", command_generate), ("faults", command_faults)):
+    for name, function in (("run", command_run), ("replay", command_replay), ("generate", command_generate), ("faults", command_faults), ("roms", command_roms)):
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
         if name in ("replay", "generate"):
             sub.add_argument("file", type=Path)
-        if name != "replay":
+        if name == "roms":
+            sub.add_argument("images", nargs="*", type=Path, help="default: every image in os/build/")
+        if name not in ("replay", "roms"):
             sub.add_argument("--seed", type=int, default=CI_SEED)
             sub.add_argument("--programs", type=int, default=CI_PROGRAMS, help="number of random programs")
         if name == "run":
             sub.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
             sub.add_argument("--coverage", action="store_true", help="list what the programs have executed")
+        if name in ("run", "replay", "roms"):
+            sub.add_argument("--sail", type=Path, metavar="PATH", help="the program `sail_riscv_sim`, to compare the Lean models with it as well")
         if name == "replay":
             sub.add_argument("--reference", action="append", default=[], metavar="NAME=TRACE", help="a trace of the same programs from another simulator")
         if name == "faults":

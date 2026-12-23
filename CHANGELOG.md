@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Comparison with the official RISC-V Sail model (`scripts/lockstep/sail.py`, `scripts/lockstep/lockstep.py`, `scripts/lockstep/compare.py`, `isa/DEVIATIONS.md` — 2026-12-22):**
+  - `lockstep.py run --sail PATH` runs `stepStage3` and `SocCore` step by step against the simulator that is built from the official Sail model. `lockstep.py roms --sail PATH` does the same with the kernel images of `os/build/`. The simulator is not part of the repository, and CI does not run it. With `sail_riscv_sim` on `PATH`, `scripts/check.py lockstep-sail` does.
+  - With release 0.17.1, 1599 programs and all 11 images show no difference that `isa/DEVIATIONS.md` does not list. This is a test and no proof.
+  - New entries: `mtval` holds the start of a misaligned access and not the part that faults (DEV-ISA-024), and `mcause` keeps values that are no trap numbers (DEV-ISA-025). DEV-ISA-007 and DEV-ISA-017 now name the S-mode CSRs of `SocCore`.
+  - No rule can accept a change that the instruction cannot make. The comparison also tells a UART byte 0 from no byte.
+
 ### Added & Hardened
 - **Arithmetic gate for exported proofs (`scripts/arithmetic_gate.py`, `scripts/kernel_primitives.py`, `scripts/export_proofs.py`, `scripts/test_export_proofs_gate.py`, `.github/workflows/ci-proofs.yml` — 2026-12-22):**
   - Lean kernels compute `Nat.add`, `Nat.mul` and twelve other functions by name, without comparing them with the definitions in the file. The checks of the export accepted a hand-made closure that redefines `Nat.add` and proves `False` with 0 axioms. In Lean sources this was already blocked by the ban on `prelude` headers, and no published proof is affected.

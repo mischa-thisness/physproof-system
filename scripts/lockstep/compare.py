@@ -12,10 +12,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from generate import MMIO, UART, VAULT, Program
-from rv64 import BRANCHES, CSR_NAMES, LOADS, MASK64, STORES, Insn, decode, disassemble
+from rv64 import BRANCHES, CSR_NAMES, LOADS, MASK64, STORES, Insn, decode, disassemble, encode
 
 TRACE_HEADER = "# lockstep trace 1 "
 MSTATUS_RESET = 0xA00001800
+SFENCE_VMA_ALL = encode("sfence.vma")
+EXCEPTIONS = {*range(10), 11, 12, 13, 15}  # the numbers that the specification gives to exceptions of this machine
 
 
 # --- traces ----------------------------------------------------------------------------------------
@@ -73,6 +75,10 @@ class State:
     def __init__(self, program: Program) -> None:
         self.program = program
         self.values: dict[str, int] = {"mstatus": MSTATUS_RESET}
+        # Translations that were used since the last full `sfence.vma`, so that a TLB can still hold them:
+        # (level, page number): leaf entries
+        self.used: dict[tuple[int, int], set[int]] = {}
+        self.leaves: dict[int, tuple[int, int] | None] = {}  # results of `leaf` for the present page table
 
     def get(self, key: str) -> int:
         if key in self.values:
@@ -89,23 +95,61 @@ class State:
         return self.get(f"[{address:x}]")
 
     def apply(self, step: Step) -> None:
+        if self.translated(step.priv) and step.word is not None:
+            insn = decode(step.word)
+            self.use(step.pc)
+            if insn and (width := LOADS.get(insn.name) or STORES.get(insn.name)):
+                address = self.reg(insn.rs1) + insn.imm & MASK64
+                self.use(address)
+                self.use(address + width - 1 & MASK64)
         self.values |= {key: value for key, value in step.changes.items() if key not in ("pc", "priv", "uart")}
+        if step.word == SFENCE_VMA_ALL and step.trap is None:
+            self.used.clear()
+        if any(key == "satp" or key[0] == "[" for key in step.changes):
+            self.leaves.clear()
+
+    def leaf(self, va: int) -> tuple[int, int] | None:
+        """Level and value of the leaf entry for `va`."""
+        page = va >> 12
+        if page not in self.leaves:
+            walk = self.walk(va)
+            entry = walk[-1][1]
+            self.leaves[page] = (3 - len(walk), entry) if entry & 1 and entry & 0xE else None
+        return self.leaves[page]
+
+    def use(self, va: int) -> None:
+        if leaf := self.leaf(va):
+            self.used.setdefault((leaf[0], va >> 12 + 9 * leaf[0]), set()).add(leaf[1])
+
+    def has_old_translation(self, va: int) -> bool:
+        now = self.leaf(va)
+        return any((level, entry) != now for level in range(3) for entry in self.used.get((level, va >> 12 + 9 * level), ()))
+
+    def translated(self, priv: int) -> bool:
+        return priv != 3 and self.get("satp") >> 60 == 8
+
+    def walk(self, va: int) -> list[tuple[int, int]]:
+        """Address and value of the page-table entries that Sv39 reads for `va`, up to an invalid one or a leaf."""
+        table = (self.get("satp") & (1 << 44) - 1) << 12
+        found: list[tuple[int, int]] = []
+        for level in (2, 1, 0):
+            address = table + (va >> 12 + 9 * level & 0x1FF) * 8
+            entry = self.dword(address)
+            found.append((address, entry))
+            if not entry & 1 or entry & 0xE:
+                break
+            table = (entry >> 10 & (1 << 44) - 1) << 12
+        return found
 
     def translate(self, va: int, priv: int) -> int | None:
         """Physical address under Sv39 without any permission check, None if the walk does not end."""
-        satp = self.get("satp")
-        if priv == 3 or satp >> 60 != 8:
+        if not self.translated(priv):
             return va
-        table = (satp & (1 << 44) - 1) << 12
-        for level in (2, 1, 0):
-            entry = self.dword(table + (va >> 12 + 9 * level & 0x1FF) * 8)
-            if not entry & 1:
-                return None
-            table = (entry >> 10 & (1 << 44) - 1) << 12
-            if entry & 0xE:
-                offset = (1 << 12 + 9 * level) - 1
-                return table & ~offset | va & offset
-        return None
+        leaf = self.leaf(va)
+        if leaf is None:
+            return None
+        offset = (1 << 12 + 9 * leaf[0]) - 1
+        return (leaf[1] >> 10 & (1 << 44) - 1) << 12 & ~offset | va & offset
 
 
 # --- rules -----------------------------------------------------------------------------------------
@@ -121,13 +165,16 @@ class Context:
     sb: State
     insn: Insn | None
 
+    def flipped(self) -> Context:
+        return Context(self.b, self.a, self.sb, self.sa, self.insn)
+
     def after(self, side: str, key: str) -> int:
         step, state = (self.a, self.sa) if side == "a" else (self.b, self.sb)
         if key == "pc":
             return step.changes.get("pc", step.pc + 4 & MASK64)
         if key == "priv":
             return step.changes.get("priv", step.priv)
-        return step.changes.get(key, 0 if key == "uart" else state.get(key))
+        return step.changes.get(key, -1 if key == "uart" else state.get(key))  # a byte 0 is not the same as no byte
 
     def differences(self) -> set[str]:
         a, b = self.a, self.b
@@ -147,6 +194,10 @@ class Context:
         return None
 
     @property
+    def width(self) -> int:
+        return LOADS.get(self.name) or STORES.get(self.name) or 0
+
+    @property
     def csr(self) -> str | None:
         return CSR_NAMES.get(self.insn.csr, "other") if self.name.startswith("csrr") else None
 
@@ -154,6 +205,29 @@ class Context:
         """The step is this trap, and nothing has changed that a trap does not change."""
         step = self.a if side == "a" else self.b
         return step.trap is not None and step.trap[0] == cause and set(step.changes) <= {"pc", "priv", "mstatus", "mepc", "mcause", "mtval"}
+
+    def possible(self, side: str) -> bool:
+        """The step changes only what its instruction or a trap can change. No rule accepts anything else."""
+        step = self.a if side == "a" else self.b
+        insn = None if step.word is None else decode(step.word)
+        name = insn.name if insn else ""
+        if step.changes.get("priv", 0) not in (0, 1, 3):
+            return False
+        # The part of a store in front of the address that faults can be carried out.
+        written = {key for key in step.changes if key.startswith(("[", "uart"))} if name in STORES else set()
+        if step.trap is not None:
+            return set(step.changes) - written <= {"pc", "priv", "mstatus", "mepc", "mcause", "mtval"}
+        if insn is None:
+            return False
+        allowed = {f"x{insn.rd}"} - {"x0"} if name not in STORES and name not in BRANCHES else set()
+        if name in BRANCHES or name in ("jal", "jalr"):
+            allowed |= {"pc"}
+        elif name in ("mret", "sret"):
+            allowed |= {"pc", "priv", "mstatus"}
+        elif name.startswith("csrr"):
+            csr = CSR_NAMES.get(insn.csr, "other")
+            allowed |= {"mstatus" if csr == "sstatus" else csr}
+        return set(step.changes) - written <= allowed
 
     def illegal(self, side: str) -> bool:
         return self.traps(side, 2)
@@ -181,9 +255,12 @@ ISA_SOC = ("lean-isa", "lean-soc")
 SOC_TWIN = ("lean-soc", "soc-wasm")
 ISA_VM = ("lean-isa", "vm-isa-rv64")
 PAIRS = (ISA_SOC, SOC_TWIN, ISA_VM)
-# Any other trace is compared with lean-isa. The rules with this pair say where the model is known to
-# differ from the specification, so they are needed for a machine that follows it.
+# The rules with these pairs say where a Lean model is known to differ from the specification, so they are needed
+# for a machine that follows it: the simulator of the Sail model, or any other trace, which is compared with lean-isa.
 SPEC = ("lean-isa", "specification")
+SPEC_SOC = ("lean-soc", "specification")
+SPECS = (SPEC, SPEC_SOC)
+SAIL_PAIRS = {("lean-isa", "sail"): SPEC, ("lean-soc", "sail"): SPEC_SOC}
 
 RULES: list[Rule] = []
 
@@ -237,31 +314,32 @@ def devices_and_vault_gate(c: Context, diffs: set[str]) -> set[str]:
     return when(in_vault and c.name in LOADS and diffs == {f"x{c.insn.rd}"} and c.after("b", f"x{c.insn.rd}") == 0, diffs)
 
 
-@rule("DEV-ISA-002", ISA_VM, SPEC)
+@rule("DEV-ISA-002", ISA_VM, *SPECS)
 def reserved_pmpcfg(c: Context, diffs: set[str]) -> set[str]:
     """Stage3Isa stores the reserved bits 5 and 6 and the reserved combination R=0, W=1."""
 
-    def legal(cfg: int) -> int:
-        return cfg & 0x9D if cfg & 3 == 2 else cfg & 0x9F
+    def legal(cfg: int) -> set[int]:
+        """Without R and W, and also without X in the Sail model."""
+        return {cfg & 0x9D, cfg & 0x98} if cfg & 3 == 2 else {cfg & 0x9F}
 
-    written = c.after("a", "pmpcfg0").to_bytes(8, "little")
-    return when(diffs == {"pmpcfg0"} and bytes(map(legal, written)) == c.after("b", "pmpcfg0").to_bytes(8, "little"), diffs)
+    pairs = zip(c.after("a", "pmpcfg0").to_bytes(8, "little"), c.after("b", "pmpcfg0").to_bytes(8, "little"))
+    return when(diffs == {"pmpcfg0"} and all(b in legal(a) for a, b in pairs), diffs)
 
 
-@rule("DEV-ISA-005b", ISA_VM, SPEC)
+@rule("DEV-ISA-005b", ISA_VM, *SPECS)
 def misaligned_jump(c: Context, diffs: set[str]) -> set[str]:
     """In Stage3Isa a jump to an address that is not a multiple of 4 succeeds."""
     target = c.after("a", "pc")
     return when(c.name in BRANCHES | {"jal", "jalr"} and target % 4 != 0 and c.traps("b", 0) and c.b.trap[1] == target, diffs)
 
 
-@rule("DEV-ISA-006", ISA_VM, SPEC)
+@rule("DEV-ISA-006", ISA_VM, *SPECS)
 def reserved_fence(c: Context, diffs: set[str]) -> set[str]:
     """In Stage3Isa every word with the opcode of `fence` is a `fence`."""
     return when(c.name == "misc-mem" and c.illegal("b"), diffs)
 
 
-@rule("DEV-ISA-007", ISA_VM, SPEC, stop=False)
+@rule("DEV-ISA-007", ISA_VM, *SPECS, stop=False)
 def interrupt_enable_stack(c: Context, diffs: set[str]) -> set[str]:
     """Traps and `mret` do not change MIE (bit 3) and MPIE (bit 7) in Stage3Isa."""
     before, after = c.sb.get("mstatus"), c.after("b", "mstatus")
@@ -274,33 +352,33 @@ def interrupt_enable_stack(c: Context, diffs: set[str]) -> set[str]:
     return when("mstatus" in diffs and correct and (c.after("a", "mstatus") ^ after) & ~0x88 == 0, {"mstatus"})
 
 
-@rule("DEV-ISA-007", ISA_VM, SPEC)
+@rule("DEV-ISA-007", ISA_VM, *SPECS)
 def interrupt_enable_read(c: Context, diffs: set[str]) -> set[str]:
     """`mstatus` is read after MIE or MPIE have become different."""
     reg = f"x{c.insn.rd}" if c.csr == "mstatus" else ""
     return when(reg in diffs and (c.after("a", reg) ^ c.after("b", reg)) & ~0x88 == 0, {reg})
 
 
-@rule("DEV-ISA-008", ISA_VM, SPEC, stop=False)
+@rule("DEV-ISA-008", ISA_VM, *SPECS, stop=False)
 def unmodelled_csr_write(c: Context, diffs: set[str]) -> set[str]:
     """`mscratch`, `mie` and `mip` do not exist in Stage3Isa: a write is ignored."""
     return diffs & {"mscratch", "mie", "mip"} & {c.csr}
 
 
-@rule("DEV-ISA-008", ISA_VM, SPEC)
+@rule("DEV-ISA-008", ISA_VM, *SPECS)
 def unmodelled_csr_read(c: Context, diffs: set[str]) -> set[str]:
     """`mscratch`, `mie` and `mip` read 0 in Stage3Isa."""
     reg = f"x{c.insn.rd}" if c.csr in ("mscratch", "mie", "mip") else ""
     return when(reg in diffs and c.after("a", reg) == 0, {reg})
 
 
-@rule("DEV-ISA-017", ISA_VM, SPEC)
+@rule("DEV-ISA-017", ISA_VM, *SPECS)
 def mepc_low_bits(c: Context, diffs: set[str]) -> set[str]:
     """Stage3Isa stores the low two bits of `mepc`."""
     return when(diffs == {"mepc"} and c.csr == "mepc" and c.after("a", "mepc") & ~3 == c.after("b", "mepc"), diffs)
 
 
-@rule("DEV-ISA-017", ISA_VM, SPEC)
+@rule("DEV-ISA-017", ISA_VM)
 def mret_to_reserved_mode(c: Context, diffs: set[str]) -> set[str]:
     """`mret` with MPP = 2 enters mode 2 in Stage3Isa."""
     return when(c.name == "mret" and "priv" in diffs and c.after("a", "priv") == 2, diffs)
@@ -355,6 +433,145 @@ def breakpoint_tval_read(c: Context, diffs: set[str]) -> set[str]:
     return when(c.sa.get("mtval") == 0 != c.sb.get("mtval"), diffs & {"mtval", f"x{c.insn.rd}"})
 
 
+@rule("DEV-ISA-009", SPEC_SOC)
+def custom_0_in_the_core(c: Context, diffs: set[str]) -> set[str]:
+    """`pp.mac61` and `pp.zeroize` exist only in the SoC core."""
+    return custom_0(c.flipped(), diffs)
+
+
+@rule("DEV-ISA-022", SPEC_SOC)
+def devices_in_the_core(c: Context, diffs: set[str]) -> set[str]:
+    """The MAC unit, the zeroizer and the check for the vault exist only in the SoC core."""
+    return devices_and_vault_gate(c.flipped(), diffs)
+
+
+@rule("DEV-ISA-007", SPEC_SOC)
+def interrupt_enable_after_sret(c: Context, diffs: set[str]) -> set[str]:
+    """`sret` does not change SIE (bit 1) and SPIE (bit 5) in the SoC core."""
+    before, after = c.sb.get("mstatus"), c.after("b", "mstatus")
+    correct = after & 0x22 == 0x20 | (before & 0x20) >> 4 and (c.after("a", "mstatus") ^ after) & ~0xAA == 0  # MIE and MPIE differ after traps
+    return when(c.name == "sret" and diffs == {"mstatus"} and correct, diffs)
+
+
+def refused_entry(c: Context, wrong: Callable[[int], bool]) -> bool:
+    """`b` raises a page fault for an address whose page walk reads an entry that is `wrong`."""
+    if c.b.trap is None or c.b.trap[0] not in (12, 13, 15) or not c.sb.translated(c.b.priv):
+        return False
+    return any(entry & 1 and wrong(entry) for _, entry in c.sb.walk(c.b.trap[1]))
+
+
+@rule("DEV-ISA-003", *SPECS)
+def reserved_entry_bits(c: Context, diffs: set[str]) -> set[str]:
+    """Stage3Isa ignores the bits 54 to 63 of a page-table entry."""
+    return when(refused_entry(c, lambda entry: entry >> 54 != 0), diffs)
+
+
+@rule("DEV-ISA-004", *SPECS)
+def flags_of_a_non_leaf_entry(c: Context, diffs: set[str]) -> set[str]:
+    """Stage3Isa ignores D, A and U in a non-leaf page-table entry."""
+    return when(refused_entry(c, lambda entry: entry & 0xE == 0 and entry & 0xD0 != 0), diffs)
+
+
+@rule("DEV-ISA-005a", *SPECS)
+def access_across_a_page(c: Context, diffs: set[str]) -> set[str]:
+    """Stage3Isa refuses a misaligned access that crosses a page under Sv39."""
+    if c.address is None or not c.sa.translated(c.a.priv) or c.address % 0x1000 + c.width <= 0x1000:
+        return set()
+    return when(c.traps("a", 4 if c.name in LOADS else 6) and c.a.trap[1] == c.address, diffs)
+
+
+@rule("DEV-ISA-008", *SPECS)
+def absent_csr(c: Context, diffs: set[str]) -> set[str]:
+    """An access to a CSR that does not exist is no illegal instruction in Stage3Isa."""
+    return when(c.csr in ("cycle", "merasure", "mtoggle", "other") and c.retires("a") and c.illegal("b"), diffs)
+
+
+@rule("DEV-ISA-013", *SPECS)
+def m_in_misa(c: Context, diffs: set[str]) -> set[str]:
+    """`misa` does not report M in Stage3Isa."""
+    reg = f"x{c.insn.rd}" if c.csr == "misa" else ""
+    return when(diffs == {reg} and c.after("a", reg) ^ c.after("b", reg) == 1 << 12, diffs)
+
+
+@rule("DEV-ISA-016", *SPECS)
+def trap_without_handler(c: Context, diffs: set[str]) -> set[str]:
+    """A trap stops Stage3Isa if `mtvec` is 0."""
+    return when(c.sa.get("mtvec") == 0 and c.a.trap is not None and c.a.trap == c.b.trap and not c.a.changes and c.after("b", "pc") == 0, diffs)
+
+
+# The bits of `mstatus` that can be written in a machine with S-mode and without F, V and big-endian modes: SIE, MIE,
+# SPIE, MPIE, SPP, MPP, MPRV, SUM, MXR, TVM, TW and TSR.
+MSTATUS_FIELDS = 0x7E19AA
+
+
+@rule("DEV-ISA-017", *SPECS)
+def unsupported_mode(c: Context, diffs: set[str]) -> set[str]:
+    """The Lean models store an unsupported mode in `satp`, `mtvec` and `stvec`."""
+    if c.csr not in ("satp", "mtvec", "stvec") or diffs != {c.csr}:
+        return set()
+    a, b, old = c.after("a", c.csr), c.after("b", c.csr), c.sb.get(c.csr)
+    return when(a >> 60 not in (0, 8) and b == old if c.csr == "satp" else a & 2 != 0 and b == a & ~3 | old & 3, diffs)
+
+
+@rule("DEV-ISA-017", *SPECS)
+def read_only_status_bits(c: Context, diffs: set[str]) -> set[str]:
+    """The Lean models store the bits of `mstatus` that a machine without F, V and big-endian modes does not have, and MPP = 2."""
+    a, b, old = c.after("a", "mstatus"), c.after("b", "mstatus"), c.sb.get("mstatus")
+    fields = MSTATUS_FIELDS & ~((c.sa.get("mstatus") ^ old) & 0x88)  # MIE and MPIE differ after traps
+    if a >> 11 & 3 == 2 and b >> 11 & 3 == 0:
+        fields &= ~0x1800
+    return when(diffs == {"mstatus"} and c.csr in ("mstatus", "sstatus") and (a ^ b) & fields == 0 and (b ^ old) & ~MSTATUS_FIELDS == 0, diffs)
+
+
+@rule("DEV-ISA-017", SPEC_SOC)
+def sepc_low_bits(c: Context, diffs: set[str]) -> set[str]:
+    """The SoC core stores the low two bits of `sepc`."""
+    return when(diffs == {"sepc"} and c.csr == "sepc" and c.after("a", "sepc") & ~3 == c.after("b", "sepc"), diffs)
+
+
+@rule("DEV-ISA-018", *SPECS)
+def counters(c: Context, diffs: set[str]) -> set[str]:
+    """`mcycle` and `minstret` are the same counter in Stage3Isa."""
+    return when(c.csr in ("mcycle", "minstret"), diffs & {f"x{c.insn.rd}"} if c.insn else set())
+
+
+@rule("DEV-ISA-019", *SPECS)
+def old_translation(c: Context, diffs: set[str]) -> set[str]:
+    """The Lean models have no TLB. An old translation of this address was used, and no `sfence.vma` followed."""
+    if not c.sb.translated(c.b.priv):
+        return set()
+    fetch = "word" in diffs and c.sb.has_old_translation(c.b.pc)
+    data = c.address is not None and "word" not in diffs and any(c.sb.has_old_translation(va) for va in (c.address, c.address + c.width - 1 & MASK64))
+    return when(fetch or data, diffs)
+
+
+@rule("DEV-ISA-024", *SPECS)
+def part_that_faults(c: Context, diffs: set[str]) -> set[str]:
+    """After a fault in the middle of a misaligned access, `mtval` is the start of the access in Stage3Isa."""
+    if c.address is None or c.a.trap is None or c.b.trap is None:
+        return set()
+    same = c.a.trap[0] == c.b.trap[0] and c.a.trap[1] == c.address and c.address < c.b.trap[1] < c.address + c.width
+    return when(same and diffs == {"trap", "mtval"}, diffs)
+
+
+@rule("DEV-ISA-025", *SPECS)
+def unsupported_cause(c: Context, diffs: set[str]) -> set[str]:
+    """The Lean models store a value in `mcause` and `scause` that is not the number of a trap."""
+    if c.csr not in ("mcause", "scause") or diffs != {c.csr}:
+        return set()
+    return when(c.after("a", c.csr) not in EXCEPTIONS and c.after("b", c.csr) == c.sb.get(c.csr), diffs)
+
+
+@rule("DEV-SAIL-001", *SPECS)
+def uart_region(c: Context, diffs: set[str]) -> set[str]:
+    """In the simulator the whole page of the UART is memory-mapped."""
+    if c.address is None or c.b.trap is not None:
+        return set()
+    pa = c.sb.translate(c.address, c.b.priv)
+    in_page = pa is not None and UART < pa + c.width and pa < UART + 0x1000
+    return when(in_page and (pa, c.name) != (UART, "sb"), diffs)
+
+
 # --- comparison ------------------------------------------------------------------------------------
 
 
@@ -391,10 +608,7 @@ class Tally:
 
 def compare(program: Program, pair: tuple[str, str], ta: tuple[list[str], str], tb: tuple[list[str], str], tally: Tally) -> Divergence | None:
     (lines_a, end_a), (lines_b, end_b) = ta, tb
-    if pair in PAIRS:
-        rules = [r for r in RULES if pair in r.pairs]
-    else:
-        rules = [r for r in RULES if SPEC in r.pairs]
+    rules = [r for r in RULES if (pair if pair in PAIRS else SAIL_PAIRS.get(pair, SPEC)) in r.pairs]
     sa, sb = State(program), State(program)
     known = 0  # steps that `sa` and `sb` include
     for n, (a, b) in enumerate(zip(lines_a, lines_b)):
@@ -408,7 +622,7 @@ def compare(program: Program, pair: tuple[str, str], ta: tuple[list[str], str], 
         c = Context(step_a, step_b, sa, sb, None if step_a.word is None else decode(step_a.word))
         open_items = c.differences()
         used = []
-        for r in rules:
+        for r in rules if pair in PAIRS or not open_items or c.possible("b") else ():
             if explained := r.explain(c, open_items) & open_items:
                 open_items -= explained
                 used.append(r)
