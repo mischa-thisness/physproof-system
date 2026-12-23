@@ -161,4 +161,5 @@ FAULTS = [
     ),
     vm("a trap without a handler does not write mcause", "self.mcause = cause as u64;", "if self.mtvec != 0 { self.mcause = cause as u64; }"),
     vm("a trap without a handler does not stop the machine", "if self.stopped.is_some() {", "if self.stopped == Some(HaltReason::MmodeWfi) {"),
+    vm("a stopped machine still changes a register", "return self.stopped;\n        }\n        let pc", "self.regs[5] ^= 1;\n            return self.stopped;\n        }\n        let pc"),
 ]

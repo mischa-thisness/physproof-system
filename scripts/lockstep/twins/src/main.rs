@@ -147,6 +147,7 @@ struct Program {
 }
 
 /// What a line of the trace is compared with: the machine before the step.
+#[derive(PartialEq)]
 struct Before {
     pc: u64,
     privilege: u8,
@@ -173,9 +174,9 @@ impl Before {
 /// a further step changes nothing.
 fn stays_stopped(m: &mut impl Model, pc: u64, cause: u64, tval: u64) -> bool {
     const SHOWN: [u16; 5] = [0x341, 0x342, 0x343, 0x300, 0xB00]; // mepc, mcause, mtval, mstatus, mcycle
-    let before = SHOWN.map(|address| m.csr(address));
-    let stopped = matches!(m.step(), Some(Stop::Trap { .. }));
-    stopped && m.pc() == pc && before[..3] == [pc, cause, tval] && before == SHOWN.map(|address| m.csr(address))
+    let (before, all) = (SHOWN.map(|address| m.csr(address)), Before::of(m));
+    let stopped = matches!(m.step(), Some(Stop::Trap { .. })) && m.pc() == pc && all == Before::of(m);
+    stopped && before[..3] == [pc, cause, tval] && before == SHOWN.map(|address| m.csr(address))
 }
 
 fn run<M: Model>(program: &Program, out: &mut String) {

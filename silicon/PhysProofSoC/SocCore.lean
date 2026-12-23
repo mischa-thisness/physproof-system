@@ -62,7 +62,8 @@ def CSR_SEPC     : BitVec 12 := 0x141#12
 def CSR_SCAUSE   : BitVec 12 := 0x142#12
 def CSR_STVAL    : BitVec 12 := 0x143#12
 
-/-- The bits of `mstatus` that `sstatus` reads and writes: the high bit of UXL, MXR, SUM, XS, FS, SPP, SPIE and SIE. -/
+/-- The bits of `mstatus` that `sstatus` shows: the high bit of UXL, MXR, SUM, XS, FS, SPP, SPIE and SIE.
+    A write changes only MXR, SUM, SPP, SPIE and SIE, because `legalMstatus` keeps the others. -/
 def SSTATUS_MASK : BitVec 64 := 0x00000002000DE122#64
 
 /-- Custom M-mode read-only Landauer bit-erasure & Hamming-toggle telemetry CSRs.

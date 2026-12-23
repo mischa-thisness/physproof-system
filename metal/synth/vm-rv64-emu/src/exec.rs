@@ -178,7 +178,7 @@ impl Rv64Emulator {
             priv_mode: PrivMode::Machine,
             cycles: 0,
             stopped: None,
-            mstatus: 0,
+            mstatus: 0x2_0000_0000, // UXL = 2: U-mode has 64 bits
             mie: 0,
             mtvec: 0,
             mscratch: 0,

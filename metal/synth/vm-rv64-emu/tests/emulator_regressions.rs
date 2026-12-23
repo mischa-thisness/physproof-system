@@ -187,3 +187,9 @@ fn mie_and_mip_hold_only_the_bits_of_machine_mode() {
     let read = [csr::MIE, csr::MIP, csr::MSCRATCH].map(|address| m.read_csr_mmode(address));
     assert_eq!(read, [0x888, 0, u64::MAX]);
 }
+
+/// UXL has to hold a legal value from the start: 2 stands for 64 bits.
+#[test]
+fn user_mode_has_64_bits_after_reset() {
+    assert_eq!(Rv64Emulator::new().read_csr_mmode(csr::MSTATUS), 2 << 32);
+}

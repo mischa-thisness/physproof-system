@@ -35,7 +35,8 @@ its entry in [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md). Everything else is 
 the machines are in different states, and the rest of that program is not compared for that pair.
 
 Before any rule is asked, the step of each side has to be one that its instruction can make, and a trap has to save and
-set what the specification says. A rule then checks that both sides do what the entry says. For loads, stores, fetches and
+set what the specification says. A rule then checks that both sides do what the entry says. Four rules do not check the
+value on the side of the simulator: DEV-SAIL-001, DEV-ISA-018, and DEV-ISA-005a and DEV-ISA-019 for an access that crosses a page. For loads, stores, fetches and
 CSRs it uses a second description of PMP, Sv39, the two UARTs and the legal CSR values in `compare.py`. If only one side
 has an instruction, for example `div`, its result is not checked for that pair.
 
@@ -84,9 +85,9 @@ An example, shortened:
 # lockstep trace 1 lean-isa
 program example
 80000000 00000f97 3 x31=80000000
-80000004 30200073 3 pc=80002000 priv=0 mstatus=a00000000
+80000004 30200073 3 pc=80002000 priv=0 mstatus=a00000080
 80002000 0062b423 0 [80003008]=1122334455667788
-80002004 0072b023 0 trap=7:80001000 pc=80000500 priv=3 mepc=80002004 mcause=7 mtval=80001000
+80002004 0072b023 0 trap=7:80001000 pc=80000500 priv=3 mstatus=a00000000 mepc=80002004 mcause=7 mtval=80001000
 80000500 10500073 3
 end halt
 ```
