@@ -4,7 +4,7 @@ The simulator is a release of https://github.com/riscv/sail-riscv. It is not par
 `lockstep.py run --sail PATH` and `lockstep.py replay FILE --sail PATH` take the path of `sail_riscv_sim`.
 
 The simulator is configured as the machine that `Stage3Isa` describes: RV64IM with Zicsr and Zifencei, M-mode, S-mode
-and U-mode, Sv39, 8 PMP entries, 64 KiB of RAM. Where the specification leaves a choice, `configuration`
+and U-mode, Sv39, 8 PMP entries, 64 KiB of RAM, no interrupts. Where the specification leaves a choice, `configuration`
 takes the one that isa/DEVIATIONS.md lists for the model, if the simulator offers it. The conversion of the
 log adds and hides nothing else: a line that it does not know is an error.
 """
@@ -26,12 +26,11 @@ VERSION = "0.17.1"  # the release that the rules in compare.py were written for
 
 EXTENSIONS = {"M", "Zmmul", "S", "U", "Zicsr", "Zifencei", "Sv39", "Svbare", "Svade"}
 
-# The programs expect MPP = 3 and registers that are 0. The simulator starts with MPP = 0 and with the address of a
-# device tree in x11. Instructions outside the RAM of the programs set the state and jump to the program. `jal`
-# needs no register, but it reaches only 1 MiB.
+# The programs expect MPP = 3, registers that are 0, and counters from which the first instruction reads 1. The simulator
+# starts with MPP = 0, with the address of a device tree in x11 and with counters from which its first instruction reads 0.
+# Instructions outside the RAM of the programs set the state and jump to the program. `jal` needs no register, but it
+# reaches only 1 MiB.
 BOOT = DRAM - 0x80000
-
-MISA = compare.MISA | 1 << 12  # and M
 
 PAGE = 0x1000
 MODES = {"U": 0, "S": 1, "M": 3}
@@ -46,6 +45,9 @@ def read_config(text: str) -> dict:
 
 
 def region(base: int, size: int, ram: bool) -> dict:
+    """RAM, or the UART, from which nothing can be fetched and which cannot hold page tables. A misaligned load or store is
+    carried out as in the models. The rest is about instructions and page types that the machine does not have."""
+
     def number(value: int) -> dict:
         return {"len": 64, "value": hex(value)}
 
@@ -69,29 +71,45 @@ def configuration(default: dict) -> dict:
     unknown = EXTENSIONS - extensions.keys()
     if unknown:
         raise ValueError(f"the simulator does not know the extensions {sorted(unknown)}")
+    # Only the extensions of the models. V and the two of `Stateen` are switched off in their own way.
     for name, extension in extensions.items():
         if "supported" in extension:
             extension["supported"] = name in EXTENSIONS
         if "mutable_misa" in extension:
-            extension["mutable_misa"] = False
-    extensions["V"] |= {"support_level": "Disabled", "vlen_exp": 3, "elen_exp": 3, "max_index_eew_exp": 3}
-    extensions["Ssqosid"] |= {"rcid_length": 1, "mcid_length": 1}
-    for name, bits in extensions["Stateen"].items():
-        if "supported" in bits:
-            bits["supported"] = False
-        elif name.startswith("mstateen"):
-            extensions["Stateen"][name] = dict.fromkeys(bits, "CSRBit_ReadOnlyZero")
+            extension["mutable_misa"] = False  # `misa` is read-only in the models
+    extensions["V"]["support_level"] = "Disabled"
+    for name in ("Smstateen", "Ssstateen"):
+        extensions["Stateen"][name]["supported"] = False
 
-    base["mstatus"] = dict.fromkeys(base["mstatus"], "ExtContext_Off")
-    base["privileged_isa_version"] = "Privileged_ISA_1_12"
-    base["medeleg"]["delegatable_bits"]["value"] = "0xb3ff"
-    base["mideleg"]["delegatable_bits"]["value"] = "0x222"
-    base["xtval_nonzero"]["software_breakpoint"] = False
+    base["mstatus"] = dict.fromkeys(base["mstatus"], "ExtContext_Off")  # FS and VS are 0 without F and V
+    base["privileged_isa_version"] = "Privileged_ISA_1_12"  # the version that isa/DEVIATIONS.md is about
+    base["xtval_nonzero"]["software_breakpoint"] = False  # `ebreak` writes 0 to `mtval`
 
-    # The simulator can have 0, 16 or 64 entries; those that are not usable read 0.
+    # The machine has no interrupts (DEV-ISA-015). Without them `mie` and `mip` are 0. If software could set their bits, the
+    # simulator would take an interrupt.
+    for interrupts in (platform["interrupts"]["machine"], extensions["S"]["interrupts"]):
+        for kind in interrupts.values():
+            kind["supported"] = False
+
+    # Registers that may be constant 0 and are so in the models: every trap goes to M-mode, no counter can be read below
+    # M-mode or be stopped, and there are no counters for other events.
+    for register in (
+        base["medeleg"]["delegatable_bits"], base["mideleg"]["delegatable_bits"], base["mcounteren_writable_bits"],
+        base["scounteren_writable_bits"], base["mcountinhibit"]["writable_bits"], base["writable_hpm_counters"],
+    ):  # fmt: skip
+        register["value"] = "0x0"
+
+    # `mcycle` counts one cycle for each step. That includes a `wfi` that TW refuses, for which the simulator would first wait
+    # some cycles.
+    platform["instructions_per_tick"] = 1
+    platform["max_time_to_wait"] = 0
+
+    # The models have 8 entries for regions of 4 bytes and more, and the entries 8 to 15 read 0. The simulator can have 0, 16
+    # or 64 entries; those that are not usable read 0.
     memory["pmp"] |= {"grain": 0, "count": 16, "usable_count": 8}
-    # The UART of the model is one byte, but a region is at least one page.
+    # The UART of the model is one byte, but a region is at least one page. The boot code is outside the RAM of the programs.
     memory["regions"] = [region(UART, PAGE, ram=False), region(BOOT, PAGE, ram=True), region(DRAM, DRAM_SIZE, ram=True)]
+    # The models have no other devices, and the simulator refuses devices outside the regions.
     platform["clint"]["supported"] = False
     platform["simple_interrupt_generator"]["supported"] = False
     return config
@@ -105,7 +123,13 @@ def boot_code() -> list[int]:
         encode("lui", rd=5, imm=0x2000),
         encode("addi", rd=5, rs1=5, imm=-0x800),
         encode("csrrs", rs1=5, csr=CSRS["mstatus"]),
-        *(encode("addi", rd=index) for index in range(1, 32)),
+        *(encode("addi", rd=index) for index in range(1, 31)),
+        # The first instruction of the program is the fourth after the write to `mcycle` and the second after the one to
+        # `minstret`. A write to `minstret` replaces the count of the instruction that writes, and one to `mcycle` does not.
+        encode("addi", rd=31, imm=-3),
+        encode("csrrw", rs1=31, csr=CSRS["mcycle"]),
+        encode("addi", rd=31),
+        encode("csrrw", csr=CSRS["minstret"]),
     ]
     return [*words, encode("jal", imm=DRAM - (BOOT + 4 * len(words)))]
 
@@ -144,7 +168,7 @@ OTHER = re.compile(
     r"Unable to locate tohost symbol; disabling HTIF\.$|Entry point: "
 )
 SSTATUS = 0x80000003000DE762  # the bits of `mstatus` that `sstatus` shows
-COUNTERS = {"mcycle", "minstret", "cycle", "time", "instret"}  # not part of a trace
+COUNTERS = {"mcycle", "minstret", "cycle", "time", "instret"}  # not part of a trace, only what a program reads from them
 
 
 class Event:
@@ -198,7 +222,7 @@ def events(log: str) -> Iterator[Event]:
 def convert(program: Program, log: str) -> tuple[list[str], str]:
     """The steps and the last line of the trace of `program`."""
     registers = [0] * 32
-    csrs = {"mstatus": compare.MSTATUS_RESET, "misa": MISA}
+    csrs = {"mstatus": compare.MSTATUS_RESET, "misa": compare.MISA}
     ram = bytearray(DRAM_SIZE)
     for address, word in program.words.items():
         struct.pack_into("<I", ram, address - DRAM, word)
@@ -207,7 +231,7 @@ def convert(program: Program, log: str) -> tuple[list[str], str]:
     boot = len(boot_code())
     if [e.pc for e in found[:boot]] != [BOOT + 4 * i for i in range(boot)] or {i for e in found[3:boot] for i, value in e.registers.items() if value == 0} != {*range(1, 32)}:
         raise ValueError(f"{program.name}: the start of the log is not the code at {BOOT:x}")
-    if [e.csrs for e in found[:boot] if e.csrs] != [{"mstatus": compare.MSTATUS_RESET}]:
+    if [e.csrs for e in found[:boot] if e.csrs] != [{"mstatus": compare.MSTATUS_RESET}, {"mcycle": -3 & MASK64}, {"minstret": 0}]:
         raise ValueError(f"{program.name}: the simulator does not start in the state that the programs expect")
     found = found[boot:]
 
@@ -232,8 +256,10 @@ def convert(program: Program, log: str) -> tuple[list[str], str]:
                 for dword in {address & ~7, address + size - 1 & ~7}:
                     touched.setdefault(dword, ram[dword - DRAM : dword - DRAM + 8])
                 ram[address - DRAM : address - DRAM + size] = data
+            elif (address, size) == (UART, 1):
+                fields.append(f"uart={value:x}")
             elif UART <= address and address + size <= UART + PAGE:
-                fields.append(f"uart={value:x}" if (address, size) == (UART, 1) else f"uart+{address - UART:x}={value:x}")
+                fields += [f"uart+{address - UART + i:x}={byte:x}" for i, byte in enumerate(data)]
             else:
                 raise ValueError(f"{program.name}: a write to {address:x}, where the machine has no memory")
         for dword in sorted(touched):
