@@ -118,7 +118,8 @@ const FETCH_ACCESS_FAULT: u8 = 2;
 const FETCH_MISALIGNED: u8 = 3;
 
 pub const WIRE_RING_CAP: usize = 1024;
-pub const UART_BUF_CAP: usize = 256;
+/// The log of the UART keeps the first 64 KiB. `WireSample` shows every byte that is sent.
+pub const UART_BUF_CAP: usize = 0x1_0000;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum MemAccess {
