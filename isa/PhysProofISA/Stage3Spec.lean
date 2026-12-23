@@ -1636,13 +1636,9 @@ theorem counters_next (st : Stage3State) (hRun : st.stopped = false) (hAux : (st
   generalize BitVec.ofNat 64 (st.mcycle + 1) = m
   constructor <;> bv_omega
 
-/-- A write of `v` to `mcycle`, with any of the six CSR instructions, takes effect after the instruction: the next one
-    reads `v + 1`. `minstret` goes on as usual. -/
-theorem mcycle_write {st : Stage3State} {w : BitVec 32} {i : Instr} {rd : BitVec 5} {v : BitVec 64}
-    (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hM : st.privMode = PRIV_M)
-    (hI : csrEffect (advance st) i = some (rd, CSR_MCYCLE, some v)) :
+private theorem mcycle_written {st : Stage3State} {rd : BitVec 5} {v : BitVec 64}
+    (h : stepStage3 st = csrDone st rd CSR_MCYCLE (some v)) :
     seen (stepStage3 st) CSR_MCYCLE = v + 1#64 ∧ seen (stepStage3 st) CSR_MINSTRET = seen st CSR_MINSTRET + 1#64 := by
-  have h := csr_step hF hD hI (by decide) (by rw [hM]; exact mmode_allowed _ _) (.inl (by decide))
   have hc : (stepStage3 st).mcycle = st.mcycle + 1 ∧
       (stepStage3 st).aux = { st.aux with cycleOff := v - BitVec.ofNat 64 (st.mcycle + 1) } := by
     rw [h]; unfold csrDone writeReg3; rw [advance_eq]
@@ -1651,13 +1647,17 @@ theorem mcycle_write {st : Stage3State} {w : BitVec 32} {i : Instr} {rd : BitVec
   generalize BitVec.ofNat 64 st.mcycle = m
   constructor <;> bv_omega
 
-/-- A write of `v` to `minstret` replaces the count of the writing instruction: the next one reads `v`. `mcycle` goes
-    on as usual. -/
-theorem minstret_write {st : Stage3State} {w : BitVec 32} {i : Instr} {rd : BitVec 5} {v : BitVec 64}
+/-- A write of `v` to `mcycle`, with any of the six CSR instructions, takes effect after the instruction: the next one
+    reads `v + 1`. `minstret` goes on as usual. -/
+theorem mcycle_write {st : Stage3State} {w : BitVec 32} {i : Instr} {rd : BitVec 5} {v : BitVec 64}
     (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hM : st.privMode = PRIV_M)
-    (hI : csrEffect (advance st) i = some (rd, CSR_MINSTRET, some v)) :
+    (hI : csrEffect (advance st) i = some (rd, CSR_MCYCLE, some v)) :
+    seen (stepStage3 st) CSR_MCYCLE = v + 1#64 ∧ seen (stepStage3 st) CSR_MINSTRET = seen st CSR_MINSTRET + 1#64 :=
+  mcycle_written (csr_step hF hD hI (by decide) (by rw [hM]; exact mmode_allowed _ _) (.inl (by decide)))
+
+private theorem minstret_written {st : Stage3State} {rd : BitVec 5} {v : BitVec 64}
+    (h : stepStage3 st = csrDone st rd CSR_MINSTRET (some v)) :
     seen (stepStage3 st) CSR_MINSTRET = v ∧ seen (stepStage3 st) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 := by
-  have h := csr_step hF hD hI (by decide) (by rw [hM]; exact mmode_allowed _ _) (.inl (by decide))
   have hc : (stepStage3 st).mcycle = st.mcycle + 1 ∧
       (stepStage3 st).aux = { st.aux with instretOff := v - BitVec.ofNat 64 (st.mcycle + 1) - 1#64 } := by
     rw [h]; unfold csrDone writeReg3; rw [advance_eq]
@@ -1665,6 +1665,14 @@ theorem minstret_write {st : Stage3State} {w : BitVec 32} {i : Instr} {rd : BitV
   rw [seen_mcycle, seen_minstret, seen_mcycle, hc.1, hc.2, ofNat_succ (st.mcycle + 1), ofNat_succ st.mcycle]
   generalize BitVec.ofNat 64 st.mcycle = m
   constructor <;> bv_omega
+
+/-- A write of `v` to `minstret` replaces the count of the writing instruction: the next one reads `v`. `mcycle` goes
+    on as usual. -/
+theorem minstret_write {st : Stage3State} {w : BitVec 32} {i : Instr} {rd : BitVec 5} {v : BitVec 64}
+    (hF : Fetches st w) (hD : decodeStage3 w = .base i) (hM : st.privMode = PRIV_M)
+    (hI : csrEffect (advance st) i = some (rd, CSR_MINSTRET, some v)) :
+    seen (stepStage3 st) CSR_MINSTRET = v ∧ seen (stepStage3 st) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 :=
+  minstret_written (csr_step hF hD hI (by decide) (by rw [hM]; exact mmode_allowed _ _) (.inl (by decide)))
 
 private def Outcome (st : Stage3State) (ins : Stage3Instr) (t : Stage3State) : Prop :=
   (∃ cause tval, TrappedWith st t cause tval) ∨ t.aux = st.aux ∨
@@ -1751,9 +1759,8 @@ private theorem exec_outcome (st : Stage3State) (w : BitVec 32) (ins : Stage3Ins
   | _ => exact hw _ _ _
 
 /-- Every step of a running machine is one of three: a trap, which does what `TrappedWith` says, whether the fetch, the
-    instruction or its access to memory fails; a step that leaves `aux` alone; or a CSR instruction that writes. So the
-    counters behave as in `counters_trapped`, as in `counters_next`, or as in `mcycle_write`, `minstret_write` and
-    `counters_other_csr`. -/
+    instruction or its access to memory fails; a step that leaves `aux` alone; or a CSR instruction that writes.
+    `counters_step` says what the counters do in each case. -/
 theorem step_outcome (st : Stage3State) (hRun : st.stopped = false) :
     (∃ cause tval, TrappedWith st (stepStage3 st) cause tval) ∨ (stepStage3 st).aux = st.aux ∨
     ∃ w i rd csr v, Fetches st w ∧ decodeStage3 w = .base i ∧ csrEffect (advance st) i = some (rd, csr, some v) ∧
@@ -1832,7 +1839,30 @@ theorem counters_trapped {st t : Stage3State} {cause tval : BitVec 64} (h : Trap
   generalize BitVec.ofNat 64 st.mcycle = m
   constructor <;> bv_omega
 
-/-- The same for the function `trap3`, for a trap that is not one of a load or store. -/
+/-- What the counters do in any step of a running machine. In a trap only `mcycle` counts. Else both count, unless the
+    step is a CSR instruction that writes one of them: then the next instruction reads `v + 1` from `mcycle` or `v` from
+    `minstret`, and the other one counts. -/
+theorem counters_step (st : Stage3State) (hRun : st.stopped = false) :
+    ((∃ cause tval, TrappedWith st (stepStage3 st) cause tval) ∧
+      seen (stepStage3 st) CSR_MINSTRET = seen st CSR_MINSTRET ∧
+      seen (stepStage3 st) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64) ∨
+    (seen (stepStage3 st) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 ∧
+      seen (stepStage3 st) CSR_MINSTRET = seen st CSR_MINSTRET + 1#64) ∨
+    ∃ w i rd csr v, Fetches st w ∧ decodeStage3 w = .base i ∧ csrEffect (advance st) i = some (rd, csr, some v) ∧
+      ((csr = CSR_MCYCLE ∧ seen (stepStage3 st) CSR_MCYCLE = v + 1#64 ∧
+          seen (stepStage3 st) CSR_MINSTRET = seen st CSR_MINSTRET + 1#64) ∨
+        (csr = CSR_MINSTRET ∧ seen (stepStage3 st) CSR_MINSTRET = v ∧
+          seen (stepStage3 st) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64)) := by
+  rcases step_outcome st hRun with ⟨c, t, h⟩ | h | ⟨w, i, rd, csr, v, hF, hD, hE, hT⟩
+  · exact .inl ⟨⟨c, t, h⟩, counters_trapped h⟩
+  · exact .inr (.inl (counters_next st hRun h))
+  · by_cases hC : csr = CSR_MCYCLE
+    · subst hC; exact .inr (.inr ⟨w, i, rd, _, v, hF, hD, hE, .inl ⟨rfl, mcycle_written hT⟩⟩)
+    · by_cases hI : csr = CSR_MINSTRET
+      · subst hI; exact .inr (.inr ⟨w, i, rd, _, v, hF, hD, hE, .inr ⟨rfl, minstret_written hT⟩⟩)
+      · exact .inr (.inl (counters_other_csr hC hI hT))
+
+/-- `counters_trapped` for the function `trap3`, for a trap that is not one of a load or store. -/
 theorem counters_after_trap (st : Stage3State) (cause tval : BitVec 64) :
     seen (trap3 (advance st) cause tval) CSR_MINSTRET = seen st CSR_MINSTRET ∧
     seen (trap3 (advance st) cause tval) CSR_MCYCLE = seen st CSR_MCYCLE + 1#64 :=
