@@ -214,6 +214,13 @@ class EmittedRtlTests(unittest.TestCase):
         self.assertIn("equal to the staged file, which is not committed yet", out)
         self.assertIn("SOC.WASM", out)
 
+    def test_a_wrong_file_staged_for_the_next_commit_fails(self) -> None:
+        self.rtl.write_text("module wrong;\n", encoding="utf-8")
+        self.git("add", "rtl")
+        rc, out = self.run_main("module committed;\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("DIFFERS from the version in git", out)
+
     def test_publish_needs_the_committed_file(self) -> None:
         self.assertIsNone(sl.emitted_rtl_error("committed", publish=True))
         for state in ("staged", "differs", None):
