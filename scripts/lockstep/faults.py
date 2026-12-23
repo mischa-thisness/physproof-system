@@ -453,7 +453,7 @@ FAULTS = [
         soc(f"{name} does not change {csr}", CSR_WRITE, f"if !(csr == {number:#x} && f3 == {f3}) {{ {CSR_WRITE} }}")
         for name, f3, csr, number in (("csrrs", 2, "satp", 0x180), ("csrrs", 2, "stvec", 0x105), ("csrrc", 3, "mtvec", 0x305), ("csrrsi", 6, "pmpcfg0", 0x3A0), ("csrrci", 7, "mstatus", 0x300), ("csrrci", 7, "pmpaddr6", 0x3B6))
     ),
-    # Registers that are constant.
+    # Registers that a write does not change.
     soc("a write to pmpaddr8 changes pmpaddr0", "CSR_PMPADDR0..=CSR_PMPADDR7 => {\n                let idx = (csr - CSR_PMPADDR0) as usize;", "CSR_PMPADDR0..=0x3B8 => {\n                let idx = ((csr - CSR_PMPADDR0) & 7) as usize;"),
     soc("a write to pmpcfg2 changes pmpcfg0", "CSR_PMPCFG0 => {\n                let mut merged", "CSR_PMPCFG0 | 0x3A2 => {\n                let mut merged"),
     *(
@@ -464,7 +464,8 @@ FAULTS = [
             soc(f"csrrs to the read-only register {csr:#x} does not trap", READ_OR_SET, READ_OR_SET.replace("&& ro)", f"&& ro && csr != {csr:#x})")),
         )
     ),
-    *(soc(f"csrrw to the constant register {csr:#x} traps", WRITE, WRITE.replace("|| ro ||", f"|| ro || csr == {csr:#x} ||")) for csr in (0x330, 0x3A2, 0x3B8, 0x3BF, 0xB04)),
+    *(soc(f"csrrw to the register {csr:#x} traps", WRITE, WRITE.replace("|| ro ||", f"|| ro || csr == {csr:#x} ||")) for csr in (0x330, 0x3A2, 0x3B8, 0x3BF, 0xB04, 0xBC0, 0xBC1)),
+    *(soc(f"an entry of level {level} with W and without R points to a table", RESERVED.format(level), f"(pte{level} & PTE_V) == 0 || (pte{level} & 0xF != PTE_V | PTE_W && pte_reserved(pte{level}))") for level in (1, 2)),
     # The bits of a page-table entry that are for software.
     *(soc(f"bit {bit} of an entry of level {level} is reserved", RESERVED.format(level), f"pte{level} >> {bit} & 1 != 0 || {RESERVED.format(level)}") for level in range(3) for bit in (8, 9)),
     # Fetches from places without RAM, and from the last word of RAM.

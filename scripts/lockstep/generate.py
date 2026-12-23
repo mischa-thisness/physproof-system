@@ -1283,10 +1283,10 @@ def walks_in_mode(mode: int) -> list[Program]:
     first = 16  # the number of the first of these entries in its table
 
     def variants(address: int, pointer: bool) -> list[int]:
-        """Two entries that are right, with one of the bits that are for software, and entries that are right except for one
-        thing: V is 0, W is set without R, or a reserved bit is set."""
+        """Two entries that are right, with one of the bits that are for software, and entries that are right except for one bit:
+        V is 0, W is set without R, or a reserved bit is set."""
         good = address >> 2 | (V if pointer else leaf)
-        return [good | 1 << 8, good | 1 << 9, good ^ V, address >> 2 | leaf ^ R, good | 1 << 54, good | 1 << 63, *(good | bit for bit in (U, A, D) if pointer)]
+        return [good | 1 << 8, good | 1 << 9, good ^ V, good ^ (W if pointer else R), good | 1 << 54, good | 1 << 63, *(good | bit for bit in (U, A, D) if pointer)]
 
     entries = {
         L2: [outside >> 2 | V, L1 + high >> 2 | V, VAULT >> 2 | V, DRAM + high >> 2 | leaf, *(DRAM + (1 << bit) >> 2 | leaf for bit in (12, 20, 21, 29)), *variants(L1, True)],
@@ -1395,7 +1395,8 @@ def every_csr_form(csr: int, source: int, immediate: int, rd: int = 6) -> list[t
 
 
 def csr_programs() -> list[Program]:
-    """Every CSR instruction with every register that holds a value, and with some of those that are constant."""
+    """Every CSR instruction with every register that holds a value, and with some of those that are constant. For `merasure`
+    and `mtoggle` only the SoC core and its Rust version are compared."""
     programs = []
 
     def forms(csr: int, sources: list[int], immediates: list[int], *others: int):
@@ -1427,6 +1428,17 @@ def csr_programs() -> list[Program]:
     programs.append(machine_program("every-access-to-satp", forms(CSRS["satp"], [SATP, 8 << 60 | 0x5555555555555], [31, 1, 21, 10])))
     for name, other in (("mcycle", "minstret"), ("minstret", "mcycle")):
         programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], [1000, MASK64, 0], [9, 31, 0], CSRS[other])))
+
+    def writes_to_telemetry(b: Builder) -> None:
+        """`merasure` and `mtoggle` go on counting, whatever is written."""
+        b.li(5, MASK64)
+        b.li(6, 0x123456789ABCDEF0)
+        for csr in (CSRS["merasure"], CSRS["mtoggle"]):
+            for name, operands in every_csr_form(csr, 6, 21, rd=7):
+                b.i(name, **operands)
+                b.i("csrrs", rd=8, csr=csr)
+
+    programs.append(machine_program("every-access-to-merasure-and-mtoggle", writes_to_telemetry))
 
     def steps_that_trap(b: Builder) -> None:
         """They count in `mcycle` and not in `minstret`. The handler has no part in it."""
