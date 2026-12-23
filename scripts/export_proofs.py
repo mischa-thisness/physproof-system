@@ -980,6 +980,9 @@ def main() -> int:
     import ndjson_signature_gate as nsg  # noqa: E402
 
     nsg.run_self_test()
+    ag.check_build("nanoda-verify", nanoda_bin)
+    if node_bin and wasm_bin:
+        ag.check_build("kernel.wasm", node_bin, wasm_runner, "--wasm", wasm_bin)
     sig_pins = json.loads(args.signature_pins.read_text(encoding="utf-8"))["proofs"]
     unpinned = [spec["key"] for spec in selected if spec["key"] not in sig_pins]
     if unpinned and not args.no_pin_check:
