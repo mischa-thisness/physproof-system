@@ -494,7 +494,7 @@ impl Rv64Emulator {
             Instruction::Fence | Instruction::FenceI => {}
 
             Instruction::Csrrw { rd, rs1, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, true) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let src = self.reg(rs1);
@@ -503,7 +503,7 @@ impl Rv64Emulator {
                 self.set_reg(rd, old);
             }
             Instruction::Csrrs { rd, rs1, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, rs1 != 0) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let mask = self.reg(rs1);
@@ -514,7 +514,7 @@ impl Rv64Emulator {
                 self.set_reg(rd, old);
             }
             Instruction::Csrrc { rd, rs1, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, rs1 != 0) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let mask = self.reg(rs1);
@@ -525,7 +525,7 @@ impl Rv64Emulator {
                 self.set_reg(rd, old);
             }
             Instruction::Csrrwi { rd, zimm, csr: addr } => {
-                if !self.csr_accessible(addr) {
+                if !self.csr_accessible(addr, true) {
                     return self.raise_trap(TrapCause::IllegalInstruction, word as u64);
                 }
                 let old = self.read_csr_mmode(addr);
@@ -611,12 +611,10 @@ impl Rv64Emulator {
         None
     }
 
-    fn csr_accessible(&self, addr: u16) -> bool {
+    fn csr_accessible(&self, addr: u16, write: bool) -> bool {
+        let read_only = (addr >> 10) & 0b11 == 0b11;
         let min_priv = (addr >> 8) & 0b11;
-        match self.priv_mode {
-            PrivMode::Machine => true,
-            PrivMode::User => min_priv == 0,
-        }
+        !(write && read_only) && (self.priv_mode == PrivMode::Machine || min_priv == 0)
     }
 
     /// Read a CSR (M-mode view).

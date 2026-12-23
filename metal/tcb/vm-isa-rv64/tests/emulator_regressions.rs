@@ -82,6 +82,27 @@ fn pmpaddr_has_54_bits() {
 }
 
 /// Section 2.1: a write to a CSR whose address has both top bits set is an illegal instruction.
+/// `csrrs` and `csrrc` with `x0` do not write.
+#[test]
+fn a_write_to_a_read_only_csr_is_illegal() {
+    const MHARTID: u16 = 0xF14;
+    let cases = [
+        (I::Csrrw { rd: T1, rs1: ZERO, csr: MHARTID }, true),
+        (I::Csrrwi { rd: T1, zimm: 0, csr: MHARTID }, true),
+        (I::Csrrs { rd: T1, rs1: T2, csr: MHARTID }, true),
+        (I::Csrrc { rd: T1, rs1: T2, csr: MHARTID }, true),
+        (I::Csrrs { rd: T1, rs1: ZERO, csr: MHARTID }, false),
+        (I::Csrrc { rd: T1, rs1: ZERO, csr: MHARTID }, false),
+        (I::Csrrw { rd: T1, rs1: ZERO, csr: csr::MSCRATCH }, false),
+    ];
+    for (insn, illegal) in cases {
+        let mut m = machine(&[insn]);
+        m.step();
+        let expected = (TrapCause::IllegalInstruction as u64, u64::from(encode_const(insn)));
+        assert_eq!(trap(&m, CODE), illegal.then_some(expected), "{insn:?}");
+    }
+}
+
 /// Unprivileged ISA, sections 2.5.1 and 2.5.2: a jump or taken branch to an address that is not a
 /// Section 3.1.14: without compressed instructions the low two bits of `mepc` are zero.
 #[test]
