@@ -36,7 +36,7 @@ POINTER_REGS = range(20, 28)
 
 PRIV_U, PRIV_S, PRIV_M = 0, 1, 3
 V, R, W, X, U, A, D = 1, 2, 4, 8, 16, 64, 128  # bits of a page-table entry
-MPRV, SUM, MXR, TVM, TW, TSR = (1 << bit for bit in range(17, 23))  # fields of `mstatus`
+SPP, MPRV, SUM, MXR, TVM, TW, TSR = (1 << bit for bit in (8, *range(17, 23)))  # fields of `mstatus`
 PMP_R, PMP_W, OFF, TOR, NA4, NAPOT, LOCK = 1, 2, 0, 8, 16, 24, 128  # fields of a pmpcfg byte
 
 ALU = {
@@ -467,6 +467,8 @@ def random_programs(seed: int, numbers: range) -> list[Program]:
 
 # --- the fixed programs --------------------------------------------------------------------------
 
+SATP = 8 << 60 | 0xA5A5 << 44 | L2 >> 12  # Sv39 with an ASID, which changes no translation
+
 
 def user_program(name: str, body, entries: tuple[tuple[int, int], ...] = (), before=lambda b: None) -> Program:
     """`body` in U-mode, under the given (pmpcfg byte, pmpaddr) entries followed by one that allows everything."""
@@ -501,7 +503,7 @@ def pointer(b: Builder, rd: int, value: int) -> None:
 
 def directed_programs() -> list[Program]:
     """Short programs for single rules, and one for every difference that `compare.py` accepts."""
-    return [*basic_programs(), *partial_access_programs(), *mstatus_programs(), *csr_programs(), *multiplication_programs()]
+    return [*basic_programs(), *partial_access_programs(), *mstatus_programs(), *superpage_programs(), *csr_programs(), *multiplication_programs()]
 
 
 def basic_programs() -> list[Program]:
@@ -687,7 +689,7 @@ def basic_programs() -> list[Program]:
         b.dword(L2 + 8 * 2, L1 >> 2 | V)
         b.dword(L1, L0 >> 2 | V)
         b.dword(L0 + 8 * 4, S_CODE >> 2 | V | X | A)
-        b.csrw("satp", 8 << 60 | L2 >> 12)
+        b.csrw("satp", SATP)
         b.at(S_CODE, lambda: b.i("ecall"))
         b.enter(PRIV_S, S_CODE)
         b.csrw("pmpcfg0", ALLOW_ALL[0] << 8 | NAPOT)
@@ -801,7 +803,7 @@ def basic_programs() -> list[Program]:
         return body
 
     patterns = [MASK64, 0, 0x5555555555555555, 0xAAAAAAAAAAAAAAAA, 1, 2, 3, 0x1000, 0x800, 0x1800]
-    modes = [mode << 60 | L2 >> 12 for mode in (0, 8, 1, 9, 10, 8, 15)]
+    modes = [mode << 60 | L2 >> 12 for mode in (0, 8, 1, 9, 10, 8, 15)] + [8 << 60 | 0xFFFF << 44 | L2 >> 12, SATP]
     bytes_without_lock = [sum((8 * i + j) << 8 * j for j in range(8)) for i in range(16)]
     for csr, values in {
         **dict.fromkeys(("mstatus", "sstatus"), patterns),
@@ -891,7 +893,7 @@ def basic_programs() -> list[Program]:
         b.dword(L0 + 8 * 2, U_CODE >> 2 | leaf)
         b.dword(L0 + 8 * 3, DATA_PAGES[1] >> 2 | leaf)
         b.dword(DATA_PAGES[1], 0x1122334455667788)
-        b.csrw("satp", 8 << 60 | L2 >> 12)
+        b.csrw("satp", SATP)
 
     def translated(b: Builder) -> None:
         pointer(b, 20, page)
@@ -985,7 +987,7 @@ def map_pages(b: Builder) -> None:
     b.dword(L1, L0 >> 2 | V)
     for page, (address, rights) in PAGES.items():
         b.dword(L0 + 8 * page, address >> 2 | rights | V | A | D)
-    b.csrw("satp", 8 << 60 | L2 >> 12)
+    b.csrw("satp", SATP)
 
 
 def allow_everything(b: Builder) -> None:
@@ -1147,9 +1149,11 @@ def mstatus_programs() -> list[Program]:
         for name, bits, instructions in (
             ("mxr", MXR, accesses),
             ("tvm-satp", TVM, [*every_csr_form(CSRS["satp"], 5, 0), *others]),
-            ("tvm-sfence.vma", TVM, [("sfence.vma", {}), ("sfence.vma", {"rs1": 20}), *others]),
+            ("tvm-sfence.vma", TVM, [("sfence.vma", {"rs1": rs1, "rs2": rs2}) for rs1, rs2 in ((0, 0), (20, 0), (0, 20), (20, 21))] + others),
             ("tw", TW, [("wfi", {}), *others]),
             ("tsr", TSR, [("sret", {}), *others]),
+            ("tsr-spp", TSR | SPP, [("sret", {}), *others]),
+            ("spp", SPP, [("sret", {}), *others]),
         ):
             programs.append(fill_data(machine_program(f"{name}-in-mode-{mode}", in_mode(mode, bits, *instructions))))
 
@@ -1162,6 +1166,96 @@ def mstatus_programs() -> list[Program]:
             b.enter(PRIV_S, address, MXR)
 
     programs.append(machine_program("mxr-fetch", fetch_with_mxr))
+
+    def mprv_and(*instructions: tuple[str, dict[str, int]], bits: int = 0):
+        """The instructions in M-mode with MPRV and MPP = 0. MPRV is only for loads and stores."""
+
+        def body(b: Builder) -> None:
+            b.li(5, VAULT + 0x18)
+            b.csrw("mstatus", 0xA00000000 | MPRV | bits)
+            for name, operands in instructions:
+                b.i(name, **operands)
+
+        return body
+
+    programs.append(machine_program("mprv-sfence.vma", mprv_and(("sfence.vma", {}), ("sfence.vma", {"rs1": 5, "rs2": 5}), bits=TVM | TW)))
+    # The comparison with one machine or another ends at each of these instructions, so they are alone in a program.
+    for name, operands in (("pp.zeroize", {"rd": 6, "rs1": 5}), ("pp.mac61", {"rd": 6, "rs1": 5, "rs2": 5, "rs3": 5})):
+        programs.append(fill_data(machine_program(f"mprv-{name}", mprv_and((name, operands)))))
+
+    def tables_behind_pmp(b: Builder) -> None:
+        """An entry that is not locked refuses one table after the other. It does not restrict M-mode."""
+        b.csrw("pmpaddr1", ALLOW_ALL[1])
+        b.csrw("pmpcfg0", ALLOW_ALL[0] << 8 | NAPOT)
+        map_pages(b)
+        b.li(7, 0x1800)
+        b.li(8, MPRV | PRIV_S << 11)
+        b.li(20, pages[2])
+        for i, table in enumerate((L0, L1, L2)):
+            b.li(10 + i, napot(table, 0x1000))
+        for i in range(3):
+            b.i("csrrw", rs1=10 + i, csr=CSRS["pmpaddr0"])
+            for name in ("ld", "sd"):
+                set_mstatus(b, 7, 8)
+                b.i(name, **access(name, 20)[1])
+
+    programs.append(fill_data(machine_program("mprv-page-tables-behind-pmp", tables_behind_pmp)))
+    return programs
+
+
+def superpage_programs() -> list[Program]:
+    """Pages of 2 MiB and of 1 GiB. The models check the rights of a page at each level of the walk on their own."""
+    programs = []
+    full = V | A | D
+    leaves = [full | rights | user for user in (0, U) for rights in (R, R | W, X, R | X)] + [V | R | W | X | U | bit for bit in (0, A, D)]
+    first, sizes = 8, (0x200000, 0x40000000)  # the number of the first of these leaves in its table, and the size of a page
+
+    def tables(b: Builder) -> None:
+        """All leaves are for RAM. x20 and x21 point to the first page of each size, and x22 and x23 hold the sizes."""
+        allow_everything(b)
+        map_pages(b)
+        for i, leaf in enumerate(leaves):
+            for table in (L1, L2):
+                b.dword(table + 8 * (first + i), DRAM >> 2 | leaf)
+        for i, (start, size) in enumerate(zip((DRAM, 0), sizes)):
+            b.li(20 + i, start + first * size + DATA_PAGES[0] - DRAM)
+            b.li(22 + i, size)
+
+    def loads_and_stores(mode: int, bits: int):
+        def body(b: Builder) -> None:
+            tables(b)
+            b.li(7, 0x1800)
+            b.li(8, MPRV | mode << 11 | bits)
+            for pointer in (20, 21):
+                for _ in leaves:
+                    for name in ("ld", "sd"):
+                        set_mstatus(b, 7, 8)
+                        b.i(name, **access(name, pointer)[1])
+                    b.i("addi", rd=5, rs1=5, imm=1)
+                    b.i("add", rd=pointer, rs1=pointer, rs2=pointer + 2)
+
+        return body
+
+    for mode in (PRIV_U, PRIV_S):
+        for bits, name in ((0, "none"), (SUM, "sum"), (MXR, "mxr"), (SUM | MXR, "sum-mxr")):
+            program = fill_data(machine_program(f"superpages-in-mode-{mode}-{name}", loads_and_stores(mode, bits)))
+            program.steps = 800
+            programs.append(program)
+
+    def fetches(mode: int, start: int, size: int):
+        """SUM and MXR change nothing for a fetch."""
+
+        def body(b: Builder) -> None:
+            tables(b)
+            b.at(U_CODE, lambda: b.i("ecall"))
+            for i in range(len(leaves)):
+                b.enter(mode, start + (first + i) * size + U_CODE - DRAM, SUM | MXR)
+
+        return body
+
+    for mode in (PRIV_U, PRIV_S):
+        for start, size in zip((DRAM, 0), sizes):
+            programs.append(machine_program(f"fetches-from-pages-of-{size:x}-in-mode-{mode}", fetches(mode, start, size)))
     return programs
 
 
@@ -1196,7 +1290,7 @@ def csr_programs() -> list[Program]:
     # The register holds the number of an exception after every one of these writes, because of DEV-ISA-025.
     programs.append(machine_program("every-access-to-scause", forms(CSRS["scause"], [13], [5, 2, 7])))
     for name, other in (("mcycle", "minstret"), ("minstret", "mcycle")):
-        programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], [1000, MASK64], [9, 31], CSRS[other])))
+        programs.append(machine_program(f"every-access-to-{name}", forms(CSRS[name], [1000, MASK64], [9, 31, 0], CSRS[other])))
 
     def steps_that_trap(b: Builder) -> None:
         """They count in `mcycle` and not in `minstret`. The handler has no part in it."""

@@ -57,6 +57,14 @@ LOAD_DEVICE = f"_ => {{ // 8-byte ld\n{' ' * 48}if view.priv_mode == PRIV_M"
 LOAD_VAULT = f"vce = hw_vault_ce(next.priv_mode, pa, true);\n{' ' * 52}let raw = self.mem_u64(pa);"
 MXR_READ = "(pte & PTE_R) != 0 || (mstatus & MSTATUS_MXR != 0 && (pte & PTE_X) != 0)"
 S_WITH = "(priv_mode == PRIV_S && mstatus & MSTATUS_{} != 0)"  # `wfi`, `sfence.vma` and `sret` in S-mode
+TABLE = "arch.pmp_allow_range_priv(PRIV_S, pte_addr{}, 8, PMP_R)"
+LEAF = "!pte_allows_hw(arch.priv_mode, arch.mstatus, pte{}, acc)"
+SPP_MODE = "if ((next.mstatus >> 8) & 1) != 0 { PRIV_S } else { PRIV_U }"
+SFENCE = "if sfence_illegal(next.priv_mode, next.mstatus) {"
+ZEROIZE = f"if next.priv_mode != PRIV_M {{\n{' ' * 36}next.trap(CAUSE_ILLEGAL_INSN, w as u64);\n{' ' * 32}}} else {{\n{' ' * 36}let slot"
+SEND = f"self.uart_buf[self.uart_len] = self.pending_uart_byte;\n{' ' * 20}self.uart_len += 1;"
+SOC_SATP, VM_SATP = "self.satp = legal_satp(self.satp, v)", "self.satp = legal_satp(self.satp, val)"
+ASID = "0x0FFF_F000_0000_0000"
 NO_HANDLER = "        if self.mtvec == 0 {\n            self.trapped = true;"
 # The results of the M extension, with the lines around them.
 SIGNED = "(a as i64 as i128).wrapping_mul(b as i64 as i128)"
@@ -297,5 +305,38 @@ FAULTS = [
     ),
     vm("a trap without a handler does not write mcause", "self.mcause = cause as u64;", "if self.mtvec != 0 { self.mcause = cause as u64; }"),
     vm("a trap without a handler does not stop the machine", "if self.stopped.is_some() {", "if self.stopped == Some(HaltReason::MmodeWfi) {"),
+    *(
+        fault(f"the UART sends {what}", SEND, f"for b in [{first}, self.pending_uart_byte] {{ self.uart_buf[self.uart_len] = b; self.uart_len += 1; }}")
+        for fault in (soc, core)
+        for what, first in (("each byte twice", "self.pending_uart_byte"), ("0 before each byte", "0"))
+    ),
+    vm("the UART sends each byte twice", "self.uart_tx.push(byte);", "self.uart_tx.push(byte); self.uart_tx.push(byte);"),
+    # `sret` in S-mode with SPP = 1, and SPP after an `mret`.
+    soc("sret from S-mode enters U-mode", SPP_MODE, SPP_MODE.replace("!= 0 {", "!= 0 && next.priv_mode == PRIV_M {")),
+    soc("TSR has no effect if SPP = 1", S_WITH.format("TSR"), "(priv_mode == PRIV_S && mstatus & (MSTATUS_TSR | 0x100) == MSTATUS_TSR)"),
+    soc("mret to S-mode clears SPP", "next.priv_mode = mpp;", "if mpp == PRIV_S { next.mstatus &= !0x100; } next.priv_mode = mpp;"),
+    # The rights of a page are checked at each level.
+    *(
+        fault(f"{bit} has no effect on a page of {size}", LEAF.format(level), LEAF.format(level).replace("arch.mstatus", f"arch.mstatus & !MSTATUS_{bit}"))
+        for fault in (soc, core)
+        for bit in ("MXR", "SUM")
+        for level, size in ((2, "1 GiB"), (1, "2 MiB"))
+    ),
+    # `sfence.vma` with rs2.
+    soc("sfence.vma with rs2 is illegal", SFENCE, "if sfence_illegal(next.priv_mode, next.mstatus) || rs2 != 0 {"),
+    soc("sfence.vma with rs2 ignores TVM", SFENCE, "if sfence_illegal(next.priv_mode, if rs2 == 0 { next.mstatus } else { 0 }) {"),
+    # M-mode with MPRV.
+    *(
+        soc(f"the table of level {level} is read with the rights of M-mode under MPRV", TABLE.format(level), TABLE.format(level).replace("PRIV_S", "self.arch.priv_mode.max(PRIV_S)"))
+        for level in range(3)
+    ),
+    soc("sfence.vma has the rights of the mode in MPP", SFENCE, "if sfence_illegal(effective_priv(next.priv_mode, next.mstatus), next.mstatus) {"),
+    soc("pp.zeroize has the rights of the mode in MPP", ZEROIZE, ZEROIZE.replace("next.priv_mode", "effective_priv(next.priv_mode, next.mstatus)")),
+    soc("csrrsi and csrrci write with the immediate 0", "if rs1 != 0 {", "if rs1 != 0 || f3 >= 6 {"),
+    # The ASID in `satp`.
+    soc("satp has no ASID", SOC_SATP, f"{SOC_SATP} & !{ASID}"),
+    core("satp has no ASID", SOC_SATP, f"{SOC_SATP} & !{ASID}"),
+    vm("satp has no ASID", VM_SATP, f"{VM_SATP} & !{ASID}"),
+    soc("the ASID is a part of the address of the root table", "(arch.satp & 0x0FFF_FFFF_FFFF) << 12", "(arch.satp & 0x0FFF_FFFF_FFFF_FFFF) << 12"),
     vm("a stopped machine still changes a register", "return self.stopped;\n        }\n        let pc", "self.regs[5] ^= 1;\n            return self.stopped;\n        }\n        let pc"),
 ]
