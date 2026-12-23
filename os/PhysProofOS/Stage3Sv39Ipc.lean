@@ -1424,17 +1424,27 @@ def STAGE3_PROBE_MSG : BitVec 64 := 0x1D9D8CC98B22B8A4#64
 
 def STAGE3_PROBE_MSG_FIN : Fin P61 := ⟨0x1D9D8CC98B22B8A4, by decide⟩
 
-/-- All registers except `x0`, the message (`a0`) and the syscall number (`a7`). -/
-private def probeDirtyRegs : List (BitVec 5) :=
-  [ ra, sp, gp, tp, t0, t1, t2, s0, s1, a1, a2, a3, a4, a5, a6
-  , s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, t3, t4, t5, t6 ]
+/-- The registers that a refused call has to give back unchanged: all except `x0`, the result `a0`, the
+    syscall number `a7` and `probeScratchRegs`. -/
+private def probeKeptRegs : List (BitVec 5) :=
+  [ sp, gp, tp, s0, s1, a1, a2, a3, a4, a5, a6
+  , s2, s3, s4, s5, s6, s7, s8, s9, s10, s11 ]
 
-/-- Domain A of the isolation probe. It tries the syscall that belongs to Domain B, then puts
-    `0x100 + i` into every register `x_i` of `probeDirtyRegs` and sends `STAGE3_PROBE_MSG`. -/
+/-- The registers that the kernel uses itself. -/
+private def probeScratchRegs : List (BitVec 5) :=
+  [ ra, t0, t1, t2, t3, t4, t5, t6 ]
+
+/-- Puts `0x100 + i` into every register `x_i` of the list. -/
+private def probeFill (rs : List (BitVec 5)) : List (BitVec 32) :=
+  rs.map fun r => encAddi r x0 (0x100#12 + r.zeroExtend 12)
+
+/-- Domain A of the isolation probe. It fills `probeKeptRegs` and tries the syscall that belongs to
+    Domain B. Then it fills `probeScratchRegs` as well and sends `STAGE3_PROBE_MSG`. -/
 def probeDomAPayload : List (BitVec 32) :=
-  [ encAddi  a7 x0 4#12          -- 2000: SYS_IPC_VERIFY_MAC from Domain A
-  , encEcall                     -- 2004: must be refused
-  , encLui   a0 0x76763#20       -- 2008: a0 = STAGE3_PROBE_MSG
+  probeFill probeKeptRegs ++     -- 2000
+  [ encAddi  a7 x0 4#12          -- 2054: SYS_IPC_VERIFY_MAC from Domain A
+  , encEcall                     -- 2058: must be refused
+  , encLui   a0 0x76763#20       -- 205C: a0 = STAGE3_PROBE_MSG
   , encAddi  a0 a0 0x326#12
   , encSlli  a0 a0 12#6
   , encAddi  a0 a0 0x2C9#12
@@ -1443,7 +1453,7 @@ def probeDomAPayload : List (BitVec 32) :=
   , encSlli  a0 a0 6#6
   , encAddi  a0 a0 0x024#12
   ] ++
-  probeDirtyRegs.map (fun r => encAddi r x0 (0x100#12 + r.zeroExtend 12)) ++
+  probeFill probeScratchRegs ++  -- 207C
   [ encAddi  a7 x0 3#12          -- 209C: SYS_IPC_SEND_MAC
   , encEcall                     -- 20A0: -> Domain B, which must not see any of these registers
   , encJalBack4                  -- 20A4: unreachable fallback loop
@@ -1499,11 +1509,20 @@ def traceStage3Returns : Nat → Stage3State → List Stage3Return → (List Sta
     else
       traceStage3Returns n st' seen
 
-/-- The returns to U-mode that the probe must see. A refused call has `a0 = -1`. The only register
-    besides the result `a0` that may hold a value is `a7`, which the calling domain has just set. -/
+/-- Domain A's registers after its refused call: `a0 = -1`, and everything it had set is unchanged. A
+    kernel that mixes one of these registers into `satp` or into a result does not pass. -/
+private def probeRefusedRegs : List (Nat × BitVec 64) :=
+  [ (2, 0x102#64), (3, 0x103#64), (4, 0x104#64), (8, 0x108#64), (9, 0x109#64)
+  , (10, 0xFFFFFFFFFFFFFFFF#64), (11, 0x10B#64), (12, 0x10C#64), (13, 0x10D#64), (14, 0x10E#64)
+  , (15, 0x10F#64), (16, 0x110#64), (17, 4#64), (18, 0x112#64), (19, 0x113#64), (20, 0x114#64)
+  , (21, 0x115#64), (22, 0x116#64), (23, 0x117#64), (24, 0x118#64), (25, 0x119#64), (26, 0x11A#64)
+  , (27, 0x11B#64) ]
+
+/-- The returns to U-mode that the probe must see. A refused call has `a0 = -1`. In Domain B the only
+    other register that may hold a value is `a7`, which Domain B has just set. -/
 def expectedProbeReturns : List Stage3Return :=
   [ ⟨0x2000#64, SATP_DOMA, []⟩                                          -- reset -> Domain A
-  , ⟨0x2008#64, SATP_DOMA, [(10, 0xFFFFFFFFFFFFFFFF#64), (17, 4#64)]⟩   -- verify from A: refused
+  , ⟨0x205C#64, SATP_DOMA, probeRefusedRegs⟩                            -- verify from A: refused
   , ⟨0x4000#64, SATP_DOMB, []⟩                                          -- send from A -> Domain B
   , ⟨0x400C#64, SATP_DOMB, [(10, 0xFFFFFFFFFFFFFFFF#64), (17, 3#64)]⟩   -- send from B: refused
   , ⟨0x4014#64, SATP_DOMB, [(10, 0xFFFFFFFFFFFFFFFF#64), (17, 5#64)]⟩   -- unknown: refused
@@ -2023,7 +2042,7 @@ private theorem loadWordListByte_eq_fastRomPage (base addr : BitVec 64) (ws : Li
 private def s3RomTree : WordTree := (.node 107 (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00008297#32) (.node 1 (.leaf 0x000013b7#32) (.leaf 0x00139313#32))) (.node 1 (.leaf 0x34131073#32) (.node 1 (.leaf 0x20002337#32) (.leaf 0x40130313#32)))) (.node 3 (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x40030313#32))) (.node 2 (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32)) (.node 1 (.leaf 0x20001e37#32) (.leaf 0x8dbe0e13#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x01c2b823#32) (.node 1 (.leaf 0x3fce0e13#32) (.leaf 0x01c2bc23#32))) (.node 1 (.leaf 0x007282b3#32) (.node 1 (.leaf 0x00730333#32) (.leaf 0x80030313#32)))) (.node 3 (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x40030313#32))) (.node 2 (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32)) (.node 1 (.leaf 0x404e0e13#32) (.leaf 0x03c2b023#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x3fce0e13#32) (.node 1 (.leaf 0x03c2b423#32) (.leaf 0x407e0e33#32))) (.node 1 (.leaf 0x01c2b423#32) (.node 1 (.leaf 0x0002bc23#32) (.leaf 0x00001297#32)))) (.node 3 (.node 1 (.leaf 0x0a500313#32) (.node 1 (.leaf 0xf8628223#32) (.leaf 0x13370337#32))) (.node 2 (.node 1 (.leaf 0x02031313#32) (.leaf 0x5a536313#32)) (.node 1 (.leaf 0xfa62b223#32) (.leaf 0x0cafe337#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x02031313#32) (.node 1 (.leaf 0x3c336313#32) (.leaf 0xfa62b623#32))) (.node 2 (.node 1 (.leaf 0x00000297#32) (.leaf 0x0a028293#32)) (.node 1 (.leaf 0x30529073#32) (.leaf 0x200002b7#32)))) (.node 3 (.node 1 (.leaf 0x1ff28293#32) (.node 1 (.leaf 0x3b029073#32) (.leaf 0x40028293#32))) (.node 2 (.node 1 (.leaf 0x3b129073#32) (.leaf 0x40028293#32)) (.node 1 (.leaf 0x3b229073#32) (.leaf 0x40028293#32))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x3b329073#32) (.node 1 (.leaf 0x40028293#32) (.leaf 0x3b429073#32))) (.node 1 (.leaf 0x40028293#32) (.node 1 (.leaf 0x3b529073#32) (.leaf 0x200032b7#32)))) (.node 3 (.node 1 (.leaf 0xfff28293#32) (.node 1 (.leaf 0x3b629073#32) (.leaf 0x4dce92b7#32))) (.node 2 (.node 1 (.leaf 0xc0c28293#32) (.leaf 0x00129293#32)) (.node 1 (.leaf 0x3002b073#32) (.leaf 0x0099a337#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xb9d30313#32) (.node 1 (.leaf 0x02031313#32) (.leaf 0x0062e2b3#32))) (.node 2 (.node 1 (.leaf 0x3a029073#32) (.leaf 0x800012b7#32)) (.node 1 (.leaf 0x02029293#32) (.leaf 0x00080337#32)))) (.node 3 (.node 1 (.leaf 0x0062e2b3#32) (.node 1 (.leaf 0x0082e293#32) (.leaf 0x18029073#32))) (.node 2 (.node 1 (.leaf 0x12000073#32) (.leaf 0x00000293#32)) (.node 1 (.leaf 0x00000313#32) (.leaf 0x00000393#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00000e13#32) (.node 1 (.leaf 0x30200073#32) (.leaf 0x342022f3#32))) (.node 1 (.leaf 0xff828293#32) (.node 1 (.leaf 0x16029263#32) (.leaf 0x341023f3#32)))) (.node 3 (.node 1 (.leaf 0x00438393#32) (.node 1 (.leaf 0x34139073#32) (.leaf 0xffd88313#32))) (.node 2 (.node 1 (.leaf 0x180023f3#32) (.leaf 0x0013f393#32)) (.node 1 (.leaf 0x14731063#32) (.leaf 0x00001297#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xeb02be03#32) (.node 1 (.leaf 0xeb82be83#32) (.leaf 0x0a031e63#32))) (.node 2 (.node 1 (.leaf 0x00050f13#32) (.leaf 0x194000ef#32)) (.node 1 (.leaf 0xeca2b823#32) (.leaf 0xec62bc23#32)))) (.node 3 (.node 1 (.leaf 0x100002b7#32) (.node 1 (.leaf 0x04900313#32) (.leaf 0x00628023#32))) (.node 2 (.node 1 (.leaf 0x05000313#32) (.leaf 0x00628023#32)) (.node 1 (.leaf 0x04300313#32) (.leaf 0x00628023#32)))))))) (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x05f00313#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x800022b7#32))) (.node 1 (.leaf 0x02029293#32) (.node 1 (.leaf 0x00080337#32) (.leaf 0x0062e2b3#32)))) (.node 3 (.node 1 (.leaf 0x00b2e293#32) (.node 1 (.leaf 0x18029073#32) (.leaf 0x12000073#32))) (.node 2 (.node 1 (.leaf 0x000042b7#32) (.leaf 0x34129073#32)) (.node 1 (.leaf 0x00000513#32) (.leaf 0x00000593#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x00000893#32) (.node 1 (.leaf 0x00000113#32) (.leaf 0x00000193#32))) (.node 1 (.leaf 0x00000213#32) (.node 1 (.leaf 0x00000413#32) (.leaf 0x00000493#32)))) (.node 3 (.node 1 (.leaf 0x00000613#32) (.node 1 (.leaf 0x00000693#32) (.leaf 0x00000713#32))) (.node 2 (.node 1 (.leaf 0x00000793#32) (.leaf 0x00000813#32)) (.node 1 (.leaf 0x00000913#32) (.leaf 0x00000993#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00000a13#32) (.node 1 (.leaf 0x00000a93#32) (.leaf 0x00000b13#32))) (.node 1 (.leaf 0x00000b93#32) (.node 1 (.leaf 0x00000c13#32) (.leaf 0x00000c93#32)))) (.node 3 (.node 1 (.leaf 0x00000d13#32) (.node 1 (.leaf 0x00000d93#32) (.leaf 0x0540006f#32))) (.node 2 (.node 1 (.leaf 0xed02bf03#32) (.leaf 0x00af4f33#32)) (.node 1 (.leaf 0xed82b283#32) (.leaf 0x0d4000ef#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x00531a63#32) (.node 1 (.leaf 0x00100513#32) (.leaf 0x5f4343b7#32))) (.node 2 (.node 1 (.leaf 0x14d38393#32) (.leaf 0x0100006f#32)) (.node 1 (.leaf 0x00000513#32) (.leaf 0x5f4a43b7#32)))) (.node 3 (.node 1 (.leaf 0x55238393#32) (.node 1 (.leaf 0x10000337#32) (.leaf 0x00730023#32))) (.node 2 (.node 1 (.leaf 0x0083d393#32) (.leaf 0x00730023#32)) (.node 1 (.leaf 0x0083d393#32) (.leaf 0x00730023#32))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x0083d393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x00000e13#32))) (.node 1 (.leaf 0x00000e93#32) (.node 1 (.leaf 0x00000f13#32) (.leaf 0x00000f93#32)))) (.node 3 (.node 1 (.leaf 0x00000093#32) (.node 1 (.leaf 0x00000293#32) (.leaf 0x00000313#32))) (.node 2 (.node 1 (.leaf 0x00000393#32) (.leaf 0x30200073#32)) (.node 1 (.leaf 0xfff00513#32) (.leaf 0xfd9ff06f#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xffb28293#32) (.node 1 (.leaf 0x02029a63#32) (.leaf 0x341022f3#32))) (.node 2 (.node 1 (.leaf 0x00428293#32) (.leaf 0x34129073#32)) (.node 1 (.leaf 0x100002b7#32) (.leaf 0x04d00313#32)))) (.node 3 (.node 1 (.leaf 0x00628023#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x05500313#32))) (.node 2 (.node 1 (.leaf 0x00628023#32) (.leaf 0x05f00313#32)) (.node 1 (.leaf 0x00628023#32) (.leaf 0xfb1ff06f#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00828293#32) (.node 1 (.leaf 0x02029063#32) (.leaf 0x10000337#32))) (.node 1 (.leaf 0x04f00393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x04b00393#32)))) (.node 3 (.node 1 (.leaf 0x00730023#32) (.node 1 (.leaf 0x00a00393#32) (.leaf 0x00730023#32))) (.node 2 (.node 1 (.leaf 0x10500073#32) (.leaf 0xffdff06f#32)) (.node 1 (.leaf 0xfff00f93#32) (.leaf 0x003fdf93#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x03ee0333#32) (.node 1 (.leaf 0x03ee33b3#32) (.leaf 0x00339393#32))) (.node 2 (.node 1 (.leaf 0x03d35f13#32) (.leaf 0x01e3e3b3#32)) (.node 1 (.leaf 0x01f37333#32) (.leaf 0x00730333#32)))) (.node 3 (.node 1 (.leaf 0x01d30333#32) (.node 1 (.leaf 0x03d35393#32) (.leaf 0x01f37333#32))) (.node 2 (.node 1 (.leaf 0x00730333#32) (.leaf 0x01f36463#32)) (.node 1 (.leaf 0x41f30333#32) (.leaf 0x00008067#32)))))))))
 private def s3DomATree : WordTree := (.node 4 (.node 2 (.node 1 (.leaf 0x5eedd537#32) (.leaf 0xafe50513#32)) (.node 1 (.leaf 0x000035b7#32) (.leaf 0x00a5b023#32))) (.node 2 (.node 1 (.leaf 0x0005b503#32) (.leaf 0x00300893#32)) (.node 1 (.leaf 0x00000073#32) (.leaf 0xffdff06f#32))))
 private def s3DomBTree : WordTree := (.node 6 (.node 3 (.node 1 (.leaf 0x00400893#32) (.node 1 (.leaf 0x00000513#32) (.leaf 0x00000073#32))) (.node 1 (.leaf 0x000055b7#32) (.node 1 (.leaf 0x00a5b023#32) (.leaf 0x00100513#32)))) (.node 3 (.node 1 (.leaf 0x00000073#32) (.node 1 (.leaf 0x00003537#32) (.leaf 0x00053583#32))) (.node 1 (.leaf 0x00001537#32) (.node 1 (.leaf 0x00053583#32) (.leaf 0xffdff06f#32)))))
-private def s3ProbeATree : WordTree := (.node 21 (.node 10 (.node 5 (.node 2 (.node 1 (.leaf 0x00400893#32) (.leaf 0x00000073#32)) (.node 1 (.leaf 0x76763537#32) (.node 1 (.leaf 0x32650513#32) (.leaf 0x00c51513#32)))) (.node 2 (.node 1 (.leaf 0x2c950513#32) (.leaf 0x00c51513#32)) (.node 1 (.leaf 0xae250513#32) (.node 1 (.leaf 0x00651513#32) (.leaf 0x02450513#32))))) (.node 5 (.node 2 (.node 1 (.leaf 0x10100093#32) (.leaf 0x10200113#32)) (.node 1 (.leaf 0x10300193#32) (.node 1 (.leaf 0x10400213#32) (.leaf 0x10500293#32)))) (.node 3 (.node 1 (.leaf 0x10600313#32) (.node 1 (.leaf 0x10700393#32) (.leaf 0x10800413#32))) (.node 1 (.leaf 0x10900493#32) (.node 1 (.leaf 0x10b00593#32) (.leaf 0x10c00613#32)))))) (.node 10 (.node 5 (.node 2 (.node 1 (.leaf 0x10d00693#32) (.leaf 0x10e00713#32)) (.node 1 (.leaf 0x10f00793#32) (.node 1 (.leaf 0x11000813#32) (.leaf 0x11200913#32)))) (.node 2 (.node 1 (.leaf 0x11300993#32) (.leaf 0x11400a13#32)) (.node 1 (.leaf 0x11500a93#32) (.node 1 (.leaf 0x11600b13#32) (.leaf 0x11700b93#32))))) (.node 5 (.node 2 (.node 1 (.leaf 0x11800c13#32) (.leaf 0x11900c93#32)) (.node 1 (.leaf 0x11a00d13#32) (.node 1 (.leaf 0x11b00d93#32) (.leaf 0x11c00e13#32)))) (.node 3 (.node 1 (.leaf 0x11d00e93#32) (.node 1 (.leaf 0x11e00f13#32) (.leaf 0x11f00f93#32))) (.node 1 (.leaf 0x00300893#32) (.node 1 (.leaf 0x00000073#32) (.leaf 0xffdff06f#32)))))))
+private def s3ProbeATree : WordTree := (.node 21 (.node 10 (.node 5 (.node 2 (.node 1 (.leaf 0x10200113#32) (.leaf 0x10300193#32)) (.node 1 (.leaf 0x10400213#32) (.node 1 (.leaf 0x10800413#32) (.leaf 0x10900493#32)))) (.node 2 (.node 1 (.leaf 0x10b00593#32) (.leaf 0x10c00613#32)) (.node 1 (.leaf 0x10d00693#32) (.node 1 (.leaf 0x10e00713#32) (.leaf 0x10f00793#32))))) (.node 5 (.node 2 (.node 1 (.leaf 0x11000813#32) (.leaf 0x11200913#32)) (.node 1 (.leaf 0x11300993#32) (.node 1 (.leaf 0x11400a13#32) (.leaf 0x11500a93#32)))) (.node 3 (.node 1 (.leaf 0x11600b13#32) (.node 1 (.leaf 0x11700b93#32) (.leaf 0x11800c13#32))) (.node 1 (.leaf 0x11900c93#32) (.node 1 (.leaf 0x11a00d13#32) (.leaf 0x11b00d93#32)))))) (.node 10 (.node 5 (.node 2 (.node 1 (.leaf 0x00400893#32) (.leaf 0x00000073#32)) (.node 1 (.leaf 0x76763537#32) (.node 1 (.leaf 0x32650513#32) (.leaf 0x00c51513#32)))) (.node 2 (.node 1 (.leaf 0x2c950513#32) (.leaf 0x00c51513#32)) (.node 1 (.leaf 0xae250513#32) (.node 1 (.leaf 0x00651513#32) (.leaf 0x02450513#32))))) (.node 5 (.node 2 (.node 1 (.leaf 0x10100093#32) (.leaf 0x10500293#32)) (.node 1 (.leaf 0x10600313#32) (.node 1 (.leaf 0x10700393#32) (.leaf 0x11c00e13#32)))) (.node 3 (.node 1 (.leaf 0x11d00e93#32) (.node 1 (.leaf 0x11e00f13#32) (.leaf 0x11f00f93#32))) (.node 1 (.leaf 0x00300893#32) (.node 1 (.leaf 0x00000073#32) (.leaf 0xffdff06f#32)))))))
 private def s3ProbeBTree : WordTree := (.node 6 (.node 3 (.node 1 (.leaf 0x00300893#32) (.node 1 (.leaf 0x00100513#32) (.leaf 0x00000073#32))) (.node 1 (.leaf 0x00500893#32) (.node 1 (.leaf 0x00000073#32) (.leaf 0x00400893#32)))) (.node 3 (.node 1 (.leaf 0x00000513#32) (.node 1 (.leaf 0x00000073#32) (.leaf 0x00100513#32))) (.node 1 (.leaf 0x00000073#32) (.node 1 (.leaf 0x00100073#32) (.leaf 0xffdff06f#32)))))
 
 set_option maxRecDepth 2048 in
@@ -5642,8 +5661,18 @@ private theorem s3_probe_chain {m n : Nat} {seen seen1 : List Stage3Return}
 /-- Checkpoints of the probe run: Domain A after its refused call, the trap of its `ecall` with every
     register in use, the five entries into Domain B, and the halted machine. -/
 private def s3P1 : S3UState :=
-  { isDomB := false, pcIdx := 2, regs := ((zeroRegFile.set 10#5 0xFFFFFFFFFFFFFFFF#64).set 17#5 4#64), pages := s3ProbePages
-  , mepc := 0x2008#64, mcause := 8#64, mtval := 0#64, mcycle := 105, mmuWalks := 2, uartTx := expectedUartStage3.take 0 }
+  { isDomB := false, pcIdx := 23
+  , regs     :=
+                  ⟨⟨⟨⟨⟨0#64, 0#64⟩, ⟨0x102#64, 0x103#64⟩⟩,
+                  ⟨⟨0x104#64, 0#64⟩, ⟨0#64, 0#64⟩⟩⟩,
+                  ⟨⟨⟨0x108#64, 0x109#64⟩, ⟨0xFFFFFFFFFFFFFFFF#64, 0x10B#64⟩⟩,
+                  ⟨⟨0x10C#64, 0x10D#64⟩, ⟨0x10E#64, 0x10F#64⟩⟩⟩⟩,
+                  ⟨⟨⟨⟨0x110#64, 4#64⟩, ⟨0x112#64, 0x113#64⟩⟩,
+                  ⟨⟨0x114#64, 0x115#64⟩, ⟨0x116#64, 0x117#64⟩⟩⟩,
+                  ⟨⟨⟨0x118#64, 0x119#64⟩, ⟨0x11A#64, 0x11B#64⟩⟩,
+                  ⟨⟨0#64, 0#64⟩, ⟨0#64, 0#64⟩⟩⟩⟩⟩
+  , pages := s3ProbePages
+  , mepc := 0x205C#64, mcause := 8#64, mtval := 0#64, mcycle := 126, mmuWalks := 23, uartTx := expectedUartStage3.take 0 }
 
 private def s3P2T : S3FastState :=
   { s3BootState s3ProbePages with
@@ -5700,12 +5729,12 @@ private def s3P7 : S3FastState :=
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_1 :
-    s3ProbeRun s3ProbeATree s3ProbeBTree 23 (expectedProbeReturns.take 1, .inl (s3EnterA s3ProbePages)) =
+    s3ProbeRun s3ProbeATree s3ProbeBTree 44 (expectedProbeReturns.take 1, .inl (s3EnterA s3ProbePages)) =
       some (expectedProbeReturns.take 2, .inl s3P1) := rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_probe_2 :
-    s3ProbeRun s3ProbeATree s3ProbeBTree 39 (expectedProbeReturns.take 2, .inl s3P1) =
+    s3ProbeRun s3ProbeATree s3ProbeBTree 18 (expectedProbeReturns.take 2, .inl s3P1) =
       some (expectedProbeReturns.take 2, .inr s3P2T) := rfl
 
 set_option maxRecDepth 32768 in
@@ -5739,7 +5768,7 @@ private theorem s3_probe_8 :
       some (expectedProbeReturns.take 7, .inr s3P7) := rfl
 
 private theorem s3_probe_trace :
-    traceStage3Returns (23 + (39 + (85 + (24 + (23 + (59 + (56 + (19 + 0))))))))
+    traceStage3Returns (44 + (18 + (85 + (24 + (23 + (59 + (56 + (19 + 0))))))))
         (s3ProbeState (.inl (s3EnterA s3ProbePages))) (expectedProbeReturns.take 1) =
       (expectedProbeReturns.take 7, s3ProbeState (.inr s3P7)) := by
   refine s3_probe_chain s3_probe_1 (fun h1 => ?_) ⟨⟨rfl, rfl, s3PtOk_boot _ _ _⟩, rfl⟩
@@ -5754,7 +5783,7 @@ private theorem s3_probe_trace :
 private theorem stage3_superopt_isolation_ok :
     passesStage3Isolation bootStage3SuperoptRom = true := by
   unfold passesStage3Isolation
-  rw [stage3ProbeState_eq, show STAGE3_PROBE_FUEL = 81 + (1 + (23 + (39 + (85 + (24 + (23 + (59 + (56 + (19 + 0))))))))) from rfl,
+  rw [stage3ProbeState_eq, show STAGE3_PROBE_FUEL = 81 + (1 + (44 + (18 + (85 + (24 + (23 + (59 + (56 + (19 + 0))))))))) from rfl,
       traceStage3Returns_add, traceStage3Returns_of_verify 81 _ _ true true 0 [] s3_probe_boot,
       traceStage3Returns_add, s3_probe_enter,
       show traceStage3Returns _ (s3EnterA s3ProbePages).toStage3State [⟨0x2000#64, SATP_DOMA, []⟩] = _ from
@@ -7005,13 +7034,13 @@ theorem stage3_ecall_entry_reached :
     Stage3EcallEntry st ∧ st.satp = SATP_DOMA ∧ st.regs 17#5 = SYS_IPC_SEND_MAC ∧
       ∀ r, r ≠ 0#5 → st.regs r ≠ 0#64 := by
   have hSt : runStage3 144 (stage3ProbeState bootStage3SuperoptRom) = s3P2T.toStage3State := by
-    have h1 := s3ProbeRun_sound s3ProbeATree s3ProbeBTree 23 (.inl (s3EnterA s3ProbePages)) _ _
+    have h1 := s3ProbeRun_sound s3ProbeATree s3ProbeBTree 44 (.inl (s3EnterA s3ProbePages)) _ _
       ⟨⟨rfl, rfl, s3PtOk_boot _ _ _⟩, rfl⟩ s3_probe_1
-    have h2 := s3ProbeRun_sound s3ProbeATree s3ProbeBTree 39 _ _ _ h1.2 s3_probe_2
-    rw [← traceStage3Returns_state 144 _ [], stage3ProbeState_eq, show 144 = 81 + (1 + (23 + 39)) from rfl,
+    have h2 := s3ProbeRun_sound s3ProbeATree s3ProbeBTree 18 _ _ _ h1.2 s3_probe_2
+    rw [← traceStage3Returns_state 144 _ [], stage3ProbeState_eq, show 144 = 81 + (1 + (44 + 18)) from rfl,
         traceStage3Returns_add, traceStage3Returns_of_verify 81 _ _ true true 0 [] s3_probe_boot,
         traceStage3Returns_add, s3_probe_enter, traceStage3Returns_add,
-        show traceStage3Returns 23 (s3EnterA s3ProbePages).toStage3State [⟨0x2000#64, SATP_DOMA, []⟩] = _ from h1.1]
+        show traceStage3Returns 44 (s3EnterA s3ProbePages).toStage3State [⟨0x2000#64, SATP_DOMA, []⟩] = _ from h1.1]
     exact congrArg Prod.snd h2.1
   dsimp only
   rw [hSt]
