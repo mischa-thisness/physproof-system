@@ -21,9 +21,9 @@ and **NIST FIPS 202 `Keccak-f[1600]` (SHA-3 / SHAKE)** — strictly zero solver 
 | `mlkem_ntt_butterfly` (FIPS 203 Cooley–Tukey NTT) | 18 insns (72 B) | 13 insns (52 B) | -27.8% | 0 -> 0 | Locked-PMP CT |
 | `x25519_cswap_limb` (RFC 7748 §5 branchless `cswap`) | 10 insns (40 B) | 6 insns (24 B) | -40.0% | 0 -> 0 | Locked-PMP CT |
 | `x25519_carry_fold_25519` (RFC 7748 $\mathbb{F}_{2^{255}-19}$ 5×51-bit) | 68 insns (272 B) | 55 insns (220 B) | -19.1% | 0 -> 0 | Locked-PMP CT |
-| `keccak_chi_row` (FIPS 202 §3.2.4 5-lane $\chi$ row) | 21 insns (84 B) | 18 insns (72 B) | -14.3% | 0 -> 0 | Locked-PMP CT |
+| `keccak_chi_row` (FIPS 202 §3.2.4 5-lane $\chi$ row) | 21 insns (84 B) | 16 insns (64 B) | -23.8% | 0 -> 0 | Locked-PMP CT |
 | `keccak_theta_d_step` (FIPS 202 §3.2.1 $\theta$ parity + $D$) | 11 insns (44 B) | 9 insns (36 B) | -18.2% | 0 -> 0 | Locked-PMP CT |
-| **Combined 7-Kernel PQC Suite** | **157 insns (628 B)** | **122 insns (488 B)** | **-22.3%** | **0 -> 0** | **100% Kernel-Checked** |
+| **Combined 7-Kernel PQC Suite** | **157 insns (628 B)** | **120 insns (480 B)** | **-23.6%** | **0 -> 0** | **100% Kernel-Checked** |
 
 Includes **5 constructive kernel-rejected adversarial PQC mutants**:
 1. `mlkem_wrong_qinv_3328` (1-bit LSB flip `QINV: 3327 -> 3328`, refuted at `a = 20`: `51 ≠ 52`);
@@ -2755,7 +2755,7 @@ theorem x25519_fold51_rv64_equiv :
               (congrArg (fun p => p.2.2.2.2) (opt_x25519_fold51_valid_frame regs hPre).2.2.2.1).symm),
           rfl, rfl, by decide⟩
 
-/-! ### Section 5: NIST FIPS 202 `Keccak-f[1600]` $\chi$ 5-Lane Row (`21 → 18`) & $\theta$ Parity (`11 → 9`) -/
+/-! ### Section 5: NIST FIPS 202 `Keccak-f[1600]` $\chi$ 5-Lane Row (`21 → 16`) & $\theta$ Parity (`11 → 9`) -/
 
 /-- Exact FIPS 202 §3.2.4 Keccak-f[1600] 5-lane nonlinear $\chi$ row mixing specification. -/
 def keccakChiRowSpec (a0 a1 a2 a3 a4 : BitVec 64) :
@@ -2768,15 +2768,25 @@ def keccakChiRowSpec (a0 a1 a2 a3 a4 : BitVec 64) :
 
 def KECCAK_CHI_SECRET_MASK : TaintMask := taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5]
 
-/-- Superoptimized RV64IM Keccak-f[1600] 5-lane $\chi$ row (18 insns / 72 B, 8 regs `a0..a7`). -/
+/-- Short RV64IM Keccak-f[1600] 5-lane $\chi$ row (16 insns / 64 B, 10 regs `a0..a7`, `t0`, `t1`): all five
+    terms `~a & b` first, so that no lane has to be copied. -/
 def opt_keccak_chi_words : List (BitVec 32) := [
-  0xFFF5C893#32, 0x00C8F8B3#32, 0x011547B3#32,
-  0xFFF64893#32, 0x00D8F8B3#32, 0x0115C833#32,
-  0xFFF6C893#32, 0x00E8F8B3#32, 0x01164633#32,
-  0xFFF74893#32, 0x00A8F8B3#32, 0x0116C6B3#32,
-  0xFFF54893#32, 0x00B8F8B3#32, 0x01174733#32,
-  0x00078513#32, 0x00080593#32,
-  0x00008067#32
+  0xFFF5C793#32,  -- +00: xori a5, a1, -1
+  0x00C7F7B3#32,  -- +04: and a5, a5, a2
+  0xFFF64813#32,  -- +08: xori a6, a2, -1
+  0x00D87833#32,  -- +0c: and a6, a6, a3
+  0xFFF6C893#32,  -- +10: xori a7, a3, -1
+  0x00E8F8B3#32,  -- +14: and a7, a7, a4
+  0xFFF74293#32,  -- +18: xori t0, a4, -1
+  0x00A2F2B3#32,  -- +1c: and t0, t0, a0
+  0xFFF54313#32,  -- +20: xori t1, a0, -1
+  0x00B37333#32,  -- +24: and t1, t1, a1
+  0x00F54533#32,  -- +28: xor a0, a0, a5
+  0x0105C5B3#32,  -- +2c: xor a1, a1, a6
+  0x01164633#32,  -- +30: xor a2, a2, a7
+  0x0056C6B3#32,  -- +34: xor a3, a3, t0
+  0x00674733#32,  -- +38: xor a4, a4, t1
+  0x00008067#32   -- +3c: ret
 ]
 
 /-- Baseline RV64IM Keccak-f[1600] 5-lane $\chi$ row (21 insns / 84 B, 11 regs). -/
@@ -2790,27 +2800,26 @@ def ref_keccak_chi_words : List (BitVec 32) := [
   0x00008067#32
 ]
 
-private def opt_keccak_chi_body : List (BitVec 32) := opt_keccak_chi_words.take 17
+private def opt_keccak_chi_body : List (BitVec 32) := opt_keccak_chi_words.take 15
 private def ref_keccak_chi_body : List (BitVec 32) := ref_keccak_chi_words.take 20
 private theorem opt_keccak_chi_words_eq : opt_keccak_chi_words = opt_keccak_chi_body ++ [0x00008067#32] := rfl
 private theorem ref_keccak_chi_words_eq : ref_keccak_chi_words = ref_keccak_chi_body ++ [0x00008067#32] := rfl
 
-private theorem dec_kc_not1  : decodeStage3 0xFFF5C893#32 = .base (.xori 17#5 11#5 (-1#12)) := by decide
-private theorem dec_kc_and2  : decodeStage3 0x00C8F8B3#32 = .base (.and 17#5 17#5 12#5) := by decide
-private theorem dec_kc_xor5  : decodeStage3 0x011547B3#32 = .base (.xor 15#5 10#5 17#5) := by decide
-private theorem dec_kc_not2  : decodeStage3 0xFFF64893#32 = .base (.xori 17#5 12#5 (-1#12)) := by decide
-private theorem dec_kc_and3  : decodeStage3 0x00D8F8B3#32 = .base (.and 17#5 17#5 13#5) := by decide
-private theorem dec_kc_xor6  : decodeStage3 0x0115C833#32 = .base (.xor 16#5 11#5 17#5) := by decide
-private theorem dec_kc_not3  : decodeStage3 0xFFF6C893#32 = .base (.xori 17#5 13#5 (-1#12)) := by decide
-private theorem dec_kc_and4  : decodeStage3 0x00E8F8B3#32 = .base (.and 17#5 17#5 14#5) := by decide
-private theorem dec_kc_xor2  : decodeStage3 0x01164633#32 = .base (.xor 12#5 12#5 17#5) := by decide
-private theorem dec_kc_not4  : decodeStage3 0xFFF74893#32 = .base (.xori 17#5 14#5 (-1#12)) := by decide
-private theorem dec_kc_and0  : decodeStage3 0x00A8F8B3#32 = .base (.and 17#5 17#5 10#5) := by decide
-private theorem dec_kc_xor3  : decodeStage3 0x0116C6B3#32 = .base (.xor 13#5 13#5 17#5) := by decide
-private theorem dec_kc_not0  : decodeStage3 0xFFF54893#32 = .base (.xori 17#5 10#5 (-1#12)) := by decide
-private theorem dec_kc_and1  : decodeStage3 0x00B8F8B3#32 = .base (.and 17#5 17#5 11#5) := by decide
-private theorem dec_kc_xor4  : decodeStage3 0x01174733#32 = .base (.xor 14#5 14#5 17#5) := by decide
-private theorem dec_kc_mov16 : decodeStage3 0x00080593#32 = .base (.addi 11#5 16#5 0#12) := by decide
+private theorem dec_kc_00 : decodeStage3 0xFFF5C793#32 = .base (.xori 15#5 11#5 (-1#12)) := by decide
+private theorem dec_kc_01 : decodeStage3 0x00C7F7B3#32 = .base (.and 15#5 15#5 12#5) := by decide
+private theorem dec_kc_02 : decodeStage3 0xFFF64813#32 = .base (.xori 16#5 12#5 (-1#12)) := by decide
+private theorem dec_kc_03 : decodeStage3 0x00D87833#32 = .base (.and 16#5 16#5 13#5) := by decide
+private theorem dec_kc_04 : decodeStage3 0xFFF6C893#32 = .base (.xori 17#5 13#5 (-1#12)) := by decide
+private theorem dec_kc_05 : decodeStage3 0x00E8F8B3#32 = .base (.and 17#5 17#5 14#5) := by decide
+private theorem dec_kc_06 : decodeStage3 0xFFF74293#32 = .base (.xori 5#5 14#5 (-1#12)) := by decide
+private theorem dec_kc_07 : decodeStage3 0x00A2F2B3#32 = .base (.and 5#5 5#5 10#5) := by decide
+private theorem dec_kc_08 : decodeStage3 0xFFF54313#32 = .base (.xori 6#5 10#5 (-1#12)) := by decide
+private theorem dec_kc_09 : decodeStage3 0x00B37333#32 = .base (.and 6#5 6#5 11#5) := by decide
+private theorem dec_kc_10 : decodeStage3 0x00F54533#32 = .base (.xor 10#5 10#5 15#5) := by decide
+private theorem dec_kc_11 : decodeStage3 0x0105C5B3#32 = .base (.xor 11#5 11#5 16#5) := by decide
+private theorem dec_kc_12 : decodeStage3 0x01164633#32 = .base (.xor 12#5 12#5 17#5) := by decide
+private theorem dec_kc_13 : decodeStage3 0x0056C6B3#32 = .base (.xor 13#5 13#5 5#5) := by decide
+private theorem dec_kc_14 : decodeStage3 0x00674733#32 = .base (.xor 14#5 14#5 6#5) := by decide
 
 private theorem dec_kcr_m0   : decodeStage3 0x00050293#32 = .base (.addi 5#5 10#5 0#12) := by decide
 private theorem dec_kcr_m1   : decodeStage3 0x00058313#32 = .base (.addi 6#5 11#5 0#12) := by decide
@@ -2834,12 +2843,11 @@ private theorem dec_kcr_a1   : decodeStage3 0x0067F7B3#32 = .base (.and 15#5 15#
 private theorem dec_kcr_x4   : decodeStage3 0x00FEC733#32 = .base (.xor 14#5 29#5 15#5) := by decide
 
 private def opt_keccak_chi_inss : List Stage3Instr := [
-  .base (.xori 17#5 11#5 (-1#12)), .base (.and 17#5 17#5 12#5), .base (.xor 15#5 10#5 17#5),
-  .base (.xori 17#5 12#5 (-1#12)), .base (.and 17#5 17#5 13#5), .base (.xor 16#5 11#5 17#5),
-  .base (.xori 17#5 13#5 (-1#12)), .base (.and 17#5 17#5 14#5), .base (.xor 12#5 12#5 17#5),
-  .base (.xori 17#5 14#5 (-1#12)), .base (.and 17#5 17#5 10#5), .base (.xor 13#5 13#5 17#5),
-  .base (.xori 17#5 10#5 (-1#12)), .base (.and 17#5 17#5 11#5), .base (.xor 14#5 14#5 17#5),
-  .base (.addi 10#5 15#5 0#12), .base (.addi 11#5 16#5 0#12)
+  .base (.xori 15#5 11#5 (-1#12)), .base (.and 15#5 15#5 12#5), .base (.xori 16#5 12#5 (-1#12)),
+  .base (.and 16#5 16#5 13#5), .base (.xori 17#5 13#5 (-1#12)), .base (.and 17#5 17#5 14#5),
+  .base (.xori 5#5 14#5 (-1#12)), .base (.and 5#5 5#5 10#5), .base (.xori 6#5 10#5 (-1#12)),
+  .base (.and 6#5 6#5 11#5), .base (.xor 10#5 10#5 15#5), .base (.xor 11#5 11#5 16#5),
+  .base (.xor 12#5 12#5 17#5), .base (.xor 13#5 13#5 5#5), .base (.xor 14#5 14#5 6#5)
 ]
 
 private def ref_keccak_chi_inss : List Stage3Instr := [
@@ -2854,9 +2862,8 @@ private def ref_keccak_chi_inss : List Stage3Instr := [
 
 private theorem opt_keccak_chi_map_decode : opt_keccak_chi_body.map decodeStage3 = opt_keccak_chi_inss := by
   simp only [opt_keccak_chi_body, opt_keccak_chi_words, opt_keccak_chi_inss, List.take, List.map_cons, List.map_nil,
-    dec_kc_not1, dec_kc_and2, dec_kc_xor5, dec_kc_not2, dec_kc_and3, dec_kc_xor6,
-    dec_kc_not3, dec_kc_and4, dec_kc_xor2, dec_kc_not4, dec_kc_and0, dec_kc_xor3,
-    dec_kc_not0, dec_kc_and1, dec_kc_xor4, dec_mmr_mov05, dec_kc_mov16]
+    dec_kc_00, dec_kc_01, dec_kc_02, dec_kc_03, dec_kc_04, dec_kc_05, dec_kc_06, dec_kc_07, dec_kc_08,
+    dec_kc_09, dec_kc_10, dec_kc_11, dec_kc_12, dec_kc_13, dec_kc_14]
 
 private theorem ref_keccak_chi_map_decode : ref_keccak_chi_body.map decodeStage3 = ref_keccak_chi_inss := by
   simp only [ref_keccak_chi_body, ref_keccak_chi_words, ref_keccak_chi_inss, List.take, List.map_cons, List.map_nil,
@@ -2869,14 +2876,14 @@ private theorem simBlock_opt_keccak_chi (r0 : CallerRegs) :
     ∃ r', SimBlock opt_keccak_chi_inss r0 r' ∧
       (r'.a0, r'.a1, r'.a2, r'.a3, r'.a4) = keccakChiRowSpec r0.a0 r0.a1 r0.a2 r0.a3 r0.a4 := by
   refine ⟨_,
-    sim_xori g_a1 (sw_a7 _) ;; sim_and g_a7 g_a2 (sw_a7 _) ;; sim_xor g_a0 g_a7 (sw_a5 _) ;;
-    sim_xori g_a2 (sw_a7 _) ;; sim_and g_a7 g_a3 (sw_a7 _) ;; sim_xor g_a1 g_a7 (sw_a6 _) ;;
-    sim_xori g_a3 (sw_a7 _) ;; sim_and g_a7 g_a4 (sw_a7 _) ;; sim_xor g_a2 g_a7 (sw_a2 _) ;;
-    sim_xori g_a4 (sw_a7 _) ;; sim_and g_a7 g_a0 (sw_a7 _) ;; sim_xor g_a3 g_a7 (sw_a3 _) ;;
-    sim_xori g_a0 (sw_a7 _) ;; sim_and g_a7 g_a1 (sw_a7 _) ;; sim_xor g_a4 g_a7 (sw_a4 _) ;;
-    sim_addi g_a5 (sw_a0 _) ;; sim_addi g_a6 (sw_a1 _) ;; simBlock_nil, ?_⟩
+    sim_xori g_a1 (sw_a5 _) ;; sim_and g_a5 g_a2 (sw_a5 _) ;; sim_xori g_a2 (sw_a6 _) ;;
+    sim_and g_a6 g_a3 (sw_a6 _) ;; sim_xori g_a3 (sw_a7 _) ;; sim_and g_a7 g_a4 (sw_a7 _) ;;
+    sim_xori g_a4 (sw_t0 _) ;; sim_and g_t0 g_a0 (sw_t0 _) ;; sim_xori g_a0 (sw_t1 _) ;;
+    sim_and g_t1 g_a1 (sw_t1 _) ;; sim_xor g_a0 g_a5 (sw_a0 _) ;; sim_xor g_a1 g_a6 (sw_a1 _) ;;
+    sim_xor g_a2 g_a7 (sw_a2 _) ;; sim_xor g_a3 g_t0 (sw_a3 _) ;; sim_xor g_a4 g_t1 (sw_a4 _) ;;
+    simBlock_nil, ?_⟩
   dsimp only [keccakChiRowSpec]
-  simp only [bv64_add_zero_imm, bv64_xor_allOnes_imm]
+  simp only [bv64_xor_allOnes_imm]
 
 private theorem simBlock_ref_keccak_chi (r0 : CallerRegs) :
     ∃ r', SimBlock ref_keccak_chi_inss r0 r' ∧
@@ -2905,9 +2912,9 @@ theorem opt_keccak_chi_valid_frame (regs : BitVec 5 → BitVec 64) (hRa : regs 1
     ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
      regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
   rcases simBlock_opt_keccak_chi r0 with ⟨r1, hSim, hTup⟩
-  have hEx := execRv64Func_simBlock_ret opt_keccak_chi_body opt_keccak_chi_inss 1 r0 r1 regs
+  have hEx := execRv64Func_simBlock_ret opt_keccak_chi_body opt_keccak_chi_inss 3 r0 r1 regs
     (by decide) opt_keccak_chi_map_decode (callerRegs_agrees_init regs) hSim hRa
-  have hFuel : opt_keccak_chi_body.length + 1 + 1 = 19 := rfl
+  have hFuel : opt_keccak_chi_body.length + 1 + 3 = 19 := rfl
   rw [hFuel] at hEx
   dsimp only at hEx ⊢
   rw [opt_keccak_chi_words_eq]
@@ -2943,15 +2950,15 @@ private theorem opt_keccak_chi_body_alu : opt_keccak_chi_body.all isStraightLine
 
 private theorem opt_keccak_chi_ct_some :
     checkBlockCt (opt_keccak_chi_body ++ [0x00008067#32]) KECCAK_CHI_SECRET_MASK =
-      some (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
+      some (taintMaskOf [5#5, 6#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
   rw [checkBlockCt_eq_dec, List.map_append, opt_keccak_chi_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]
   have hP : checkBlockCtPrefix opt_keccak_chi_inss KECCAK_CHI_SECRET_MASK =
-      some (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
-    have hSplit : opt_keccak_chi_inss = opt_keccak_chi_inss.take 9 ++ opt_keccak_chi_inss.drop 9 := rfl
+      some (taintMaskOf [5#5, 6#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by
+    have hSplit : opt_keccak_chi_inss = opt_keccak_chi_inss.take 8 ++ opt_keccak_chi_inss.drop 8 := rfl
     rw [hSplit, checkBlockCtPrefix_append]
-    have h1 : checkBlockCtPrefix (opt_keccak_chi_inss.take 9) KECCAK_CHI_SECRET_MASK =
-        some (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by decide
+    have h1 : checkBlockCtPrefix (opt_keccak_chi_inss.take 8) KECCAK_CHI_SECRET_MASK =
+        some (taintMaskOf [5#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5]) := by decide
     rw [h1]; decide
   rw [hP]; decide
 
@@ -2981,18 +2988,18 @@ theorem keccak_chi_lane_rv64_equiv :
   · intro st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
     rw [opt_keccak_chi_words_eq] at hHi hC1 hC2 ⊢
     exact (checkLeafCt_trace_sound_pmp opt_keccak_chi_body 0x00008067#32 0#5 1#5 0#12
-      KECCAK_CHI_SECRET_MASK (taintMaskOf [10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5])
+      KECCAK_CHI_SECRET_MASK (taintMaskOf [5#5, 6#5, 10#5, 11#5, 12#5, 13#5, 14#5, 15#5, 16#5, 17#5])
       st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
       opt_keccak_chi_body_alu dec_retP opt_keccak_chi_ct_some).1
 
-/-- **Full 5-Lane Universal Locked-PMP `LeafFuncSysCtEquiv` for Keccak-f[1600] $\chi$ Row (`21 → 18` insns).** -/
+/-- **Full 5-Lane Universal Locked-PMP `LeafFuncSysCtEquiv` for Keccak-f[1600] $\chi$ Row (`21 → 16` insns).** -/
 theorem keccak_chi_row_rv64_equiv :
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 10#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 11#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 12#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 13#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 14#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
-    opt_keccak_chi_words.length = 18 ∧ ref_keccak_chi_words.length = 21 ∧
+    opt_keccak_chi_words.length = 16 ∧ ref_keccak_chi_words.length = 21 ∧
     opt_keccak_chi_words.length < ref_keccak_chi_words.length := by
   have mkEq : ∀ (outReg : BitVec 5),
       (∀ regs, regs 1#5 = RustcValidation.RET_ADDR →
@@ -3430,8 +3437,8 @@ theorem mutant_keccak_chi_secret_load_ld_rejected :
 /-! ### Section 7: Unified PQC Headline Bundle & Explicit Axiom Verification -/
 
 /-- **Unified Post-Quantum & Modern Constant-Time RV64IM Headline Bundle:**
-    Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 122` insns,
-    `-22.3%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`) + all 5 constructive kernel-rejected
+    Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 120` insns,
+    `-23.6%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`) + all 5 constructive kernel-rejected
     adversarial PQC mutants. -/
 theorem superopt_pqc_headline_bundle :
     (LeafFuncSysCtEquiv ref_mlkem_mont_words opt_mlkem_mont_words 15 11 10#5 MLKEM_MONT_SECRET_MASK MlkemMontPre ∧
@@ -3455,7 +3462,7 @@ theorem superopt_pqc_headline_bundle :
      LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 12#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 13#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 14#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
-     opt_keccak_chi_words.length = 18 ∧ ref_keccak_chi_words.length = 21 ∧ opt_keccak_chi_words.length < ref_keccak_chi_words.length) ∧
+     opt_keccak_chi_words.length = 16 ∧ ref_keccak_chi_words.length = 21 ∧ opt_keccak_chi_words.length < ref_keccak_chi_words.length) ∧
     (LeafFuncSysCtEquiv ref_keccak_theta_words opt_keccak_theta_words 12 10 10#5 KECCAK_THETA_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      LeafFuncSysCtEquiv ref_keccak_theta_words opt_keccak_theta_words 12 10 11#5 KECCAK_THETA_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
      opt_keccak_theta_words.length = 9 ∧ ref_keccak_theta_words.length = 11 ∧ opt_keccak_theta_words.length < ref_keccak_theta_words.length) ∧
