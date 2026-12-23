@@ -132,7 +132,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
         expected = {
             "wc_mac_block_p61": (48, 14, 3),
             "p61_mul": (17, 9, 3),
-            "p61_mod_reduce": (10, 9, 2),
+            "p61_mod_reduce": (10, 8, 2),
             "p61_add_mod": (8, 7, 3),
             "ct_select64": (7, 6, 2),
             "ct_eq64": (5, 3, 3),
@@ -159,7 +159,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
             self.assertGreater(res.verified_vectors, 1000)
 
         self.assertEqual(tot_b, 100)
-        self.assertEqual(tot_o, 50)
+        self.assertEqual(tot_o, 49)
 
     def test_near_misses_of_the_shifted_product_kernels_are_rejected(self) -> None:
         # wc_mac_block_p61 without the `+ 1` in the quotient estimate leaves a sum of P61 unreduced.
@@ -273,7 +273,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
 
         # 2. p61_mod_reduce dropped +1 bias -> boundary counterexample at P61
         mut_mod = list(self.results["p61_mod_reduce"].opt_words)
-        mut_mod[2] = sopt.enc_addi(11, 11, 0)
+        mut_mod[2] = sopt.enc_addi(10, 10, 0)
         vr2 = cegis.verify_candidate_python(self.specs["p61_mod_reduce"], mut_mod)
         self.assertFalse(vr2.ok)
         self.assertIsNotNone(vr2.counterexample)

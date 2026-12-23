@@ -6,13 +6,14 @@ wrong on purpose. The first one that no counterexample rejects is taken: candida
 that refuted an earlier one, and a survivor is checked by z3 or by testing. This is the counterexample
 loop of CEGIS, but over a list. It cannot find a program that nobody typed in, and its result is not
 claimed to be the shortest. `rv64_enum_search.cpp` does search: it enumerates all programs up to a given
-length over a small instruction set. `p61_mul` and `wc_mac_block_p61` come from outside this script.
+length over a small instruction set. `p61_mul`, `wc_mac_block_p61` and `p61_mod_reduce` come from outside
+this script.
 
 The kernels (all branch-free, with the LP64 frame conditions, instruction counts with `ret`):
 
   1. `wc_mac_block_p61`  : live `rustc 1.100.0` `rv64_wc_mac_block` (48 -> 14 insns, -70.8%)
   2. `p61_mul`           : `P61Rv64Mac.p61MulRoutine` + `ret` (17 -> 9 insns, -47.1%; canonical via `p61_prime`)
-  3. `p61_mod_reduce`    : `rustc` Granlund-Montgomery `gmRed64` (10 -> 9 insns, -10.0%, zero `mulhu`)
+  3. `p61_mod_reduce`    : `rustc` Granlund-Montgomery `gmRed64` (10 -> 8 insns, -20.0%, zero `mulhu`)
   4. `p61_add_mod`       : standalone `P61Rv64Mac` `p61AddRoutine` (8 -> 7 insns, -12.5%, zero `P61` load)
   5. `ct_select64`       : idiomatic `(x & m) | (y & ~m)` (7 -> 6 insns, -14.3%, XOR-blend)
   6. `ct_eq64`           : branchy `beq` equality (5 -> 3 insns, -40.0%, 1 -> 0 branch CT upgrade)
@@ -1031,34 +1032,18 @@ def gen_cegis_candidates(spec: CegisTargetSpec) -> Iterable[List[int]]:
                 enc_add(10, 10, 11),
                 RET_WORD,
             ]
-        # Length 8: shifted-by-3 fold omitting `+ 1` bias (caught on x = P61)
-        if 8 <= max_len:
+        # Length 8: s = (x + x / 2^61 + bias) mod 2^61, minus 1 unless it wrapped (bias 0 is wrong, caught on x = P61)
+        for bias in (0, 1):
             yield [
                 enc_srli(11, 10, 61),
+                enc_add(10, 10, 11),
+                enc_addi(10, 10, bias),
                 enc_slli(10, 10, 3),
-                enc_slli(11, 11, 3),
-                enc_add(12, 10, 11),
-                enc_sltu(10, 12, 10),
-                enc_srli(12, 12, 3),
-                enc_add(10, 12, 10),
+                enc_srli(10, 10, 3),
+                enc_sltu(11, 11, 10),
+                enc_sub(10, 10, 11),
                 RET_WORD,
             ]
-        # Length 9: shifted-by-3 overflow-detecting carry fold (ZERO `mulhu`!)
-        if 9 <= max_len:
-            for bias in (0, 1, 2):
-                for cmp_order in ((10, 12), (12, 10)):
-                    for fix_op in (enc_sub, enc_add):
-                        yield [
-                            enc_srli(11, 10, 61),
-                            enc_slli(10, 10, 3),
-                            enc_addi(11, 11, bias),
-                            enc_slli(11, 11, 3),
-                            enc_add(12, 10, 11),
-                            enc_sltu(10, cmp_order[0], cmp_order[1]),
-                            enc_srli(12, 12, 3),
-                            fix_op(10, 12, 10),
-                            RET_WORD,
-                        ]
 
     elif spec.name == "p61_mul":
         # Length 2: raw 64-bit mul (caught on (2^32, 2^32))
@@ -1506,10 +1491,7 @@ def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
             0x00C50533, RET_WORD,
         ],
         "p61_mod_reduce": [
-            enc_srli(11, 10, 61), enc_slli(10, 10, 3),
-            enc_addi(11, 11, 1), enc_slli(11, 11, 3),
-            enc_add(12, 10, 11), enc_sltu(10, 10, 12),
-            enc_srli(12, 12, 3), enc_sub(10, 12, 10), RET_WORD,
+            0x03D55593, 0x00B50533, 0x00150513, 0x00351513, 0x00355513, 0x00A5B5B3, 0x40B50533, 0x00008067,
         ],
         "p61_add_mod": [
             enc_add(10, 10, 11), enc_addi(11, 10, 1),
@@ -1543,7 +1525,7 @@ def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
 
     mut_mac_zero_p61 = mut_wc_mac_zero_if_p61_words()
     mut_mod_no_bias = list(w_mod)
-    mut_mod_no_bias[2] = enc_addi(11, 11, 0)
+    mut_mod_no_bias[2] = enc_addi(10, 10, 0)
     mut_sel_clobber_s0 = [enc_addi(8, 8, 1)] + list(w_sel)
     mut_eq_secret_branch = ref_ct_eq64_words()
 
@@ -1591,12 +1573,12 @@ dynamic `collectCtTrace` noninterference, and direct links to `PhysProofISA.ItsC
 | :--- | ---: | ---: | ---: | :---: | :---: |
 | `wc_mac_block_p61` (vs live `rustc 1.100.0`) | 48 insns (192 B) | 14 insns (56 B) | -70.8% | 0 -> 0 | Verified |
 | `p61_mul` (vs `P61Rv64Mac.p61MulRoutine` + `ret`) | 17 insns (68 B) | 9 insns (36 B) | -47.1% | 0 -> 0 | Verified (`p61_prime`) |
-| `p61_mod_reduce` (vs `rustc` `gmRed64` `mulhu 9`) | 10 insns (40 B) | 9 insns (36 B) | -10.0% | 0 -> 0 | Verified (0 `mulhu`) |
+| `p61_mod_reduce` (vs `rustc` `gmRed64` `mulhu 9`) | 10 insns (40 B) | 8 insns (32 B) | -20.0% | 0 -> 0 | Verified (0 `mulhu`) |
 | `p61_add_mod` (vs standalone `P61Rv64Mac` add) | 8 insns (32 B) | 7 insns (28 B) | -12.5% | 0 -> 0 | Verified (0 `P61` load) |
 | `ct_select64` (vs `(x & m) \| (y & ~m)`) | 7 insns (28 B) | 6 insns (24 B) | -14.3% | 0 -> 0 | Verified (XOR-blend) |
 | `ct_eq64` (vs branchy `beq` equality) | 5 insns (20 B) | 3 insns (12 B) | -40.0% | 1 -> 0 | Verified (CT upgrade) |
 | `ct_is_zero64` (vs branchy `beq` zero-test) | 5 insns (20 B) | 2 insns (8 B) | -60.0% | 1 -> 0 | Verified (CT upgrade) |
-| **Combined 7-Kernel Crypto Suite** | **100 insns (400 B)** | **50 insns (200 B)** | **-50.0%** | **2 -> 0** | **100% Kernel-Checked** |
+| **Combined 7-Kernel Crypto Suite** | **100 insns (400 B)** | **49 insns (196 B)** | **-51.0%** | **2 -> 0** | **100% Kernel-Checked** |
 
 Includes **4 kernel-rejected negative-control mutants** (subtle `t = 2^61` carry overflow on
 `wc_mac_block_p61`, missing `+1` bias on `p61_mod_reduce`, callee-saved `s0` clobber on
@@ -2994,7 +2976,7 @@ theorem opt_p61_mul_abi_ct_equiv :
     (taintMaskOf [10#5, 11#5]) (taintMaskOf [10#5, 11#5, 12#5])
     st1 st2 hLow hPriv hH hT hLo hHi hP1 hP2 hC1 hC2 (by decide) (by decide) (by decide)).1
 
-/-! ### Target 3: `p61_mod_reduce` — Pure-RV64I Shifted Carry-Fold `10 → 9` insns (`-10.0%`, ZERO `mulhu`!) -/
+/-! ### Target 3: `p61_mod_reduce` — carry fold without `mulhu`, `10 → 8` insns (`-20.0%`) -/
 
 def ref_p61_mod_reduce_words : List (BitVec 32) := [
 {w_mod_ref}
@@ -3005,7 +2987,7 @@ def opt_p61_mod_reduce_words : List (BitVec 32) := [
 ]
 
 private def ref_p61_mod_reduce_body : List (BitVec 32) := ref_p61_mod_reduce_words.take 9
-private def opt_p61_mod_reduce_body : List (BitVec 32) := opt_p61_mod_reduce_words.take 8
+private def opt_p61_mod_reduce_body : List (BitVec 32) := opt_p61_mod_reduce_words.take 7
 
 private theorem ref_p61_mod_reduce_words_eq :
     ref_p61_mod_reduce_words = ref_p61_mod_reduce_body ++ [0x00008067#32] := rfl
@@ -3023,13 +3005,12 @@ private theorem dec_gm7 : decodeStage3 0x03D71713#32 = .base (.slli 14#5 14#5 61
 private theorem dec_gm8 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := by decide
 
 private theorem dec_mod0 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := by decide
-private theorem dec_mod1 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := by decide
-private theorem dec_mod2 : decodeStage3 0x00158593#32 = .base (.addi 11#5 11#5 1#12) := by decide
-private theorem dec_mod3 : decodeStage3 0x00359593#32 = .base (.slli 11#5 11#5 3#6) := by decide
-private theorem dec_mod4 : decodeStage3 0x00B50633#32 = .base (.add 12#5 10#5 11#5) := by decide
-private theorem dec_mod5 : decodeStage3 0x00C53533#32 = .base (.sltu 10#5 10#5 12#5) := by decide
-private theorem dec_mod6 : decodeStage3 0x00365613#32 = .base (.srli 12#5 12#5 3#6) := by decide
-private theorem dec_mod7 : decodeStage3 0x40A60533#32 = .base (.sub 10#5 12#5 10#5) := by decide
+private theorem dec_mod1 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := by decide
+private theorem dec_mod2 : decodeStage3 0x00150513#32 = .base (.addi 10#5 10#5 1#12) := by decide
+private theorem dec_mod3 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := by decide
+private theorem dec_mod4 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := by decide
+private theorem dec_mod5 : decodeStage3 0x00A5B5B3#32 = .base (.sltu 11#5 11#5 10#5) := by decide
+private theorem dec_mod6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := by decide
 
 private def gmRed64C (x : BitVec 64) : BitVec 64 :=
   let t1 := BitVec.ofNat 64 ((x.toNat * 9) >>> 64)
@@ -3038,11 +3019,9 @@ private def gmRed64C (x : BitVec 64) : BitVec 64 :=
   (x + q) - (q <<< 61)
 
 private def shiftedModP61Bv (x : BitVec 64) : BitVec 64 :=
-  let a0 := x <<< 3
-  let a1 := ((x >>> 61) + (1#12).signExtend 64) <<< 3
-  let a2 := a0 + a1
-  let noOv := if BitVec.ult a0 a2 then 1#64 else 0#64
-  (a2 >>> 3) - noOv
+  let hi := x >>> 61
+  let s := ((x + hi + (1#12).signExtend 64) <<< 3) >>> 3
+  s - (if BitVec.ult hi s then 1#64 else 0#64)
 
 private theorem gmRed64C_exact (x : BitVec 64) :
     gmRed64C x = BitVec.ofNat 64 (x.toNat % P61) := by
@@ -3144,7 +3123,8 @@ private theorem gmRed64C_exact (x : BitVec 64) :
       ← BitVec.add_assoc, BitVec.add_comm _ (BitVec.ofNat 64 r),
       BitVec.sub_eq_add_neg, BitVec.add_assoc, ← BitVec.sub_eq_add_neg, BitVec.sub_self, BitVec.add_zero]
 
-/-- The carry fold on `8 * x`, without `mulhu`, is `x mod P61` for all `2^64` values of `x`. -/
+/-- With `hi = x / 2^61` and `s = (x + hi + 1) mod 2^61`: `s`, or `s - 1` if `s` did not wrap (`hi < s`),
+    is `x mod P61` for all `2^64` values of `x`. -/
 theorem shiftedModP61Bv_exact (x : BitVec 64) :
     shiftedModP61Bv x = BitVec.ofNat 64 (x.toNat % P61) := by
   unfold shiftedModP61Bv; dsimp only
@@ -3152,26 +3132,19 @@ theorem shiftedModP61Bv_exact (x : BitVec 64) :
   rw [h1]
   let lo : Nat := x.toNat % 2 ^ 61
   let hi : Nat := x.toNat / 2 ^ 61
-  have hx : x.toNat < 2 ^ 64 := x.isLt
   have hdecomp : x.toNat = hi * 2 ^ 61 + lo := by
     rw [Nat.mul_comm]; exact (Nat.div_add_mod x.toNat (2 ^ 61)).symm
   have hlo_lt : lo < 2 ^ 61 := Nat.mod_lt _ (by decide)
-  have hhi_lt : hi < 8 := Nat.div_lt_of_lt_mul (by show x.toNat < 2 ^ 61 * 8; exact hx)
-  have ha0 : (x <<< 3).toNat = 8 * lo := by
-    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
-    have hmul : x.toNat * 8 = hi * 2 ^ 64 + 8 * lo := by
-      rw [hdecomp, Nat.add_mul, Nat.mul_assoc, show (2 : Nat) ^ 61 * 8 = 2 ^ 64 from rfl, Nat.mul_comm lo 8]
-    have h8lo_lt : 8 * lo < 2 ^ 64 := Nat.mul_lt_mul_of_pos_left hlo_lt (by decide)
-    rw [show (2 : Nat) ^ 3 = 8 from rfl, hmul, Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h8lo_lt]
-  have ha1 : (((x >>> 61) + 1#64) <<< 3).toNat = 8 * (hi + 1) := by
-    rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq, BitVec.toNat_add, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
-    have hhi1_lt64 : hi + 1 < 2 ^ 64 := Nat.lt_trans (Nat.succ_lt_succ hhi_lt) (by decide)
-    have h8hi1_lt64 : (hi + 1) * 8 < 2 ^ 64 :=
-      Nat.lt_trans (Nat.mul_lt_mul_of_pos_right (Nat.succ_lt_succ hhi_lt) (by decide)) (by decide)
-    rw [show (1#64).toNat = 1 from rfl, Nat.mod_eq_of_lt hhi1_lt64,
-        show (2 : Nat) ^ 3 = 8 from rfl, Nat.mod_eq_of_lt h8hi1_lt64, Nat.mul_comm]
-  have hsum : (x <<< 3 + (((x >>> 61) + 1#64) <<< 3)).toNat = (8 * (lo + hi + 1)) % 2 ^ 64 := by
-    rw [BitVec.toNat_add, ha0, ha1, ← Nat.mul_add, Nat.add_assoc]
+  have hhi_lt : hi < 8 := Nat.div_lt_of_lt_mul (by show x.toNat < 2 ^ 61 * 8; exact x.isLt)
+  have hhiBv : (x >>> 61).toNat = hi := by
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+  have hs : ((x + x >>> 61 + 1#64) <<< 3 >>> 3).toNat = (lo + hi + 1) % 2 ^ 61 := by
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq,
+        show (2 : Nat) ^ 64 = 2 ^ 61 * 2 ^ 3 from rfl, Nat.mul_mod_mul_right,
+        Nat.mul_div_cancel _ (by decide), BitVec.toNat_add, BitVec.toNat_add, hhiBv,
+        Nat.mod_mod_of_dvd _ (by decide), Nat.add_mod, Nat.mod_mod_of_dvd _ (by decide), ← Nat.add_mod,
+        show (1#64).toNat = 1 from rfl, hdecomp, Nat.add_assoc, Nat.add_assoc,
+        Nat.mul_add_mod_self_right, ← Nat.add_assoc]
   have hmodP : x.toNat % P61 = (lo + hi) % P61 := by
     have h261 : (2 : Nat) ^ 61 = P61 + 1 := rfl
     have heq : x.toNat = (lo + hi) + hi * P61 := by
@@ -3180,46 +3153,30 @@ theorem shiftedModP61Bv_exact (x : BitVec 64) :
   apply BitVec.eq_of_toNat_eq
   rw [BitVec.toNat_ofNat, hmodP, Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mod_lt _ (by decide)) p61_lt_2p64C)]
   by_cases hlt : lo + hi < P61
-  · have hnoOv : 8 * (lo + hi + 1) < 2 ^ 64 :=
-      Nat.mul_lt_mul_of_pos_left (Nat.succ_lt_succ hlt) (by decide)
-    have ha2 : (x <<< 3 + (((x >>> 61) + 1#64) <<< 3)).toNat = 8 * (lo + hi + 1) := by
-      rw [hsum, Nat.mod_eq_of_lt hnoOv]
-    have hlt_a0_a2 : 8 * lo < 8 * (lo + hi + 1) :=
-      Nat.mul_lt_mul_of_pos_left (Nat.lt_of_le_of_lt (Nat.le_add_right lo hi) (Nat.lt_succ_self _)) (by decide)
-    have hult : BitVec.ult (x <<< 3) (x <<< 3 + (((x >>> 61) + 1#64) <<< 3)) = true := by
-      unfold BitVec.ult; rw [ha0, ha2]; exact decide_eq_true hlt_a0_a2
-    rw [hult]; simp only [↓reduceIte]
-    rw [BitVec.toNat_sub, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, ha2, Nat.mod_eq_of_lt hlt,
-        show (2 : Nat) ^ 3 = 8 from rfl, Nat.mul_div_cancel_left _ (by decide), show (1#64).toNat = 1 from rfl]
+  · rw [Nat.mod_eq_of_lt (Nat.succ_lt_succ hlt : lo + hi + 1 < 2 ^ 61)] at hs
+    have hult : BitVec.ult (x >>> 61) ((x + x >>> 61 + 1#64) <<< 3 >>> 3) = true := by
+      unfold BitVec.ult; rw [hs, hhiBv]
+      exact decide_eq_true (Nat.lt_succ_of_le (Nat.le_add_left hi lo))
+    rw [hult, Nat.mod_eq_of_lt hlt]; simp only [↓reduceIte]
+    rw [BitVec.toNat_sub, hs, show (1#64).toNat = 1 from rfl]
     have hsub1 : (2 ^ 64 - 1 + (lo + hi + 1)) = (lo + hi) + 2 ^ 64 := by
       rw [Nat.add_comm (lo + hi) 1, ← Nat.add_assoc, show 2 ^ 64 - 1 + 1 = 2 ^ 64 from rfl, Nat.add_comm]
     rw [hsub1, Nat.add_mod_right, Nat.mod_eq_of_lt (Nat.lt_trans hlt p61_lt_2p64C)]
   · have hge : P61 ≤ lo + hi := Nat.le_of_not_lt hlt
-    have hdiff_lt_8 : lo + hi - P61 < 8 := by
-      have hsum_lt : lo + hi < 8 + P61 := by
-        have hlo_le : lo ≤ P61 := Nat.le_of_lt_succ hlo_lt
-        rw [Nat.add_comm 8 P61]; exact Nat.add_lt_add_of_le_of_lt hlo_le hhi_lt
-      exact Nat.sub_lt_left_of_lt_add hge hsum_lt
-    have hdiff_lt_P : lo + hi - P61 < P61 := Nat.lt_trans hdiff_lt_8 (by decide)
     have hadd_eq : lo + hi = (lo + hi - P61) + P61 := (Nat.sub_add_cancel hge).symm
-    have hsucc_eq : lo + hi + 1 = (lo + hi - P61) + 2 ^ 61 := by
-      conv => lhs; rw [hadd_eq, Nat.add_assoc]
-      rw [show P61 + 1 = 2 ^ 61 from rfl]
-    have hwrap : (8 * (lo + hi + 1)) % 2 ^ 64 = 8 * (lo + hi - P61) := by
-      rw [hsucc_eq, Nat.mul_add, show 8 * (2 : Nat) ^ 61 = 2 ^ 64 from rfl, Nat.add_mod_right,
-          Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mul_lt_mul_of_pos_left hdiff_lt_8 (by decide)) (by decide))]
-    have ha2 : (x <<< 3 + (((x >>> 61) + 1#64) <<< 3)).toNat = 8 * (lo + hi - P61) := by
-      rw [hsum, hwrap]
-    have hle_diff_lo : lo + hi - P61 ≤ lo := by
-      have hhi_le_P : hi ≤ P61 := Nat.le_of_lt (Nat.lt_trans hhi_lt (by decide))
-      exact Nat.sub_le_iff_le_add.mpr (Nat.add_le_add_left hhi_le_P lo)
-    have hult : BitVec.ult (x <<< 3) (x <<< 3 + (((x >>> 61) + 1#64) <<< 3)) = false := by
-      unfold BitVec.ult; rw [ha0, ha2]
-      exact decide_eq_false (Nat.not_lt.mpr (Nat.mul_le_mul_left 8 hle_diff_lo))
+    have hdiff_le_hi : lo + hi - P61 ≤ hi :=
+      Nat.sub_le_iff_le_add.mpr (Nat.add_comm hi P61 ▸ Nat.add_le_add_right (Nat.le_of_lt_succ hlo_lt) hi)
+    have hdiff_lt_P : lo + hi - P61 < P61 :=
+      Nat.lt_of_le_of_lt hdiff_le_hi (Nat.lt_trans hhi_lt (by decide))
+    have hs' : ((x + x >>> 61 + 1#64) <<< 3 >>> 3).toNat = lo + hi - P61 := by
+      rw [hs]; conv => lhs; rw [hadd_eq, Nat.add_assoc]
+      rw [show P61 + 1 = 2 ^ 61 from rfl, Nat.add_mod_right,
+          Nat.mod_eq_of_lt (Nat.lt_succ_of_lt hdiff_lt_P : lo + hi - P61 < 2 ^ 61)]
+    have hult : BitVec.ult (x >>> 61) ((x + x >>> 61 + 1#64) <<< 3 >>> 3) = false := by
+      unfold BitVec.ult; rw [hs', hhiBv]
+      exact decide_eq_false (Nat.not_lt.mpr hdiff_le_hi)
     rw [hult]; simp only [Bool.false_eq_true, ↓reduceIte, BitVec.sub_zero]
-    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, ha2,
-        show (2 : Nat) ^ 3 = 8 from rfl, Nat.mul_div_cancel_left _ (by decide)]
-    conv => rhs; rw [hadd_eq, Nat.add_mod_right, Nat.mod_eq_of_lt hdiff_lt_P]
+    rw [hs']; conv => rhs; rw [hadd_eq, Nat.add_mod_right, Nat.mod_eq_of_lt hdiff_lt_P]
 
 private theorem runReg8C_ref_p61_mod (r0 : Reg8C) :
     ∃ r', runReg8C ref_p61_mod_reduce_body r0 = some r' ∧ r'.a0 = gmRed64C r0.a0 := by
@@ -3255,29 +3212,26 @@ private theorem runReg8C_opt_p61_mod (r0 : Reg8C) :
     ∃ r', runReg8C opt_p61_mod_reduce_body r0 = some r' ∧ r'.a0 = shiftedModP61Bv r0.a0 := by
   let a0 := r0.a0; let a1 := r0.a1; let a2 := r0.a2; let a3 := r0.a3
   let a4 := r0.a4; let a5 := r0.a5; let a6 := r0.a6; let a7 := r0.a7
-  let hi := a0 >>> 61; let lo8 := a0 <<< 3
-  let hi1 := hi + (1#12).signExtend 64; let hi8 := hi1 <<< 3
-  let sm := lo8 + hi8
-  let noOv := if BitVec.ult lo8 sm then 1#64 else 0#64
-  let sm3 := sm >>> 3
+  let hi := a0 >>> 61
+  let t1 := a0 + hi; let t2 := t1 + (1#12).signExtend 64
+  let t3 := t2 <<< 3; let sm := t3 >>> 3
+  let noOv := if BitVec.ult hi sm then 1#64 else 0#64
   let s0 : Reg8C := ⟨a0, a1, a2, a3, a4, a5, a6, a7⟩
   let s1 : Reg8C := ⟨a0, hi, a2, a3, a4, a5, a6, a7⟩
-  let s2 : Reg8C := ⟨lo8, hi, a2, a3, a4, a5, a6, a7⟩
-  let s3 : Reg8C := ⟨lo8, hi1, a2, a3, a4, a5, a6, a7⟩
-  let s4 : Reg8C := ⟨lo8, hi8, a2, a3, a4, a5, a6, a7⟩
-  let s5 : Reg8C := ⟨lo8, hi8, sm, a3, a4, a5, a6, a7⟩
-  let s6 : Reg8C := ⟨noOv, hi8, sm, a3, a4, a5, a6, a7⟩
-  let s7 : Reg8C := ⟨noOv, hi8, sm3, a3, a4, a5, a6, a7⟩
-  let s8 : Reg8C := ⟨sm3 - noOv, hi8, sm3, a3, a4, a5, a6, a7⟩
-  refine ⟨s8, ?_, rfl⟩
+  let s2 : Reg8C := ⟨t1, hi, a2, a3, a4, a5, a6, a7⟩
+  let s3 : Reg8C := ⟨t2, hi, a2, a3, a4, a5, a6, a7⟩
+  let s4 : Reg8C := ⟨t3, hi, a2, a3, a4, a5, a6, a7⟩
+  let s5 : Reg8C := ⟨sm, hi, a2, a3, a4, a5, a6, a7⟩
+  let s6 : Reg8C := ⟨sm, noOv, a2, a3, a4, a5, a6, a7⟩
+  let s7 : Reg8C := ⟨sm - noOv, noOv, a2, a3, a4, a5, a6, a7⟩
+  refine ⟨s7, ?_, rfl⟩
   exact runReg8C_cons (stepReg8C_of_decode dec_mod0 (rfl : stepDecC _ s0 = some s1)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod1 (rfl : stepDecC _ s1 = some s2)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod2 (rfl : stepDecC _ s2 = some s3)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod3 (rfl : stepDecC _ s3 = some s4)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod4 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod5 (rfl : stepDecC _ s5 = some s6)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod6 (rfl : stepDecC _ s6 = some s7)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod7 (rfl : stepDecC _ s7 = some s8)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_mod6 (rfl : stepDecC _ s6 = some s7)) rfl
 
 theorem opt_p61_mod_reduce_valid_frame (regs : BitVec 5 → BitVec 64) (x : BitVec 64)
     (hRa : regs 1#5 = RustcValidation.RET_ADDR) (hA0 : regs 10#5 = x) :
@@ -3291,8 +3245,8 @@ theorem opt_p61_mod_reduce_valid_frame (regs : BitVec 5 → BitVec 64) (x : BitV
   let r0 : Reg8C := ⟨regs 10#5, regs 11#5, regs 12#5, regs 13#5, regs 14#5, regs 15#5, regs 16#5, regs 17#5⟩
   rcases runReg8C_opt_p61_mod r0 with ⟨r', hRun, hA0'⟩
   rcases runReg8C_refines opt_p61_mod_reduce_body r0 r' regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
-  have hEx := execRv64Func_body_retC opt_p61_mod_reduce_body 1 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
-  have hFuel : opt_p61_mod_reduce_body.length + 1 + 1 = 10 := rfl
+  have hEx := execRv64Func_body_retC opt_p61_mod_reduce_body 2 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
+  have hFuel : opt_p61_mod_reduce_body.length + 1 + 2 = 10 := rfl
   rw [hFuel] at hEx
   dsimp only at hEx ⊢; rw [opt_p61_mod_reduce_words_eq]
   refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_, hEx.2.2.2.2.1, ?_, hEx.2.2.2.2.2⟩
@@ -3331,14 +3285,14 @@ theorem opt_p61_mod_reduce_abi_ct_equiv :
     LeafFuncAbiCtEquiv ref_p61_mod_reduce_words opt_p61_mod_reduce_words 12 10 10#5
       (taintMaskOf [10#5])
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
-    opt_p61_mod_reduce_words.length = 9 ∧
+    opt_p61_mod_reduce_words.length = 8 ∧
     ref_p61_mod_reduce_words.length = 10 ∧
     opt_p61_mod_reduce_words.length < ref_p61_mod_reduce_words.length := by
   refine ⟨⟨opt_p61_mod_reduce_abi_equiv, by decide, ?_⟩, rfl, rfl, by decide⟩
   intro st1 st2 hLow hPriv hH hT hLo hHi hP1 hP2 hC1 hC2
   rw [opt_p61_mod_reduce_words_eq] at hHi hC1 hC2 ⊢
   exact (checkLeafCt_trace_sound opt_p61_mod_reduce_body 0x00008067#32 0#5 1#5 0#12
-    (taintMaskOf [10#5]) (taintMaskOf [10#5, 11#5, 12#5])
+    (taintMaskOf [10#5]) (taintMaskOf [10#5, 11#5])
     st1 st2 hLow hPriv hH hT hLo hHi hP1 hP2 hC1 hC2 (by decide) (by decide) (by decide)).1
 
 /-! ### Target 4: `p61_add_mod` — Zero-Constant-Load Modular Addition `8 → 7` insns (`-12.5%`) -/
@@ -3465,7 +3419,7 @@ private theorem runReg8C_opt_p61_add (r0 : Reg8C) :
     runReg8C_cons (stepReg8C_of_decode dec_add_o1 (rfl : stepDecC _ s1 = some s2)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_o2 (rfl : stepDecC _ s2 = some s3)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s3 = some s4)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod1 (rfl : stepDecC _ s4 = some s5)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mod3 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_o5 (rfl : stepDecC _ s5 = some s6)) rfl
 
 theorem opt_p61_add_mod_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P61)
@@ -4075,19 +4029,19 @@ theorem mutant_wc_mac_zero_if_p61_opt_rejected :
   rw [hA, hB] at hOut
   exact absurd hOut (by decide)
 
-/-- Mutant 2 (Wrong Constant): drops `+1` bias (`addi a1, a1, 0`) in `p61_mod_reduce`,
-    leaving `x = P61 = 2^61 - 1` unreduced (`P61` instead of `0`). -/
+/-- Mutant 2 (Wrong Constant): drops `+1` bias (`addi a0, a0, 0`) in `p61_mod_reduce`,
+    which gives `P61 - 1` instead of `0` for `x = P61 = 2^61 - 1`. -/
 def mut_p61_mod_no_bias_words : List (BitVec 32) := [
 {mut_mod_no_bias}
 ]
 
-private def mut_p61_mod_no_bias_body : List (BitVec 32) := mut_p61_mod_no_bias_words.take 8
+private def mut_p61_mod_no_bias_body : List (BitVec 32) := mut_p61_mod_no_bias_words.take 7
 private theorem mut_p61_mod_no_bias_words_eq :
     mut_p61_mod_no_bias_words = mut_p61_mod_no_bias_body ++ [0x00008067#32] := rfl
 
 private theorem mut_mod_cex_run :
     runReg8C mut_p61_mod_no_bias_body ⟨P61_BV, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64⟩ =
-      some ⟨P61_BV, 0#64, P61_BV, 0#64, 0#64, 0#64, 0#64, 0#64⟩ := by decide
+      some ⟨P61_BV - 1#64, 1#64, 0#64, 0#64, 0#64, 0#64, 0#64, 0#64⟩ := by decide
 
 theorem mutant_p61_mod_no_bias_rejected :
     ¬ LeafFuncEquiv ref_p61_mod_reduce_words mut_p61_mod_no_bias_words 12 10 10#5
@@ -4101,12 +4055,12 @@ theorem mutant_p61_mod_no_bias_rejected :
     have hO := (opt_p61_mod_reduce_valid_frame regs P61_BV rfl rfl).2.2.2.1
     rw [hE, hO]; decide
   rcases runReg8C_refines mut_p61_mod_no_bias_body _ _ regs (reg8C_agrees_init regs) mut_mod_cex_run with ⟨rOut, hAlu, hAg, hFr⟩
-  have hEx := execRv64Func_body_retC mut_p61_mod_no_bias_body 1 regs rOut (by decide) rfl hAlu (hFr 1#5 (by decide))
-  have hFuelM : mut_p61_mod_no_bias_body.length + 1 + 1 = 10 := rfl
+  have hEx := execRv64Func_body_retC mut_p61_mod_no_bias_body 2 regs rOut (by decide) rfl hAlu (hFr 1#5 (by decide))
+  have hFuelM : mut_p61_mod_no_bias_body.length + 1 + 2 = 10 := rfl
   rw [hFuelM] at hEx
-  have hB : readReg3 (execRv64Func 10 (mkRv64CallState mut_p61_mod_no_bias_words regs)) 10#5 = P61_BV := by
+  have hB : readReg3 (execRv64Func 10 (mkRv64CallState mut_p61_mod_no_bias_words regs)) 10#5 = P61_BV - 1#64 := by
     rw [mut_p61_mod_no_bias_words_eq]
-    change regGetC (execRv64Func 10 _).regs 10#5 = P61_BV
+    change regGetC (execRv64Func 10 _).regs 10#5 = P61_BV - 1#64
     rw [hEx.2.2.2.1, ← hAg 10#5 (by decide)]; rfl
   rw [hA, hB] at hOut
   exact absurd hOut (by decide)
@@ -4150,7 +4104,7 @@ theorem mutant_ct_eq_secret_branch_rejected :
 
 /-- **Headline Bundle (`superopt_crypto_certs_headline_bundle`):**
     Combines the certificates of all 7 constant-time, C-ABI frame-preserving cryptographic,
-    Mersenne-61 field-arithmetic, and bit-manipulation kernels (`100 → 50` insns, `-50.0%`,
+    Mersenne-61 field-arithmetic, and bit-manipulation kernels (`100 → 49` insns, `-51.0%`,
     `2 → 0` secret branches) together with static `ConstTime.checkBlockCtOk` proofs and all
     4 kernel-rejected negative-control mutants. Engineered for single-threaded browser
     `nanoda_lib 0.4.33` Wasm verification (`<= 25 MiB` raw / `<= 256 MB` RAM / `<= 5,000 ms`):
