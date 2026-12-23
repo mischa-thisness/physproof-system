@@ -121,7 +121,7 @@ theorem rtl_stage2_superopt_boots_sys_ok :
 /-! ### Part 4: Stage-3 Live 3-Level Sv39 + 8-Entry PMP + $\mathbb{F}_{2^{61}-1}$ IPC ROMs (`"IPC_MAC_REJ_MMU_OK\n"`) -/
 
 /-- Single-pass Stage-3 RTL boot contract checker: evaluates `rtlRun (4 * fuel)` ONCE so pure
-    kernel `decide` avoids re-simulating 1,320 clock cycles per conjunct (zero `ofReduceBool`). -/
+    kernel `decide` avoids simulating the whole boot again for each conjunct (zero `ofReduceBool`). -/
 def passesRtlStage3Contract (mRom : List (BitVec 32)) (fuel : Nat) : Bool :=
   let fin := rtlRun (4 * fuel) (mkStage3SocState mRom domAPayload domBPayload)
   (observeStage3 fin.arch == expectedStage3Obs) &&
