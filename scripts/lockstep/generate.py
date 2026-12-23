@@ -497,6 +497,9 @@ def directed_programs() -> list[Program]:
     }.items():
         programs.append(user_program(f"pmp-split-{name}", split, entries))
 
+    # A region of 32 PiB far above DRAM: all bits of its pmpaddr but one are 1.
+    programs.append(user_program("pmp-napot-large", split, ((NAPOT, 1 << 53 | (1 << 52) - 1),)))
+
     def split_locked(b: Builder) -> None:
         b.csrw("pmpaddr0", half)
         b.csrw("pmpcfg0", LOCK | NA4 | PMP_R | PMP_W)
@@ -558,12 +561,15 @@ def directed_programs() -> list[Program]:
 
     programs.append(machine_program("end-of-address-space", address_space_end))
 
-    def trap_state(b: Builder) -> None:
-        b.csrw("mstatus", 0xA00001888)  # MIE and MPIE are set
-        b.i("ecall")
-        b.i("csrrs", rd=6, csr=CSRS["mstatus"])
+    def trap_state(mie_mpie: int):
+        def body(b: Builder) -> None:
+            b.csrw("mstatus", 0xA00001800 | mie_mpie)
+            b.i("ecall")
+            b.i("csrrs", rd=6, csr=CSRS["mstatus"])
 
-    programs.append(machine_program("mstatus-after-a-trap", trap_state))
+        return body
+
+    programs += [machine_program(f"mstatus-after-a-trap-{bits:x}", trap_state(bits)) for bits in (0x88, 0x08, 0x80)]
     programs.append(Program("trap-without-handler", 5, {DRAM: encode("addi", rd=5, imm=1), DRAM + 4: 0xFFFFFFFF}))
     programs.append(Program("ecall-without-handler", 5, {DRAM: encode("ecall")}))
 
@@ -601,6 +607,30 @@ def directed_programs() -> list[Program]:
     programs += [machine_program(f"mret-to-mode-{mpp}", return_to(mpp)) for mpp in range(4)]
     programs.append(machine_program("mret-with-low-bits-in-mepc", return_to(3, 2)))
 
+    def supervisor(*instructions: str):
+        """The instructions in S-mode, after an `mret`."""
+
+        def body(b: Builder) -> None:
+            return_to(1)(b)
+            b.at(U_CODE, lambda: [b.i(name) for name in instructions])
+
+        return body
+
+    programs.append(machine_program("supervisor-wfi", supervisor("wfi")))
+    programs.append(machine_program("supervisor-ecall", supervisor("ecall")))
+
+    def sret_twice(b: Builder) -> None:
+        """To S-mode with SPP = 1, and from there to U-mode, because the first `sret` clears SPP."""
+        b.csrw("pmpaddr0", ALLOW_ALL[1])
+        b.csrw("pmpcfg0", ALLOW_ALL[0])
+        b.li(5, 0x100)
+        b.i("csrrs", rs1=5, csr=CSRS["mstatus"])
+        b.csrw("sepc", U_CODE)
+        b.i("sret")
+        b.at(U_CODE, lambda: [b.i("csrrs", rd=6, csr=CSRS["satp"]), b.i("sret")])
+
+    programs.append(machine_program("sret-twice", sret_twice))
+
     def uart(b: Builder) -> None:
         b.li(20, UART)
         b.i("addi", rd=5, imm=0x5A)
@@ -624,16 +654,35 @@ def directed_programs() -> list[Program]:
     one("mcycle", ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mcycle"]}), ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}))
     one("ebreak", ("ebreak", {}), ("csrrs", {"rd": 7, "csr": CSRS["mtval"]}))
     one("reserved-pmpcfg", ("csrrwi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
-    one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 1}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
+    one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 3}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
     programs.append(machine_program("reserved-fence", lambda b: b.word(encode("fence") | 7 << 12)))
-    for level, names in ALU.items():
-        for name in names:
-            one(f"op-{name}", (name, {"rd": 7, "rs1": 5, "rs2": 6}), (name, {"rd": 8, "rs1": 6, "rs2": 5}), (name, {"rd": 9, "rs1": 6}))
+
+    def operand_pairs(name: str):
+        def body(b: Builder) -> None:
+            b.li(5, MASK64)
+            b.li(6, 12345)
+            b.li(7, 1 << 63)
+            b.li(8, 0xFFFFFFFF80000000)
+            for rs1, rs2 in ((5, 6), (6, 5), (6, 0), (7, 5), (8, 5), (7, 0), (8, 0)):  # the last four are the special cases of the divisions
+                b.i(name, rd=9, rs1=rs1, rs2=rs2)
+
+        return body
+
+    for names in ALU.values():
+        programs += [machine_program(f"op-{name}", operand_pairs(name)) for name in names]
     for name in SHIFT_IMM["isa"]:
         one(f"op-{name}", (name, {"rd": 7, "rs1": 5, "imm": 31}))
     for name in CSR_OPS["isa"]:
         one(f"op-{name}", (name, {"rd": 7, "rs1": 9, "csr": CSRS["mtval"]}))
     one("op-sfence.vma", ("sfence.vma", {}))
+
+    def reserved_system_words(b: Builder) -> None:
+        for name in ("ecall", "ebreak", "sret", "wfi", "mret", "sfence.vma"):
+            b.word(encode(name) | 1 << 7)  # rd = 1
+        for name in ("ecall", "ebreak", "sret", "wfi", "mret"):
+            b.word(encode(name) | 1 << 15)  # rs1 = 1
+
+    programs.append(machine_program("reserved-system-words", reserved_system_words))
     one("op-pp.mac61", ("pp.mac61", {"rd": 7, "rs1": 5, "rs2": 6, "rs3": 6}))
     one("op-pp.zeroize", ("pp.zeroize", {"rd": 7, "rs1": 6}))
     one("erasure-counter", ("csrrs", {"rd": 7, "csr": CSRS["merasure"]}))
@@ -694,4 +743,26 @@ def directed_programs() -> list[Program]:
 
     for kind in ("jalr", "bgeu"):
         programs.append(user_program(f"fetch-across-a-page-{kind}", fetch_across_a_page(kind), before=tables))
+
+    # Two superpages whose physical address is not a multiple of their size, and two addresses that are not canonical.
+    bad_addresses = dict(zip(POINTER_REGS, (0x40000000, 0x80200000, page | 1 << 39, page | 1 << 63)))
+
+    def bad_superpages(b: Builder) -> None:
+        tables(b)
+        for entry in (L2 + 8 * 1, L1 + 8 * 1):
+            b.dword(entry, DATA_PAGES[1] >> 2 | V | R | W | U | A | D)
+        for reg, address in bad_addresses.items():
+            b.li(reg, address)
+
+    def use_bad_addresses(b: Builder) -> None:
+        for reg in bad_addresses:
+            b.i("ld", rd=6, rs1=reg)
+            b.i("sd", rs1=reg, rs2=5)
+
+    programs.append(user_program("addresses-that-sv39-refuses", use_bad_addresses, before=bad_superpages))
+
+    # The page tables themselves are under PMP: a walk needs read permission for each of them.
+    for name, table in {"l2": L2, "l1": L1, "l0": L0}.items():
+        for access, cfg in {"no": 0, "read": PMP_R}.items():
+            programs.append(user_program(f"page-table-{name}-{access}-access", translated, ((NAPOT | cfg, napot(table, 0x1000)),), before=tables))
     return programs
