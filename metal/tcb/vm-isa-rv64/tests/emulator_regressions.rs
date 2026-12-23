@@ -1,0 +1,72 @@
+//! Cases in which `Rv64Emulator` did not do what the Privileged Architecture (version 1.12) says.
+//! `scripts/lockstep/` compares the emulator with the Lean model on many programs.
+
+use vm_isa_rv64::decode::{Instruction as I, csr, encode_const, reg::*};
+use vm_isa_rv64::exec::*;
+
+const RAM: u64 = 0x8000_0000;
+const CODE: u64 = RAM + 0x100;
+const DATA: u64 = RAM + 0x1000;
+const HANDLER: u64 = RAM + 0x800;
+
+/// A machine in M-mode at `CODE`, which holds `program`, with a trap handler set.
+fn machine(program: &[I]) -> Rv64Emulator {
+    let mut m = Rv64Emulator::with_ram_size(0x2000);
+    let text: Vec<u8> = program.iter().flat_map(|&i| encode_const(i).to_le_bytes()).collect();
+    m.load_ram(CODE, &text).unwrap();
+    m.pc = CODE;
+    m.mtvec = HANDLER;
+    m.regs[S0 as usize] = DATA;
+    m.regs[T0 as usize] = 0x1122_3344_5566_7788;
+    m
+}
+
+/// The cause and `mtval` of the trap that the last step took, None if it took none.
+fn trap(m: &Rv64Emulator, pc: u64) -> Option<(u64, u64)> {
+    (m.pc == HANDLER && m.mepc == pc).then_some((m.mcause, m.mtval))
+}
+
+/// Section 3.7.1: the lowest-numbered entry that matches any byte of an access has to match all of them.
+#[test]
+fn an_aligned_doubleword_split_between_two_pmp_entries_is_refused() {
+    let rw = PMP_R | PMP_W;
+    let ld = I::Ld { rd: T1, rs1: S0, imm: 0 };
+    let sd = I::Sd { rs1: S0, rs2: T0, imm: 0 };
+    let all = pmp_napot_addr(RAM, 0x2000);
+    // The pmpcfg0 bytes and pmpaddr values of the entries, and whether the access is allowed.
+    let cases: [(&str, [(u8, u64); 3], bool); 6] = [
+        ("NA4 on the low half", [(PMP_A_NA4 | rw, DATA >> 2), (0, 0), (PMP_A_NAPOT | 7, all)], false),
+        ("NA4 on the high half", [(PMP_A_NA4 | rw, (DATA >> 2) + 1), (0, 0), (PMP_A_NAPOT | 7, all)], false),
+        ("TOR up to the middle", [(0, DATA >> 2), (PMP_A_TOR | rw, (DATA >> 2) + 1), (PMP_A_NAPOT | 7, all)], false),
+        ("NAPOT on all of it", [(PMP_A_NAPOT | rw, pmp_napot_addr(DATA, 8)), (0, 0), (PMP_A_NAPOT | 7, all)], true),
+        ("NA4 on the next word", [(PMP_A_NA4 | rw, (DATA >> 2) + 2), (0, 0), (PMP_A_NAPOT | 7, all)], true),
+        ("a lower entry on all of it", [(PMP_A_NAPOT | 7, all), (PMP_A_NA4 | rw, DATA >> 2), (0, 0)], true),
+    ];
+    for (name, entries, allowed) in cases {
+        for (access, cause) in [(ld, TrapCause::LoadAccessFault), (sd, TrapCause::StoreAccessFault)] {
+            let mut m = machine(&[access]);
+            for (i, (cfg, addr)) in entries.into_iter().enumerate() {
+                m.pmpaddr[i] = addr;
+                m.pmpcfg0 |= u64::from(cfg) << (8 * i);
+            }
+            m.priv_mode = PrivMode::User;
+            // The code page needs an entry of its own when none of the three covers it.
+            m.pmpaddr[7] = pmp_napot_addr(RAM, 0x1000);
+            m.pmpcfg0 |= u64::from(PMP_A_NAPOT | PMP_X) << 56;
+            m.step();
+            assert_eq!(trap(&m, CODE), (!allowed).then_some((cause as u64, DATA)), "{name}, {access:?}");
+        }
+    }
+}
+
+/// The same access in M-mode, where only a locked entry restricts anything.
+#[test]
+fn a_split_doubleword_is_refused_in_machine_mode_too() {
+    for lock in [0, PMP_L] {
+        let mut m = machine(&[I::Ld { rd: T1, rs1: S0, imm: 0 }]);
+        m.pmpaddr[0] = DATA >> 2;
+        m.pmpcfg0 = u64::from(PMP_A_NA4 | PMP_R | PMP_W | lock);
+        m.step();
+        assert_eq!(trap(&m, CODE), Some((TrapCause::LoadAccessFault as u64, DATA)), "lock bit {lock:#x}");
+    }
+}

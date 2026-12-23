@@ -721,25 +721,35 @@ impl Rv64Emulator {
         }
     }
 
-    fn check_pmp_byte(&self, byte_addr: u64, kind: AccessKind) -> bool {
-        for idx in 0..8 {
-            let cfg = ((self.pmpcfg0 >> (idx * 8)) & 0xFF) as u8;
-            if self.pmp_entry_matches(idx, cfg, byte_addr) {
-                if self.priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {
-                    return true;
-                }
-                let need = match kind {
-                    AccessKind::Read => PMP_R,
-                    AccessKind::Write => PMP_W,
-                    AccessKind::Exec => PMP_X,
-                };
-                return (cfg & need) != 0;
-            }
-        }
-        // Default policy when no PMP entry matches: M-mode allowed, U-mode denied.
-        self.priv_mode == PrivMode::Machine
+    fn pmp_cfg(&self, idx: usize) -> u8 {
+        ((self.pmpcfg0 >> (idx * 8)) & 0xFF) as u8
     }
 
+    /// Index of the lowest-numbered PMP entry that matches `byte_addr`.
+    fn pmp_first_match(&self, byte_addr: u64) -> Option<usize> {
+        (0..8).find(|&idx| self.pmp_entry_matches(idx, self.pmp_cfg(idx), byte_addr))
+    }
+
+    fn check_pmp_byte(&self, byte_addr: u64, kind: AccessKind) -> bool {
+        // Default policy when no PMP entry matches: M-mode allowed, U-mode denied.
+        let Some(idx) = self.pmp_first_match(byte_addr) else {
+            return self.priv_mode == PrivMode::Machine;
+        };
+        let cfg = self.pmp_cfg(idx);
+        if self.priv_mode == PrivMode::Machine && (cfg & PMP_L) == 0 {
+            return true;
+        }
+        let need = match kind {
+            AccessKind::Read => PMP_R,
+            AccessKind::Write => PMP_W,
+            AccessKind::Exec => PMP_X,
+        };
+        (cfg & need) != 0
+    }
+
+    /// PMP check of an access. An aligned access also fails if different entries decide its bytes
+    /// (Privileged Architecture 1.12, section 3.7.1). Entries match whole 4-byte units, so that can
+    /// happen to a doubleword only. A misaligned access counts as one access per byte.
     fn check_pmp_range(&self, addr: u64, width: u64, kind: AccessKind) -> Result<(), TrapCause> {
         let fault = match kind {
             AccessKind::Read => TrapCause::LoadAccessFault,
@@ -747,6 +757,9 @@ impl Rv64Emulator {
             AccessKind::Exec => TrapCause::InstructionAccessFault,
         };
         let _end = addr.checked_add(width - 1).ok_or(fault)?;
+        if width == 8 && addr & 7 == 0 && self.pmp_first_match(addr) != self.pmp_first_match(addr + 4) {
+            return Err(fault);
+        }
         for off in 0..width {
             if !self.check_pmp_byte(addr + off, kind) {
                 return Err(fault);
