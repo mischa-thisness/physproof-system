@@ -71,7 +71,7 @@ jobs:
       - name: Boot RV64GC Stage-0 Monitor, Flight Controller & Noetheron Self-Verifier on QEMU virt
         working-directory: metal
         run: |
-          cargo build --manifest-path tcb/vm-stage0/Cargo.toml --bin vm-stage0-flight --bin noetheron-rv64-self-verify --target riscv64gc-unknown-none-elf --release
+          cargo build --manifest-path integration/vm-stage0-bins/Cargo.toml --bin vm-stage0-flight --bin noetheron-rv64-self-verify --target riscv64gc-unknown-none-elf --release
           python3 scripts/qemu_boots.py
 
       - name: Run Python self-tests & generate metal-status.json artifact

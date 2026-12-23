@@ -28,7 +28,7 @@
 use vm_pcbm_format::{CAP_FB_MMIO, CAP_UART_MMIO, ISA_RV64GC, PcbmHeader};
 
 use crate::decode::{Instruction, decode, reg};
-use crate::kernel::PCBM_ECALL_EXIT;
+use crate::pmp::PCBM_ECALL_EXIT;
 
 /// Canonical variable count emitted by the Stage-0 RV64IM VCG refutation CNF.
 pub const STAGE0_VCG_NUM_VARS: u32 = 6;
@@ -79,15 +79,9 @@ struct RegBounds {
 }
 
 impl RegBounds {
-    const fn top() -> Self {
-        Self { lo: 0, hi: u64::MAX }
-    }
-    const fn exact(v: u64) -> Self {
-        Self { lo: v, hi: v }
-    }
-    const fn is_exact(self) -> Option<u64> {
-        if self.lo == self.hi { Some(self.lo) } else { None }
-    }
+    const fn top() -> Self { Self { lo: 0, hi: u64::MAX } }
+    const fn exact(v: u64) -> Self { Self { lo: v, hi: v } }
+    const fn is_exact(self) -> Option<u64> { if self.lo == self.hi { Some(self.lo) } else { None } }
     const fn join(self, other: Self) -> Self {
         Self {
             lo: if self.lo < other.lo { self.lo } else { other.lo },
@@ -261,6 +255,15 @@ const fn ranges_overlap(a_base: u64, a_end: u64, b_base: u64, b_end: u64) -> boo
     a_base < b_end && b_base < a_end
 }
 
+#[derive(Clone, Copy)]
+struct MemCtx<'a> {
+    header: &'a PcbmHeader,
+    code_base: u64,
+    code_end: u64,
+    mon_base: u64,
+    mon_end: u64,
+}
+
 #[inline]
 fn check_mem_access(
     pc: u64,
@@ -268,12 +271,8 @@ fn check_mem_access(
     imm: i32,
     width: u64,
     is_store: bool,
-    header: &PcbmHeader,
-    code_base: u64,
-    code_end: u64,
-    mon_base: u64,
-    mon_end: u64,
-) -> Result<(bool, bool), Stage0VcgError> {
+    ctx: &MemCtx<'_>,
+) -> Result<(), Stage0VcgError> {
     let lo = if imm >= 0 {
         base.lo.checked_add(imm as u64)
     } else {
@@ -292,42 +291,155 @@ fn check_mem_access(
         .checked_add(width)
         .ok_or(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_base })?;
 
-    if ranges_overlap(lo, hi_end, mon_base, mon_end) {
+    if ranges_overlap(lo, hi_end, ctx.mon_base, ctx.mon_end) {
         return Err(Stage0VcgError::MonitorVaultOverlap { pc, lo, hi: hi_end });
     }
+
     // A header whose windows cover the code must not turn into permission to rewrite it.
-    if is_store && ranges_overlap(lo, hi_end, code_base, code_end) {
+    if is_store && ranges_overlap(lo, hi_end, ctx.code_base, ctx.code_end) {
         return Err(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_end });
     }
 
-    let arena_end = header
+    let arena_end = ctx
+        .header
         .arena_base
-        .checked_add(header.arena_size)
+        .checked_add(ctx.header.arena_size)
         .ok_or(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_end })?;
-    if lo >= header.arena_base && hi_end <= arena_end {
-        return Ok((true, false));
+    if lo >= ctx.header.arena_base && hi_end <= arena_end {
+        return Ok(());
     }
 
-    let mmio_end = header
+    let mmio_end = ctx
+        .header
         .mmio_base
-        .checked_add(header.mmio_size)
+        .checked_add(ctx.header.mmio_size)
         .ok_or(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_end })?;
     // Without an MMIO capability bit the header's window authorises nothing.
-    let has_mmio = (header.cap_flags & (CAP_UART_MMIO | CAP_FB_MMIO)) != 0;
-    if has_mmio && lo >= header.mmio_base && hi_end <= mmio_end {
-        return Ok((false, true));
+    let has_mmio = (ctx.header.cap_flags & (CAP_UART_MMIO | CAP_FB_MMIO)) != 0;
+    if has_mmio && lo >= ctx.header.mmio_base && hi_end <= mmio_end {
+        return Ok(());
     }
 
-    if !is_store && lo >= code_base && hi_end <= code_end {
-        return Ok((false, false));
+    if !is_store && lo >= ctx.code_base && hi_end <= ctx.code_end {
+        return Ok(());
     }
 
     Err(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_end })
 }
 
+/// Shared abstract transfer for pure ALU, loads, stores, and fences (`PR-0b` sound widening).
+/// Returns `Ok(true)` if handled, `Ok(false)` for control-flow / `ECALL` / privileged ops.
+fn step_alu_or_mem(
+    insn: Instruction,
+    word: u32,
+    pc: u64,
+    regs: &mut [RegBounds; 32],
+    ctx: &MemCtx<'_>,
+) -> Result<bool, Stage0VcgError> {
+    match insn {
+        Instruction::Lui { rd, imm } => {
+            if rd != reg::ZERO {
+                regs[rd as usize] = RegBounds::exact((imm as i64) as u64);
+            }
+        }
+        Instruction::Auipc { rd, imm } => {
+            if rd != reg::ZERO {
+                regs[rd as usize] = RegBounds::exact(pc.wrapping_add((imm as i64) as u64));
+            }
+        }
+        Instruction::Addi { rd, rs1, imm } => {
+            if rd != reg::ZERO {
+                let b = regs[rs1 as usize];
+                regs[rd as usize] = if let Some(c) = b.is_exact() {
+                    RegBounds::exact(c.wrapping_add((imm as i64) as u64))
+                } else if imm >= 0 && let Some(hi) = b.hi.checked_add(imm as u64) {
+                    RegBounds { lo: b.lo + (imm as u64), hi }
+                } else {
+                    RegBounds::top()
+                };
+            }
+        }
+        Instruction::Andi { rd, rs1, imm } => {
+            if rd != reg::ZERO {
+                let mask = (imm as i64) as u64;
+                let b = regs[rs1 as usize];
+                regs[rd as usize] = if let Some(c) = b.is_exact() {
+                    RegBounds::exact(c & mask)
+                } else if imm >= 0 {
+                    RegBounds { lo: 0, hi: mask.min(b.hi) }
+                } else {
+                    RegBounds::top()
+                };
+            }
+        }
+        Instruction::Slli { rd, rs1, shamt } => {
+            if rd != reg::ZERO {
+                regs[rd as usize] = match regs[rs1 as usize].is_exact() {
+                    Some(c) => RegBounds::exact(c << (shamt & 63)),
+                    None => RegBounds::top(),
+                };
+            }
+        }
+        Instruction::Add { rd, rs1, rs2 } => {
+            if rd != reg::ZERO {
+                let (a, b) = (regs[rs1 as usize], regs[rs2 as usize]);
+                regs[rd as usize] = match (a.lo.checked_add(b.lo), a.hi.checked_add(b.hi)) {
+                    (Some(lo), Some(hi)) => RegBounds { lo, hi },
+                    _ => RegBounds::top(),
+                };
+            }
+        }
+        Instruction::Lbu { rd, rs1, imm } => {
+            check_mem_access(pc, regs[rs1 as usize], imm, 1, false, ctx)?;
+            if rd != reg::ZERO { regs[rd as usize] = RegBounds { lo: 0, hi: 0xFF }; }
+        }
+        Instruction::Lb { rd, rs1, imm } => {
+            check_mem_access(pc, regs[rs1 as usize], imm, 1, false, ctx)?;
+            if rd != reg::ZERO { regs[rd as usize] = RegBounds::top(); }
+        }
+        Instruction::Lh { rd, rs1, imm } | Instruction::Lhu { rd, rs1, imm } => {
+            check_mem_access(pc, regs[rs1 as usize], imm, 2, false, ctx)?;
+            if rd != reg::ZERO { regs[rd as usize] = RegBounds::top(); }
+        }
+        Instruction::Lw { rd, rs1, imm } | Instruction::Lwu { rd, rs1, imm } => {
+            check_mem_access(pc, regs[rs1 as usize], imm, 4, false, ctx)?;
+            if rd != reg::ZERO { regs[rd as usize] = RegBounds::top(); }
+        }
+        Instruction::Ld { rd, rs1, imm } => {
+            check_mem_access(pc, regs[rs1 as usize], imm, 8, false, ctx)?;
+            if rd != reg::ZERO { regs[rd as usize] = RegBounds::top(); }
+        }
+        Instruction::Sb { rs1, imm, .. } => check_mem_access(pc, regs[rs1 as usize], imm, 1, true, ctx)?,
+        Instruction::Sh { rs1, imm, .. } => check_mem_access(pc, regs[rs1 as usize], imm, 2, true, ctx)?,
+        Instruction::Sw { rs1, imm, .. } => check_mem_access(pc, regs[rs1 as usize], imm, 4, true, ctx)?,
+        Instruction::Sd { rs1, imm, .. } => check_mem_access(pc, regs[rs1 as usize], imm, 8, true, ctx)?,
+        Instruction::Fence | Instruction::FenceI => {}
+        Instruction::Beq { .. }
+        | Instruction::Bne { .. }
+        | Instruction::Blt { .. }
+        | Instruction::Bge { .. }
+        | Instruction::Bltu { .. }
+        | Instruction::Bgeu { .. }
+        | Instruction::Jal { .. }
+        | Instruction::Jalr { .. }
+        | Instruction::Ecall
+        | Instruction::Ebreak
+        | Instruction::Mret
+        | Instruction::Wfi
+        | Instruction::Csrrw { .. }
+        | Instruction::Csrrs { .. }
+        | Instruction::Csrrc { .. }
+        | Instruction::Csrrwi { .. } => return Ok(false),
+        _ => {
+            let rd = insn_dest_reg(insn, word);
+            if rd != reg::ZERO { regs[rd as usize] = RegBounds::top(); }
+        }
+    }
+    Ok(true)
+}
+
 /// Deterministically verifies all 6 Stage-0 RV64IM safety & WCET obligations over `text`
-/// using bounded stack state (`0` heap) and writes the canonical packed `VMP1` refutation
-/// CNF into `out_cnf`, returning `(num_vars, num_orig_clauses, bytes_written)`.
+/// using bounded stack state (`0` heap) and writes the canonical packed `VMP1` refutation CNF.
 pub fn emit_rv64_stage0_vcg_packed_cnf(
     header: &PcbmHeader,
     text: &[u8],
@@ -345,20 +457,16 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
     if text.is_empty() || (text.len() & 3) != 0 {
         return Err(Stage0VcgError::UnalignedTextSize(text.len()));
     }
-    let code_end = code_base
-        .checked_add(text.len() as u64)
-        .ok_or(Stage0VcgError::CodeMonitorOverlap)?;
-    let mon_end = monitor_base
-        .checked_add(monitor_size)
-        .ok_or(Stage0VcgError::CodeMonitorOverlap)?;
+    let code_end = code_base.checked_add(text.len() as u64).ok_or(Stage0VcgError::CodeMonitorOverlap)?;
+    let mon_end = monitor_base.checked_add(monitor_size).ok_or(Stage0VcgError::CodeMonitorOverlap)?;
     if ranges_overlap(code_base, code_end, monitor_base, mon_end) {
         return Err(Stage0VcgError::CodeMonitorOverlap);
     }
+    let ctx = MemCtx { header, code_base, code_end, mon_base: monitor_base, mon_end };
 
     let n_insns = text.len() / 4;
     let mut regs = [RegBounds::top(); 32];
     regs[reg::ZERO as usize] = RegBounds::exact(0);
-
     // Sound forward-CFG merge table: every forward branch/JAL records its pre-branch
     // register state at `target_idx` so fallthrough narrowing never leaks past a merge point.
     let mut pending_joins = [(usize::MAX, [RegBounds::top(); 32]); MAX_PENDING_JOINS];
@@ -440,9 +548,21 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
 
         terminal_exit = false;
         regs[reg::ZERO as usize] = RegBounds::exact(0);
+        // An increment of `iv` lies on every path to the back edge unless an earlier
+        // branch of the body jumps over it.
+        if let Some(lp) = next_loop
+            && idx >= lp.head
+            && matches!(insn, Instruction::Addi { rd, .. } if rd == lp.iv)
+            && !join_pending_within(&pending_joins, pending_join_count, lp.back)
+        {
+            iv_advanced = true;
+        }
+        if step_alu_or_mem(insn, word, pc, &mut regs, &ctx)? {
+            idx += 1;
+            continue;
+        }
 
         match insn {
-            // Forbidden privileged / CSR / debug traps in U-mode .pcbm payloads
             Instruction::Mret
             | Instruction::Wfi
             | Instruction::Ebreak
@@ -452,119 +572,6 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
             | Instruction::Csrrwi { .. } => {
                 return Err(Stage0VcgError::IllegalOrPrivilegedInsn { pc, word });
             }
-
-            Instruction::Lui { rd, imm } => {
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::exact((imm as i64) as u64);
-                }
-            }
-            Instruction::Auipc { rd, imm } => {
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::exact(pc.wrapping_add((imm as i64) as u64));
-                }
-            }
-            Instruction::Addi { rd, rs1, imm } => {
-                // This increment lies on every path to the back edge unless an earlier
-                // branch of the body jumps over it.
-                if let Some(lp) = next_loop
-                    && idx >= lp.head
-                    && rd == lp.iv
-                    && !join_pending_within(&pending_joins, pending_join_count, lp.back)
-                {
-                    iv_advanced = true;
-                }
-                if rd != reg::ZERO {
-                    let b = regs[rs1 as usize];
-                    if let Some(c) = b.is_exact() {
-                        regs[rd as usize] = RegBounds::exact(c.wrapping_add((imm as i64) as u64));
-                    } else if imm >= 0 && let Some(hi) = b.hi.checked_add(imm as u64) {
-                        regs[rd as usize] = RegBounds { lo: b.lo + (imm as u64), hi };
-                    } else {
-                        regs[rd as usize] = RegBounds::top();
-                    }
-                }
-            }
-            Instruction::Andi { rd, rs1, imm } => {
-                if rd != reg::ZERO {
-                    let mask = (imm as i64) as u64;
-                    let b = regs[rs1 as usize];
-                    if let Some(c) = b.is_exact() {
-                        regs[rd as usize] = RegBounds::exact(c & mask);
-                    } else if imm >= 0 {
-                        regs[rd as usize] = RegBounds { lo: 0, hi: mask.min(b.hi) };
-                    } else {
-                        regs[rd as usize] = RegBounds::top();
-                    }
-                }
-            }
-            Instruction::Slli { rd, rs1, shamt } => {
-                if rd != reg::ZERO {
-                    if let Some(c) = regs[rs1 as usize].is_exact() {
-                        regs[rd as usize] = RegBounds::exact(c << (shamt & 63));
-                    } else {
-                        regs[rd as usize] = RegBounds::top();
-                    }
-                }
-            }
-            Instruction::Add { rd, rs1, rs2 } => {
-                if rd != reg::ZERO {
-                    let a = regs[rs1 as usize];
-                    let b = regs[rs2 as usize];
-                    if let (Some(lo), Some(hi)) = (a.lo.checked_add(b.lo), a.hi.checked_add(b.hi)) {
-                        regs[rd as usize] = RegBounds { lo, hi };
-                    } else {
-                        regs[rd as usize] = RegBounds::top();
-                    }
-                }
-            }
-
-            // Memory Loads (PR-0b soundness fix: signed `Lb` sign-extends to 64 bits -> `top()`)
-            Instruction::Lbu { rd, rs1, imm } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 1, false, header, code_base, code_end, monitor_base, mon_end)?;
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds { lo: 0, hi: 0xFF };
-                }
-            }
-            Instruction::Lb { rd, rs1, imm } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 1, false, header, code_base, code_end, monitor_base, mon_end)?;
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::top();
-                }
-            }
-            Instruction::Lh { rd, rs1, imm } | Instruction::Lhu { rd, rs1, imm } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 2, false, header, code_base, code_end, monitor_base, mon_end)?;
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::top();
-                }
-            }
-            Instruction::Lw { rd, rs1, imm } | Instruction::Lwu { rd, rs1, imm } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 4, false, header, code_base, code_end, monitor_base, mon_end)?;
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::top();
-                }
-            }
-            Instruction::Ld { rd, rs1, imm } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 8, false, header, code_base, code_end, monitor_base, mon_end)?;
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::top();
-                }
-            }
-
-            // Memory Stores
-            Instruction::Sb { rs1, imm, .. } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 1, true, header, code_base, code_end, monitor_base, mon_end)?;
-            }
-            Instruction::Sh { rs1, imm, .. } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 2, true, header, code_base, code_end, monitor_base, mon_end)?;
-            }
-            Instruction::Sw { rs1, imm, .. } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 4, true, header, code_base, code_end, monitor_base, mon_end)?;
-            }
-            Instruction::Sd { rs1, imm, .. } => {
-                check_mem_access(pc, regs[rs1 as usize], imm, 8, true, header, code_base, code_end, monitor_base, mon_end)?;
-            }
-
-            // Branches & CFI
             Instruction::Beq { imm, .. }
             | Instruction::Bne { imm, .. }
             | Instruction::Blt { imm, .. }
@@ -594,30 +601,20 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
                         && rs1 != reg::ZERO
                     {
                         let prev = regs[rs1 as usize];
-                        regs[rs1 as usize] = RegBounds {
-                            lo: prev.lo.min(bound - 1),
-                            hi: prev.hi.min(bound - 1),
-                        };
+                        regs[rs1 as usize] = RegBounds { lo: prev.lo.min(bound - 1), hi: prev.hi.min(bound - 1) };
                     }
                 }
             }
-
             Instruction::Jal { rd, imm } => {
                 let target = (off as i128) + (imm as i128);
                 if target < 0 || (target & 3) != 0 || (target as usize) >= text.len() || imm <= 0 {
                     return Err(Stage0VcgError::InvalidControlFlowTarget { pc, target });
                 }
-                let target_idx = (target as usize) / 4;
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::exact(pc + 4);
-                }
-                record_forward_join(&mut pending_joins, &mut pending_join_count, target_idx, &regs, pc)?;
+                if rd != reg::ZERO { regs[rd as usize] = RegBounds::exact(pc + 4); }
+                record_forward_join(&mut pending_joins, &mut pending_join_count, (target as usize) / 4, &regs, pc)?;
                 fallthrough_live = false;
             }
-            Instruction::Jalr { .. } => {
-                return Err(Stage0VcgError::UnprovedIndirectJump { pc });
-            }
-
+            Instruction::Jalr { .. } => return Err(Stage0VcgError::UnprovedIndirectJump { pc }),
             Instruction::Ecall => {
                 if regs[reg::A7 as usize].is_exact() != Some(PCBM_ECALL_EXIT) {
                     return Err(Stage0VcgError::UnauthorizedEcall { pc });
@@ -625,33 +622,18 @@ pub fn emit_rv64_stage0_vcg_packed_cnf(
                 terminal_exit = true;
                 fallthrough_live = false;
             }
-
-            // Other pure scalar ALU / FENCE operations clobber `rd` to `top()`
-            Instruction::Fence | Instruction::FenceI => {}
-            _ => {
-                // Any non-memory, non-branch scalar ALU op: conservatively over-approximate `rd` as Top
-                let rd = ((word >> 7) & 0x1F) as u8;
-                if rd != reg::ZERO {
-                    regs[rd as usize] = RegBounds::top();
-                }
-            }
+            _ => {}
         }
-
         idx += 1;
     }
 
     if !terminal_exit {
         return Err(Stage0VcgError::FallthroughPastEnd);
     }
-
     let proved_wcet = (n_insns as u64).saturating_add(extra_loop_cycles);
     if proved_wcet > (header.wcet_cycles as u64) {
-        return Err(Stage0VcgError::WcetBudgetExceeded {
-            proved: proved_wcet,
-            budget: header.wcet_cycles as u64,
-        });
+        return Err(Stage0VcgError::WcetBudgetExceeded { proved: proved_wcet, budget: header.wcet_cycles as u64 });
     }
-
     out_cnf[..STAGE0_VCG_PACKED_CNF_LEN].copy_from_slice(&STAGE0_VCG_CANONICAL_PACKED_CNF);
     Ok((STAGE0_VCG_NUM_VARS, STAGE0_VCG_NUM_CLAUSES, STAGE0_VCG_PACKED_CNF_LEN))
 }

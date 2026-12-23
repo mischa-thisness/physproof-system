@@ -1,15 +1,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! `vm-isa-rv64` — Clean-room RV64IM instruction decoder/encoder, cycle-accurate
-//! hardware-locked PMP emulator, and static machine-code verifier for `.pcbm` bundles.
+//! `vm-isa-rv64` — Strict `#![no_std]` `#![forbid(unsafe_code)]` RV64IM decoder,
+//! hardware NAPOT PMP helpers, canonical Stage-0 memory-map constants, and
+//! zero-allocation Stage-0 Verification Condition Gate (`PR-0b`).
 //!
-//! Core decoding, encoding, PMP address helpers, and the built-in verified payload
-//! kernel compile in `#![no_std]` (including `riscv64gc-unknown-none-elf`). The full
-//! emulator and static abstract verifier are enabled by the default `std` feature.
+//! Host `std` emulation, encoding, and abstract SMT lifting live outside `metal/tcb/`
+//! in `metal/synth/vm-rv64-emu/`.
 
 pub mod decode;
-pub mod exec;
-pub mod kernel;
+pub mod pmp;
 pub mod stage0_vcg;
-pub mod verify;

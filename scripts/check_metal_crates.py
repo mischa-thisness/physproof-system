@@ -8,8 +8,7 @@
   target and feature, and they compile here while rustc forbids unsafe code. `vm-stage0` is left out:
   it programs the hardware registers.
 - The Rust source of a crate in tcb/ is in the directory of that crate: no `#[path]`, no `include!`, no
-  symbolic links, and rustc reads no other file for the library crates. `vm-stage0` embeds some
-  `.pcbm` files from integration/ with `include_bytes!`; they are data.
+  symbolic links, and rustc reads no other file for the library crates.
 
 `check_trust_surface.py` looks for the same rules in the text of the files, without Cargo.
 """

@@ -117,7 +117,7 @@ class SourceStateTests(unittest.TestCase):
 
 class StatusTests(EvidenceDirCase):
     CARGO_TARGETS = (
-        "pcbm_rv64_vertical_slice", "stage0_lrat_check", "lrat_checker", "bdag_suite", "edag_suite",
+        "pcbm_auth", "pcbm_rv64_vertical_slice", "stage0_lrat_check", "lrat_checker", "bdag_suite", "edag_suite",
         "noetheron_mutant_kill_40", "smt_suite", "vm_trace_learn", "lstar_suite", "vmt_format",
     )
 
@@ -157,7 +157,7 @@ class StatusTests(EvidenceDirCase):
         self.assertEqual(doc["isas"][0]["status"], "pass")
         self.assertEqual(self.subsystem(doc, "metal-smt"), "pass")
         self.assertEqual(doc["metrics"]["noetheron_mutants_killed"], 40)
-        self.assertEqual(doc["metrics"]["cargo_tests_passed"], 20)
+        self.assertEqual(doc["metrics"]["cargo_tests_passed"], 22)
         for gate in ("build", "lean_nanoda", "attest"):  # no result of build-stage0, no Lean, no signature
             self.assertEqual(doc["gates"][gate], "not_run", gate)
 
@@ -245,7 +245,7 @@ class QemuBootTests(EvidenceDirCase):
         path = f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin" if install else str(bin_dir)
         with mock.patch.dict(os.environ, {"PATH": path}), contextlib.redirect_stdout(io.StringIO()):
             with contextlib.redirect_stderr(io.StringIO()):
-                rc = qemu_boots.main(images, self.dir, timeout_s=0.5)
+                rc = qemu_boots.main({name: images / name for name in qemu_boots.RV64_BOOTS}, self.dir, timeout_s=0.5)
         evidence = self.dir / f"{qemu_boots.EVIDENCE_NAME}.json"
         return rc, json.loads(evidence.read_text(encoding="utf-8")) if evidence.exists() else None
 

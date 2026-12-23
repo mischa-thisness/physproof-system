@@ -7,7 +7,7 @@
 //! `cargo test` checks a fixed number of programs from a fixed seed. For a longer run:
 //!
 //! ```text
-//! GATE_FUZZ_SECS=300 GATE_FUZZ_SEED=7 cargo test --release -p vm-isa-rv64 --test gate_fuzz -- --nocapture
+//! GATE_FUZZ_SECS=300 GATE_FUZZ_SEED=7 cargo test --release -p vm-rv64-emu --test gate_fuzz -- --nocapture
 //! ```
 //!
 //! `GATE_FUZZ_THREADS` sets the thread count of such a run (default 4). A failure prints a
@@ -15,11 +15,11 @@
 
 use std::time::{Duration, Instant};
 
-use vm_isa_rv64::decode::{Instruction as I, decode, encode, reg::*};
-use vm_isa_rv64::exec::{HaltReason, PrivMode, Rv64Emulator};
-use vm_isa_rv64::kernel::*;
-use vm_isa_rv64::stage0_vcg::{STAGE0_VCG_PACKED_CNF_LEN, emit_rv64_stage0_vcg_packed_cnf};
-use vm_isa_rv64::verify::{VerifyConfig, verify_bundle};
+use vm_rv64_emu::decode::{Instruction as I, decode, encode, reg::*};
+use vm_rv64_emu::exec::{HaltReason, PrivMode, Rv64Emulator};
+use vm_rv64_emu::kernel::*;
+use vm_rv64_emu::stage0_vcg::{STAGE0_VCG_PACKED_CNF_LEN, emit_rv64_stage0_vcg_packed_cnf};
+use vm_rv64_emu::verify::{VerifyConfig, verify_bundle};
 use vm_pcbm_format::{PCBM_HEADER_SIZE, PcbmBundle, PcbmHeader};
 
 /// SplitMix64.

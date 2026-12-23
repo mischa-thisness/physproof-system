@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from collections.abc import Iterator
 from unittest import mock
 
@@ -624,6 +625,34 @@ class ArithmeticGateTests(unittest.TestCase):
                 rows = json.loads((out / "wasm-gate-report.json").read_text(encoding="utf-8"))["proofs"]
                 self.assertEqual([row["verify_ms_samples"] for row in rows], samples)
                 self.assertEqual([row["verify_ms"] for row in rows], [min(s) for s in samples])
+
+    def test_export_stops_without_the_public_list(self) -> None:
+        ours = [spec for spec in ep.SYSTEM_PROOFS if spec["key"] in self.KEYS]
+        theirs = [{"key": "grid_exists_flip"}, {"key": "it_from_bit_gap"}]
+        useless = {
+            "unreachable": urllib.error.URLError("refused"),
+            "not JSON": io.BytesIO(b"<html>"),
+            "not a list": io.BytesIO(b"[]"),
+            "empty": io.BytesIO(b'{"proofs": []}'),
+            "only our own": io.BytesIO(json.dumps({"proofs": ours}).encode("utf-8")),
+        }
+        complete = io.BytesIO(json.dumps({"proofs": theirs + ours}).encode("utf-8"))
+        with (
+            self._export("--endpoint", "https://example.invalid/") as out,
+            mock.patch.object(ep, "SYSTEM_PROOFS", ours),
+            mock.patch.object(ag, "check_closures", return_value={key: {} for key in self.KEYS}),
+            mock.patch.object(ep.urllib.request, "urlopen", side_effect=[*useless.values(), complete]),
+        ):
+            out.mkdir()
+            for case in useless:
+                (out / "proofs.json").write_text("the list of an earlier export", encoding="utf-8")
+                with self.subTest(case):
+                    with self.assertRaisesRegex(SystemExit, "example.invalid/proofs.json.*--merge-manifest"):
+                        ep.main()
+                    self.assertFalse((out / "proofs.json").exists())
+            self.assertEqual(ep.main(), 0)
+        merged = json.loads((out / "proofs.json").read_text(encoding="utf-8"))["proofs"]
+        self.assertEqual([entry["key"] for entry in merged], ["grid_exists_flip", "it_from_bit_gap", *self.KEYS])
 
     def test_publish_needs_a_result_for_the_same_bytes(self) -> None:
         digest = hashlib.sha256(self._gz("k1.ndjson.gz", "closure").read_bytes()).hexdigest()

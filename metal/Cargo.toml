@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "tcb/stage0-lrat-check",
     "tcb/vm-pcbm-format",
+    "tcb/vm-pcbm-auth",
     "tcb/vm-isa-rv64",
     "tcb/noetheron-core-bdag",
     "tcb/noetheron-ext-edag",
@@ -11,10 +12,12 @@ members = [
     "synth/metal-smt",
     "synth/vmt-format",
     "synth/vm-trace-learn",
+    "synth/vm-rv64-emu",
     "integration/vm-integration",
 ]
 exclude = [
     "tcb/vm-stage0",
+    "integration/vm-stage0-bins",
     "integration/noetheron-wasm",
     "experimental/vm-stage0-aarch64",
     "experimental/vm-stage0-x86_64",

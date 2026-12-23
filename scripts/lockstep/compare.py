@@ -369,7 +369,7 @@ class Rule:
 
 ISA_SOC = ("lean-isa", "lean-soc")
 SOC_TWIN = ("lean-soc", "soc-wasm")
-ISA_VM = ("lean-isa", "vm-isa-rv64")
+ISA_VM = ("lean-isa", "vm-rv64-emu")
 PAIRS = (ISA_SOC, SOC_TWIN, ISA_VM)
 # The rules with these pairs say where a Lean model is known to differ from the specification, so they are needed
 # for a machine that follows it: the simulator of the Sail model, or any other trace, which is compared with lean-isa.

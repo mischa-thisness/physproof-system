@@ -1,0 +1,14 @@
+[package]
+name = "vm-rv64-emu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Host std RV64IM instruction encoder, cycle-accurate locked-PMP emulator, built-in demo kernel assembler, and abstract SMT verifier (split out of metal/tcb/)."
+
+[features]
+default = ["std"]
+std = ["vm-pcbm-format/std"]
+
+[dependencies]
+vm-pcbm-format = { path = "../../tcb/vm-pcbm-format", features = ["std"] }
+vm-isa-rv64 = { path = "../../tcb/vm-isa-rv64" }

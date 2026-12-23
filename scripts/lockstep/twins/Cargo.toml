@@ -10,7 +10,7 @@ description = "Traces of the two Rust machine models for the lockstep test"
 
 [dependencies]
 physproof-soc-wasm = { path = "../../../silicon/crates/soc-wasm" }
-vm-isa-rv64 = { path = "../../../metal/tcb/vm-isa-rv64" }
+vm-rv64-emu = { path = "../../../metal/synth/vm-rv64-emu" }
 
 [profile.release]
 opt-level = 2

@@ -12,6 +12,7 @@ on:
       - '**/*.lean'
       - '**/lakefile.*'
       # The lockstep test also runs the emulator of metal/.
+      - 'metal/synth/vm-rv64-emu/**'
       - 'metal/tcb/vm-isa-rv64/**'
       - 'metal/tcb/vm-pcbm-format/**'
       - 'scripts/lockstep/**'
@@ -34,6 +35,7 @@ on:
       - '**/*.lean'
       - '**/lakefile.*'
       # The lockstep test also runs the emulator of metal/.
+      - 'metal/synth/vm-rv64-emu/**'
       - 'metal/tcb/vm-isa-rv64/**'
       - 'metal/tcb/vm-pcbm-format/**'
       - 'scripts/lockstep/**'
