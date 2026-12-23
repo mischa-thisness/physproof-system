@@ -22,9 +22,9 @@ stack with **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
 3. `rtl_umode_inst_refines_stepStage3`, `rtl_n_umode_insts_refines_runStage3` &
    `rtl_umode_code_refines_runStage3`: **Stage-3 U-Mode Refinement** — under 8-entry Stage-3 PMP,
    `4 * n` clock cycles give the same architectural state as `runStage3Umode n`, for every `n`, if
-   each instruction fetched in U-mode is one that `Stage3Isa` implements (not `custom-0`, `sret`, or
-   one of the nine RV64M operations only the SoC has). The third theorem derives that condition from
-   a decidable check (`UmodeCodeStd`) of the two U-mode code pages in the initial memory.
+   each instruction fetched in U-mode is one that `Stage3Isa` implements (not `pp.mac61` or
+   `pp.zeroize`). The third theorem derives that condition from a decidable check (`UmodeCodeStd`)
+   of the two U-mode code pages in the initial memory.
 4. `rtl_sv39_separates_page_fault_from_vault_pmp_fault`: **Cycle-Accurate Sv39 vs Vault PMP
    Separation** — under ANY live 3-level Sv39 page table inside the locked `pmp6` PT arena (`hwSv39VaultTestPt`), unmapped access
    (`VA 0x3000..0x3FFF`) traps Sv39 Page Fault (`mcause = 12/13/15`) while the adversarial Vault
@@ -372,9 +372,10 @@ private theorem readSocCsr_std (s : SocState) (stf : Stage3State) (csr : BitVec 
   unfold readSocCsr
   simp [h.1, h.2]
 
-/-- Side-conditions characterizing a standard `PhysProofISA.Stage3Isa` instruction (not exercising
-    `PhysProof-SoC`-specific `custom-0`, extended RV64M, M-mode MAC61/Zeroizer MMIO, or
-    telemetry/S-extension CSRs). -/
+/-- The step does not use what only the core has: the `custom-0` words, the MMIO window of the MAC61 unit
+    and the zeroizer in M-mode, and the two telemetry CSRs. Outside M-mode the core blocks every read of
+    the Vault, so there PMP must refuse them too. All other instructions and CSRs are the same in both
+    models. -/
 def isStandardStage3Step (s : SocState) : Prop :=
   (s.arch.privMode = PRIV_M ∨ ∀ a, inVault a = true → pmpAllow8 s.arch s.arch.privMode a PMP_R = false) ∧
   (∀ pcPa, translateStage3 s.arch s.arch.pc 4 .exec = .ok pcPa → inDramRange pcPa 4 = true →
@@ -940,7 +941,9 @@ theorem rtl_inst_refines_stepStage3 (s : SocState)
         simp [hHf, hTrEq, hTr, hDramF, mkOutcome]
 
 /-- Backward-compatibility predicate linking Stage-1/2 `SecureState` execution to `v0.2` `SocState`:
-    `satp.MODE = Bare`, upper PMP entries 4..7 OFF, fetch succeeds, and instruction is standard RV64I/Zicsr. -/
+    `satp.MODE = Bare`, upper PMP entries 4..7 OFF, fetch succeeds, and instruction is standard RV64I/Zicsr.
+    `stepSecure` has no RV64M, no RV64W, no `fence`, no `sfence.vma`, no `sret` and no `pmpaddr4..7`, and it does
+    not count a refused fetch in `mcycle`. -/
 def isStage12CompatStep (s : SocState) : Prop :=
   isStandardStage3Step s ∧
   satpMode s.arch.satp = SATP_MODE_BARE ∧
@@ -1183,14 +1186,14 @@ private theorem stage3LoadSpec_compat_dram (st : Stage3State) (nextPc : BitVec 6
   · simp only [hA, ↓reduceIte, Bool.true_and]
     rcases hW with rfl | rfl | rfl
     · cases hDr : inDramRange va 2
-      · simp only [hDr, Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
-      · simp only [hDr, ↓reduceIte]; exact toSecureState_writeReg3_pc st rd _ nextPc
+      · simp only [Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
+      · simp only [↓reduceIte]; exact toSecureState_writeReg3_pc st rd _ nextPc
     · cases hDr : inDramRange va 4
-      · simp only [hDr, Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
-      · simp only [hDr, ↓reduceIte]; exact toSecureState_writeReg3_pc st rd _ nextPc
+      · simp only [Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
+      · simp only [↓reduceIte]; exact toSecureState_writeReg3_pc st rd _ nextPc
     · cases hDr : inDramRange va 8
-      · simp only [hDr, Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
-      · simp only [hDr, ↓reduceIte]; exact toSecureState_writeReg3_pc st rd _ nextPc
+      · simp only [Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
+      · simp only [↓reduceIte]; exact toSecureState_writeReg3_pc st rd _ nextPc
   · have hAf : pmpAllowRange (toSecureState st).dataView va w PMP_R = false := Bool.eq_false_iff.mpr hA
     simp only [hAf, Bool.false_eq_true, ↓reduceIte, Bool.false_and, accessFaultAddr3_bare st.dataView va w .read hBare hPmpEq]
     exact toSecureState_trap3 st _ _
@@ -1246,14 +1249,14 @@ private theorem stage3StoreSpec_compat_dram (st : Stage3State) (nextPc : BitVec 
   · simp only [hA, ↓reduceIte, Bool.true_and]
     rcases hW with rfl | rfl | rfl
     · cases hDr : inDramRange va 2
-      · simp only [hDr, Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
-      · simp [hDr, toSecureState]
+      · simp only [Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
+      · simp [toSecureState]
     · cases hDr : inDramRange va 4
-      · simp only [hDr, Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
-      · simp [hDr, toSecureState]
+      · simp only [Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
+      · simp [toSecureState]
     · cases hDr : inDramRange va 8
-      · simp only [hDr, Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
-      · simp [hDr, toSecureState]
+      · simp only [Bool.false_eq_true, ↓reduceIte, accessFaultAddr_outside _ _ _ _ hDr]; exact toSecureState_trap3 st _ _
+      · simp [toSecureState]
   · have hAf : pmpAllowRange (toSecureState st).dataView va w PMP_W = false := Bool.eq_false_iff.mpr hA
     simp only [hAf, Bool.false_eq_true, ↓reduceIte, Bool.false_and, accessFaultAddr3_bare st.dataView va w .write hBare hPmpEq]
     exact toSecureState_trap3 st _ _
@@ -3920,8 +3923,8 @@ theorem rtl_cycle_vault_noninterference (k : Nat) (s1 s2 : SocState)
 /-! ### Section 7: Multi-Instruction Stage-3 U-Mode Refinement (`rtlRunUmode (4 * n) = runStage3Umode n`) -/
 
 set_option maxHeartbeats 1000000 in
-/-- Under 8-entry Stage-3 PMP in U-mode, ANY instruction whose encoding is standard Stage-3
-    (not `custom-0`, `sret`, or extended RV64M) refines `stepStage3` identically over 4 cycles. -/
+/-- Under 8-entry Stage-3 PMP in U-mode, ANY instruction that both models decode alike
+    (not `pp.mac61` or `pp.zeroize`) refines `stepStage3` identically over 4 cycles. -/
 theorem rtl_umode_inst_refines_stepStage3 (s : SocState)
     (hPhase : s.phase = .fetch) (hPmp : stage3PmpActive s.arch) (hU : s.arch.privMode = PRIV_U)
     (hStdDec : ∀ pcPa, translateStage3 s.arch s.arch.pc 4 .exec = .ok pcPa → inDramRange pcPa 4 = true →
@@ -4055,9 +4058,8 @@ theorem rtl_umode_inst_refines_stepStage3 (s : SocState)
         simp [hHf, hTrEq, hTr, hDramF, mkOutcome]
 
 /-- The instruction fetched in state `st`, if the fetch succeeds, is one that the SoC and
-    `Stage3Isa` decode to the same instruction. This fails exactly for the words that the SoC
-    implements and `Stage3Isa` does not: `custom-0`, `sret`, and the nine RV64M operations that
-    `decodeStage3` treats as illegal. -/
+    `Stage3Isa` decode to the same instruction. This fails exactly for the words of `pp.mac61` and
+    `pp.zeroize`, which `decodeStage3` treats as illegal. -/
 def StdFetch (st : Stage3State) : Prop :=
   ∀ pcPa, translateStage3 st st.pc 4 .exec = .ok pcPa → inDramRange pcPa 4 = true →
     decodeSoc (readU32 st.mem pcPa) = .stage3 (decodeStage3 (readU32 st.mem pcPa))
@@ -4148,7 +4150,6 @@ theorem rtl_n_umode_insts_refines_runStage3 (n : Nat) (s : SocState)
       rw [hStep.1]; exact hStd (i + 1) (Nat.succ_lt_succ hi))
     rw [hStep.1] at hRest
     exact hRest
-
 
 /-- `StdFetch` is not automatic: the SoC executes `pp.mac61`, and `Stage3Isa` treats it as illegal. -/
 theorem decodeSoc_ppMac61_not_stage3 (rd rs1 rs2 rs3 : BitVec 5) :

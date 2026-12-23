@@ -13,9 +13,9 @@ for `PhysProof-SoC v0.2`:
 - **4-Phase Synchronous FSM (`fetch -> decode -> exec -> wb`):** Zero speculation, zero shared
   caches, fixed 4-cycle instruction retirement refining `PhysProofISA.Stage3Isa.stepStage3` (and
   backward-compatible with `PhysProofISA.Rv64.stepSecure`).
-- **Full RV64I + RV64M (`mul`/`mulh`/`mulhsu`/`mulhu`/`div*`/`rem*` + `*w`) + RV64W
-  (`addiw`/`slliw`/`srliw`/`sraiw`/`addw`/`subw`/`sllw`/`srlw`/`sraw`) + Zicsr + S-Mode CSRs
-  (`sstatus`/`stvec`/`sscratch`/`sepc`/`scause`/`stval`/`satp`/`sret`/`sfence.vma`).**
+- **All instructions and CSRs of `PhysProofISA.Stage3Isa`:** RV64I + RV64M + RV64W + Zicsr, the privileged
+  instructions and the CSRs of M-mode and S-mode. The core adds `custom-0`, the M-mode MMIO window, the
+  Vault gate and two telemetry CSRs.
 - **8-Entry Hardware-Locked Priority PMP (`pmpaddr0..7` + 8 lock bytes in `pmpcfg0`):**
   Every `L=1` byte and its address latch are immutable until hardware reset.
 - **Live 3-Level Sv39 MMU (`translateStage3`):** Separates Sv39 Page Faults (`mcause = 12/13/15`)
@@ -40,7 +40,7 @@ open PhysProofISA.Stage3Isa
 open PhysProofSoC.Mac61Tile
 open PhysProofSoC.LandauerTile
 
-/-! ### Extended SoC MMIO, Supervisor CSRs & Telemetry CSR Addresses -/
+/-! ### SoC MMIO and Telemetry CSR Addresses -/
 
 /-- Constant-time hardware $\mathbb{F}_{2^{61}-1}$ Wegman–Carter MAC MMIO window (M-mode only). -/
 def MAC61_BASE        : BitVec 64 := 0x10001000#64
@@ -63,11 +63,11 @@ def CSR_MTOGGLE  : BitVec 12 := 0xBC1#12
 def inSocMmio (a : BitVec 64) : Bool :=
   MAC61_BASE <= a && a < MAC61_BASE + 0x48#64
 
-/-- Predicate identifying an extended SoC telemetry CSR (`0xBC0` or `0xBC1`). -/
+/-- The two telemetry CSRs (`0xBC0` and `0xBC1`). -/
 def isSocTelemetryCsr (csr : BitVec 12) : Bool :=
   csr == CSR_MERASURE || csr == CSR_MTOGGLE
 
-/-- Predicate identifying any SoC extension CSR not handled by `PhysProofISA.Stage3Isa.readCsr3/writeCsr3`. -/
+/-- The CSRs that only the core has. These are the telemetry CSRs. -/
 def isSocExtensionCsr (csr : BitVec 12) : Bool :=
   isSocTelemetryCsr csr
 
@@ -76,7 +76,7 @@ def isSocExtensionCsr (csr : BitVec 12) : Bool :=
 def socCsrExists (csr : BitVec 12) : Bool :=
   csrExists csr || isSocTelemetryCsr csr
 
-/-! ### Verified `custom-0` (`0x0B`), Extended RV64M & S-Mode Encoders and Decoder -/
+/-! ### Verified `custom-0` (`0x0B`) Encoders and Decoder -/
 
 /-- Standard RISC-V `custom-0` major opcode (`0b0001011 = 0x0B`). -/
 def OPCODE_CUSTOM0 : BitVec 7 := 0b0001011#7
@@ -91,7 +91,6 @@ def encPpMac61 (rd rs1 rs2 rs3 : BitVec 5) : BitVec 32 :=
     traps `CAUSE_ILLEGAL_INSN (2)` in U-mode and S-mode. -/
 def encPpZeroize (rd rs1 : BitVec 5) : BitVec 32 :=
   0b0000000#7 ++ 0#5 ++ rs1 ++ 0b001#3 ++ rd ++ OPCODE_CUSTOM0
-
 
 /-- Complete `PhysProof-SoC v0.2` decoded instruction AST extending `PhysProofISA.Stage3Isa.Stage3Instr`. -/
 inductive SocInstr where
@@ -258,8 +257,8 @@ def mkStage3SocState (mRom domACode domBCode : List (BitVec 32)) : SocState :=
 
 /-! ### Cycle-Level Execution Helpers (Matching `PhysProofISA.Stage3Isa.stepStage3` + SoC Extensions) -/
 
-/-- Read a CSR including Landauer telemetry CSRs (`merasure = 0xBC0`, `mtoggle = 0xBC1`)
-    and Supervisor CSRs (`sstatus`, `stvec`, `sscratch`, `sepc`, `scause`, `stval`). -/
+/-- Read a CSR: the telemetry CSRs (`merasure = 0xBC0`, `mtoggle = 0xBC1`) from the core, every other CSR
+    with `readCsr3`. -/
 def readSocCsr (s : SocState) (stf : Stage3State) (csr : BitVec 12) : BitVec 64 :=
   if csr == CSR_MERASURE then BitVec.ofNat 64 s.merasure
   else if csr == CSR_MTOGGLE then BitVec.ofNat 64 s.mtoggle
@@ -628,7 +627,7 @@ def execBaseInsn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
   | .illegal _ =>
     mkOutcome s (trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64))
 
-/-- Execute a `PhysProofISA.Stage3Isa.Stage3Instr` instruction (`RV64I + M-subset + W + fence + sfence.vma`). -/
+/-- Execute an instruction of `PhysProofISA.Stage3Isa`. -/
 def execStage3Insn (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
     (word : BitVec 32) (insn : Stage3Instr) : ExecOutcome :=
   match insn with
@@ -935,18 +934,17 @@ def rtlRunWithCtMulCtrl : Nat → SocCtMulState → SocCtMulState
   | k + 1, s => rtlRunWithCtMulCtrl k (rtlStepWithCtMulCtrl s)
 
 /-- Public control-plane agreement predicate for `SocCtMulState`: two states agree on reset,
-    FSM phase, fetch status, halt/trap flags, decoded instruction, and multiply cycle counter,
+    FSM phase, fetch status, `halted`, decoded instruction, and multiply cycle counter,
     while allowing completely arbitrary differing secret register files and DRAM contents. -/
 def SocCtMulPublicEq (s1 s2 : SocCtMulState) : Prop :=
   s1.rstN = s2.rstN ∧
   s1.core.phase = s2.core.phase ∧
   s1.core.fetchStatus = s2.core.fetchStatus ∧
   s1.core.arch.halted = s2.core.arch.halted ∧
-  s1.core.arch.trapped = s2.core.arch.trapped ∧
   s1.core.decOp = s2.core.decOp ∧
   s1.mulCycleCnt = s2.mulCycleCnt
 
-/-- Helper: `rtlStep`'s next FSM phase depends solely on `(phase, halted, trapped)`, never on
+/-- Helper: `rtlStep`'s next FSM phase depends solely on `(phase, halted)`, never on
     registers, memory, or data operands. -/
 theorem rtlStep_phase_formula (c : SocState) :
     (rtlStep c).phase =
@@ -972,11 +970,10 @@ theorem rtlStep_phase_formula (c : SocState) :
     | exec => rfl
     | wb => rfl
 
-/-- Helper: two `SocState`s agreeing on `(phase, halted, trapped)` transition to identical next FSM phases. -/
+/-- Helper: two `SocState`s agreeing on `(phase, halted)` transition to identical next FSM phases. -/
 theorem rtlStep_phase_eq_of_ctrl (c1 c2 : SocState)
     (hPhase : c1.phase = c2.phase)
-    (hHalt  : c1.arch.halted = c2.arch.halted)
-    (_hTrap : c1.arch.trapped = c2.arch.trapped) :
+    (hHalt  : c1.arch.halted = c2.arch.halted) :
     (rtlStep c1).phase = (rtlStep c2).phase := by
   rw [rtlStep_phase_formula, rtlStep_phase_formula, hPhase, Stage3State.stopped, hHalt]; rfl
 
@@ -999,7 +996,7 @@ theorem socCore_ct_mul_ctrl_timing_invariant (s1 s2 : SocCtMulState)
     out1 "next_cycle_cnt" = out2 "next_cycle_cnt" ∧
     (rtlStepWithCtMulCtrl s1).mulCycleCnt = (rtlStepWithCtMulCtrl s2).mulCycleCnt ∧
     (rtlStepWithCtMulCtrl s1).core.phase = (rtlStepWithCtMulCtrl s2).core.phase := by
-  rcases hPub with ⟨hRst, hPhase, hFetch, hHalt, hTrap, hOp, hCnt⟩
+  rcases hPub with ⟨hRst, hPhase, hFetch, hHalt, hOp, hCnt⟩
   have hEnvRst : ctMulCtrlEnv s1 "rst_n" = ctMulCtrlEnv s2 "rst_n" := by
     simp [ctMulCtrlEnv, hRst]
   have hEnvValid : ctMulCtrlEnv s1 "op_valid" = ctMulCtrlEnv s2 "op_valid" := by
@@ -1025,14 +1022,13 @@ theorem socCore_ct_mul_ctrl_timing_invariant (s1 s2 : SocCtMulState)
     by_cases hS : (RtlIr.evalWires (ctMulCtrlEnv s2) RtlIr.ctMulCtrlModule.wires "mul_stall" != 0#128) = true
     · simp [hS, hPhase]
     · simp only [hS, Bool.false_eq_true, ↓reduceIte]
-      exact rtlStep_phase_eq_of_ctrl s1.core s2.core hPhase hHalt hTrap
+      exact rtlStep_phase_eq_of_ctrl s1.core s2.core hPhase hHalt
 
 private theorem ctMulCtrlEval_active_exec (s : SocCtMulState)
     (hRst : s.rstN = true)
     (hPhase : s.core.phase = .exec)
     (hFetch : s.core.fetchStatus = .ok)
     (hHalt : s.core.arch.halted = false)
-    (hTrap : s.core.arch.trapped = false)
     (hOp : isCtMulInstr s.core.decOp = true ∨ isCtMac61Instr s.core.decOp = true) :
     (s.mulCycleCnt = 0#2 →
       ctMulCtrlEval s "mul_stall" = 1#128 ∧ ctMulCtrlEval s "mul_done" = 0#128 ∧
@@ -1114,7 +1110,6 @@ theorem socCore_ct_mul_ctrl_fixed_4cycle_exec (s : SocCtMulState)
     (hPhase : s.core.phase = .exec)
     (hFetch : s.core.fetchStatus = .ok)
     (hHalt : s.core.arch.halted = false)
-    (hTrap : s.core.arch.trapped = false)
     (hCnt0 : s.mulCycleCnt = 0#2)
     (hOp : isCtMulInstr s.core.decOp = true ∨ isCtMac61Instr s.core.decOp = true) :
     let s1 := rtlStepWithCtMulCtrl s
@@ -1127,7 +1122,7 @@ theorem socCore_ct_mul_ctrl_fixed_4cycle_exec (s : SocCtMulState)
     s4.core.phase = .wb ∧ s4.mulCycleCnt = 0#2 ∧
     s4.core.clkCount = s.core.clkCount + 4 ∧
     s4.core.pendingArch = (rtlStep s.core).pendingArch := by
-  have hStep0 := (ctMulCtrlEval_active_exec s hRst hPhase hFetch hHalt hTrap hOp).1 hCnt0
+  have hStep0 := (ctMulCtrlEval_active_exec s hRst hPhase hFetch hHalt hOp).1 hCnt0
   have hs1Eq : rtlStepWithCtMulCtrl s =
       { s with
           core := { s.core with clkCount := s.core.clkCount + 1, lastSignals := (rtlStepWithCtMulCtrl s).core.lastSignals }
@@ -1141,12 +1136,11 @@ theorem socCore_ct_mul_ctrl_fixed_4cycle_exec (s : SocCtMulState)
   have h1Phase : s1.core.phase = .exec := by rw [show s1 = rtlStepWithCtMulCtrl s from rfl, hs1Eq]; exact hPhase
   have h1Fetch : s1.core.fetchStatus = .ok := by rw [show s1 = rtlStepWithCtMulCtrl s from rfl, hs1Eq]; exact hFetch
   have h1Halt : s1.core.arch.halted = false := by rw [show s1 = rtlStepWithCtMulCtrl s from rfl, hs1Eq]; exact hHalt
-  have h1Trap : s1.core.arch.trapped = false := by rw [show s1 = rtlStepWithCtMulCtrl s from rfl, hs1Eq]; exact hTrap
   have h1Op : isCtMulInstr s1.core.decOp = true ∨ isCtMac61Instr s1.core.decOp = true := by
     rw [show s1 = rtlStepWithCtMulCtrl s from rfl, hs1Eq]; exact hOp
   have h1Cnt : s1.mulCycleCnt = 1#2 := by rw [show s1 = rtlStepWithCtMulCtrl s from rfl, hs1Eq]
   have h1Clk : s1.core.clkCount = s.core.clkCount + 1 := by rw [show s1 = rtlStepWithCtMulCtrl s from rfl, hs1Eq]
-  have hStep1 := (ctMulCtrlEval_active_exec s1 h1Rst h1Phase h1Fetch h1Halt h1Trap h1Op).2.1 h1Cnt
+  have hStep1 := (ctMulCtrlEval_active_exec s1 h1Rst h1Phase h1Fetch h1Halt h1Op).2.1 h1Cnt
   have hs2Eq : rtlStepWithCtMulCtrl s1 =
       { s1 with
           core := { s1.core with clkCount := s1.core.clkCount + 1, lastSignals := (rtlStepWithCtMulCtrl s1).core.lastSignals }
@@ -1160,13 +1154,12 @@ theorem socCore_ct_mul_ctrl_fixed_4cycle_exec (s : SocCtMulState)
   have h2Phase : s2.core.phase = .exec := by rw [show s2 = rtlStepWithCtMulCtrl s1 from rfl, hs2Eq]; exact h1Phase
   have h2Fetch : s2.core.fetchStatus = .ok := by rw [show s2 = rtlStepWithCtMulCtrl s1 from rfl, hs2Eq]; exact h1Fetch
   have h2Halt : s2.core.arch.halted = false := by rw [show s2 = rtlStepWithCtMulCtrl s1 from rfl, hs2Eq]; exact h1Halt
-  have h2Trap : s2.core.arch.trapped = false := by rw [show s2 = rtlStepWithCtMulCtrl s1 from rfl, hs2Eq]; exact h1Trap
   have h2Op : isCtMulInstr s2.core.decOp = true ∨ isCtMac61Instr s2.core.decOp = true := by
     rw [show s2 = rtlStepWithCtMulCtrl s1 from rfl, hs2Eq]; exact h1Op
   have h2Cnt : s2.mulCycleCnt = 2#2 := by rw [show s2 = rtlStepWithCtMulCtrl s1 from rfl, hs2Eq]
   have h2Clk : s2.core.clkCount = s.core.clkCount + 2 := by
     rw [show s2 = rtlStepWithCtMulCtrl s1 from rfl, hs2Eq]; dsimp only; rw [h1Clk]
-  have hStep2 := (ctMulCtrlEval_active_exec s2 h2Rst h2Phase h2Fetch h2Halt h2Trap h2Op).2.2.1 h2Cnt
+  have hStep2 := (ctMulCtrlEval_active_exec s2 h2Rst h2Phase h2Fetch h2Halt h2Op).2.2.1 h2Cnt
   have hs3Eq : rtlStepWithCtMulCtrl s2 =
       { s2 with
           core := { s2.core with clkCount := s2.core.clkCount + 1, lastSignals := (rtlStepWithCtMulCtrl s2).core.lastSignals }
@@ -1180,13 +1173,12 @@ theorem socCore_ct_mul_ctrl_fixed_4cycle_exec (s : SocCtMulState)
   have h3Phase : s3.core.phase = .exec := by rw [show s3 = rtlStepWithCtMulCtrl s2 from rfl, hs3Eq]; exact h2Phase
   have h3Fetch : s3.core.fetchStatus = .ok := by rw [show s3 = rtlStepWithCtMulCtrl s2 from rfl, hs3Eq]; exact h2Fetch
   have h3Halt : s3.core.arch.halted = false := by rw [show s3 = rtlStepWithCtMulCtrl s2 from rfl, hs3Eq]; exact h2Halt
-  have h3Trap : s3.core.arch.trapped = false := by rw [show s3 = rtlStepWithCtMulCtrl s2 from rfl, hs3Eq]; exact h2Trap
   have h3Op : isCtMulInstr s3.core.decOp = true ∨ isCtMac61Instr s3.core.decOp = true := by
     rw [show s3 = rtlStepWithCtMulCtrl s2 from rfl, hs3Eq]; exact h2Op
   have h3Cnt : s3.mulCycleCnt = 3#2 := by rw [show s3 = rtlStepWithCtMulCtrl s2 from rfl, hs3Eq]
   have h3Clk : s3.core.clkCount = s.core.clkCount + 3 := by
     rw [show s3 = rtlStepWithCtMulCtrl s2 from rfl, hs3Eq]; dsimp only; rw [h2Clk]
-  have hStep3 := (ctMulCtrlEval_active_exec s3 h3Rst h3Phase h3Fetch h3Halt h3Trap h3Op).2.2.2 h3Cnt
+  have hStep3 := (ctMulCtrlEval_active_exec s3 h3Rst h3Phase h3Fetch h3Halt h3Op).2.2.2 h3Cnt
   have hs4Eq : rtlRunWithCtMulCtrl 4 s = { s3 with core := rtlStep s3.core, mulCycleCnt := 0#2 } := by
     change rtlStepWithCtMulCtrl s3 = _
     unfold rtlStepWithCtMulCtrl
@@ -1278,7 +1270,7 @@ theorem socCore_ct_mul_early_exit_mutant_rejected :
     ctMulCtrlMutantEval s0 "mul_done" ≠ ctMulCtrlMutantEval s1 "mul_done" ∧
     ctMulCtrlMutantEval s0 "next_cycle_cnt" ≠ ctMulCtrlMutantEval s1 "next_cycle_cnt" ∧
     (rtlStepWithMutantCtMulCtrl s0).core.phase ≠ (rtlStepWithMutantCtMulCtrl s1).core.phase := by
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_, ?_, ?_⟩
   · have h0 : ctMulCtrlMutantEval (mkCtMulWitnessState 0#64) "early_exit_en" = 1#128 := by decide
     have h1 : ctMulCtrlMutantEval (mkCtMulWitnessState 1#64) "early_exit_en" = 0#128 := by decide
     rw [h0, h1]; decide
