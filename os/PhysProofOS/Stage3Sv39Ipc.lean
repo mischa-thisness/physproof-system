@@ -23,15 +23,17 @@ live 3-level Sv39 MMU + RV64M/W) and `PhysProofISA.ItsCrypto` (Pocklington-certi
      loads it back, and invokes `SYS_IPC_SEND_MAC (a7 = 3)`.
    - M-mode computes exact `tag = (k1 * msg + k2) mod (2^61 - 1)` in real RV64M `mul`/`mulhu` +
      Mersenne-61 fold instructions, stores `(msg, tag)` in Vault IPC mailbox (`0x8000_1040..0x8000_104F`),
-     emits `"IPC_"`, scrubs all dirty GPRs (`allRegsZero3`), switches `satp` to `SATP_DOMB` + `sfence.vma`,
-     and `mret`s to Domain B at virtual PC `0x4000`.
+     emits `"IPC_"`, switches `satp` to `SATP_DOMB` + `sfence.vma`, sets all 31 GPRs to zero, and `mret`s
+     to Domain B at virtual PC `0x4000`.
+   - `SYS_IPC_SEND_MAC` is refused unless `satp` is Domain A's, `SYS_IPC_VERIFY_MAC` unless it is Domain B's,
+     and every other number is unknown. A refused call returns to the instruction after it with `a0 = -1`.
    - Domain B (`domBPayload`, 12 insns / 48 B) verifies the authentic packet (`"MAC_"`), writes the status
      to its own virtual data page `VA 0x5000`, tests a 1-bit tampered message `msg ^^^ 1` (`"REJ_"`),
      probes Domain A's unmapped `VA 0x3000` (Sv39 Load Page Fault `mcause = 13`, `"MMU_"`), and probes the
      adversarial Vault PTE `VA 0x1000` (PMP1 Load Access Fault `mcause = 5`, `"OK\n"`, `wfi`).
    - Total UART0 stream: `"IPC_MAC_REJ_MMU_OK\n"` (19 bytes).
 3. **Baseline vs. Superoptimized Stage-3 ROMs & Universal Theorems:**
-   - `bootStage3BaselineRom` (275 insns / 1100 B) and `bootStage3SuperoptRom` (193 insns / 772 B, `-29.8%` size).
+   - `bootStage3BaselineRom` (297 insns / 1188 B) and `bootStage3SuperoptRom` (214 insns / 856 B, `-27.9%` size).
    - `rv64m_mersenne61_mac_exact`: universal algebraic proof that the RV64M `mul`/`mulhu` Mersenne-61 fold
      matches `PhysProofISA.ItsCrypto.wcMac61` for ALL `k1, k2, m : Fin P61`.
    - `stage3_sv39_cross_domain_page_fault`: universal proof over all 4,096 byte addresses `0x3000..0x3FFF`.
@@ -102,9 +104,14 @@ def DOMB_VA_ADV_VAULT : BitVec 64 := 0x1000#64
 -- RISC-V ABI register indices
 private def x0 : BitVec 5 := 0#5
 private def ra : BitVec 5 := 1#5
+private def sp : BitVec 5 := 2#5
+private def gp : BitVec 5 := 3#5
+private def tp : BitVec 5 := 4#5
 private def t0 : BitVec 5 := 5#5
 private def t1 : BitVec 5 := 6#5
 private def t2 : BitVec 5 := 7#5
+private def s0 : BitVec 5 := 8#5
+private def s1 : BitVec 5 := 9#5
 private def a0 : BitVec 5 := 10#5
 private def a1 : BitVec 5 := 11#5
 private def a2 : BitVec 5 := 12#5
@@ -113,6 +120,16 @@ private def a4 : BitVec 5 := 14#5
 private def a5 : BitVec 5 := 15#5
 private def a6 : BitVec 5 := 16#5
 private def a7 : BitVec 5 := 17#5
+private def s2 : BitVec 5 := 18#5
+private def s3 : BitVec 5 := 19#5
+private def s4 : BitVec 5 := 20#5
+private def s5 : BitVec 5 := 21#5
+private def s6 : BitVec 5 := 22#5
+private def s7 : BitVec 5 := 23#5
+private def s8 : BitVec 5 := 24#5
+private def s9 : BitVec 5 := 25#5
+private def s10 : BitVec 5 := 26#5
+private def s11 : BitVec 5 := 27#5
 private def t3 : BitVec 5 := 28#5
 private def t4 : BitVec 5 := 29#5
 private def t5 : BitVec 5 := 30#5
@@ -683,7 +700,7 @@ def domBPayload : List (BitVec 32) :=
 
 /-! ### Section 5: Stage-3 Baseline & Superoptimized M-Mode ROMs -/
 
-/-- Stage-3 Baseline M-Mode ROM (275 RV64GC instructions / 1100 bytes). -/
+/-- Stage-3 Baseline M-Mode ROM (297 RV64GC instructions / 1188 bytes). -/
 def bootStage3BaselineRom : List (BitVec 32) :=
   [ encAuipc a0 1#20                             -- 000: auipc a0, 1 (a0 = 0x8000_1000)
   , encAddi  a1 x0 0x0A5#12                      -- 004: addi a1, x0, 0xA5
@@ -801,175 +818,197 @@ def bootStage3BaselineRom : List (BitVec 32) :=
     -- trap_handler (0x1C4)
   , encCsrrs t0 x0 CSR_MCAUSE                    -- 1C4: csrrs t0, mcause, x0
   , encAddi  t1 x0 8#12                          -- 1C8: addi t1, x0, 8 (CAUSE_ECALL_U)
-  , encBne   t0 t1 528#13                        -- 1CC: bne t0, t1, +528 (-> 0x3DC check_page_fault)
+  , encBne   t0 t1 616#13                        -- 1CC: bne t0, t1, +616 (-> 0x434 check_page_fault)
   , encAddi  t1 x0 3#12                          -- 1D0: addi t1, x0, 3 (SYS_IPC_SEND_MAC)
-  , encBne   a7 t1 236#13                        -- 1D4: bne a7, t1, +236 (-> 0x2C0 check_verify_mac)
-  , encAuipc t0 1#20                             -- 1D8: auipc t0, 1
-  , encAddi  t0 t0 0xE28#12                      -- 1DC: addi t0, t0, -472 (t0 = 0x8000_1000)
-  , encLd    t3 t0 32#12                         -- 1E0: ld t3, 32(t0) (k1)
-  , encLd    t4 t0 40#12                         -- 1E4: ld t4, 40(t0) (k2)
-  , encAddi  t5 a0 0#12                          -- 1E8: addi t5, a0, 0 (msg)
-  , encAddi  t6 x0 0xFFF#12                      -- 1EC: addi t6, x0, -1
-  , encSrli  t6 t6 3#6                           -- 1F0: srli t6, t6, 3 (P61 = 2^61 - 1)
-  , encMul   t1 t3 t5                            -- 1F4: mul t1, t3, t5 (lo)
-  , encMulhu t2 t3 t5                            -- 1F8: mulhu t2, t3, t5 (hi)
-  , encSlli  t2 t2 3#6                           -- 1FC: slli t2, t2, 3
-  , encSrli  t5 t1 61#6                          -- 200: srli t5, t1, 61
-  , encOr    t2 t2 t5                            -- 204: or t2, t2, t5 (upper)
-  , encAnd   t1 t1 t6                            -- 208: and t1, t1, t6 (lo_lo)
-  , encAdd   t1 t1 t2                            -- 20C: add t1, t1, t2 (s1)
-  , encAdd   t1 t1 t4                            -- 210: add t1, t1, t4 (s2 = s1 + k2)
-  , encSrli  t2 t1 61#6                          -- 214: srli t2, t1, 61
-  , encAnd   t1 t1 t6                            -- 218: and t1, t1, t6
-  , encAdd   t1 t1 t2                            -- 21C: add t1, t1, t2 (folded)
-  , encBltu  t1 t6 8#13                          -- 220: bltu t1, t6, +8
-  , encSub   t1 t1 t6                            -- 224: sub t1, t1, t6 (canonical mod P61)
-  , encSd    t0 a0 64#12                         -- 228: sd a0, 64(t0) (mem[0x8000_1040] = msg)
-  , encSd    t0 t1 72#12                         -- 22C: sd t1, 72(t0) (mem[0x8000_1048] = tag)
-  , encLui   t0 0x10000#20                       -- 230: lui t0, 0x10000 (UART0)
-  , encAddi  t1 x0 0x049#12                      -- 234: addi t1, x0, 'I'
-  , encSb    t0 t1 0#12                          -- 238: sb 'I'
-  , encAddi  t1 x0 0x050#12                      -- 23C: addi t1, x0, 'P'
-  , encSb    t0 t1 0#12                          -- 240: sb 'P'
-  , encAddi  t1 x0 0x043#12                      -- 244: addi t1, x0, 'C'
-  , encSb    t0 t1 0#12                          -- 248: sb 'C'
-  , encAddi  t1 x0 0x05F#12                      -- 24C: addi t1, x0, '_'
-  , encSb    t0 t1 0#12                          -- 250: sb '_'
-  , encAddi  t0 x0 8#12                          -- 254: addi t0, x0, 8
-  , encSlli  t0 t0 16#6                          -- 258: slli t0, t0, 16
-  , encOri   t0 t0 2#12                          -- 25C: ori t0, t0, 2 (ASID=2)
-  , encSlli  t0 t0 44#6                          -- 260: slli t0, t0, 44
-  , encLui   t1 0x00080#20                       -- 264: lui t1, 0x00080
-  , encOri   t1 t1 0x00B#12                      -- 268: ori t1, t1, 0xB (PPN=0x8000B)
-  , encOr    t0 t0 t1                            -- 26C: or t0, t0, t1 (SATP_DOMB)
-  , encCsrrw x0 t0 CSR_SATP                      -- 270: csrrw x0, satp, t0
-  , encSfenceVma x0 x0                           -- 274: sfence.vma x0, x0
-  , encLui   t0 4#20                             -- 278: lui t0, 4 (VA 0x4000)
-  , encCsrrw x0 t0 CSR_MEPC                      -- 27C: csrrw x0, mepc, t0
-  , encAddi  t0 x0 0#12                          -- 280: scrub t0
-  , encAddi  t1 x0 0#12                          -- 284: scrub t1
-  , encAddi  t2 x0 0#12                          -- 288: scrub t2
-  , encAddi  t3 x0 0#12                          -- 28C: scrub t3
-  , encAddi  t4 x0 0#12                          -- 290: scrub t4
-  , encAddi  t5 x0 0#12                          -- 294: scrub t5
-  , encAddi  t6 x0 0#12                          -- 298: scrub t6
-  , encAddi  a0 x0 0#12                          -- 29C: scrub a0
-  , encAddi  a1 x0 0#12                          -- 2A0: scrub a1
-  , encAddi  a2 x0 0#12                          -- 2A4: scrub a2
-  , encAddi  a3 x0 0#12                          -- 2A8: scrub a3
-  , encAddi  a4 x0 0#12                          -- 2AC: scrub a4
-  , encAddi  a5 x0 0#12                          -- 2B0: scrub a5
-  , encAddi  a6 x0 0#12                          -- 2B4: scrub a6
-  , encAddi  a7 x0 0#12                          -- 2B8: scrub a7
-  , encMret                                      -- 2BC: mret -> Domain B (VA 0x4000, ASID 2)
-    -- check_verify_mac (0x2C0)
-  , encAddi  t1 x0 4#12                          -- 2C0: addi t1, x0, 4 (SYS_IPC_VERIFY_MAC)
-  , encBne   a7 t1 252#13                        -- 2C4: bne a7, t1, +252 (-> 0x3C0 eperm)
-  , encCsrrs t0 x0 CSR_MEPC                      -- 2C8: csrrs t0, mepc, x0
-  , encAddi  t0 t0 4#12                          -- 2CC: addi t0, t0, 4
-  , encCsrrw x0 t0 CSR_MEPC                      -- 2D0: csrrw x0, mepc, t0
-  , encAuipc t0 1#20                             -- 2D4: auipc t0, 1
-  , encAddi  t0 t0 0xD2C#12                      -- 2D8: addi t0, t0, -724 (t0 = 0x8000_1000)
-  , encLd    t3 t0 32#12                         -- 2DC: ld t3, 32(t0) (k1)
-  , encLd    t4 t0 40#12                         -- 2E0: ld t4, 40(t0) (k2)
-  , encLd    t5 t0 64#12                         -- 2E4: ld t5, 64(t0) (stored_msg)
-  , encXor   t5 t5 a0                            -- 2E8: xor t5, t5, a0 (cand_msg = msg ^ mask)
-  , encLd    t0 t0 72#12                         -- 2EC: ld t0, 72(t0) (stored_tag)
-  , encAddi  t6 x0 0xFFF#12                      -- 2F0: addi t6, x0, -1
-  , encSrli  t6 t6 3#6                           -- 2F4: srli t6, t6, 3 (P61)
-  , encMul   t1 t3 t5                            -- 2F8: mul t1, t3, t5 (lo)
-  , encMulhu t2 t3 t5                            -- 2FC: mulhu t2, t3, t5 (hi)
-  , encSlli  t2 t2 3#6                           -- 300: slli t2, t2, 3
-  , encSrli  t5 t1 61#6                          -- 304: srli t5, t1, 61
-  , encOr    t2 t2 t5                            -- 308: or t2, t2, t5 (upper)
-  , encAnd   t1 t1 t6                            -- 30C: and t1, t1, t6 (lo_lo)
-  , encAdd   t1 t1 t2                            -- 310: add t1, t1, t2 (s1)
-  , encAdd   t1 t1 t4                            -- 314: add t1, t1, t4 (s2)
-  , encSrli  t2 t1 61#6                          -- 318: srli t2, t1, 61
-  , encAnd   t1 t1 t6                            -- 31C: and t1, t1, t6
-  , encAdd   t1 t1 t2                            -- 320: add t1, t1, t2 (folded)
-  , encBltu  t1 t6 8#13                          -- 324: bltu t1, t6, +8
-  , encSub   t1 t1 t6                            -- 328: sub t1, t1, t6 (computed_tag)
-  , encBne   t1 t0 76#13                         -- 32C: bne t1, t0, +76 (-> 0x378 verify_reject)
-  , encLui   t0 0x10000#20                       -- 330: lui t0, 0x10000 (UART0)
-  , encAddi  t1 x0 0x04D#12                      -- 334: addi t1, x0, 'M'
-  , encSb    t0 t1 0#12                          -- 338: sb 'M'
-  , encAddi  t1 x0 0x041#12                      -- 33C: addi t1, x0, 'A'
-  , encSb    t0 t1 0#12                          -- 340: sb 'A'
-  , encAddi  t1 x0 0x043#12                      -- 344: addi t1, x0, 'C'
-  , encSb    t0 t1 0#12                          -- 348: sb 'C'
-  , encAddi  t1 x0 0x05F#12                      -- 34C: addi t1, x0, '_'
-  , encSb    t0 t1 0#12                          -- 350: sb '_'
-  , encAddi  a0 x0 1#12                          -- 354: addi a0, x0, 1 (MAC valid)
-  , encAddi  t0 x0 0#12                          -- 358: scrub t0
-  , encAddi  t1 x0 0#12                          -- 35C: scrub t1
-  , encAddi  t2 x0 0#12                          -- 360: scrub t2
-  , encAddi  t3 x0 0#12                          -- 364: scrub t3
-  , encAddi  t4 x0 0#12                          -- 368: scrub t4
-  , encAddi  t5 x0 0#12                          -- 36C: scrub t5
-  , encAddi  t6 x0 0#12                          -- 370: scrub t6
-  , encMret                                      -- 374: mret -> Domain B
-    -- verify_reject (0x378)
-  , encLui   t0 0x10000#20                       -- 378: lui t0, 0x10000 (UART0)
-  , encAddi  t1 x0 0x052#12                      -- 37C: addi t1, x0, 'R'
-  , encSb    t0 t1 0#12                          -- 380: sb 'R'
-  , encAddi  t1 x0 0x045#12                      -- 384: addi t1, x0, 'E'
-  , encSb    t0 t1 0#12                          -- 388: sb 'E'
-  , encAddi  t1 x0 0x04A#12                      -- 38C: addi t1, x0, 'J'
-  , encSb    t0 t1 0#12                          -- 390: sb 'J'
-  , encAddi  t1 x0 0x05F#12                      -- 394: addi t1, x0, '_'
-  , encSb    t0 t1 0#12                          -- 398: sb '_'
-  , encAddi  a0 x0 0#12                          -- 39C: addi a0, x0, 0 (MAC rejected)
-  , encAddi  t0 x0 0#12                          -- 3A0: scrub t0
-  , encAddi  t1 x0 0#12                          -- 3A4: scrub t1
-  , encAddi  t2 x0 0#12                          -- 3A8: scrub t2
-  , encAddi  t3 x0 0#12                          -- 3AC: scrub t3
-  , encAddi  t4 x0 0#12                          -- 3B0: scrub t4
-  , encAddi  t5 x0 0#12                          -- 3B4: scrub t5
-  , encAddi  t6 x0 0#12                          -- 3B8: scrub t6
-  , encMret                                      -- 3BC: mret -> Domain B
-    -- eperm (0x3C0)
-  , encCsrrs t0 x0 CSR_MEPC                      -- 3C0: csrrs t0, mepc, x0
-  , encAddi  t0 t0 4#12                          -- 3C4: addi t0, t0, 4
-  , encCsrrw x0 t0 CSR_MEPC                      -- 3C8: csrrw x0, mepc, t0
-  , encAddi  a0 x0 0xFFF#12                      -- 3CC: addi a0, x0, -1 (EPERM)
-  , encAddi  t0 x0 0#12                          -- 3D0: scrub t0
-  , encAddi  t1 x0 0#12                          -- 3D4: scrub t1
-  , encMret                                      -- 3D8: mret
-    -- check_page_fault (0x3DC)
-  , encAddi  t1 x0 13#12                         -- 3DC: addi t1, x0, 13 (CAUSE_LOAD_PAGE_FAULT)
-  , encBne   t0 t1 64#13                         -- 3E0: bne t0, t1, +64 (-> 0x420 check_access_fault)
-  , encCsrrs t0 x0 CSR_MEPC                      -- 3E4: csrrs t0, mepc, x0
-  , encAddi  t0 t0 4#12                          -- 3E8: addi t0, t0, 4
-  , encCsrrw x0 t0 CSR_MEPC                      -- 3EC: csrrw x0, mepc, t0
-  , encLui   t0 0x10000#20                       -- 3F0: lui t0, 0x10000 (UART0)
-  , encAddi  t1 x0 0x04D#12                      -- 3F4: addi t1, x0, 'M'
-  , encSb    t0 t1 0#12                          -- 3F8: sb 'M'
-  , encAddi  t1 x0 0x04D#12                      -- 3FC: addi t1, x0, 'M'
-  , encSb    t0 t1 0#12                          -- 400: sb 'M'
-  , encAddi  t1 x0 0x055#12                      -- 404: addi t1, x0, 'U'
-  , encSb    t0 t1 0#12                          -- 408: sb 'U'
-  , encAddi  t1 x0 0x05F#12                      -- 40C: addi t1, x0, '_'
-  , encSb    t0 t1 0#12                          -- 410: sb '_'
-  , encAddi  t0 x0 0#12                          -- 414: scrub t0
-  , encAddi  t1 x0 0#12                          -- 418: scrub t1
-  , encMret                                      -- 41C: mret -> Domain B
-    -- check_access_fault (0x420)
-  , encAddi  t1 x0 5#12                          -- 420: addi t1, x0, 5 (CAUSE_LOAD_FAULT)
-  , encBne   t0 t1 32#13                         -- 424: bne t0, t1, +32 (-> 0x444 halt_loop)
-  , encLui   t0 0x10000#20                       -- 428: lui t0, 0x10000 (UART0)
-  , encAddi  t1 x0 0x04F#12                      -- 42C: addi t1, x0, 'O'
-  , encSb    t0 t1 0#12                          -- 430: sb 'O'
-  , encAddi  t1 x0 0x04B#12                      -- 434: addi t1, x0, 'K'
-  , encSb    t0 t1 0#12                          -- 438: sb 'K'
-  , encAddi  t1 x0 0x00A#12                      -- 43C: addi t1, x0, '\n'
-  , encSb    t0 t1 0#12                          -- 440: sb '\n'
-    -- halt_loop (0x444)
-  , encWfi                                       -- 444: wfi
-  , encJalBack4                                  -- 448: jal x0, -4
+  , encBne   a7 t1 312#13                        -- 1D4: bne a7, t1, +312 (-> 0x30C check_verify_mac)
+  , encCsrrs t0 x0 CSR_SATP                      -- 1D8: csrrs t0, satp, x0
+  , encAndi  t0 t0 1#12                          -- 1DC: andi t0, t0, 1 (0 iff caller is Domain A, 1 iff Domain B)
+  , encBne   t0 x0 568#13                        -- 1E0: bne t0, x0, +568 (-> 0x418 eperm) (only Domain A may send)
+  , encAuipc t0 1#20                             -- 1E4: auipc t0, 1
+  , encAddi  t0 t0 0xE1C#12                      -- 1E8: addi t0, t0, -484 (t0 = 0x8000_1000)
+  , encLd    t3 t0 32#12                         -- 1EC: ld t3, 32(t0) (k1)
+  , encLd    t4 t0 40#12                         -- 1F0: ld t4, 40(t0) (k2)
+  , encAddi  t5 a0 0#12                          -- 1F4: addi t5, a0, 0 (msg)
+  , encAddi  t6 x0 0xFFF#12                      -- 1F8: addi t6, x0, -1
+  , encSrli  t6 t6 3#6                           -- 1FC: srli t6, t6, 3 (P61 = 2^61 - 1)
+  , encMul   t1 t3 t5                            -- 200: mul t1, t3, t5 (lo)
+  , encMulhu t2 t3 t5                            -- 204: mulhu t2, t3, t5 (hi)
+  , encSlli  t2 t2 3#6                           -- 208: slli t2, t2, 3
+  , encSrli  t5 t1 61#6                          -- 20C: srli t5, t1, 61
+  , encOr    t2 t2 t5                            -- 210: or t2, t2, t5 (upper)
+  , encAnd   t1 t1 t6                            -- 214: and t1, t1, t6 (lo_lo)
+  , encAdd   t1 t1 t2                            -- 218: add t1, t1, t2 (s1)
+  , encAdd   t1 t1 t4                            -- 21C: add t1, t1, t4 (s2 = s1 + k2)
+  , encSrli  t2 t1 61#6                          -- 220: srli t2, t1, 61
+  , encAnd   t1 t1 t6                            -- 224: and t1, t1, t6
+  , encAdd   t1 t1 t2                            -- 228: add t1, t1, t2 (folded)
+  , encBltu  t1 t6 8#13                          -- 22C: bltu t1, t6, +8
+  , encSub   t1 t1 t6                            -- 230: sub t1, t1, t6 (canonical mod P61)
+  , encSd    t0 a0 64#12                         -- 234: sd a0, 64(t0) (mem[0x8000_1040] = msg)
+  , encSd    t0 t1 72#12                         -- 238: sd t1, 72(t0) (mem[0x8000_1048] = tag)
+  , encLui   t0 0x10000#20                       -- 23C: lui t0, 0x10000 (UART0)
+  , encAddi  t1 x0 0x049#12                      -- 240: addi t1, x0, 'I'
+  , encSb    t0 t1 0#12                          -- 244: sb 'I'
+  , encAddi  t1 x0 0x050#12                      -- 248: addi t1, x0, 'P'
+  , encSb    t0 t1 0#12                          -- 24C: sb 'P'
+  , encAddi  t1 x0 0x043#12                      -- 250: addi t1, x0, 'C'
+  , encSb    t0 t1 0#12                          -- 254: sb 'C'
+  , encAddi  t1 x0 0x05F#12                      -- 258: addi t1, x0, '_'
+  , encSb    t0 t1 0#12                          -- 25C: sb '_'
+  , encAddi  t0 x0 8#12                          -- 260: addi t0, x0, 8
+  , encSlli  t0 t0 16#6                          -- 264: slli t0, t0, 16
+  , encOri   t0 t0 2#12                          -- 268: ori t0, t0, 2 (ASID=2)
+  , encSlli  t0 t0 44#6                          -- 26C: slli t0, t0, 44
+  , encLui   t1 0x00080#20                       -- 270: lui t1, 0x00080
+  , encOri   t1 t1 0x00B#12                      -- 274: ori t1, t1, 0xB (PPN=0x8000B)
+  , encOr    t0 t0 t1                            -- 278: or t0, t0, t1 (SATP_DOMB)
+  , encCsrrw x0 t0 CSR_SATP                      -- 27C: csrrw x0, satp, t0
+  , encSfenceVma x0 x0                           -- 280: sfence.vma x0, x0
+  , encLui   t0 4#20                             -- 284: lui t0, 4 (VA 0x4000)
+  , encCsrrw x0 t0 CSR_MEPC                      -- 288: csrrw x0, mepc, t0
+  , encAddi  t0 x0 0#12                          -- 28C: scrub t0
+  , encAddi  t1 x0 0#12                          -- 290: scrub t1
+  , encAddi  t2 x0 0#12                          -- 294: scrub t2
+  , encAddi  t3 x0 0#12                          -- 298: scrub t3
+  , encAddi  t4 x0 0#12                          -- 29C: scrub t4
+  , encAddi  t5 x0 0#12                          -- 2A0: scrub t5
+  , encAddi  t6 x0 0#12                          -- 2A4: scrub t6
+  , encAddi  a0 x0 0#12                          -- 2A8: scrub a0
+  , encAddi  a1 x0 0#12                          -- 2AC: scrub a1
+  , encAddi  a2 x0 0#12                          -- 2B0: scrub a2
+  , encAddi  a3 x0 0#12                          -- 2B4: scrub a3
+  , encAddi  a4 x0 0#12                          -- 2B8: scrub a4
+  , encAddi  a5 x0 0#12                          -- 2BC: scrub a5
+  , encAddi  a6 x0 0#12                          -- 2C0: scrub a6
+  , encAddi  a7 x0 0#12                          -- 2C4: scrub a7
+  , encAddi  ra x0 0#12                          -- 2C8: scrub ra
+  , encAddi  sp x0 0#12                          -- 2CC: scrub sp
+  , encAddi  gp x0 0#12                          -- 2D0: scrub gp
+  , encAddi  tp x0 0#12                          -- 2D4: scrub tp
+  , encAddi  s0 x0 0#12                          -- 2D8: scrub s0
+  , encAddi  s1 x0 0#12                          -- 2DC: scrub s1
+  , encAddi  s2 x0 0#12                          -- 2E0: scrub s2
+  , encAddi  s3 x0 0#12                          -- 2E4: scrub s3
+  , encAddi  s4 x0 0#12                          -- 2E8: scrub s4
+  , encAddi  s5 x0 0#12                          -- 2EC: scrub s5
+  , encAddi  s6 x0 0#12                          -- 2F0: scrub s6
+  , encAddi  s7 x0 0#12                          -- 2F4: scrub s7
+  , encAddi  s8 x0 0#12                          -- 2F8: scrub s8
+  , encAddi  s9 x0 0#12                          -- 2FC: scrub s9
+  , encAddi  s10 x0 0#12                         -- 300: scrub s10
+  , encAddi  s11 x0 0#12                         -- 304: scrub s11
+  , encMret                                      -- 308: mret -> Domain B (VA 0x4000, ASID 2)
+    -- check_verify_mac (0x30C)
+  , encAddi  t1 x0 4#12                          -- 30C: addi t1, x0, 4 (SYS_IPC_VERIFY_MAC)
+  , encBne   a7 t1 264#13                        -- 310: bne a7, t1, +264 (-> 0x418 eperm)
+  , encCsrrs t0 x0 CSR_SATP                      -- 314: csrrs t0, satp, x0
+  , encAndi  t0 t0 1#12                          -- 318: andi t0, t0, 1 (0 iff caller is Domain A, 1 iff Domain B)
+  , encBeq   t0 x0 252#13                        -- 31C: beq t0, x0, +252 (-> 0x418 eperm) (only Domain B may verify)
+  , encCsrrs t0 x0 CSR_MEPC                      -- 320: csrrs t0, mepc, x0
+  , encAddi  t0 t0 4#12                          -- 324: addi t0, t0, 4
+  , encCsrrw x0 t0 CSR_MEPC                      -- 328: csrrw x0, mepc, t0
+  , encAuipc t0 1#20                             -- 32C: auipc t0, 1
+  , encAddi  t0 t0 0xCD4#12                      -- 330: addi t0, t0, -812 (t0 = 0x8000_1000)
+  , encLd    t3 t0 32#12                         -- 334: ld t3, 32(t0) (k1)
+  , encLd    t4 t0 40#12                         -- 338: ld t4, 40(t0) (k2)
+  , encLd    t5 t0 64#12                         -- 33C: ld t5, 64(t0) (stored_msg)
+  , encXor   t5 t5 a0                            -- 340: xor t5, t5, a0 (cand_msg = msg ^ mask)
+  , encLd    t0 t0 72#12                         -- 344: ld t0, 72(t0) (stored_tag)
+  , encAddi  t6 x0 0xFFF#12                      -- 348: addi t6, x0, -1
+  , encSrli  t6 t6 3#6                           -- 34C: srli t6, t6, 3 (P61)
+  , encMul   t1 t3 t5                            -- 350: mul t1, t3, t5 (lo)
+  , encMulhu t2 t3 t5                            -- 354: mulhu t2, t3, t5 (hi)
+  , encSlli  t2 t2 3#6                           -- 358: slli t2, t2, 3
+  , encSrli  t5 t1 61#6                          -- 35C: srli t5, t1, 61
+  , encOr    t2 t2 t5                            -- 360: or t2, t2, t5 (upper)
+  , encAnd   t1 t1 t6                            -- 364: and t1, t1, t6 (lo_lo)
+  , encAdd   t1 t1 t2                            -- 368: add t1, t1, t2 (s1)
+  , encAdd   t1 t1 t4                            -- 36C: add t1, t1, t4 (s2)
+  , encSrli  t2 t1 61#6                          -- 370: srli t2, t1, 61
+  , encAnd   t1 t1 t6                            -- 374: and t1, t1, t6
+  , encAdd   t1 t1 t2                            -- 378: add t1, t1, t2 (folded)
+  , encBltu  t1 t6 8#13                          -- 37C: bltu t1, t6, +8
+  , encSub   t1 t1 t6                            -- 380: sub t1, t1, t6 (computed_tag)
+  , encBne   t1 t0 76#13                         -- 384: bne t1, t0, +76 (-> 0x3D0 verify_reject)
+  , encLui   t0 0x10000#20                       -- 388: lui t0, 0x10000 (UART0)
+  , encAddi  t1 x0 0x04D#12                      -- 38C: addi t1, x0, 'M'
+  , encSb    t0 t1 0#12                          -- 390: sb 'M'
+  , encAddi  t1 x0 0x041#12                      -- 394: addi t1, x0, 'A'
+  , encSb    t0 t1 0#12                          -- 398: sb 'A'
+  , encAddi  t1 x0 0x043#12                      -- 39C: addi t1, x0, 'C'
+  , encSb    t0 t1 0#12                          -- 3A0: sb 'C'
+  , encAddi  t1 x0 0x05F#12                      -- 3A4: addi t1, x0, '_'
+  , encSb    t0 t1 0#12                          -- 3A8: sb '_'
+  , encAddi  a0 x0 1#12                          -- 3AC: addi a0, x0, 1 (MAC valid)
+  , encAddi  t0 x0 0#12                          -- 3B0: scrub t0
+  , encAddi  t1 x0 0#12                          -- 3B4: scrub t1
+  , encAddi  t2 x0 0#12                          -- 3B8: scrub t2
+  , encAddi  t3 x0 0#12                          -- 3BC: scrub t3
+  , encAddi  t4 x0 0#12                          -- 3C0: scrub t4
+  , encAddi  t5 x0 0#12                          -- 3C4: scrub t5
+  , encAddi  t6 x0 0#12                          -- 3C8: scrub t6
+  , encMret                                      -- 3CC: mret -> Domain B
+    -- verify_reject (0x3D0)
+  , encLui   t0 0x10000#20                       -- 3D0: lui t0, 0x10000 (UART0)
+  , encAddi  t1 x0 0x052#12                      -- 3D4: addi t1, x0, 'R'
+  , encSb    t0 t1 0#12                          -- 3D8: sb 'R'
+  , encAddi  t1 x0 0x045#12                      -- 3DC: addi t1, x0, 'E'
+  , encSb    t0 t1 0#12                          -- 3E0: sb 'E'
+  , encAddi  t1 x0 0x04A#12                      -- 3E4: addi t1, x0, 'J'
+  , encSb    t0 t1 0#12                          -- 3E8: sb 'J'
+  , encAddi  t1 x0 0x05F#12                      -- 3EC: addi t1, x0, '_'
+  , encSb    t0 t1 0#12                          -- 3F0: sb '_'
+  , encAddi  a0 x0 0#12                          -- 3F4: addi a0, x0, 0 (MAC rejected)
+  , encAddi  t0 x0 0#12                          -- 3F8: scrub t0
+  , encAddi  t1 x0 0#12                          -- 3FC: scrub t1
+  , encAddi  t2 x0 0#12                          -- 400: scrub t2
+  , encAddi  t3 x0 0#12                          -- 404: scrub t3
+  , encAddi  t4 x0 0#12                          -- 408: scrub t4
+  , encAddi  t5 x0 0#12                          -- 40C: scrub t5
+  , encAddi  t6 x0 0#12                          -- 410: scrub t6
+  , encMret                                      -- 414: mret -> Domain B
+    -- eperm (0x418)
+  , encCsrrs t0 x0 CSR_MEPC                      -- 418: csrrs t0, mepc, x0
+  , encAddi  t0 t0 4#12                          -- 41C: addi t0, t0, 4
+  , encCsrrw x0 t0 CSR_MEPC                      -- 420: csrrw x0, mepc, t0
+  , encAddi  a0 x0 0xFFF#12                      -- 424: addi a0, x0, -1 (EPERM)
+  , encAddi  t0 x0 0#12                          -- 428: scrub t0
+  , encAddi  t1 x0 0#12                          -- 42C: scrub t1
+  , encMret                                      -- 430: mret
+    -- check_page_fault (0x434)
+  , encAddi  t1 x0 13#12                         -- 434: addi t1, x0, 13 (CAUSE_LOAD_PAGE_FAULT)
+  , encBne   t0 t1 64#13                         -- 438: bne t0, t1, +64 (-> 0x478 check_access_fault)
+  , encCsrrs t0 x0 CSR_MEPC                      -- 43C: csrrs t0, mepc, x0
+  , encAddi  t0 t0 4#12                          -- 440: addi t0, t0, 4
+  , encCsrrw x0 t0 CSR_MEPC                      -- 444: csrrw x0, mepc, t0
+  , encLui   t0 0x10000#20                       -- 448: lui t0, 0x10000 (UART0)
+  , encAddi  t1 x0 0x04D#12                      -- 44C: addi t1, x0, 'M'
+  , encSb    t0 t1 0#12                          -- 450: sb 'M'
+  , encAddi  t1 x0 0x04D#12                      -- 454: addi t1, x0, 'M'
+  , encSb    t0 t1 0#12                          -- 458: sb 'M'
+  , encAddi  t1 x0 0x055#12                      -- 45C: addi t1, x0, 'U'
+  , encSb    t0 t1 0#12                          -- 460: sb 'U'
+  , encAddi  t1 x0 0x05F#12                      -- 464: addi t1, x0, '_'
+  , encSb    t0 t1 0#12                          -- 468: sb '_'
+  , encAddi  t0 x0 0#12                          -- 46C: scrub t0
+  , encAddi  t1 x0 0#12                          -- 470: scrub t1
+  , encMret                                      -- 474: mret -> Domain B
+    -- check_access_fault (0x478)
+  , encAddi  t1 x0 5#12                          -- 478: addi t1, x0, 5 (CAUSE_LOAD_FAULT)
+  , encBne   t0 t1 32#13                         -- 47C: bne t0, t1, +32 (-> 0x49C halt_loop)
+  , encLui   t0 0x10000#20                       -- 480: lui t0, 0x10000 (UART0)
+  , encAddi  t1 x0 0x04F#12                      -- 484: addi t1, x0, 'O'
+  , encSb    t0 t1 0#12                          -- 488: sb 'O'
+  , encAddi  t1 x0 0x04B#12                      -- 48C: addi t1, x0, 'K'
+  , encSb    t0 t1 0#12                          -- 490: sb 'K'
+  , encAddi  t1 x0 0x00A#12                      -- 494: addi t1, x0, '\n'
+  , encSb    t0 t1 0#12                          -- 498: sb '\n'
+    -- halt_loop (0x49C)
+  , encWfi                                       -- 49C: wfi
+  , encJalBack4                                  -- 4A0: jal x0, -4
   ]
 
-/-- Stage-3 Superoptimized M-Mode ROM (193 RV64GC instructions / 772 bytes — `-29.8%` smaller). -/
+/-- Stage-3 Superoptimized M-Mode ROM (214 RV64GC instructions / 856 bytes — `-27.9%` smaller). -/
 def bootStage3SuperoptRom : List (BitVec 32) :=
   [ encAuipc t0 8#20                             -- 000: auipc t0, 8 (t0 = 0x8000_8000 exact at reset PC!)
   , encLui   t2 1#20                             -- 004: lui t2, 1 (t2 = 0x1000 page stride)
@@ -1057,126 +1096,148 @@ def bootStage3SuperoptRom : List (BitVec 32) :=
     -- trap_handler (0x148)
   , encCsrrs t0 x0 CSR_MCAUSE                    -- 148: csrrs t0, mcause, x0
   , encAddi  t0 t0 0xFF8#12                      -- 14C: addi t0, t0, -8 (0 iff ECALL_U, +5 iff PF, -3 iff AF)
-  , encBne   t0 x0 272#13                        -- 150: bne t0, x0, +272 (-> 0x260 check_faults)
-    -- ecall_vault_auipc (0x154)
-  , encAuipc t0 1#20                             -- 154: auipc t0, 1 (shared ECALL Vault ptr)
-  , encLd    t3 t0 0xECC#12                      -- 158: ld t3, -308(t0) (0x8000_1020)
-  , encLd    t4 t0 0xED4#12                      -- 15C: ld t4, -300(t0) (0x8000_1028)
+  , encBne   t0 x0 356#13                        -- 150: bne t0, x0, +356 (-> 0x2B4 check_faults)
+    -- ecall_dispatch (0x154)
+  , encCsrrs t2 x0 CSR_MEPC                      -- 154: csrrs t2, mepc, x0
+  , encAddi  t2 t2 4#12                          -- 158: addi t2, t2, 4
+  , encCsrrw x0 t2 CSR_MEPC                      -- 15C: csrrw x0, mepc, t2 (a refused call returns here too)
   , encAddi  t1 a7 0xFFD#12                      -- 160: addi t1, a7, -3 (0 iff SEND_MAC, 1 iff VERIFY_MAC)
-  , encBne   t1 x0 108#13                        -- 164: bne t1, x0, +108 (-> 0x1D0 check_verify_mac)
-  , encAddi  t5 a0 0#12                          -- 168: addi t5, a0, 0 (msg)
-  , encJal   ra 344#21                           -- 16C: jal ra, +344 (-> 0x2C4 wc_mac61) (t1 = wcMac61(k1, k2, msg))
-  , encSd    t0 a0 0xEEC#12                      -- 170: sd a0, -276(t0) (0x8000_1040)
-  , encSd    t0 t1 0xEF4#12                      -- 174: sd t1, -268(t0) (0x8000_1048)
-  , encLui   t0 0x10000#20                       -- 178: lui t0, 0x10000 (UART0)
-  , encAddi  t1 x0 0x049#12                      -- 17C: addi t1, x0, 'I'
-  , encSb    t0 t1 0#12                          -- 180: sb 'I'
-  , encAddi  t1 x0 0x050#12                      -- 184: addi t1, x0, 'P'
-  , encSb    t0 t1 0#12                          -- 188: sb 'P'
-  , encAddi  t1 x0 0x043#12                      -- 18C: addi t1, x0, 'C'
-  , encSb    t0 t1 0#12                          -- 190: sb 'C'
-  , encAddi  t1 x0 0x05F#12                      -- 194: addi t1, x0, '_'
-  , encSb    t0 t1 0#12                          -- 198: sb '_'
-  , encLui   t0 0x80002#20                       -- 19C: lui t0, 0x80002
-  , encSlli  t0 t0 32#6                          -- 1A0: slli t0, t0, 32 (MODE=8 | ASID=2)
-  , encLui   t1 0x00080#20                       -- 1A4: lui t1, 0x00080
-  , encOr    t0 t0 t1                            -- 1A8: or t0, t0, t1
-  , encOri   t0 t0 0x00B#12                      -- 1AC: ori t0, t0, 0xB (SATP_DOMB = 0x8000_2000_0008_000B)
-  , encCsrrw x0 t0 CSR_SATP                      -- 1B0: csrrw x0, satp, t0
-  , encSfenceVma x0 x0                           -- 1B4: sfence.vma x0, x0
-  , encLui   t0 4#20                             -- 1B8: lui t0, 4 (VA 0x4000)
-  , encCsrrw x0 t0 CSR_MEPC                      -- 1BC: csrrw x0, mepc, t0
-  , encAddi  a0 x0 0#12                          -- 1C0: scrub a0
-  , encAddi  a1 x0 0#12                          -- 1C4: scrub a1
-  , encAddi  a7 x0 0#12                          -- 1C8: scrub a7
-  , encJal   x0 104#21                           -- 1CC: jal x0, +104 (-> 0x234 scrub_ret)
-    -- check_verify_mac (0x1D0)
-  , encCsrrs t2 x0 CSR_MEPC                      -- 1D0: csrrs t2, mepc, x0
-  , encAddi  t2 t2 4#12                          -- 1D4: addi t2, t2, 4
-  , encCsrrw x0 t2 CSR_MEPC                      -- 1D8: csrrw x0, mepc, t2
-  , encAddi  t1 t1 0xFFF#12                      -- 1DC: addi t1, t1, -1 (0 iff a7 == 4)
-  , encBne   t1 x0 120#13                        -- 1E0: bne t1, x0, +120 (-> 0x258 eperm)
-  , encLd    t5 t0 0xEEC#12                      -- 1E4: ld t5, -276(t0) (0x8000_1040)
-  , encXor   t5 t5 a0                            -- 1E8: xor t5, t5, a0 (cand_msg = msg ^ mask)
-  , encLd    t0 t0 0xEF4#12                      -- 1EC: ld t0, -268(t0) (0x8000_1048)
-  , encJal   ra 212#21                           -- 1F0: jal ra, +212 (-> 0x2C4 wc_mac61) (t1 = computed_tag)
-  , encBne   t1 t0 20#13                         -- 1F4: bne t1, t0, +20 (-> 0x208 verify_reject)
-  , encAddi  a0 x0 1#12                          -- 1F8: addi a0, x0, 1 (MAC valid)
-  , encLui   t2 0x5F434#20                       -- 1FC: lui t2, 0x5F434
-  , encAddi  t2 t2 0x14D#12                      -- 200: addi t2, t2, 0x14D ('MAC_')
-  , encJal   x0 16#21                            -- 204: jal x0, +16 (-> 0x214 uart_put4_scrub)
-    -- verify_reject (0x208)
-  , encAddi  a0 x0 0#12                          -- 208: addi a0, x0, 0 (MAC rejected)
-  , encLui   t2 0x5F4A4#20                       -- 20C: lui t2, 0x5F4A4
-  , encAddi  t2 t2 0x552#12                      -- 210: addi t2, t2, 0x552 ('REJ_')
-    -- uart_put4_scrub (0x214)
-  , encLui   t1 0x10000#20                       -- 214: lui t1, 0x10000 (UART0)
-  , encSb    t1 t2 0#12                          -- 218: sb byte 0
-  , encSrli  t2 t2 8#6                           -- 21C: srli t2, t2, 8
-  , encSb    t1 t2 0#12                          -- 220: sb byte 1
-  , encSrli  t2 t2 8#6                           -- 224: srli t2, t2, 8
-  , encSb    t1 t2 0#12                          -- 228: sb byte 2
-  , encSrli  t2 t2 8#6                           -- 22C: srli t2, t2, 8
-  , encSb    t1 t2 0#12                          -- 230: sb byte 3
-    -- scrub_ret (0x234)
-  , encAddi  t3 x0 0#12                          -- 234: scrub t3
-  , encAddi  t4 x0 0#12                          -- 238: scrub t4
-  , encAddi  t5 x0 0#12                          -- 23C: scrub t5
-  , encAddi  t6 x0 0#12                          -- 240: scrub t6
-    -- scrub_short (0x244)
-  , encAddi  ra x0 0#12                          -- 244: scrub ra
-  , encAddi  t0 x0 0#12                          -- 248: scrub t0
-  , encAddi  t1 x0 0#12                          -- 24C: scrub t1
-  , encAddi  t2 x0 0#12                          -- 250: scrub t2
-  , encMret                                      -- 254: mret
-    -- eperm (0x258)
-  , encAddi  a0 x0 0xFFF#12                      -- 258: addi a0, x0, -1 (EPERM)
-  , encJal   x0 (-40#21)                         -- 25C: jal x0, -40 (-> 0x234 scrub_ret)
-    -- check_faults (0x260)
-  , encAddi  t0 t0 0xFFB#12                      -- 260: addi t0, t0, -5 (0 iff PF mcause=13, -8 iff AF mcause=5)
-  , encBne   t0 x0 52#13                         -- 264: bne t0, x0, +52 (-> 0x298 check_access_fault)
-  , encCsrrs t0 x0 CSR_MEPC                      -- 268: csrrs t0, mepc, x0
-  , encAddi  t0 t0 4#12                          -- 26C: addi t0, t0, 4
-  , encCsrrw x0 t0 CSR_MEPC                      -- 270: csrrw x0, mepc, t0
-  , encLui   t0 0x10000#20                       -- 274: lui t0, 0x10000 (UART0)
-  , encAddi  t1 x0 0x04D#12                      -- 278: addi t1, x0, 'M'
-  , encSb    t0 t1 0#12                          -- 27C: sb 'M'
-  , encSb    t0 t1 0#12                          -- 280: sb 'M' (reused!)
-  , encAddi  t1 x0 0x055#12                      -- 284: addi t1, x0, 'U'
-  , encSb    t0 t1 0#12                          -- 288: sb 'U'
-  , encAddi  t1 x0 0x05F#12                      -- 28C: addi t1, x0, '_'
-  , encSb    t0 t1 0#12                          -- 290: sb '_'
-  , encJal   x0 (-80#21)                         -- 294: jal x0, -80 (-> 0x244 scrub_short)
-    -- check_access_fault (0x298)
-  , encAddi  t0 t0 8#12                          -- 298: addi t0, t0, 8 (0 iff AF mcause=5)
-  , encBne   t0 x0 32#13                         -- 29C: bne t0, x0, +32 (-> 0x2BC halt_loop)
-  , encLui   t1 0x10000#20                       -- 2A0: lui t1, 0x10000 (UART0)
-  , encAddi  t2 x0 0x04F#12                      -- 2A4: addi t2, x0, 'O'
-  , encSb    t1 t2 0#12                          -- 2A8: sb 'O'
-  , encAddi  t2 x0 0x04B#12                      -- 2AC: addi t2, x0, 'K'
-  , encSb    t1 t2 0#12                          -- 2B0: sb 'K'
-  , encAddi  t2 x0 0x00A#12                      -- 2B4: addi t2, x0, '\n'
-  , encSb    t1 t2 0#12                          -- 2B8: sb '\n'
-    -- halt_loop (0x2BC)
-  , encWfi                                       -- 2BC: wfi
-  , encJalBack4                                  -- 2C0: jal x0, -4
-    -- wc_mac61 (0x2C4)
-  , encAddi  t6 x0 0xFFF#12                      -- 2C4: addi t6, x0, -1
-  , encSrli  t6 t6 3#6                           -- 2C8: srli t6, t6, 3 (P61 = 2^61 - 1)
-  , encMul   t1 t3 t5                            -- 2CC: mul t1, t3, t5 (lo)
-  , encMulhu t2 t3 t5                            -- 2D0: mulhu t2, t3, t5 (hi)
-  , encSlli  t2 t2 3#6                           -- 2D4: slli t2, t2, 3
-  , encSrli  t5 t1 61#6                          -- 2D8: srli t5, t1, 61
-  , encOr    t2 t2 t5                            -- 2DC: or t2, t2, t5 (upper)
-  , encAnd   t1 t1 t6                            -- 2E0: and t1, t1, t6 (lo_lo)
-  , encAdd   t1 t1 t2                            -- 2E4: add t1, t1, t2 (s1)
-  , encAdd   t1 t1 t4                            -- 2E8: add t1, t1, t4 (s2)
-  , encSrli  t2 t1 61#6                          -- 2EC: srli t2, t1, 61
-  , encAnd   t1 t1 t6                            -- 2F0: and t1, t1, t6
-  , encAdd   t1 t1 t2                            -- 2F4: add t1, t1, t2 (folded)
-  , encBltu  t1 t6 8#13                          -- 2F8: bltu t1, t6, +8
-  , encSub   t1 t1 t6                            -- 2FC: sub t1, t1, t6 (canonical mod P61)
-  , encJalr  x0 ra 0#12                          -- 300: jalr x0, ra, 0 (ret)
+  , encCsrrs t2 x0 CSR_SATP                      -- 164: csrrs t2, satp, x0
+  , encAndi  t2 t2 1#12                          -- 168: andi t2, t2, 1 (0 iff caller is Domain A, 1 iff Domain B)
+  , encBne   t1 t2 320#13                        -- 16C: bne t1, t2, +320 (-> 0x2AC eperm) (A may only send, B may only verify)
+    -- ecall_vault_auipc (0x170)
+  , encAuipc t0 1#20                             -- 170: auipc t0, 1 (shared ECALL Vault ptr)
+  , encLd    t3 t0 0xEB0#12                      -- 174: ld t3, -336(t0) (0x8000_1020)
+  , encLd    t4 t0 0xEB8#12                      -- 178: ld t4, -328(t0) (0x8000_1028)
+  , encBne   t1 x0 188#13                        -- 17C: bne t1, x0, +188 (-> 0x238 check_verify_mac)
+  , encAddi  t5 a0 0#12                          -- 180: addi t5, a0, 0 (msg)
+  , encJal   ra 404#21                           -- 184: jal ra, +404 (-> 0x318 wc_mac61) (t1 = wcMac61(k1, k2, msg))
+  , encSd    t0 a0 0xED0#12                      -- 188: sd a0, -304(t0) (0x8000_1040)
+  , encSd    t0 t1 0xED8#12                      -- 18C: sd t1, -296(t0) (0x8000_1048)
+  , encLui   t0 0x10000#20                       -- 190: lui t0, 0x10000 (UART0)
+  , encAddi  t1 x0 0x049#12                      -- 194: addi t1, x0, 'I'
+  , encSb    t0 t1 0#12                          -- 198: sb 'I'
+  , encAddi  t1 x0 0x050#12                      -- 19C: addi t1, x0, 'P'
+  , encSb    t0 t1 0#12                          -- 1A0: sb 'P'
+  , encAddi  t1 x0 0x043#12                      -- 1A4: addi t1, x0, 'C'
+  , encSb    t0 t1 0#12                          -- 1A8: sb 'C'
+  , encAddi  t1 x0 0x05F#12                      -- 1AC: addi t1, x0, '_'
+  , encSb    t0 t1 0#12                          -- 1B0: sb '_'
+  , encLui   t0 0x80002#20                       -- 1B4: lui t0, 0x80002
+  , encSlli  t0 t0 32#6                          -- 1B8: slli t0, t0, 32 (MODE=8 | ASID=2)
+  , encLui   t1 0x00080#20                       -- 1BC: lui t1, 0x00080
+  , encOr    t0 t0 t1                            -- 1C0: or t0, t0, t1
+  , encOri   t0 t0 0x00B#12                      -- 1C4: ori t0, t0, 0xB (SATP_DOMB = 0x8000_2000_0008_000B)
+  , encCsrrw x0 t0 CSR_SATP                      -- 1C8: csrrw x0, satp, t0
+  , encSfenceVma x0 x0                           -- 1CC: sfence.vma x0, x0
+  , encLui   t0 4#20                             -- 1D0: lui t0, 4 (VA 0x4000)
+  , encCsrrw x0 t0 CSR_MEPC                      -- 1D4: csrrw x0, mepc, t0
+  , encAddi  a0 x0 0#12                          -- 1D8: scrub a0
+  , encAddi  a1 x0 0#12                          -- 1DC: scrub a1
+  , encAddi  a7 x0 0#12                          -- 1E0: scrub a7
+  , encAddi  sp x0 0#12                          -- 1E4: scrub sp
+  , encAddi  gp x0 0#12                          -- 1E8: scrub gp
+  , encAddi  tp x0 0#12                          -- 1EC: scrub tp
+  , encAddi  s0 x0 0#12                          -- 1F0: scrub s0
+  , encAddi  s1 x0 0#12                          -- 1F4: scrub s1
+  , encAddi  a2 x0 0#12                          -- 1F8: scrub a2
+  , encAddi  a3 x0 0#12                          -- 1FC: scrub a3
+  , encAddi  a4 x0 0#12                          -- 200: scrub a4
+  , encAddi  a5 x0 0#12                          -- 204: scrub a5
+  , encAddi  a6 x0 0#12                          -- 208: scrub a6
+  , encAddi  s2 x0 0#12                          -- 20C: scrub s2
+  , encAddi  s3 x0 0#12                          -- 210: scrub s3
+  , encAddi  s4 x0 0#12                          -- 214: scrub s4
+  , encAddi  s5 x0 0#12                          -- 218: scrub s5
+  , encAddi  s6 x0 0#12                          -- 21C: scrub s6
+  , encAddi  s7 x0 0#12                          -- 220: scrub s7
+  , encAddi  s8 x0 0#12                          -- 224: scrub s8
+  , encAddi  s9 x0 0#12                          -- 228: scrub s9
+  , encAddi  s10 x0 0#12                         -- 22C: scrub s10
+  , encAddi  s11 x0 0#12                         -- 230: scrub s11
+  , encJal   x0 84#21                            -- 234: jal x0, +84 (-> 0x288 scrub_ret)
+    -- check_verify_mac (0x238)
+  , encLd    t5 t0 0xED0#12                      -- 238: ld t5, -304(t0) (0x8000_1040)
+  , encXor   t5 t5 a0                            -- 23C: xor t5, t5, a0 (cand_msg = msg ^ mask)
+  , encLd    t0 t0 0xED8#12                      -- 240: ld t0, -296(t0) (0x8000_1048)
+  , encJal   ra 212#21                           -- 244: jal ra, +212 (-> 0x318 wc_mac61) (t1 = computed_tag)
+  , encBne   t1 t0 20#13                         -- 248: bne t1, t0, +20 (-> 0x25C verify_reject)
+  , encAddi  a0 x0 1#12                          -- 24C: addi a0, x0, 1 (MAC valid)
+  , encLui   t2 0x5F434#20                       -- 250: lui t2, 0x5F434
+  , encAddi  t2 t2 0x14D#12                      -- 254: addi t2, t2, 0x14D ('MAC_')
+  , encJal   x0 16#21                            -- 258: jal x0, +16 (-> 0x268 uart_put4_scrub)
+    -- verify_reject (0x25C)
+  , encAddi  a0 x0 0#12                          -- 25C: addi a0, x0, 0 (MAC rejected)
+  , encLui   t2 0x5F4A4#20                       -- 260: lui t2, 0x5F4A4
+  , encAddi  t2 t2 0x552#12                      -- 264: addi t2, t2, 0x552 ('REJ_')
+    -- uart_put4_scrub (0x268)
+  , encLui   t1 0x10000#20                       -- 268: lui t1, 0x10000 (UART0)
+  , encSb    t1 t2 0#12                          -- 26C: sb byte 0
+  , encSrli  t2 t2 8#6                           -- 270: srli t2, t2, 8
+  , encSb    t1 t2 0#12                          -- 274: sb byte 1
+  , encSrli  t2 t2 8#6                           -- 278: srli t2, t2, 8
+  , encSb    t1 t2 0#12                          -- 27C: sb byte 2
+  , encSrli  t2 t2 8#6                           -- 280: srli t2, t2, 8
+  , encSb    t1 t2 0#12                          -- 284: sb byte 3
+    -- scrub_ret (0x288)
+  , encAddi  t3 x0 0#12                          -- 288: scrub t3
+  , encAddi  t4 x0 0#12                          -- 28C: scrub t4
+  , encAddi  t5 x0 0#12                          -- 290: scrub t5
+  , encAddi  t6 x0 0#12                          -- 294: scrub t6
+    -- scrub_short (0x298)
+  , encAddi  ra x0 0#12                          -- 298: scrub ra
+  , encAddi  t0 x0 0#12                          -- 29C: scrub t0
+  , encAddi  t1 x0 0#12                          -- 2A0: scrub t1
+  , encAddi  t2 x0 0#12                          -- 2A4: scrub t2
+  , encMret                                      -- 2A8: mret
+    -- eperm (0x2AC)
+  , encAddi  a0 x0 0xFFF#12                      -- 2AC: addi a0, x0, -1 (EPERM)
+  , encJal   x0 (-40#21)                         -- 2B0: jal x0, -40 (-> 0x288 scrub_ret)
+    -- check_faults (0x2B4)
+  , encAddi  t0 t0 0xFFB#12                      -- 2B4: addi t0, t0, -5 (0 iff PF mcause=13, -8 iff AF mcause=5)
+  , encBne   t0 x0 52#13                         -- 2B8: bne t0, x0, +52 (-> 0x2EC check_access_fault)
+  , encCsrrs t0 x0 CSR_MEPC                      -- 2BC: csrrs t0, mepc, x0
+  , encAddi  t0 t0 4#12                          -- 2C0: addi t0, t0, 4
+  , encCsrrw x0 t0 CSR_MEPC                      -- 2C4: csrrw x0, mepc, t0
+  , encLui   t0 0x10000#20                       -- 2C8: lui t0, 0x10000 (UART0)
+  , encAddi  t1 x0 0x04D#12                      -- 2CC: addi t1, x0, 'M'
+  , encSb    t0 t1 0#12                          -- 2D0: sb 'M'
+  , encSb    t0 t1 0#12                          -- 2D4: sb 'M' (reused!)
+  , encAddi  t1 x0 0x055#12                      -- 2D8: addi t1, x0, 'U'
+  , encSb    t0 t1 0#12                          -- 2DC: sb 'U'
+  , encAddi  t1 x0 0x05F#12                      -- 2E0: addi t1, x0, '_'
+  , encSb    t0 t1 0#12                          -- 2E4: sb '_'
+  , encJal   x0 (-80#21)                         -- 2E8: jal x0, -80 (-> 0x298 scrub_short)
+    -- check_access_fault (0x2EC)
+  , encAddi  t0 t0 8#12                          -- 2EC: addi t0, t0, 8 (0 iff AF mcause=5)
+  , encBne   t0 x0 32#13                         -- 2F0: bne t0, x0, +32 (-> 0x310 halt_loop)
+  , encLui   t1 0x10000#20                       -- 2F4: lui t1, 0x10000 (UART0)
+  , encAddi  t2 x0 0x04F#12                      -- 2F8: addi t2, x0, 'O'
+  , encSb    t1 t2 0#12                          -- 2FC: sb 'O'
+  , encAddi  t2 x0 0x04B#12                      -- 300: addi t2, x0, 'K'
+  , encSb    t1 t2 0#12                          -- 304: sb 'K'
+  , encAddi  t2 x0 0x00A#12                      -- 308: addi t2, x0, '\n'
+  , encSb    t1 t2 0#12                          -- 30C: sb '\n'
+    -- halt_loop (0x310)
+  , encWfi                                       -- 310: wfi
+  , encJalBack4                                  -- 314: jal x0, -4
+    -- wc_mac61 (0x318)
+  , encAddi  t6 x0 0xFFF#12                      -- 318: addi t6, x0, -1
+  , encSrli  t6 t6 3#6                           -- 31C: srli t6, t6, 3 (P61 = 2^61 - 1)
+  , encMul   t1 t3 t5                            -- 320: mul t1, t3, t5 (lo)
+  , encMulhu t2 t3 t5                            -- 324: mulhu t2, t3, t5 (hi)
+  , encSlli  t2 t2 3#6                           -- 328: slli t2, t2, 3
+  , encSrli  t5 t1 61#6                          -- 32C: srli t5, t1, 61
+  , encOr    t2 t2 t5                            -- 330: or t2, t2, t5 (upper)
+  , encAnd   t1 t1 t6                            -- 334: and t1, t1, t6 (lo_lo)
+  , encAdd   t1 t1 t2                            -- 338: add t1, t1, t2 (s1)
+  , encAdd   t1 t1 t4                            -- 33C: add t1, t1, t4 (s2)
+  , encSrli  t2 t1 61#6                          -- 340: srli t2, t1, 61
+  , encAnd   t1 t1 t6                            -- 344: and t1, t1, t6
+  , encAdd   t1 t1 t2                            -- 348: add t1, t1, t2 (folded)
+  , encBltu  t1 t6 8#13                          -- 34C: bltu t1, t6, +8
+  , encSub   t1 t1 t6                            -- 350: sub t1, t1, t6 (canonical mod P61)
+  , encJalr  x0 ra 0#12                          -- 354: jalr x0, ra, 0 (ret)
   ]
 
 /-! ### Section 6: Stage-3 Observable Contract, Proven-Identity Kernel Accelerator & Theorems -/
@@ -1314,14 +1375,14 @@ theorem verifyStage3Trace_state (n : Nat) (st : Stage3State) (ok : Bool) (c : Na
 
 /-! #### End-to-End Stage-3 Contract & Kernel-Verified Theorems -/
 
-/-- Sufficient cycle budget for both Stage-3 ROMs (`328` baseline, `302` superopt). -/
-def STAGE3_FUEL : Nat := 330
+/-- Sufficient cycle budget for both Stage-3 ROMs (`353` baseline, `330` superopt). -/
+def STAGE3_FUEL : Nat := 355
 
-/-- Exact cycle count of `bootStage3BaselineRom` to `WFI` (`328` cycles). -/
+/-- Exact cycle count of `bootStage3BaselineRom` to `WFI` (`353` cycles). -/
 def stage3BaselineCycles : Nat :=
   (runStage3 STAGE3_FUEL (mkStage3State bootStage3BaselineRom domAPayload domBPayload)).mcycle
 
-/-- Exact cycle count of `bootStage3SuperoptRom` to `WFI` (`302` cycles). -/
+/-- Exact cycle count of `bootStage3SuperoptRom` to `WFI` (`330` cycles). -/
 def stage3SuperoptCycles : Nat :=
   (runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload)).mcycle
 
@@ -1421,8 +1482,8 @@ private theorem passesStage3Contract_unpack (mRom : List (BitVec 32)) (expectedC
 set_option maxRecDepth 65536 in
 set_option maxHeartbeats 1200000 in
 private theorem stage3_baseline_contract_ok :
-    passesStage3Contract bootStage3BaselineRom 328 = true := by
-  decide
+    passesStage3Contract bootStage3BaselineRom 353 = true := by
+  decide +kernel
 
 /-! #### Compositional Fast-Memory Checkpoint Verification for `bootStage3SuperoptRom` -/
 
@@ -1819,12 +1880,12 @@ private theorem loadWordListByte_eq_fastRomPage (base addr : BitVec 64) (ws : Li
   rw [hDelta, hTree]
   cases ws[(addr.toNat - base.toNat) / 4]? <;> rfl
 
-private def s3RomTree : WordTree := (.node 96 (.node 48 (.node 24 (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x00008297#32) (.node 1 (.leaf 0x000013b7#32) (.leaf 0x00139313#32))) (.node 1 (.leaf 0x34131073#32) (.node 1 (.leaf 0x20002337#32) (.leaf 0x40130313#32)))) (.node 3 (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x40030313#32))) (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x20001e37#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x8dbe0e13#32) (.node 1 (.leaf 0x01c2b823#32) (.leaf 0x3fce0e13#32))) (.node 1 (.leaf 0x01c2bc23#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x00730333#32)))) (.node 3 (.node 1 (.leaf 0x80030313#32) (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32))) (.node 1 (.leaf 0x40030313#32) (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32)))))) (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x404e0e13#32) (.node 1 (.leaf 0x03c2b023#32) (.leaf 0x3fce0e13#32))) (.node 1 (.leaf 0x03c2b423#32) (.node 1 (.leaf 0x407e0e33#32) (.leaf 0x01c2b423#32)))) (.node 3 (.node 1 (.leaf 0x0002bc23#32) (.node 1 (.leaf 0x00001297#32) (.leaf 0x0a500313#32))) (.node 1 (.leaf 0xf8628223#32) (.node 1 (.leaf 0x13370337#32) (.leaf 0x02031313#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x5a536313#32) (.node 1 (.leaf 0xfa62b223#32) (.leaf 0x0cafe337#32))) (.node 1 (.leaf 0x02031313#32) (.node 1 (.leaf 0x3c336313#32) (.leaf 0xfa62b623#32)))) (.node 3 (.node 1 (.leaf 0x00000297#32) (.node 1 (.leaf 0x0a028293#32) (.leaf 0x30529073#32))) (.node 1 (.leaf 0x200002b7#32) (.node 1 (.leaf 0x1ff28293#32) (.leaf 0x3b029073#32))))))) (.node 24 (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x40028293#32) (.node 1 (.leaf 0x3b129073#32) (.leaf 0x40028293#32))) (.node 1 (.leaf 0x3b229073#32) (.node 1 (.leaf 0x40028293#32) (.leaf 0x3b329073#32)))) (.node 3 (.node 1 (.leaf 0x40028293#32) (.node 1 (.leaf 0x3b429073#32) (.leaf 0x40028293#32))) (.node 1 (.leaf 0x3b529073#32) (.node 1 (.leaf 0x200032b7#32) (.leaf 0xfff28293#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x3b629073#32) (.node 1 (.leaf 0x4dce92b7#32) (.leaf 0xc0c28293#32))) (.node 1 (.leaf 0x00129293#32) (.node 1 (.leaf 0x3002b073#32) (.leaf 0x0099a337#32)))) (.node 3 (.node 1 (.leaf 0xb9d30313#32) (.node 1 (.leaf 0x02031313#32) (.leaf 0x0062e2b3#32))) (.node 1 (.leaf 0x3a029073#32) (.node 1 (.leaf 0x800012b7#32) (.leaf 0x02029293#32)))))) (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x00080337#32) (.node 1 (.leaf 0x0062e2b3#32) (.leaf 0x0082e293#32))) (.node 1 (.leaf 0x18029073#32) (.node 1 (.leaf 0x12000073#32) (.leaf 0x00000293#32)))) (.node 3 (.node 1 (.leaf 0x00000313#32) (.node 1 (.leaf 0x00000393#32) (.leaf 0x00000e13#32))) (.node 1 (.leaf 0x30200073#32) (.node 1 (.leaf 0x342022f3#32) (.leaf 0xff828293#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x10029863#32) (.node 1 (.leaf 0x00001297#32) (.leaf 0xecc2be03#32))) (.node 1 (.leaf 0xed42be83#32) (.node 1 (.leaf 0xffd88313#32) (.leaf 0x06031663#32)))) (.node 3 (.node 1 (.leaf 0x00050f13#32) (.node 1 (.leaf 0x158000ef#32) (.leaf 0xeea2b623#32))) (.node 1 (.leaf 0xee62ba23#32) (.node 1 (.leaf 0x100002b7#32) (.leaf 0x04900313#32)))))))) (.node 48 (.node 24 (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x00628023#32) (.node 1 (.leaf 0x05000313#32) (.leaf 0x00628023#32))) (.node 1 (.leaf 0x04300313#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x05f00313#32)))) (.node 3 (.node 1 (.leaf 0x00628023#32) (.node 1 (.leaf 0x800022b7#32) (.leaf 0x02029293#32))) (.node 1 (.leaf 0x00080337#32) (.node 1 (.leaf 0x0062e2b3#32) (.leaf 0x00b2e293#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x18029073#32) (.node 1 (.leaf 0x12000073#32) (.leaf 0x000042b7#32))) (.node 1 (.leaf 0x34129073#32) (.node 1 (.leaf 0x00000513#32) (.leaf 0x00000593#32)))) (.node 3 (.node 1 (.leaf 0x00000893#32) (.node 1 (.leaf 0x0680006f#32) (.leaf 0x341023f3#32))) (.node 1 (.leaf 0x00438393#32) (.node 1 (.leaf 0x34139073#32) (.leaf 0xfff30313#32)))))) (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x06031c63#32) (.node 1 (.leaf 0xeec2bf03#32) (.leaf 0x00af4f33#32))) (.node 1 (.leaf 0xef42b283#32) (.node 1 (.leaf 0x0d4000ef#32) (.leaf 0x00531a63#32)))) (.node 3 (.node 1 (.leaf 0x00100513#32) (.node 1 (.leaf 0x5f4343b7#32) (.leaf 0x14d38393#32))) (.node 1 (.leaf 0x0100006f#32) (.node 1 (.leaf 0x00000513#32) (.leaf 0x5f4a43b7#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x55238393#32) (.node 1 (.leaf 0x10000337#32) (.leaf 0x00730023#32))) (.node 1 (.leaf 0x0083d393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x0083d393#32)))) (.node 3 (.node 1 (.leaf 0x00730023#32) (.node 1 (.leaf 0x0083d393#32) (.leaf 0x00730023#32))) (.node 1 (.leaf 0x00000e13#32) (.node 1 (.leaf 0x00000e93#32) (.leaf 0x00000f13#32))))))) (.node 24 (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x00000f93#32) (.node 1 (.leaf 0x00000093#32) (.leaf 0x00000293#32))) (.node 1 (.leaf 0x00000313#32) (.node 1 (.leaf 0x00000393#32) (.leaf 0x30200073#32)))) (.node 3 (.node 1 (.leaf 0xfff00513#32) (.node 1 (.leaf 0xfd9ff06f#32) (.leaf 0xffb28293#32))) (.node 1 (.leaf 0x02029a63#32) (.node 1 (.leaf 0x341022f3#32) (.leaf 0x00428293#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x34129073#32) (.node 1 (.leaf 0x100002b7#32) (.leaf 0x04d00313#32))) (.node 1 (.leaf 0x00628023#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x05500313#32)))) (.node 3 (.node 1 (.leaf 0x00628023#32) (.node 1 (.leaf 0x05f00313#32) (.leaf 0x00628023#32))) (.node 1 (.leaf 0xfb1ff06f#32) (.node 1 (.leaf 0x00828293#32) (.leaf 0x02029063#32)))))) (.node 12 (.node 6 (.node 3 (.node 1 (.leaf 0x10000337#32) (.node 1 (.leaf 0x04f00393#32) (.leaf 0x00730023#32))) (.node 1 (.leaf 0x04b00393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x00a00393#32)))) (.node 3 (.node 1 (.leaf 0x00730023#32) (.node 1 (.leaf 0x10500073#32) (.leaf 0xffdff06f#32))) (.node 1 (.leaf 0xfff00f93#32) (.node 1 (.leaf 0x003fdf93#32) (.leaf 0x03ee0333#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x03ee33b3#32) (.node 1 (.leaf 0x00339393#32) (.leaf 0x03d35f13#32))) (.node 1 (.leaf 0x01e3e3b3#32) (.node 1 (.leaf 0x01f37333#32) (.leaf 0x00730333#32)))) (.node 3 (.node 1 (.leaf 0x01d30333#32) (.node 1 (.leaf 0x03d35393#32) (.leaf 0x01f37333#32))) (.node 2 (.node 1 (.leaf 0x00730333#32) (.leaf 0x01f36463#32)) (.node 1 (.leaf 0x41f30333#32) (.leaf 0x00008067#32)))))))))
+private def s3RomTree : WordTree := (.node 107 (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00008297#32) (.node 1 (.leaf 0x000013b7#32) (.leaf 0x00139313#32))) (.node 1 (.leaf 0x34131073#32) (.node 1 (.leaf 0x20002337#32) (.leaf 0x40130313#32)))) (.node 3 (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x40030313#32))) (.node 2 (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32)) (.node 1 (.leaf 0x20001e37#32) (.leaf 0x8dbe0e13#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x01c2b823#32) (.node 1 (.leaf 0x3fce0e13#32) (.leaf 0x01c2bc23#32))) (.node 1 (.leaf 0x007282b3#32) (.node 1 (.leaf 0x00730333#32) (.leaf 0x80030313#32)))) (.node 3 (.node 1 (.leaf 0x0062b023#32) (.node 1 (.leaf 0x007282b3#32) (.leaf 0x40030313#32))) (.node 2 (.node 1 (.leaf 0x0062b023#32) (.leaf 0x007282b3#32)) (.node 1 (.leaf 0x404e0e13#32) (.leaf 0x03c2b023#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x3fce0e13#32) (.node 1 (.leaf 0x03c2b423#32) (.leaf 0x407e0e33#32))) (.node 1 (.leaf 0x01c2b423#32) (.node 1 (.leaf 0x0002bc23#32) (.leaf 0x00001297#32)))) (.node 3 (.node 1 (.leaf 0x0a500313#32) (.node 1 (.leaf 0xf8628223#32) (.leaf 0x13370337#32))) (.node 2 (.node 1 (.leaf 0x02031313#32) (.leaf 0x5a536313#32)) (.node 1 (.leaf 0xfa62b223#32) (.leaf 0x0cafe337#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x02031313#32) (.node 1 (.leaf 0x3c336313#32) (.leaf 0xfa62b623#32))) (.node 2 (.node 1 (.leaf 0x00000297#32) (.leaf 0x0a028293#32)) (.node 1 (.leaf 0x30529073#32) (.leaf 0x200002b7#32)))) (.node 3 (.node 1 (.leaf 0x1ff28293#32) (.node 1 (.leaf 0x3b029073#32) (.leaf 0x40028293#32))) (.node 2 (.node 1 (.leaf 0x3b129073#32) (.leaf 0x40028293#32)) (.node 1 (.leaf 0x3b229073#32) (.leaf 0x40028293#32))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x3b329073#32) (.node 1 (.leaf 0x40028293#32) (.leaf 0x3b429073#32))) (.node 1 (.leaf 0x40028293#32) (.node 1 (.leaf 0x3b529073#32) (.leaf 0x200032b7#32)))) (.node 3 (.node 1 (.leaf 0xfff28293#32) (.node 1 (.leaf 0x3b629073#32) (.leaf 0x4dce92b7#32))) (.node 2 (.node 1 (.leaf 0xc0c28293#32) (.leaf 0x00129293#32)) (.node 1 (.leaf 0x3002b073#32) (.leaf 0x0099a337#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xb9d30313#32) (.node 1 (.leaf 0x02031313#32) (.leaf 0x0062e2b3#32))) (.node 2 (.node 1 (.leaf 0x3a029073#32) (.leaf 0x800012b7#32)) (.node 1 (.leaf 0x02029293#32) (.leaf 0x00080337#32)))) (.node 3 (.node 1 (.leaf 0x0062e2b3#32) (.node 1 (.leaf 0x0082e293#32) (.leaf 0x18029073#32))) (.node 2 (.node 1 (.leaf 0x12000073#32) (.leaf 0x00000293#32)) (.node 1 (.leaf 0x00000313#32) (.leaf 0x00000393#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00000e13#32) (.node 1 (.leaf 0x30200073#32) (.leaf 0x342022f3#32))) (.node 1 (.leaf 0xff828293#32) (.node 1 (.leaf 0x16029263#32) (.leaf 0x341023f3#32)))) (.node 3 (.node 1 (.leaf 0x00438393#32) (.node 1 (.leaf 0x34139073#32) (.leaf 0xffd88313#32))) (.node 2 (.node 1 (.leaf 0x180023f3#32) (.leaf 0x0013f393#32)) (.node 1 (.leaf 0x14731063#32) (.leaf 0x00001297#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xeb02be03#32) (.node 1 (.leaf 0xeb82be83#32) (.leaf 0x0a031e63#32))) (.node 2 (.node 1 (.leaf 0x00050f13#32) (.leaf 0x194000ef#32)) (.node 1 (.leaf 0xeca2b823#32) (.leaf 0xec62bc23#32)))) (.node 3 (.node 1 (.leaf 0x100002b7#32) (.node 1 (.leaf 0x04900313#32) (.leaf 0x00628023#32))) (.node 2 (.node 1 (.leaf 0x05000313#32) (.leaf 0x00628023#32)) (.node 1 (.leaf 0x04300313#32) (.leaf 0x00628023#32)))))))) (.node 53 (.node 26 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x05f00313#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x800022b7#32))) (.node 1 (.leaf 0x02029293#32) (.node 1 (.leaf 0x00080337#32) (.leaf 0x0062e2b3#32)))) (.node 3 (.node 1 (.leaf 0x00b2e293#32) (.node 1 (.leaf 0x18029073#32) (.leaf 0x12000073#32))) (.node 2 (.node 1 (.leaf 0x000042b7#32) (.leaf 0x34129073#32)) (.node 1 (.leaf 0x00000513#32) (.leaf 0x00000593#32))))) (.node 6 (.node 3 (.node 1 (.leaf 0x00000893#32) (.node 1 (.leaf 0x00000113#32) (.leaf 0x00000193#32))) (.node 1 (.leaf 0x00000213#32) (.node 1 (.leaf 0x00000413#32) (.leaf 0x00000493#32)))) (.node 3 (.node 1 (.leaf 0x00000613#32) (.node 1 (.leaf 0x00000693#32) (.leaf 0x00000713#32))) (.node 2 (.node 1 (.leaf 0x00000793#32) (.leaf 0x00000813#32)) (.node 1 (.leaf 0x00000913#32) (.leaf 0x00000993#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00000a13#32) (.node 1 (.leaf 0x00000a93#32) (.leaf 0x00000b13#32))) (.node 1 (.leaf 0x00000b93#32) (.node 1 (.leaf 0x00000c13#32) (.leaf 0x00000c93#32)))) (.node 3 (.node 1 (.leaf 0x00000d13#32) (.node 1 (.leaf 0x00000d93#32) (.leaf 0x0540006f#32))) (.node 2 (.node 1 (.leaf 0xed02bf03#32) (.leaf 0x00af4f33#32)) (.node 1 (.leaf 0xed82b283#32) (.leaf 0x0d4000ef#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x00531a63#32) (.node 1 (.leaf 0x00100513#32) (.leaf 0x5f4343b7#32))) (.node 2 (.node 1 (.leaf 0x14d38393#32) (.leaf 0x0100006f#32)) (.node 1 (.leaf 0x00000513#32) (.leaf 0x5f4a43b7#32)))) (.node 3 (.node 1 (.leaf 0x55238393#32) (.node 1 (.leaf 0x10000337#32) (.leaf 0x00730023#32))) (.node 2 (.node 1 (.leaf 0x0083d393#32) (.leaf 0x00730023#32)) (.node 1 (.leaf 0x0083d393#32) (.leaf 0x00730023#32))))))) (.node 27 (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x0083d393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x00000e13#32))) (.node 1 (.leaf 0x00000e93#32) (.node 1 (.leaf 0x00000f13#32) (.leaf 0x00000f93#32)))) (.node 3 (.node 1 (.leaf 0x00000093#32) (.node 1 (.leaf 0x00000293#32) (.leaf 0x00000313#32))) (.node 2 (.node 1 (.leaf 0x00000393#32) (.leaf 0x30200073#32)) (.node 1 (.leaf 0xfff00513#32) (.leaf 0xfd9ff06f#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0xffb28293#32) (.node 1 (.leaf 0x02029a63#32) (.leaf 0x341022f3#32))) (.node 2 (.node 1 (.leaf 0x00428293#32) (.leaf 0x34129073#32)) (.node 1 (.leaf 0x100002b7#32) (.leaf 0x04d00313#32)))) (.node 3 (.node 1 (.leaf 0x00628023#32) (.node 1 (.leaf 0x00628023#32) (.leaf 0x05500313#32))) (.node 2 (.node 1 (.leaf 0x00628023#32) (.leaf 0x05f00313#32)) (.node 1 (.leaf 0x00628023#32) (.leaf 0xfb1ff06f#32)))))) (.node 13 (.node 6 (.node 3 (.node 1 (.leaf 0x00828293#32) (.node 1 (.leaf 0x02029063#32) (.leaf 0x10000337#32))) (.node 1 (.leaf 0x04f00393#32) (.node 1 (.leaf 0x00730023#32) (.leaf 0x04b00393#32)))) (.node 3 (.node 1 (.leaf 0x00730023#32) (.node 1 (.leaf 0x00a00393#32) (.leaf 0x00730023#32))) (.node 2 (.node 1 (.leaf 0x10500073#32) (.leaf 0xffdff06f#32)) (.node 1 (.leaf 0xfff00f93#32) (.leaf 0x003fdf93#32))))) (.node 7 (.node 3 (.node 1 (.leaf 0x03ee0333#32) (.node 1 (.leaf 0x03ee33b3#32) (.leaf 0x00339393#32))) (.node 2 (.node 1 (.leaf 0x03d35f13#32) (.leaf 0x01e3e3b3#32)) (.node 1 (.leaf 0x01f37333#32) (.leaf 0x00730333#32)))) (.node 3 (.node 1 (.leaf 0x01d30333#32) (.node 1 (.leaf 0x03d35393#32) (.leaf 0x01f37333#32))) (.node 2 (.node 1 (.leaf 0x00730333#32) (.leaf 0x01f36463#32)) (.node 1 (.leaf 0x41f30333#32) (.leaf 0x00008067#32)))))))))
 private def s3DomATree : WordTree := (.node 4 (.node 2 (.node 1 (.leaf 0x5eedd537#32) (.leaf 0xafe50513#32)) (.node 1 (.leaf 0x000035b7#32) (.leaf 0x00a5b023#32))) (.node 2 (.node 1 (.leaf 0x0005b503#32) (.leaf 0x00300893#32)) (.node 1 (.leaf 0x00000073#32) (.leaf 0xffdff06f#32))))
 private def s3DomBTree : WordTree := (.node 6 (.node 3 (.node 1 (.leaf 0x00400893#32) (.node 1 (.leaf 0x00000513#32) (.leaf 0x00000073#32))) (.node 1 (.leaf 0x000055b7#32) (.node 1 (.leaf 0x00a5b023#32) (.leaf 0x00100513#32)))) (.node 3 (.node 1 (.leaf 0x00000073#32) (.node 1 (.leaf 0x00003537#32) (.leaf 0x00053583#32))) (.node 1 (.leaf 0x00001537#32) (.node 1 (.leaf 0x00053583#32) (.leaf 0xffdff06f#32)))))
 
 set_option maxRecDepth 2048 in
-private theorem s3RomLen_eq : bootStage3SuperoptRom.length = 193 := by decide
+private theorem s3RomLen_eq : bootStage3SuperoptRom.length = 214 := by decide
 
 set_option maxRecDepth 8192 in
 private theorem s3RomTree_wf : s3RomTree.wellFormed = true := by decide
@@ -1865,7 +1926,7 @@ private theorem Stage3Pages.get_4 (ps : Stage3Pages) : ps.get 4 = ps.p4 := rfl
 
 private theorem initStage3Mem_eq_mkPageMem :
     initStage3Mem bootStage3SuperoptRom domAPayload domBPayload = mkPageMem s3Pages0 := by
-  have hLenM : bootStage3SuperoptRom.length = 193 := s3RomLen_eq
+  have hLenM : bootStage3SuperoptRom.length = 214 := s3RomLen_eq
   have hLenA : domAPayload.length = 8 := rfl
   have hLenB : domBPayload.length = 12 := rfl
   have hM0 : MROM_BASE.toNat = 0x80000000 := rfl
@@ -2275,6 +2336,7 @@ private def s3EvalAlu (pc64 : BitVec 64) (regs : RegFile32) : Stage3Instr → Op
   | .base (.auipc rd imm20)    => some (rd, pc64 + (imm20 ++ 0#12).signExtend 64)
   | .base (.addi rd rs1 imm12) => some (rd, regs.get rs1 + imm12.signExtend 64)
   | .base (.ori rd rs1 imm12)  => some (rd, regs.get rs1 ||| imm12.signExtend 64)
+  | .base (.andi rd rs1 imm12) => some (rd, regs.get rs1 &&& imm12.signExtend 64)
   | .base (.slli rd rs1 shamt) => some (rd, regs.get rs1 <<< shamt.toNat)
   | .base (.srli rd rs1 shamt) => some (rd, regs.get rs1 >>> shamt.toNat)
   | .base (.add rd rs1 rs2)    => some (rd, regs.get rs1 + regs.get rs2)
@@ -2489,6 +2551,8 @@ private def s3FastStepActive (f : S3FastState) : Option S3FastState :=
             some { f with pcIdx := f.pcIdx + 1, regs := f.regs.set rd f.mcause, mcycle := f.mcycle + 1 }
           else if csr == CSR_MEPC then
             some { f with pcIdx := f.pcIdx + 1, regs := f.regs.set rd f.mepc, mcycle := f.mcycle + 1 }
+          else if csr == CSR_SATP then
+            some { f with pcIdx := f.pcIdx + 1, regs := f.regs.set rd f.satp, mcycle := f.mcycle + 1 }
           else none
         else none
       | some (.csrrc rd rs1 csr) =>
@@ -2667,7 +2731,7 @@ private theorem bv32_bytes_reassemble (w : BitVec 32) :
   | n + 32, h => exact absurd h (Nat.not_lt.mpr (Nat.le_add_left 32 n))
 
 private theorem mkPageMem_p0_byte (ps : Stage3Pages) (idx k : Nat) (w : BitVec 32)
-    (hp0 : ps.p0 = fastRomPage s3RomTree) (hIdx : idx < 193) (hk : k < 4)
+    (hp0 : ps.p0 = fastRomPage s3RomTree) (hIdx : idx < 214) (hk : k < 4)
     (hw : s3RomTree.get idx = some w) :
     mkPageMem ps (MROM_BASE + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k) = w.extractLsb' (k * 8) 8 := by
   have hM : MROM_BASE.toNat = 0x80000000 := rfl
@@ -2696,7 +2760,7 @@ private theorem append2_congr {m n : Nat} {a1 b1 : BitVec m} {a2 b2 : BitVec n}
   subst h1; subst h2; rfl
 
 private theorem readU32_mkPageMem_p0 (ps : Stage3Pages) (idx : Nat) (w : BitVec 32)
-    (hp0 : ps.p0 = fastRomPage s3RomTree) (hIdx : idx < 193)
+    (hp0 : ps.p0 = fastRomPage s3RomTree) (hIdx : idx < 214)
     (hw : s3RomTree.get idx = some w) :
     readU32 (mkPageMem ps) (MROM_BASE + BitVec.ofNat 64 (4 * idx)) = w := by
   unfold readU32
@@ -2762,13 +2826,13 @@ private theorem readU64_mkPageMem_p1 (ps : Stage3Pages) (pa : BitVec 64)
     (mkPageMem_p1_byte ps pa 7 hLo (hk 7 (by decide)))
 
 private theorem s3RomTree_get_some_lt (idx : Nat) (w : BitVec 32)
-    (hw : s3RomTree.get idx = some w) : idx < 193 := by
+    (hw : s3RomTree.get idx = some w) : idx < 214 := by
   rw [s3RomTree_get] at hw
   have hlt := (List.getElem?_eq_some_iff.mp hw).1
   rw [s3RomLen_eq] at hlt
   exact hlt
 
-private theorem s3_nextPc_eq (idx : Nat) (hIdx : idx < 193) :
+private theorem s3_nextPc_eq (idx : Nat) (hIdx : idx < 214) :
     MROM_BASE + BitVec.ofNat 64 (4 * idx) + 4#64 = MROM_BASE + BitVec.ofNat 64 (4 * (idx + 1)) := by
   have hM : MROM_BASE.toNat = 0x80000000 := rfl
   have h4i : 4 * idx < 0x100000000 := Nat.lt_trans (Nat.mul_lt_mul_of_pos_left hIdx (by decide)) (by decide)
@@ -3226,7 +3290,7 @@ private theorem s3EvalAlu_eq_execBody (st stf : Stage3State) (w : BitVec 32)
     | lui rd' _ | auipc rd' _ =>
       simp only [s3EvalAlu, Option.some.injEq, Prod.mk.injEq] at hAlu
       rcases hAlu with ⟨rfl, rfl⟩; rfl
-    | addi rd' _ _ | ori rd' _ _ | slli rd' _ _ | srli rd' _ _
+    | addi rd' _ _ | ori rd' _ _ | andi rd' _ _ | slli rd' _ _ | srli rd' _ _
     | add rd' _ _ | sub rd' _ _ | xor rd' _ _ | or rd' _ _ | and rd' _ _ =>
       simp only [s3EvalAlu, Option.some.injEq, Prod.mk.injEq] at hAlu
       rcases hAlu with ⟨rfl, rfl⟩; dsimp only [s3ExecBody]; simp only [hRd]
@@ -3710,14 +3774,22 @@ private theorem s3FastStep_refines (f f' : S3FastState)
               change { writeReg3 { f with mcycle := f.mcycle + 1 }.toStage3State rd f.mcause with
                        pc := MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx) + 4#64 } = _
               rw [hWr, hNext]; rfl
-            · rcases if_none_elim hStep with ⟨hcMepc, hEqF⟩; cases hEqF
-              have hEq : csr = CSR_MEPC := beq_iff_eq.mp hcMepc; subst hEq
-              refine ⟨?_, hInv⟩
-              rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3MOp.toInstr, s3ExecBody]
-              have hWr := writeReg3_toStage3State { f with mcycle := f.mcycle + 1 } rd f.mepc
-              change { writeReg3 { f with mcycle := f.mcycle + 1 }.toStage3State rd f.mepc with
-                       pc := MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx) + 4#64 } = _
-              rw [hWr, hNext]; rfl
+            · rcases if_some_elim hStep with ⟨hcMepc, rfl⟩ | ⟨_, hStep⟩
+              · have hEq : csr = CSR_MEPC := beq_iff_eq.mp hcMepc; subst hEq
+                refine ⟨?_, hInv⟩
+                rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3MOp.toInstr, s3ExecBody]
+                have hWr := writeReg3_toStage3State { f with mcycle := f.mcycle + 1 } rd f.mepc
+                change { writeReg3 { f with mcycle := f.mcycle + 1 }.toStage3State rd f.mepc with
+                         pc := MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx) + 4#64 } = _
+                rw [hWr, hNext]; rfl
+              · rcases if_none_elim hStep with ⟨hcSatp, hEqF⟩; cases hEqF
+                have hEq : csr = CSR_SATP := beq_iff_eq.mp hcSatp; subst hEq
+                refine ⟨?_, hInv⟩
+                rw [stepStage3_eq_execBody _ _ _ w hCond hb ht hd hW, hDec]; dsimp only [S3MOp.toInstr, s3ExecBody]
+                have hWr := writeReg3_toStage3State { f with mcycle := f.mcycle + 1 } rd f.satp
+                change { writeReg3 { f with mcycle := f.mcycle + 1 }.toStage3State rd f.satp with
+                         pc := MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx) + 4#64 } = _
+                rw [hWr, hNext]; rfl
           | csrrc rd rs1 csr =>
             dsimp only at hStep; rcases if_none_elim hStep with ⟨hPre, hEqF⟩; cases hEqF
             simp only [Bool.and_eq_true, beq_iff_eq] at hPre
@@ -4715,7 +4787,7 @@ private theorem s3URun_verifyTrace :
         rw [hCond, ite_false_s3]
         exact s3URun_verifyTrace (n + 1) u1 f' ok c hInv1 hRun
 
-private def s3F0 : S3FastState :=
+private def s3M0 : S3FastState :=
   { pcIdx    := 0
   , regs     := zeroRegFile
   , pages    := s3Pages0
@@ -4739,8 +4811,8 @@ private def s3F0 : S3FastState :=
   , uartTx   := []
   , halted   := false }
 
-private def s3F81 : S3FastState :=
-  { s3F0 with
+private def s3R1 : S3FastState :=
+  { s3M0 with
     pcIdx    := 81
     pages    := s3Pages3
     pmpcfg0  := STAGE3_PMPCFG0
@@ -4757,12 +4829,12 @@ private def s3F81 : S3FastState :=
     satp     := SATP_DOMA
     mcycle   := 81 }
 
-private def s3U82 : S3UState :=
+private def s3U1 : S3UState :=
   { isDomB := false, pcIdx := 0, regs := zeroRegFile, pages := s3Pages3
   , mepc := 0x2000#64, mcause := 0#64, mtval := 0#64, mcycle := 82, mmuWalks := 0, uartTx := [] }
 
-private def s3F89 : S3FastState :=
-  { s3F81 with
+private def s3T1 : S3FastState :=
+  { s3R1 with
     pcIdx    := 82
     regs     := ((zeroRegFile.set 10#5 0x5eedcafe#64).set 11#5 0x3000#64).set 17#5 3#64
     pages    := s3Pages4
@@ -4771,173 +4843,173 @@ private def s3F89 : S3FastState :=
     mcycle   := 89
     mmuWalks := 9 }
 
-private def s3F146 : S3FastState :=
-  { s3F89 with
-    pcIdx  := 149
+private def s3R2 : S3FastState :=
+  { s3T1 with
+    pcIdx  := 170
     regs   := zeroRegFile
     pages  := s3Pages5
     mepc   := 0x4000#64
     satp   := SATP_DOMB
-    mcycle := 146
+    mcycle := 172
     uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8] }
 
-private def s3U147 : S3UState :=
+private def s3U2 : S3UState :=
   { isDomB := true, pcIdx := 0, regs := zeroRegFile, pages := s3Pages5
-  , mepc := 0x4000#64, mcause := 8#64, mtval := 0#64, mcycle := 147, mmuWalks := 9
+  , mepc := 0x4000#64, mcause := 8#64, mtval := 0#64, mcycle := 173, mmuWalks := 9
   , uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8] }
 
-private def s3F150 : S3FastState :=
-  { s3F146 with
+private def s3T2 : S3FastState :=
+  { s3R2 with
     pcIdx    := 82
     regs     := zeroRegFile.set 17#5 4#64
     mepc     := 0x4008#64
-    mcycle   := 150
+    mcycle   := 176
     mmuWalks := 12 }
 
-private def s3F203 : S3FastState :=
-  { s3F150 with
-    pcIdx  := 149
+private def s3R3 : S3FastState :=
+  { s3T2 with
+    pcIdx  := 170
     regs   := (zeroRegFile.set 10#5 1#64).set 17#5 4#64
     mepc   := 0x400c#64
-    mcycle := 203
+    mcycle := 230
     uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8, 0x4d#8, 0x41#8, 0x43#8, 0x5f#8] }
 
-private def s3U204 : S3UState :=
+private def s3U3 : S3UState :=
   { isDomB := true, pcIdx := 3, regs := (zeroRegFile.set 10#5 1#64).set 17#5 4#64, pages := s3Pages5
-  , mepc := 0x400c#64, mcause := 8#64, mtval := 0#64, mcycle := 204, mmuWalks := 12
+  , mepc := 0x400c#64, mcause := 8#64, mtval := 0#64, mcycle := 231, mmuWalks := 12
   , uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8, 0x4d#8, 0x41#8, 0x43#8, 0x5f#8] }
 
-private def s3F208 : S3FastState :=
-  { s3F203 with
+private def s3T3 : S3FastState :=
+  { s3R3 with
     pcIdx    := 82
     regs     := ((zeroRegFile.set 10#5 1#64).set 11#5 0x5000#64).set 17#5 4#64
     pages    := s3Pages6
     mepc     := 0x4018#64
-    mcycle   := 208
+    mcycle   := 235
     mmuWalks := 17 }
 
-private def s3F260 : S3FastState :=
-  { s3F208 with
-    pcIdx  := 149
+private def s3R4 : S3FastState :=
+  { s3T3 with
+    pcIdx  := 170
     regs   := (zeroRegFile.set 11#5 0x5000#64).set 17#5 4#64
     mepc   := 0x401c#64
-    mcycle := 260
+    mcycle := 288
     uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8, 0x4d#8, 0x41#8, 0x43#8, 0x5f#8, 0x52#8, 0x45#8, 0x4a#8, 0x5f#8] }
 
-private def s3U261 : S3UState :=
+private def s3U4 : S3UState :=
   { isDomB := true, pcIdx := 7, regs := (zeroRegFile.set 11#5 0x5000#64).set 17#5 4#64, pages := s3Pages6
-  , mepc := 0x401c#64, mcause := 8#64, mtval := 0#64, mcycle := 261, mmuWalks := 17
+  , mepc := 0x401c#64, mcause := 8#64, mtval := 0#64, mcycle := 289, mmuWalks := 17
   , uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8, 0x4d#8, 0x41#8, 0x43#8, 0x5f#8, 0x52#8, 0x45#8, 0x4a#8, 0x5f#8] }
 
-private def s3F263 : S3FastState :=
-  { s3F260 with
+private def s3T4 : S3FastState :=
+  { s3R4 with
     pcIdx    := 82
     regs     := ((zeroRegFile.set 10#5 0x3000#64).set 11#5 0x5000#64).set 17#5 4#64
     mepc     := 0x4020#64
     mcause   := 0xd#64
     mtval    := 0x3000#64
-    mcycle   := 263
+    mcycle   := 291
     mmuWalks := 20 }
 
-private def s3F284 : S3FastState :=
-  { s3F263 with
-    pcIdx  := 149
+private def s3R5 : S3FastState :=
+  { s3T4 with
+    pcIdx  := 170
     mepc   := 0x4024#64
-    mcycle := 284
+    mcycle := 312
     uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8, 0x4d#8, 0x41#8, 0x43#8, 0x5f#8, 0x52#8, 0x45#8, 0x4a#8, 0x5f#8, 0x4d#8, 0x4d#8, 0x55#8, 0x5f#8] }
 
-private def s3U285 : S3UState :=
+private def s3U5 : S3UState :=
   { isDomB := true, pcIdx := 9, regs := ((zeroRegFile.set 10#5 0x3000#64).set 11#5 0x5000#64).set 17#5 4#64, pages := s3Pages6
-  , mepc := 0x4024#64, mcause := 0xd#64, mtval := 0x3000#64, mcycle := 285, mmuWalks := 20
+  , mepc := 0x4024#64, mcause := 0xd#64, mtval := 0x3000#64, mcycle := 313, mmuWalks := 20
   , uartTx := [0x49#8, 0x50#8, 0x43#8, 0x5f#8, 0x4d#8, 0x41#8, 0x43#8, 0x5f#8, 0x52#8, 0x45#8, 0x4a#8, 0x5f#8, 0x4d#8, 0x4d#8, 0x55#8, 0x5f#8] }
 
-private def s3F287 : S3FastState :=
-  { s3F284 with
+private def s3T5 : S3FastState :=
+  { s3R5 with
     pcIdx    := 82
     regs     := ((zeroRegFile.set 10#5 0x1000#64).set 11#5 0x5000#64).set 17#5 4#64
     mepc     := 0x4028#64
     mcause   := 5#64
     mtval    := 0x1000#64
-    mcycle   := 287
+    mcycle   := 315
     mmuWalks := 23 }
 
-private def s3F302 : S3FastState :=
-  { s3F287 with
-    pcIdx  := 176
+private def s3End : S3FastState :=
+  { s3T5 with
+    pcIdx  := 197
     regs   := ((((zeroRegFile.set 6#5 0x10000000#64).set 7#5 0xa#64).set 10#5 0x1000#64).set 11#5 0x5000#64).set 17#5 4#64
-    mcycle := 302
+    mcycle := 330
     uartTx := expectedUartStage3
     halted := true }
 
 set_option maxRecDepth 32768 in
 private theorem s3_block_m1 :
-    verifyStage3Trace 81 s3F0.toStage3State true 0 = (true, 0, s3F81.toStage3State) :=
-  s3FastRun_verifyTrace 81 s3F0 s3F81 true 0 ⟨rfl, Or.inl rfl⟩ rfl
+    verifyStage3Trace 81 s3M0.toStage3State true 0 = (true, 0, s3R1.toStage3State) :=
+  s3FastRun_verifyTrace 81 s3M0 s3R1 true 0 ⟨rfl, Or.inl rfl⟩ rfl
 
 private theorem s3_mret1 :
-    verifyStage3Trace 1 s3F81.toStage3State true 0 = (true, 1, s3U82.toStage3State) :=
-  s3Fast_mret_verifyTrace s3F81 s3U82 0 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
+    verifyStage3Trace 1 s3R1.toStage3State true 0 = (true, 1, s3U1.toStage3State) :=
+  s3Fast_mret_verifyTrace s3R1 s3U1 0 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
 
 private theorem s3_u1 :
-    verifyStage3Trace 7 s3U82.toStage3State true 1 = (true, 1, s3F89.toStage3State) :=
-  s3URun_verifyTrace 7 s3U82 s3F89 true 1 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    verifyStage3Trace 7 s3U1.toStage3State true 1 = (true, 1, s3T1.toStage3State) :=
+  s3URun_verifyTrace 7 s3U1 s3T1 true 1 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_block_m2 :
-    verifyStage3Trace 57 s3F89.toStage3State true 1 = (true, 1, s3F146.toStage3State) :=
-  s3FastRun_verifyTrace 57 s3F89 s3F146 true 1 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+    verifyStage3Trace 83 s3T1.toStage3State true 1 = (true, 1, s3R2.toStage3State) :=
+  s3FastRun_verifyTrace 83 s3T1 s3R2 true 1 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret2 :
-    verifyStage3Trace 1 s3F146.toStage3State true 1 = (true, 2, s3U147.toStage3State) :=
-  s3Fast_mret_verifyTrace s3F146 s3U147 1 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
+    verifyStage3Trace 1 s3R2.toStage3State true 1 = (true, 2, s3U2.toStage3State) :=
+  s3Fast_mret_verifyTrace s3R2 s3U2 1 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
 
 private theorem s3_u2 :
-    verifyStage3Trace 3 s3U147.toStage3State true 2 = (true, 2, s3F150.toStage3State) :=
-  s3URun_verifyTrace 3 s3U147 s3F150 true 2 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    verifyStage3Trace 3 s3U2.toStage3State true 2 = (true, 2, s3T2.toStage3State) :=
+  s3URun_verifyTrace 3 s3U2 s3T2 true 2 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_block_m3 :
-    verifyStage3Trace 53 s3F150.toStage3State true 2 = (true, 2, s3F203.toStage3State) :=
-  s3FastRun_verifyTrace 53 s3F150 s3F203 true 2 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+    verifyStage3Trace 54 s3T2.toStage3State true 2 = (true, 2, s3R3.toStage3State) :=
+  s3FastRun_verifyTrace 54 s3T2 s3R3 true 2 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret3 :
-    verifyStage3Trace 1 s3F203.toStage3State true 2 = (true, 3, s3U204.toStage3State) :=
-  s3Fast_mret_verifyTrace s3F203 s3U204 2 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
+    verifyStage3Trace 1 s3R3.toStage3State true 2 = (true, 3, s3U3.toStage3State) :=
+  s3Fast_mret_verifyTrace s3R3 s3U3 2 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
 
 private theorem s3_u3 :
-    verifyStage3Trace 4 s3U204.toStage3State true 3 = (true, 3, s3F208.toStage3State) :=
-  s3URun_verifyTrace 4 s3U204 s3F208 true 3 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    verifyStage3Trace 4 s3U3.toStage3State true 3 = (true, 3, s3T3.toStage3State) :=
+  s3URun_verifyTrace 4 s3U3 s3T3 true 3 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
 
 set_option maxRecDepth 32768 in
 private theorem s3_block_m4 :
-    verifyStage3Trace 52 s3F208.toStage3State true 3 = (true, 3, s3F260.toStage3State) :=
-  s3FastRun_verifyTrace 52 s3F208 s3F260 true 3 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+    verifyStage3Trace 53 s3T3.toStage3State true 3 = (true, 3, s3R4.toStage3State) :=
+  s3FastRun_verifyTrace 53 s3T3 s3R4 true 3 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret4 :
-    verifyStage3Trace 1 s3F260.toStage3State true 3 = (true, 4, s3U261.toStage3State) :=
-  s3Fast_mret_verifyTrace s3F260 s3U261 3 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
+    verifyStage3Trace 1 s3R4.toStage3State true 3 = (true, 4, s3U4.toStage3State) :=
+  s3Fast_mret_verifyTrace s3R4 s3U4 3 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
 
 private theorem s3_u4 :
-    verifyStage3Trace 2 s3U261.toStage3State true 4 = (true, 4, s3F263.toStage3State) :=
-  s3URun_verifyTrace 2 s3U261 s3F263 true 4 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    verifyStage3Trace 2 s3U4.toStage3State true 4 = (true, 4, s3T4.toStage3State) :=
+  s3URun_verifyTrace 2 s3U4 s3T4 true 4 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
 
 set_option maxRecDepth 16384 in
 private theorem s3_block_m5 :
-    verifyStage3Trace 21 s3F263.toStage3State true 4 = (true, 4, s3F284.toStage3State) :=
-  s3FastRun_verifyTrace 21 s3F263 s3F284 true 4 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+    verifyStage3Trace 21 s3T4.toStage3State true 4 = (true, 4, s3R5.toStage3State) :=
+  s3FastRun_verifyTrace 21 s3T4 s3R5 true 4 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_mret5 :
-    verifyStage3Trace 1 s3F284.toStage3State true 4 = (true, 5, s3U285.toStage3State) :=
-  s3Fast_mret_verifyTrace s3F284 s3U285 4 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
+    verifyStage3Trace 1 s3R5.toStage3State true 4 = (true, 5, s3U5.toStage3State) :=
+  s3Fast_mret_verifyTrace s3R5 s3U5 4 rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl rfl rfl rfl
 
 private theorem s3_u5 :
-    verifyStage3Trace 2 s3U285.toStage3State true 5 = (true, 5, s3F287.toStage3State) :=
-  s3URun_verifyTrace 2 s3U285 s3F287 true 5 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    verifyStage3Trace 2 s3U5.toStage3State true 5 = (true, 5, s3T5.toStage3State) :=
+  s3URun_verifyTrace 2 s3U5 s3T5 true 5 ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
 
 set_option maxRecDepth 16384 in
 private theorem s3_block_m6 :
-    verifyStage3Trace 15 s3F287.toStage3State true 5 = (true, 5, s3F302.toStage3State) :=
-  s3FastRun_verifyTrace 15 s3F287 s3F302 true 5 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
+    verifyStage3Trace 15 s3T5.toStage3State true 5 = (true, 5, s3End.toStage3State) :=
+  s3FastRun_verifyTrace 15 s3T5 s3End true 5 ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ rfl
 
 private theorem s3_chain {m n : Nat} {s0 s1 s2 : Stage3State} {ok0 ok1 ok2 : Bool} {c0 c1 c2 : Nat}
     (h1 : verifyStage3Trace m s0 ok0 c0 = (ok1, c1, s1))
@@ -4946,16 +5018,16 @@ private theorem s3_chain {m n : Nat} {s0 s1 s2 : Stage3State} {ok0 ok1 ok2 : Boo
   rw [verifyStage3Trace_add, h1]
   exact h2
 
-private theorem s3_trace_330 :
+private theorem s3_boot_trace :
     verifyStage3Trace STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload) true 0 =
-      (true, 5, s3F302.toStage3State) := by
-  have hInit : mkStage3State bootStage3SuperoptRom domAPayload domBPayload = s3F0.toStage3State := by
+      (true, 5, s3End.toStage3State) := by
+  have hInit : mkStage3State bootStage3SuperoptRom domAPayload domBPayload = s3M0.toStage3State := by
     refine stage3State_eq_of_check _ _ rfl ?_
     exact initStage3Mem_eq_mkPageMem
   rw [hInit]
-  have h330 : STAGE3_FUEL =
-      81 + (1 + (7 + (57 + (1 + (3 + (53 + (1 + (4 + (52 + (1 + (2 + (21 + (1 + (2 + (15 + 28))))))))))))))) := rfl
-  rw [h330]
+  have hFuel : STAGE3_FUEL =
+      81 + (1 + (7 + (83 + (1 + (3 + (54 + (1 + (4 + (53 + (1 + (2 + (21 + (1 + (2 + (15 + 25))))))))))))))) := rfl
+  rw [hFuel]
   exact
     s3_chain s3_block_m1
     (s3_chain s3_mret1
@@ -4973,17 +5045,17 @@ private theorem s3_trace_330 :
     (s3_chain s3_mret5
     (s3_chain s3_u5
     (s3_chain s3_block_m6
-      (verifyStage3Trace_halted 28 s3F302.toStage3State true 5 rfl rfl))))))))))))))))
+      (verifyStage3Trace_halted 25 s3End.toStage3State true 5 rfl rfl))))))))))))))))
 
 private theorem stage3_superopt_contract_ok :
-    passesStage3Contract bootStage3SuperoptRom 302 = true := by
+    passesStage3Contract bootStage3SuperoptRom 330 = true := by
   unfold passesStage3Contract
   dsimp only
-  rw [s3_trace_330]
+  rw [s3_boot_trace]
   decide
 
 /-- Stage-3 Headline Theorem 1 (`stage3_baseline_boots_ok`):
-    Baseline Stage-3 ROM (275 insns / 1100 B / 328 cycles) boots live 3-level Sv39 page tables
+    Baseline Stage-3 ROM (297 insns / 1188 B / 353 cycles) boots live 3-level Sv39 page tables
     before locking 7-entry PMP (`pmp6` read-only), runs Domain A (`ASID 1`) -> M-mode RV64M
     `F_{2^61 - 1}` Wegman–Carter MAC -> scrubbed ASID context switch -> Domain B (`ASID 2`),
     verifies authentic MAC (`"MAC_"`), rejects 1-bit tamper (`"REJ_"`), traps cross-domain Sv39
@@ -4992,9 +5064,9 @@ private theorem stage3_superopt_contract_ok :
     and stored mailbox tag matching `PhysProofISA.ItsCrypto.wcMac61`. -/
 theorem stage3_baseline_boots_ok :
     let st := runStage3 STAGE3_FUEL (mkStage3State bootStage3BaselineRom domAPayload domBPayload)
-    passesStage3Contract bootStage3BaselineRom 328 = true ∧
+    passesStage3Contract bootStage3BaselineRom 353 = true ∧
     observeStage3 st = expectedStage3Obs ∧
-    st.mcycle = 328 ∧
+    st.mcycle = 353 ∧
     stage3PmpActive st ∧
     stage3DomBPtValid st ∧
     st.halted = true ∧
@@ -5008,16 +5080,16 @@ theorem stage3_baseline_boots_ok :
     (readU64 st.mem STAGE3_IPC_TAG_ADDR).toNat =
       (wcMac61 STAGE3_WC_K1_FIN STAGE3_WC_K2_FIN STAGE3_IPC_MSG_FIN).val :=
   ⟨stage3_baseline_contract_ok,
-   passesStage3Contract_unpack bootStage3BaselineRom 328 stage3_baseline_contract_ok⟩
+   passesStage3Contract_unpack bootStage3BaselineRom 353 stage3_baseline_contract_ok⟩
 
 /-- Stage-3 Headline Theorem 2 (`stage3_superopt_boots_ok`):
-    Superoptimized Stage-3 ROM (193 insns / 772 B / 302 cycles) satisfies the exact same full
+    Superoptimized Stage-3 ROM (214 insns / 856 B / 330 cycles) satisfies the exact same full
     Stage-3 live Sv39 + ASID context-switch + `F_{2^61 - 1}` Wegman–Carter IPC contract. -/
 theorem stage3_superopt_boots_ok :
     let st := runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload)
-    passesStage3Contract bootStage3SuperoptRom 302 = true ∧
+    passesStage3Contract bootStage3SuperoptRom 330 = true ∧
     observeStage3 st = expectedStage3Obs ∧
-    st.mcycle = 302 ∧
+    st.mcycle = 330 ∧
     stage3PmpActive st ∧
     stage3DomBPtValid st ∧
     st.halted = true ∧
@@ -5031,7 +5103,7 @@ theorem stage3_superopt_boots_ok :
     (readU64 st.mem STAGE3_IPC_TAG_ADDR).toNat =
       (wcMac61 STAGE3_WC_K1_FIN STAGE3_WC_K2_FIN STAGE3_IPC_MSG_FIN).val :=
   ⟨stage3_superopt_contract_ok,
-   passesStage3Contract_unpack bootStage3SuperoptRom 302 stage3_superopt_contract_ok⟩
+   passesStage3Contract_unpack bootStage3SuperoptRom 330 stage3_superopt_contract_ok⟩
 
 /-- Stage-3 Headline Theorem 3 (`stage3_superopt_equiv_baseline`):
     Bit-for-bit observational equivalence between `bootStage3SuperoptRom` and `bootStage3BaselineRom`
@@ -5044,8 +5116,8 @@ theorem stage3_superopt_equiv_baseline :
 
 set_option maxRecDepth 2048 in
 /-- Stage-3 Headline Theorem 4 (`stage3_superopt_strictly_faster`):
-    Strict ROM size reduction (`193 < 275` insns = `-29.8%` / `-328` B) AND strict execution
-    cycle reduction (`302 < 328` cycles = `-7.9%` / `-26` cycles) of `bootStage3SuperoptRom`
+    Strict ROM size reduction (`214 < 297` insns = `-27.9%` / `-332` B) AND strict execution
+    cycle reduction (`330 < 353` cycles = `-6.5%` / `-23` cycles) of `bootStage3SuperoptRom`
     over `bootStage3BaselineRom`. -/
 theorem stage3_superopt_strictly_faster :
     bootStage3SuperoptRom.length < bootStage3BaselineRom.length ∧
@@ -5114,8 +5186,8 @@ def bootedDomA (pc addr : BitVec 64) : Stage3State :=
 
 private theorem stage3_superopt_final_state :
     runStage3 STAGE3_FUEL (mkStage3State bootStage3SuperoptRom domAPayload domBPayload) =
-      s3F302.toStage3State := by
-  rw [← verifyStage3Trace_state STAGE3_FUEL _ true 0, s3_trace_330]
+      s3End.toStage3State := by
+  rw [← verifyStage3Trace_state STAGE3_FUEL _ true 0, s3_boot_trace]
 
 set_option maxRecDepth 8192 in
 /-- Domain A cannot reach Domain B's page through an access that starts in its own page. Domain A's
