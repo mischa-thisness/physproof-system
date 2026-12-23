@@ -20,6 +20,11 @@ CSRS = {
     "cycle": 0xC00, "mhartid": 0xF14,
 }  # fmt: skip
 CSR_NAMES = {number: name for name, number in CSRS.items()}
+# The CSRs of `Stage3Isa`: first and last address of each range. The SoC core has `merasure` and `mtoggle` as well.
+CSR_RANGES = [
+    (0x100, 0x100), (0x104, 0x106), (0x10A, 0x10A), (0x140, 0x144), (0x180, 0x180), (0x300, 0x306), (0x30A, 0x30A), (0x320, 0x320),
+    (0x323, 0x344), (0x3A0, 0x3A0), (0x3A2, 0x3A2), (0x3B0, 0x3BF), (0xB00, 0xB00), (0xB02, 0xB1F), (0xF11, 0xF15),
+]  # fmt: skip
 
 # name: (format, opcode, funct3, funct7 or None)
 TABLE: dict[str, tuple[str, int, int, int]] = {
@@ -90,6 +95,10 @@ def encode(name: str, rd: int = 0, rs1: int = 0, rs2: int = 0, imm: int = 0, csr
     if fmt == "S":
         return (imm >> 5 & 0x7F) << 25 | rs2 << 20 | rs1 << 15 | (imm & 0x1F) << 7 | low
     return (imm & 0xFFF) << 20 | rs1 << 15 | rd << 7 | low
+
+
+def csr_exists(number: int) -> bool:
+    return any(first <= number <= last for first, last in CSR_RANGES)
 
 
 _BY_OPCODE: dict[tuple[int, int, int], str] = {}

@@ -104,6 +104,8 @@ pub const CSR_MERASURE: u16 = 0xBC0;
 pub const CSR_MTOGGLE: u16 = 0xBC1;
 
 pub const SSTATUS_MASK: u64 = 0x0000_0002_000D_E122;
+/// The bits of `mstatus` that can be written, matching `PhysProofISA.Rv64.MSTATUS_FIELDS`.
+pub const MSTATUS_FIELDS: u64 = 0x7E_19AA;
 
 pub const PHASE_FETCH: u8 = 0;
 pub const PHASE_DECODE: u8 = 1;
@@ -116,7 +118,8 @@ const FETCH_ACCESS_FAULT: u8 = 2;
 const FETCH_MISALIGNED: u8 = 3;
 
 pub const WIRE_RING_CAP: usize = 1024;
-pub const UART_BUF_CAP: usize = 256;
+/// The log of the UART keeps the first 64 KiB. `WireSample` shows every byte that is sent.
+pub const UART_BUF_CAP: usize = 0x1_0000;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum MemAccess {
@@ -218,6 +221,49 @@ fn is_canonical_sv39(va: u64) -> bool {
 #[inline]
 fn pte_reserved_rw(pte: u64) -> bool {
     (pte & PTE_R) == 0 && (pte & PTE_W) != 0
+}
+
+/// A valid entry with a reserved encoding: R = 0 with W = 1, one of the bits 54 to 63, or D, A or U in an
+/// entry that points to the next level. Matches `PhysProofISA.Sv39Mmu.pteReserved`.
+#[inline]
+fn pte_reserved(pte: u64) -> bool {
+    pte_reserved_rw(pte)
+        || pte >> 54 != 0
+        || (pte & (PTE_R | PTE_X) == 0 && pte & (PTE_D | PTE_A | PTE_U) != 0)
+}
+
+/// `mstatus` after a write of `v`. `MPP = 2` is not a mode and becomes U-mode.
+fn legal_mstatus(old: u64, v: u64) -> u64 {
+    let m = (old & !MSTATUS_FIELDS) | (v & MSTATUS_FIELDS);
+    if (m >> 11) & 3 == 2 { m & !0x1800 } else { m }
+}
+
+/// `mtvec` or `stvec` after a write of `v`. The modes 2 and 3 are reserved and leave the mode as it is.
+fn legal_tvec(old: u64, v: u64) -> u64 {
+    if v & 2 != 0 { (v & !3) | (old & 3) } else { v }
+}
+
+/// `mepc` or `sepc` after a write of `v`: instructions start at multiples of 4.
+fn legal_epc(v: u64) -> u64 {
+    v & !3
+}
+
+/// `satp` after a write of `v`. A mode other than Bare and Sv39 makes the write have no effect.
+fn legal_satp(old: u64, v: u64) -> u64 {
+    if matches!(v >> 60, SATP_MODE_BARE | SATP_MODE_SV39) { v } else { old }
+}
+
+/// One byte of `pmpcfg0` after a write: the bits 5 and 6 are 0, and W without R clears R, W and X.
+fn legal_pmpcfg(b: u8) -> u8 {
+    if b & (PMP_R | PMP_W) == PMP_W { b & 0x98 } else { b & 0x9F }
+}
+
+/// The CSRs of the core, matching `PhysProofSoC.SocCore.socCsrExists`. There are no user-level CSRs.
+fn csr_exists(csr: u16) -> bool {
+    matches!(csr,
+        0x300..=0x306 | 0x30A | 0x320 | 0x323..=0x33F | 0x340..=0x344 | 0x3A0 | 0x3A2 | 0x3B0..=0x3BF
+        | 0x100 | 0x104..=0x106 | 0x10A | 0x140..=0x144 | 0x180
+        | 0xB00 | 0xB02..=0xB1F | 0xF11..=0xF15 | CSR_MERASURE | CSR_MTOGGLE)
 }
 
 #[inline]
@@ -485,12 +531,24 @@ impl ArchState {
         self.mcause = cause;
         self.mtval = tval;
         if self.mtvec != 0 {
-            self.mstatus = (self.mstatus & !0x1800) | ((self.priv_mode as u64) << 11);
+            // MPP = the old mode, MPIE = MIE, MIE = 0
+            self.mstatus = (self.mstatus & !0x1888) | ((self.priv_mode as u64) << 11) | ((self.mstatus & 8) << 4);
             self.priv_mode = PRIV_M;
             self.pc = self.mtvec & !3;
         } else {
             self.trapped = true;
         }
+    }
+
+    /// Continue at `target`, or raise instruction-address-misaligned (without C, 4 divides every address).
+    /// Returns whether the jump was made; a jump that traps leaves `rd` as it was.
+    fn jump(&mut self, target: u64) -> bool {
+        if target & 3 != 0 {
+            self.trap(CAUSE_FETCH_MISALIGNED, target);
+            return false;
+        }
+        self.pc = target;
+        true
     }
 
     fn read_csr(&self, csr: u16, merasure: u64, mtoggle: u64) -> u64 {
@@ -521,26 +579,27 @@ impl ArchState {
         const MASK54: u64 = 0x003F_FFFF_FFFF_FFFF;
         match csr {
             CSR_SSTATUS => {
-                self.mstatus = (self.mstatus & !SSTATUS_MASK) | (v & SSTATUS_MASK);
+                let merged = (self.mstatus & !SSTATUS_MASK) | (v & SSTATUS_MASK);
+                self.mstatus = legal_mstatus(self.mstatus, merged);
             }
-            CSR_STVEC => self.stvec = v,
+            CSR_STVEC => self.stvec = legal_tvec(self.stvec, v),
             CSR_SSCRATCH => self.sscratch = v,
-            CSR_SEPC => self.sepc = v,
+            CSR_SEPC => self.sepc = legal_epc(v),
             CSR_SCAUSE => self.scause = v,
             CSR_STVAL => self.stval = v,
-            CSR_MSTATUS => self.mstatus = v,
-            CSR_MTVEC => self.mtvec = v,
-            CSR_MEPC => self.mepc = v,
+            CSR_MSTATUS => self.mstatus = legal_mstatus(self.mstatus, v),
+            CSR_MTVEC => self.mtvec = legal_tvec(self.mtvec, v),
+            CSR_MEPC => self.mepc = legal_epc(v),
             CSR_MCAUSE => self.mcause = v,
             CSR_MTVAL => self.mtval = v,
-            CSR_SATP => self.satp = v,
+            CSR_SATP => self.satp = legal_satp(self.satp, v),
             CSR_PMPCFG0 => {
                 let mut merged = 0u64;
                 let mut i = 0;
                 while i < 8 {
                     let old_b = ((self.pmpcfg0 >> (i * 8)) & 0xFF) as u8;
                     let new_b = ((v >> (i * 8)) & 0xFF) as u8;
-                    let res_b = if (old_b & PMP_L) != 0 { old_b } else { new_b };
+                    let res_b = if (old_b & PMP_L) != 0 { old_b } else { legal_pmpcfg(new_b) };
                     merged |= (res_b as u64) << (i * 8);
                     i += 1;
                 }
@@ -741,7 +800,7 @@ impl SocMachine {
                 TransResult::AccessFault
             } else {
                 let pte2 = self.mem_u64(pte_addr2);
-                if (pte2 & PTE_V) == 0 || pte_reserved_rw(pte2) {
+                if (pte2 & PTE_V) == 0 || pte_reserved(pte2) {
                     TransResult::PageFault
                 } else if pte_is_leaf(pte2) {
                     let ppn = (pte2 >> 10) & 0x0FFF_FFFF_FFFF;
@@ -759,7 +818,7 @@ impl SocMachine {
                         TransResult::AccessFault
                     } else {
                         let pte1 = self.mem_u64(pte_addr1);
-                        if (pte1 & PTE_V) == 0 || pte_reserved_rw(pte1) {
+                        if (pte1 & PTE_V) == 0 || pte_reserved(pte1) {
                             TransResult::PageFault
                         } else if pte_is_leaf(pte1) {
                             let ppn = (pte1 >> 10) & 0x0FFF_FFFF_FFFF;
@@ -777,7 +836,7 @@ impl SocMachine {
                                 TransResult::AccessFault
                             } else {
                                 let pte0 = self.mem_u64(pte_addr0);
-                                if (pte0 & PTE_V) == 0 || pte_reserved_rw(pte0) || !pte_is_leaf(pte0) {
+                                if (pte0 & PTE_V) == 0 || pte_reserved(pte0) || !pte_is_leaf(pte0) {
                                     TransResult::PageFault
                                 } else if !pte_allows_hw(arch.priv_mode, mstatus_sum, pte0, acc) {
                                     TransResult::PageFault
@@ -987,7 +1046,7 @@ impl SocMachine {
                                 next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                             }
                         }
-                        0b0001111 => { // FENCE
+                        0b0001111 if f3 <= 1 => { // FENCE, FENCE.I
                             next.pc = next_pc;
                         }
                         0b0110111 => { // LUI
@@ -1001,15 +1060,17 @@ impl SocMachine {
                             rd_commit = rd;
                         }
                         0b1101111 => { // JAL
-                            next.w(rd, next_pc);
-                            next.pc = self.arch.pc.wrapping_add(imm_j);
-                            rd_commit = rd;
+                            if next.jump(self.arch.pc.wrapping_add(imm_j)) {
+                                next.w(rd, next_pc);
+                                rd_commit = rd;
+                            }
                         }
                         0b1100111 if f3 == 0 => { // JALR
                             let tgt = next.r(rs1).wrapping_add(imm_i) & !1;
-                            next.w(rd, next_pc);
-                            next.pc = tgt;
-                            rd_commit = rd;
+                            if next.jump(tgt) {
+                                next.w(rd, next_pc);
+                                rd_commit = rd;
+                            }
                         }
                         0b1100011 => { // Branches
                             let a = next.r(rs1);
@@ -1024,7 +1085,10 @@ impl SocMachine {
                                 _ => None,
                             };
                             match take {
-                                Some(t) => next.pc = if t { self.arch.pc.wrapping_add(imm_b) } else { next_pc },
+                                Some(true) => {
+                                    next.jump(self.arch.pc.wrapping_add(imm_b));
+                                }
+                                Some(false) => next.pc = next_pc,
                                 None => next.trap(CAUSE_ILLEGAL_INSN, w as u64),
                             }
                         }
@@ -1368,19 +1432,24 @@ impl SocMachine {
                                 if next.priv_mode != PRIV_M {
                                     next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                                 } else {
+                                    // MIE = MPIE, MPIE = 1, MPP = U, and MPRV = 0 if the new mode is below M
                                     let mpp = ((next.mstatus >> 11) & 3) as u8;
-                                    next.mstatus &= !0x1800;
+                                    next.mstatus = (next.mstatus & !0x1888) | 0x80 | ((next.mstatus & 0x80) >> 4);
+                                    if mpp != PRIV_M {
+                                        next.mstatus &= !0x2_0000;
+                                    }
                                     next.priv_mode = mpp;
-                                    next.pc = next.mepc;
+                                    next.pc = legal_epc(next.mepc);
                                 }
                             } else if w == 0x1020_0073 { // sret
                                 if next.priv_mode == PRIV_U {
                                     next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                                 } else {
                                     let spp = if ((next.mstatus >> 8) & 1) != 0 { PRIV_S } else { PRIV_U };
-                                    next.mstatus &= !0x100;
+                                    // SIE = SPIE, SPIE = 1, SPP = U and MPRV = 0
+                                    next.mstatus = (next.mstatus & !0x2_0122) | 0x20 | ((next.mstatus & 0x20) >> 4);
                                     next.priv_mode = spp;
-                                    next.pc = next.sepc;
+                                    next.pc = legal_epc(next.sepc);
                                 }
                             } else if f3 == 0 && f7 == 0b0001001 && rd == 0 { // sfence.vma
                                 if next.priv_mode == PRIV_U {
@@ -1394,7 +1463,7 @@ impl SocMachine {
                                 let ro = ((csr >> 10) & 3) == 3;
                                 match f3 {
                                     1 | 5 => { // csrrw / csrrwi
-                                        if next.priv_mode < min_priv || ro {
+                                        if next.priv_mode < min_priv || ro || !csr_exists(csr) {
                                             next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                                         } else {
                                             let old = next.read_csr(csr, self.merasure, self.mtoggle);
@@ -1406,7 +1475,7 @@ impl SocMachine {
                                         }
                                     }
                                     2 | 3 | 6 | 7 => { // csrrs/c / csrrsi/ci
-                                        if next.priv_mode < min_priv || (rs1 != 0 && ro) {
+                                        if next.priv_mode < min_priv || (rs1 != 0 && ro) || !csr_exists(csr) {
                                             next.trap(CAUSE_ILLEGAL_INSN, w as u64);
                                         } else {
                                             let old = next.read_csr(csr, self.merasure, self.mtoggle);
@@ -1943,6 +2012,92 @@ mod tests {
         let misa = soc.arch.read_csr(CSR_MISA, 0, 0);
         let letter = |c: u8| 1u64 << (c - b'A');
         assert_eq!(misa, (2 << 62) | letter(b'I') | letter(b'S') | letter(b'U'));
+    }
+
+    /// Matches `jumpMisaligned` and `stepStage3_pc_aligned`: `mepc` holds the address of the jump, `mtval` its
+    /// target, and the link register keeps its value.
+    #[test]
+    fn misaligned_jump_traps_at_the_jump() {
+        // jal a0, +2; jalr a0, 2(a1); beq x0, x0, +2; bne x0, x0, +2
+        for (word, target) in [(0x0020_056F, 0x2002), (0x0025_8567, 0x3002), (0x0000_0163, 0x2002)] {
+            let mut soc = booted_dom_a(0x2000, 0x3000);
+            soc.load_words(DOMA_CODE_BASE, &[word]);
+            let a0 = soc.reg(10);
+            for _ in 0..4 {
+                soc.step_cycle();
+            }
+            assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_FETCH_MISALIGNED, target, 0x2000));
+            assert_eq!((soc.reg(10), soc.arch.priv_mode), (a0, PRIV_M));
+        }
+        let mut soc = booted_dom_a(0x2000, 0x3000);
+        soc.load_words(DOMA_CODE_BASE, &[0x0000_1163]);
+        for _ in 0..4 {
+            soc.step_cycle();
+        }
+        assert_eq!((soc.arch.pc, soc.arch.priv_mode), (0x2004, PRIV_U));
+    }
+
+    /// Matches `csrExists`: U-mode has no clock (`rdcycle a0`), and other absent CSRs trap as well.
+    #[test]
+    fn absent_csrs_and_reserved_fences_are_illegal() {
+        for word in [0xC000_2573, 0x8000_2573, 0x0000_200F] {
+            let mut soc = booted_dom_a(0x2000, 0);
+            soc.load_words(DOMA_CODE_BASE, &[word]);
+            for _ in 0..4 {
+                soc.step_cycle();
+            }
+            assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_ILLEGAL_INSN, word as u64, 0x2000));
+        }
+        assert_eq!((0..0x1000).filter(|&csr| csr_exists(csr)).count(), 110); // 108 and the two Landauer counters
+    }
+
+    /// Matches `legalMstatus`, `legalTvec`, `legalEpc`, `legalSatp` and `legalPmpCfg`.
+    #[test]
+    fn csr_writes_store_legal_values() {
+        let mut arch = ArchState::new();
+        arch.write_csr(CSR_MSTATUS, u64::MAX);
+        assert_eq!(arch.mstatus & MSTATUS_FIELDS, MSTATUS_FIELDS);
+        assert_eq!((arch.mstatus ^ ArchState::new().mstatus) & !MSTATUS_FIELDS, 0);
+        arch.write_csr(CSR_MSTATUS, 0x1000); // MPP = 2
+        assert_eq!(arch.mstatus & 0x1800, 0);
+        arch.write_csr(CSR_MTVEC, 0x8000_0001);
+        arch.write_csr(CSR_MTVEC, 0x8000_0102);
+        assert_eq!(arch.mtvec, 0x8000_0101);
+        arch.write_csr(CSR_MEPC, 0x8000_0007);
+        assert_eq!(arch.mepc, 0x8000_0004);
+        arch.write_csr(CSR_SATP, 0x8000_0000_0008_0008);
+        arch.write_csr(CSR_SATP, 0x9000_0000_0008_0009);
+        assert_eq!(arch.satp, 0x8000_0000_0008_0008);
+        arch.write_csr(CSR_PMPCFG0, 0x7F_FE);
+        assert_eq!(arch.pmpcfg0, 0x1F_98);
+    }
+
+    /// Matches `mstatusTrap` and `mstatusMret`: a trap saves MIE in MPIE, and `mret` restores it.
+    #[test]
+    fn trap_and_mret_move_the_interrupt_enable_bits() {
+        let mut arch = ArchState::new();
+        arch.mtvec = 0x8000_0100;
+        arch.mstatus = 8; // MIE
+        arch.priv_mode = PRIV_U;
+        arch.trap(CAUSE_ECALL_U, 0);
+        assert_eq!((arch.mstatus, arch.priv_mode, arch.pc), (0x80, PRIV_M, 0x8000_0100));
+        let mut soc = SocMachine::new();
+        soc.load_words(RESET_PC, &[0x3020_0073]);
+        soc.arch.mstatus = 0x2_0080; // MPRV, MPIE, MPP = U
+        soc.arch.mepc = 0x8000_2000;
+        for _ in 0..4 {
+            soc.step_cycle();
+        }
+        assert_eq!((soc.arch.mstatus, soc.arch.priv_mode, soc.arch.pc), (0x88, PRIV_U, 0x8000_2000));
+    }
+
+    /// Matches `pteReserved`.
+    #[test]
+    fn reserved_page_table_entries_are_refused() {
+        assert!(!pte_reserved(PTE_V) && !pte_reserved(PTE_V | PTE_R | PTE_U | PTE_A | PTE_D));
+        for pte in [PTE_V | PTE_W, PTE_V | 1 << 54, PTE_V | PTE_R | 1 << 63, PTE_V | PTE_U, PTE_V | PTE_A, PTE_V | PTE_D] {
+            assert!(pte_reserved(pte), "{pte:#x}");
+        }
     }
 
     /// Matches `stepStage3_ebreak`: cause 3 and `mtval = 0`.

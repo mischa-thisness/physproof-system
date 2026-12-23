@@ -650,7 +650,8 @@ theorem stepStage3_bare_srlw {m : BitVec 64 → BitVec 8} {p : BitVec 64}
 theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat} (w : BitVec 32) (rs1 rs2 : BitVec 5) (off : BitVec 13)
     (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = w)
-    (hDec : decodeStage3 w = .base (.bne rs1 rs2 off)) :
+    (hDec : decodeStage3 w = .base (.bne rs1 rs2 off))
+    (hAl : jumpMisaligned (p + off.signExtend 64) = false) :
     stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
       { mem := m, regs := r, mcycle := c + 1,
         pc := if (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } rs1 !=
@@ -658,18 +659,21 @@ theorem stepStage3_bare_bne {m : BitVec 64 → BitVec 8} {p : BitVec 64}
               then p + off.signExtend 64 else p + 4#64 } := by
   unfold stepStage3
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
-             translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec]
+             translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, hAl, Bool.and_false]
 
 theorem stepStage3_bare_ret {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat}
-    (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = 0x00008067#32) :
+    (hDram : inDramRange p 4 = true) (hFetch : readU32 m p = 0x00008067#32)
+    (hAl : jumpMisaligned
+      ((readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } 1#5 + 0#64) &&& ~~~1#64) = false) :
     stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
       { mem := m, regs := r, mcycle := c + 1,
         pc := (readReg3 { mem := m, pc := p, regs := r, mcycle := c + 1 } 1#5 + 0#64) &&& ~~~1#64 } := by
   have hDec : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := by decide
+  have h0 : (0#12).signExtend 64 = 0#64 := by decide
   unfold stepStage3
   simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, bumpWalk_bare,
-             translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, writeReg3]
+             translateStage3_bare_exec, hDram, Bool.not_true, hFetch, hDec, h0, hAl, writeReg3]
   rfl
 
 theorem readReg3_withAbiRegs_preserved (base : BitVec 5 → BitVec 64)
@@ -702,7 +706,7 @@ local macro "rv_ret" : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
   all_goals first | decide | skip
   rw [stepStage3_bare_ret]
-  all_goals first | decide | skip
+  all_goals first | decide | (rw [readReg3_1_bare]; decide) | skip
   rw [readReg3_1_bare]
   have hpc_ret : (RET_ADDR + 0#64) &&& ~~~1#64 = RET_ADDR := by decide
   rw [hpc_ret, execRv64Func_at_ret _ _ rfl]
@@ -2015,7 +2019,9 @@ theorem rustc_sv39_pte_is_valid_leaf_valid_frame (regs : BitVec 5 → BitVec 64)
     For ALL `pte : BitVec 64` (all $2^{64}$ page-table entries!) and ALL caller register banks,
     executing the real `rustc`-compiled branching `rv64_sv39_pte_is_valid_leaf` machine words
     (12 insns, 2 conditional branches, 3 return paths) returns cleanly with `a0 = 1#64` iff
-    `pteValid pte && !pteReservedRW pte && pteIsLeaf pte = true` (matching `PhysProofISA.Sv39Mmu`!). -/
+    `pteValid pte && !pteReservedRW pte && pteIsLeaf pte = true`. The page-table walk of
+    `PhysProofISA.Sv39Mmu` is stricter: it also refuses an entry with one of the bits `[63:54]` set
+    (`pteReserved`), which this routine does not look at. -/
 theorem rustc_sv39_pte_is_valid_leaf_valid (regs : BitVec 5 → BitVec 64) (pte : BitVec 64)
     (hRa : regs 1#5 = RET_ADDR) (hA0 : regs 10#5 = pte) :
     let st' := execRv64Func 16 (mkRv64CallState rv64_sv39_pte_is_valid_leaf_words regs)

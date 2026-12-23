@@ -14,9 +14,11 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import build_metal_status as bms  # noqa: E402
+import check_trust_surface  # noqa: E402
 import qemu_boots  # noqa: E402
 import record_evidence as rec  # noqa: E402
 
@@ -207,6 +209,10 @@ class StatusTests(EvidenceDirCase):
         self.assertEqual((entry["value"], entry["recorded"]), (100000, True))
         self.assertTrue((bms.REPO_ROOT / entry["receipt"]).is_file())
         self.assertNotIn("smt_fuzz_total", doc["metrics"])
+        shown = [row["metric"] for row in doc["subsystems"] if "recorded" in row["metric"]]
+        self.assertEqual(len(shown), 2)
+        for text in shown:
+            self.assertRegex(text, r"recorded \d{4}-\d\d-\d\d: ")
         wrong = {"smt_fuzz_total": (200_000, bms.RECORDED_METRICS["smt_fuzz_total"][1])}
         with mock.patch.object(bms, "RECORDED_METRICS", wrong), self.assertRaises(ValueError):
             self.build()
@@ -230,6 +236,58 @@ class StatusTests(EvidenceDirCase):
         self.assertEqual(doc["metrics"]["noetheron_tcb_loc"], lines)
         metric = next(s["metric"] for s in doc["subsystems"] if s["id"] == "noetheron-sidecar")
         self.assertEqual(metric.split(" · ")[0], f"{lines:,} LOC")
+
+    def test_every_number_comes_from_the_tree(self) -> None:
+        """A made-up tree in which each number is another one, so a number typed into the script gives itself away."""
+        metal = self.dir / "metal"
+
+        def add(path: str, text: str) -> None:
+            (metal / path).parent.mkdir(parents=True, exist_ok=True)
+            (metal / path).write_text(text, encoding="utf-8")
+
+        add("Cargo.toml", "[workspace]\n")
+        sizes = {}
+        for n, (isa, group, name) in enumerate(
+            (("rv64gc", "tcb", "rv64"), ("aarch64", "experimental", "aarch64"), ("x86_64", "experimental", "x86_64")), start=1
+        ):
+            sizes[isa] = {"rom_bytes": n, "text_bytes": 10 * n, "proof_bytes": 100 * n, "pcbm_bytes": 1000 * n}
+            stage0 = "vm-stage0" if name == "rv64" else f"vm-stage0-{name}"
+            add(f"{group}/{stage0}/build/stage0-{name}.bin", "x" * n)
+            add(f"{group}/vm-isa-{name}/Cargo.toml", '[dependencies]\nserde = "1"\nlibc = "1"\n')
+            add(
+                f"{group}/vm-isa-{name}/src/lib.rs",
+                f"pub const KERNEL_TEXT_SIZE: usize = {10 * n};\n"
+                f"pub const KERNEL_VMP_PROOF_SIZE: usize = {100 * n};\n"
+                f"pub const KERNEL_VMP_PCBM_SIZE: usize = {1000 * n};\n",
+            )
+        add("tcb/stage0-lrat-check/src/lib.rs", "//\n" * 5 + "mod a;\nmod b;\n")
+        add("tcb/noetheron-core-bdag/src/lib.rs", "//\n" * 8)
+
+        doc = bms.build_metal_status(metal_root=metal, evidence_dir=self.dir)
+        self.assertEqual((doc["crate_count"], doc["external_deps"]), (3, 6))
+        self.assertEqual({isa["id"]: {key: isa[key] for key in sizes[isa["id"]]} for isa in doc["isas"]}, sizes)
+        self.assertEqual(
+            doc["metrics"],
+            {
+                "crates": 3,
+                "stage0_tcb_verifier_sloc": 5,
+                "stage0_tcb_sloc_ceiling": check_trust_surface.STAGE0_TCB_SLOC_CEILING,
+                "stage0_tcb_by_crate": {"vm-pcbm-format": 0, "vm-pcbm-auth": 0, "stage0-lrat-check": 2, "vm-isa-rv64": 3, "vm-stage0": 0},
+                "rv64_pcbm_bytes": 1000,
+                "aarch64_pcbm_bytes": 2000,
+                "x86_64_pcbm_bytes": 3000,
+                "noetheron_tcb_loc": 8,
+            },
+        )
+        metrics = {s["id"]: s["metric"] for s in doc["subsystems"]}
+        for ident, start in {
+            "stage0-lrat-check": "0 heap · 7 LOC · ",
+            "noetheron-sidecar": "8 LOC · ",
+            "rv64-stage0": "5/2,500 SLOC TCB · 1 B ROM · 1000 B .pcbm · ",
+            "aarch64-stage0": "2 B ROM · 2000 B UART .pcbm · ",
+            "x86_64-stage0": "3 B ROM · 3000 B .pcbm · ",
+        }.items():
+            self.assertTrue(metrics[ident].startswith(start), metrics[ident])
 
     def test_self_test(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):

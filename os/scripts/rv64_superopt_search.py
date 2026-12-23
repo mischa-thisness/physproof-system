@@ -1031,7 +1031,7 @@ local macro "opt_ret" : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
   all_goals first | decide | skip
   rw [stepStage3_bare_ret]
-  all_goals first | decide | skip
+  all_goals first | decide | (rw [readReg3_1_bare]; decide) | skip
   rw [readReg3_1_bare]
   have hpc_ret : (RustcValidation.RET_ADDR + 0#64) &&& ~~~1#64 = RustcValidation.RET_ADDR := by decide
   rw [hpc_ret, execRv64Func_at_ret _ _ rfl]

@@ -528,6 +528,7 @@ pub fn run_rv64_cartpole4d_flight(
         cpu.pc = UMODE_CODE_BASE;
         cpu.regs = [0; 32];
         cpu.mtvec = 0;
+        cpu.stopped = None;
 
         let outcome = cpu.run(wcet_cycles.saturating_add(16));
         total_cycles += outcome.cycles;
@@ -618,6 +619,7 @@ pub fn run_rv64_quadrotor6d_flight(
         cpu.pc = UMODE_CODE_BASE;
         cpu.regs = [0; 32];
         cpu.mtvec = 0;
+        cpu.stopped = None;
 
         let outcome = cpu.run(wcet_cycles.saturating_add(16));
         total_cycles += outcome.cycles;

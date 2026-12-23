@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare as cmp  # noqa: E402
 import sail  # noqa: E402
-from faults import FAULTS  # noqa: E402
+from faults import FAULTS, Fault  # noqa: E402
 from generate import DRAM, Program, directed_programs, parse, random_programs  # noqa: E402
 from rv64 import TABLE, WORDS, disassemble  # noqa: E402
 
@@ -47,14 +47,16 @@ CI_PROGRAMS = 1500
 # Programs that a process handles at a time. For the first one the Lean models compare all of memory after
 # each step, which is slow. The number is no multiple of 5, so that these programs have every profile.
 SHARD = 124
+# The fixed programs are divided among so many processes.
+FIXED_SHARDS = 8
 
 # What the CI run must have executed, so that a change of the generator cannot make the test empty.
-MIN_STEPS = {cmp.ISA_SOC: 100_000, cmp.SOC_TWIN: 150_000, cmp.ISA_VM: 80_000, **dict.fromkeys(cmp.SAIL_PAIRS, 80_000)}
+MIN_STEPS = {cmp.ISA_SOC: 150_000, cmp.SOC_TWIN: 200_000, cmp.ISA_VM: 100_000, **dict.fromkeys(cmp.SAIL_PAIRS, 140_000)}
 MIN_RETIRED = 10
 MIN_TRAPS = 2
 TRAPS = [
     *((cause, mode) for cause in (2, 3, 5, 7) for mode in (0, 1, 3)), (8, 0), (9, 1), (11, 3), (1, 0), (1, 1), (1, 3),
-    *((cause, mode) for cause in (4, 6, 12, 13, 15) for mode in (0, 1)), (0, 0),
+    *((cause, mode) for cause in (4, 6, 12, 13, 15) for mode in (0, 1)), (0, 0), (0, 1), (0, 3),
 ]  # fmt: skip
 
 Trace = tuple[list[str], str]  # the lines of the steps, and the last line
@@ -65,11 +67,13 @@ Trace = tuple[list[str], str]  # the lines of the steps, and the last line
 
 @dataclass(frozen=True)
 class Models:
-    """The command of each producer. `twins` is a different program when a fault is tested."""
+    """The command of each producer. When a fault is tested, `twins` is a different program, and `soc-wasm` can take
+    the place of a Lean model."""
 
     lean: str = str(REPO / "silicon" / ".lake" / "build" / "bin" / "lockstep_trace")
     twins: str = str(OUT / "target" / "release" / "lockstep-twins")
     sail: str | None = None
+    replaced: str = ""
 
     @property
     def pairs(self) -> tuple[tuple[str, str], ...]:
@@ -78,6 +82,8 @@ class Models:
     def trace(self, model: str, programs: Path) -> dict[str, Trace]:
         if model == "sail":
             return sail.Simulator(self.sail).trace(parse(programs.read_text(encoding="utf-8")), programs.parent)
+        if model == self.replaced:
+            model = "soc-wasm"
         command = [self.lean, model, str(programs), str(SHARD)] if model.startswith("lean-") else [self.twins, model, str(programs)]
         proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if proc.returncode != 0:
@@ -133,11 +139,16 @@ def run_programs(programs: list[Program], path: Path, models: Models, references
     return result
 
 
+def shards(count: int) -> range:
+    """The numbers of the shards for `count` random programs."""
+    return range(FIXED_SHARDS - (-count // SHARD))
+
+
 def shard_programs(seed: int, count: int, shard: int) -> list[Program]:
     """The programs of one shard. The fixed programs come first."""
-    if shard == 0:
-        return directed_programs()
-    start = (shard - 1) * SHARD
+    if shard < FIXED_SHARDS:
+        return directed_programs()[shard::FIXED_SHARDS]
+    start = (shard - FIXED_SHARDS) * SHARD
     return random_programs(seed, range(start, min(start + SHARD, count)))
 
 
@@ -276,10 +287,9 @@ def with_sail(path: Path | None) -> Models:
 def command_run(args: argparse.Namespace) -> int:
     start = time.monotonic()
     models = with_sail(args.sail)
-    shards = 1 + -(-args.programs // SHARD)
     total = ShardResult(cmp.Tally(), Counter(), [])
     with ProcessPoolExecutor(args.jobs) as pool:
-        tasks = [pool.submit(run_shard, args.seed, args.programs, shard, models) for shard in range(shards)]
+        tasks = [pool.submit(run_shard, args.seed, args.programs, shard, models) for shard in shards(args.programs)]
         for task in as_completed(tasks):
             result = task.result()
             total.tally.steps += result.tally.steps
@@ -373,16 +383,19 @@ class FaultRunner:
             self.cache[model, number] = Models().trace(model, self.shard(number)[1])
         return self.cache[model, number]
 
-    def find(self, pair: tuple[str, str], models: Models) -> cmp.Divergence | None:
-        """The first program on which the changed model differs and the unchanged one does not."""
-        for number in range(1 + -(-self.count // SHARD)):
+    def find(self, fault: Fault, models: Models) -> cmp.Divergence | None:
+        """The first program on which the changed model differs and the unchanged one, in the same place, does not."""
+        for number in shards(self.count):
             programs, path = self.shard(number)
-            expected, changed = self.trace(pair[0], number), models.trace(pair[1], path)
+            changed, unchanged = models.trace(fault.model, path), self.trace(fault.model, number)
+
+            def differ(program: Program, traces: dict[str, Trace]) -> cmp.Divergence | None:
+                ta, tb = ((traces if model == fault.place else self.trace(model, number))[program.name] for model in fault.pair)
+                return cmp.compare(program, fault.pair, ta, tb, cmp.Tally())
+
             for program in programs:
-                if divergence := cmp.compare(program, pair, expected[program.name], changed[program.name], cmp.Tally()):
-                    unchanged = self.trace(pair[1], number)[program.name]
-                    if cmp.compare(program, pair, expected[program.name], unchanged, cmp.Tally()) is None:
-                        return divergence
+                if (divergence := differ(program, changed)) and differ(program, unchanged) is None:
+                    return divergence
         return None
 
 
@@ -404,14 +417,15 @@ def command_faults(args: argparse.Namespace) -> int:
             continue
         source.write_text(original.replace(fault.old, fault.new), encoding="utf-8")
         # A fault can leave a name unused.
-        models = Models(twins=cargo_build(copy / CRATES[0], OUT / "faults-target", RUSTFLAGS="-Awarnings"))
-        divergence = runner.find(next(pair for pair in cmp.PAIRS if pair[1] == fault.model), models)
+        twins = cargo_build(copy / CRATES[0], OUT / "faults-target", RUSTFLAGS="-Awarnings")
+        models = Models(twins=twins, replaced=fault.place if fault.place != fault.model else "")
+        divergence = runner.find(fault, models)
         source.write_text(original, encoding="utf-8")
         if divergence is None:
-            print(f"NOT FOUND  {fault.name} ({fault.model})")
+            print(f"NOT FOUND  {fault.name} ({fault.place})", flush=True)
             missed.append(fault.name)
             continue
-        print(f"found      {fault.name} ({fault.model}): program {divergence.program.name}, step {divergence.step}, {', '.join(divergence.items)}", flush=True)
+        print(f"found      {fault.name} ({fault.place}): program {divergence.program.name}, step {divergence.step}, {', '.join(divergence.items)}", flush=True)
         if args.minimise:
             report(divergence, models)
     shutil.rmtree(copy)

@@ -11,8 +11,8 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
-from generate import DRAM, DRAM_SIZE, LOCK, MMIO, NA4, NAPOT, TOR, UART, VAULT, A, D, Program, R, U, W, X
-from rv64 import BRANCHES, CSR_NAMES, LOADS, MASK64, STORES, Insn, decode, disassemble, encode, sext
+from generate import DRAM, DRAM_SIZE, LOCK, MMIO, NA4, NAPOT, PMP_R, PMP_W, TOR, UART, VAULT, A, D, Program, R, U, W, X
+from rv64 import BRANCHES, CSR_NAMES, LOADS, MASK64, STORES, Insn, csr_exists, decode, disassemble, encode, sext
 
 TRACE_HEADER = "# lockstep trace 1 "
 MSTATUS_RESET = 0xA00001800
@@ -21,6 +21,8 @@ EXCEPTIONS = {*range(10), 11, 12, 13, 15}  # the numbers that the specification 
 MPRV, SUM, MXR, TVM, TW, TSR = (1 << bit for bit in range(17, 23))  # fields of `mstatus`
 FAULTS = {X: (0, 1, 12), R: (4, 5, 13), W: (6, 7, 15)}  # address-misaligned, access fault and page fault of each kind of access
 SSTATUS = 0x2000DE122  # the bits of `mstatus` that `sstatus` reads and writes in the SoC core
+MSTATUS_FIELDS = 0x7E19AA  # the bits of `mstatus` that can be written
+MISA = 1 << 63 | sum(1 << ord(letter) - ord("A") for letter in "ISU")
 
 
 # --- traces ----------------------------------------------------------------------------------------
@@ -75,8 +77,10 @@ def parse_step(line: str) -> Step:
 class State:
     """The machine state that follows from the program and the trace so far."""
 
-    def __init__(self, program: Program) -> None:
+    def __init__(self, program: Program, emulator: bool = False) -> None:
         self.program = program
+        self.emulator = emulator  # the machine is `vm-rv64-emu`, which has another UART and no address translation
+        self.uart: dict[int, int] = {}  # registers of that UART that were written
         self.values: dict[str, int] = {"mstatus": MSTATUS_RESET}
         # Translations that were used since the last full `sfence.vma`, so that a TLB can still hold them:
         # (level, page number): leaf entries
@@ -98,8 +102,11 @@ class State:
         return self.get(f"[{address:x}]")
 
     def apply(self, step: Step) -> None:
+        insn = None if step.word is None else decode(step.word)
+        if self.emulator and insn and insn.name in STORES and step.trap is None:
+            first = self.reg(insn.rs1) + insn.imm - UART & MASK64
+            self.uart |= {first + i: byte for i, byte in enumerate(self.reg(insn.rs2).to_bytes(8, "little")[: STORES[insn.name]]) if 0 < first + i < 8}
         if self.translated(step.priv):
-            insn = None if step.word is None else decode(step.word)
             self.use(step.pc)  # also if the access is refused after the translation
             if insn and (width := LOADS.get(insn.name) or STORES.get(insn.name)):
                 address = self.reg(insn.rs1) + insn.imm & MASK64
@@ -128,17 +135,17 @@ class State:
         return [(level, entry) for level in range(3) for entry in self.used.get((level, va >> 12 + 9 * level), ())]
 
     def translated(self, priv: int) -> bool:
-        return priv != 3 and self.get("satp") >> 60 == 8
+        return priv != 3 and self.get("satp") >> 60 == 8 and not self.emulator
 
     def walk(self, va: int) -> list[tuple[int, int]]:
-        """Address and value of the page-table entries that Sv39 reads for `va`, up to an invalid one or a leaf."""
+        """Address and value of the page-table entries that Sv39 reads for `va`, up to one that is invalid or reserved, or a leaf."""
         table = (self.get("satp") & (1 << 44) - 1) << 12
         found: list[tuple[int, int]] = []
         for level in (2, 1, 0):
             address = table + (va >> 12 + 9 * level & 0x1FF) * 8
             entry = self.dword(address)
             found.append((address, entry))
-            if not entry & 1 or entry & 0xE:
+            if not entry & 1 or entry & 0xE or reserved(entry):
                 break
             table = (entry >> 10 & (1 << 44) - 1) << 12
         return found
@@ -155,12 +162,12 @@ class State:
         offset = (1 << 12 + 9 * leaf[0]) - 1
         return (leaf[1] >> 10 & (1 << 44) - 1) << 12 & ~offset | va & offset
 
-    # What the Lean models have to do with an access, written down a second time. A rule about page tables, PMP or
-    # devices uses it, so that it cannot accept an unrelated error of a Lean model in the same step.
+    # What the models have to do with an access and with a CSR, written down a second time. A rule uses it, so that it
+    # cannot accept an unrelated error of a model in the same step.
 
     def permits(self, leaf: tuple[int, int], kind: int, priv: int, mxr: bool) -> bool:
         level, entry = leaf
-        if entry & (R | W) == W or entry >> 10 & (1 << 9 * level) - 1:  # reserved, or a superpage at a wrong address
+        if reserved(entry) or entry >> 10 & (1 << 9 * level) - 1:  # or a superpage at a wrong address
             return False
         if priv == 0 and not entry & U or priv == 1 and entry & U and (kind == X or not self.get("mstatus") & SUM):
             return False
@@ -201,14 +208,45 @@ class State:
             pa, crosses = self.physical(va, leaf), va % 0x1000 + width > 0x1000
         if crosses:
             return misaligned if self.pmp_allows(pa, 1, kind, priv) else access_fault, pa
-        device = kind != X and width == 1 and UART <= pa < UART + 8
+        device = kind != X and UART <= pa and (pa + width <= UART + 0x1000 if self.emulator else width == 1 and pa < UART + 8)
         return None if self.pmp_allows(pa, width, kind, priv) and (device or in_ram(pa, width)) else access_fault, pa
 
     def load(self, pa: int, width: int) -> int:
         if not in_ram(pa, width):
-            return 0x60 if pa == UART + 5 else 0
+            return sum((0x60 if i == 5 else self.uart.get(i, 0)) << 8 * (i - pa + UART) for i in range(pa - UART, pa - UART + width))
         low = pa & ~7
         return (self.dword(low) | self.dword(low + 8) << 64) >> 8 * (pa - low) & (1 << 8 * width) - 1
+
+    def legal(self, csr: str, value: int) -> int:
+        """What the register holds after a write of `value`."""
+        old = self.get(csr)
+        if csr == "mstatus":
+            new = old & ~MSTATUS_FIELDS | value & MSTATUS_FIELDS
+            return new & ~0x1800 if new >> 11 & 3 == 2 else new
+        if csr in ("mtvec", "stvec"):
+            return value & ~3 | (old if value & 2 else value) & 3
+        if csr in ("mepc", "sepc"):
+            return value & ~3
+        if csr == "satp":
+            return value if value >> 60 in (0, 8) else old
+        if csr == "mie" and self.emulator:  # no S-mode
+            return value & 0x888
+        if csr == "mip" and self.emulator:
+            return old
+        locks = [*self.get("pmpcfg0").to_bytes(8, "little"), 0]
+        if csr == "pmpcfg0":
+            legal = [byte & (0x98 if byte & (PMP_R | PMP_W) == PMP_W else 0x9F) for byte in value.to_bytes(8, "little")]
+            return int.from_bytes(bytes(lock if lock & LOCK else byte for lock, byte in zip(locks, legal)), "little")
+        if csr.startswith("pmpaddr"):
+            index = int(csr[7:])
+            locked = locks[index] & LOCK or locks[index + 1] & (LOCK | 0x18) == LOCK | TOR
+            return old if locked else value & (1 << 54) - 1
+        return value
+
+
+def reserved(entry: int) -> bool:
+    """A page-table entry with W and without R, with one of the bits 54 to 63, or one that points to a table and has U, A or D."""
+    return entry & (R | W) == W or entry >> 54 != 0 or entry & 0xE == 0 and entry & (U | A | D) != 0
 
 
 def in_ram(pa: int, width: int) -> bool:
@@ -228,10 +266,11 @@ class Context:
     sb: State
     insn: Insn | None
     number: int = 0  # of the step, from 0
-    core: bool = False  # `a` is a trace of the SoC core
+    core: str = ""  # the side that is the SoC core
+    reference: bool = False  # `b` is not a model of this repository
 
     def flipped(self) -> Context:
-        return Context(self.b, self.a, self.sb, self.sa, self.insn, self.number)
+        return Context(self.b, self.a, self.sb, self.sa, self.insn, self.number, {"a": "b", "b": "a"}.get(self.core, ""))
 
     def side(self, side: str) -> tuple[Step, State]:
         return (self.a, self.sa) if side == "a" else (self.b, self.sb)
@@ -276,7 +315,7 @@ class Context:
 
     def possible(self, side: str) -> bool:
         """The step changes only what its instruction can change, and a trap does what a trap has to do. No rule
-        accepts anything else, neither from the Lean model (`a`) nor from the reference (`b`)."""
+        accepts anything else, from neither side."""
         step, state = self.side(side)
         insn = None if step.word is None else decode(step.word)
         name = insn.name if insn else ""
@@ -284,14 +323,13 @@ class Context:
             return False
         written = {key for key in step.changes if key.startswith(("[", "uart"))} if name in STORES or name == "pp.zeroize" else set()
         if step.trap is not None:
-            if side == "a":
+            if side == "a" or not self.reference:
                 written = set()
                 if state.get("mtvec") == 0:  # DEV-ISA-016
                     return not step.changes
             # In the reference, the part of a store in front of the address that faults can be carried out.
-            status = state.get("mstatus") & ~0x1800 | step.priv << 11
-            if side == "b":
-                status = status & ~0x88 | (status & 0x08) << 4
+            old = state.get("mstatus")
+            status = old & ~0x1888 | step.priv << 11 | (old & 0x08) << 4
             cause, tval = step.trap
             entry = {"pc": state.get("mtvec") & ~3, "priv": 3, "mstatus": status, "mepc": step.pc, "mcause": cause, "mtval": tval}
             return set(step.changes) - written <= entry.keys() and all(self.after(side, key) == value for key, value in entry.items())
@@ -324,13 +362,13 @@ class Context:
         if cause is not None or step.trap is not None:
             return step.trap == (cause, va)
         if not store:
-            value = 0 if self.core and side == "a" and priv != 3 and VAULT <= pa < VAULT + 0x1000 else state.load(pa, width)
+            value = 0 if self.core == side and priv != 3 and VAULT <= pa < VAULT + 0x1000 else state.load(pa, width)
             if not self.name.endswith("u"):
                 value = sext(value, 8 * width) & MASK64
             return self.insn.rd == 0 or self.after(side, f"x{self.insn.rd}") == value
         data, low = state.reg(self.insn.rs2) & (1 << 8 * width) - 1, pa & ~7
         if not in_ram(pa, width):
-            return set(step.changes) == ({"uart"} if pa == UART else set()) and self.after(side, "uart") in (-1, data)
+            return step.changes == ({"uart": data & 0xFF} if pa == UART else {})
         shift = 8 * (pa - low)
         new = (state.dword(low) | state.dword(low + 8) << 64) & ~((1 << 8 * width) - 1 << shift) | data << shift
         expected = {f"[{low:x}]": new & MASK64, f"[{low + 8:x}]": new >> 64}
@@ -344,6 +382,36 @@ class Context:
         operand = source if name.endswith("i") else state.reg(source)
         value = operand if name.startswith("csrrw") else old & mask | operand if name.startswith("csrrs") else old & mask & ~operand
         return old & ~mask | value & mask
+
+    def csr_access(self, side: str, new: int | None = None) -> bool:
+        """The CSR instruction reads the old value and leaves `new`, by default what `State.legal` says, and does nothing else."""
+        _, state = self.side(side)
+        key, old = ("mstatus", state.get("mstatus") & SSTATUS) if self.csr == "sstatus" else (self.csr, state.get(self.csr))
+        new = state.legal(key, self.written(side)) if new is None else new
+        return self.retires(side, key) and self.after(side, key) == new and self.after(side, f"x{self.insn.rd}") == (old if self.insn.rd else 0)
+
+    def reads(self, side: str, value: int) -> bool:
+        """The CSR instruction reads `value` and does nothing else."""
+        return self.retires(side) and self.after(side, f"x{self.insn.rd}") == (value if self.insn.rd else 0)
+
+    def stage3_csr_access(self) -> bool:
+        """The CSR instruction does in Stage3Isa (`a`) what isa/DEVIATIONS.md says."""
+        if self.csr in STAGE3_CSRS:
+            return self.csr_access("a")
+        write_to_a_constant = self.insn.csr >> 10 == 3 and (self.name.startswith("csrrw") or self.insn.rs1 != 0)
+        return csr_exists(self.insn.csr) and not write_to_a_constant and self.reads("a", self.constant)
+
+    @property
+    def constant(self) -> int:
+        """What Stage3Isa reads from a CSR that ignores writes. The counters hold the number of this step, from 1."""
+        return {"misa": MISA, "mcycle": self.number + 1, "minstret": self.number + 1}.get(self.csr, 0)
+
+    def sret(self, side: str) -> bool:
+        """`sret` goes to `sepc` in the mode SPP, with SIE = SPIE, SPIE = 1, SPP = 0 and MPRV = 0."""
+        step, state = self.side(side)
+        old = state.get("mstatus")
+        returned = {"pc": state.get("sepc") & ~3, "priv": old >> 8 & 1, "mstatus": old & ~(MPRV | 0x122) | 0x20 | (old & 0x20) >> 4}
+        return step.trap is None and step.changes.keys() <= returned.keys() and all(self.after(side, key) == value for key, value in returned.items())
 
     def illegal(self, side: str) -> bool:
         return self.traps(side, 2) and self.side(side)[0].trap[1] == self.side(side)[0].word
@@ -393,13 +461,17 @@ def when(condition: bool, diffs: set[str]) -> set[str]:
     return diffs if condition else set()
 
 
+STAGE3_CSRS = {"mstatus", "mtvec", "mepc", "mcause", "mtval", "satp", "pmpcfg0", *(f"pmpaddr{i}" for i in range(8))}
+SUPERVISOR = {"sstatus", "stvec", "sscratch", "sepc", "scause", "stval"}
+UNMODELLED = {"mscratch", "mie", "mip", "medeleg", "mideleg", "mcounteren", "scounteren", "menvcfg", "senvcfg"}
+
+
 @rule("DEV-ISA-009", ISA_SOC)
 def custom_0(c: Context, diffs: set[str]) -> set[str]:
-    """`pp.mac61`, `pp.zeroize` and the counters 0xBC0 and 0xBC1."""
-    if c.csr in ("merasure", "mtoggle"):
-        return when(diffs == {f"x{c.insn.rd}"}, diffs)
+    """`pp.mac61`, `pp.zeroize` and the counters 0xBC0 and 0xBC1 exist only in the SoC core."""
     cleared = f"[{VAULT + (c.sb.reg(c.insn.rs1) & 0xFF8):x}]" if c.name == "pp.zeroize" else None
-    return when(c.name.startswith("pp.") and c.illegal("a") and c.retires("b", cleared), diffs)
+    only_here = c.name.startswith("pp.") or c.csr in ("merasure", "mtoggle") and c.b.priv == 3
+    return when(only_here and c.illegal("a") and c.retires("b", cleared) and c.b.changes.get(cleared, 0) == 0, diffs)
 
 
 @rule("DEV-ISA-013", ISA_SOC, SPEC)
@@ -413,140 +485,85 @@ def rest_of_m(c: Context, diffs: set[str]) -> set[str]:
 def supervisor_csrs(c: Context, diffs: set[str]) -> set[str]:
     """The CSRs of S-mode read 0 in Stage3Isa, and `sret` is illegal."""
     if c.name == "sret":
-        return when(c.illegal("a") and c.b.trap is None and c.b.changes.keys() <= {"pc", "priv", "mstatus"}, diffs)
-    if c.csr not in ("sstatus", "stvec", "sscratch", "sepc", "scause", "stval") or c.after("a", f"x{c.insn.rd}") != 0:
+        return when(c.illegal("a") and c.sret("b"), diffs)
+    if c.csr not in SUPERVISOR or not c.reads("a", 0):
         return set()
-    return when(c.retires("a") and c.retires("b", c.csr, "mstatus" if c.csr == "sstatus" else None), diffs)
+    # DEV-ISA-025: a reference can refuse the value.
+    refused = c.reference and c.csr == "scause" and c.written("b") not in EXCEPTIONS and c.csr_access("b", c.sb.get("scause"))
+    return when(refused or c.csr_access("b"), diffs)
 
 
 @rule("DEV-ISA-022", ISA_SOC)
 def devices_and_vault_gate(c: Context, diffs: set[str]) -> set[str]:
     """The MAC unit and the zeroizer in M-mode, and the vault that reads 0 below M-mode."""
-    if c.address is None:
+    if c.address is None or not c.accesses("a"):
         return set()
     if c.a.priv == 3:
-        slot = f"[{VAULT + (c.sb.reg(c.insn.rs2) & 0xFF8):x}]" if c.address == MMIO + 0x40 else None
-        changes = {f"x{c.insn.rd}"} if c.name == "ld" else {slot}
-        in_window = c.name in ("ld", "sd") and MMIO <= c.address < MMIO + 0x48 and c.a.trap in ((5, c.address), (7, c.address))
-        return when(in_window and c.b.trap is None and set(c.b.changes) <= changes, diffs)
+        kind = {"ld": R, "sd": W}.get(c.name)
+        if kind is None or not MMIO <= c.address < MMIO + 0x48 or not c.sb.pmp_allows(c.address, 8, kind, 3):
+            return set()
+        if kind == R:
+            return when(c.retires("b"), diffs)
+        slot = f"[{VAULT + (c.sb.reg(c.insn.rs2) & 0xFF8):x}]" if c.address == MMIO + 0x40 else ""
+        return when(c.b.trap is None and c.b.changes in ({}, {slot: 0}), diffs)
     pa = c.sa.translate(c.address, c.a.priv)
     in_vault = pa is not None and VAULT <= pa < VAULT + 0x1000
-    return when(in_vault and c.name in LOADS and diffs == {f"x{c.insn.rd}"} and c.after("b", f"x{c.insn.rd}") == 0, diffs)
-
-
-@rule("DEV-ISA-002", ISA_VM, *SPECS)
-def reserved_pmpcfg(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa stores the reserved bits 5 and 6 and the reserved combination R=0, W=1."""
-
-    def legal(cfg: int) -> set[int]:
-        """Without R and W, and also without X in the Sail model."""
-        return {cfg & 0x9D, cfg & 0x98} if cfg & 3 == 2 else {cfg & 0x9F}
-
-    if diffs != {"pmpcfg0"} or c.csr != "pmpcfg0":
-        return set()
-    old, new, a, b = (v.to_bytes(8, "little") for v in (c.sa.get("pmpcfg0"), c.written("a"), c.after("a", "pmpcfg0"), c.after("b", "pmpcfg0")))
-    return when(all(x == (o if o & LOCK else n) and y in legal(x) for o, n, x, y in zip(old, new, a, b)), diffs)
-
-
-@rule("DEV-ISA-005b", ISA_VM, *SPECS)
-def misaligned_jump(c: Context, diffs: set[str]) -> set[str]:
-    """In Stage3Isa a jump to an address that is not a multiple of 4 succeeds."""
-    if c.name not in BRANCHES | {"jal", "jalr"} or c.after("a", "pc") % 4 == 0:
-        return set()
-    link = {} if c.name in BRANCHES or c.insn.rd == 0 else {f"x{c.insn.rd}": c.a.pc + 4 & MASK64}
-    jumps = c.a.trap is None and set(c.a.changes) <= {"pc", *link} and all(c.after("a", key) == value for key, value in link.items())
-    return when(jumps and c.traps("b", 0) and c.b.trap[1] == c.after("a", "pc"), diffs)
-
-
-@rule("DEV-ISA-006", ISA_VM, *SPECS)
-def reserved_fence(c: Context, diffs: set[str]) -> set[str]:
-    """In Stage3Isa every word with the opcode of `fence` is a `fence`."""
-    return when(c.name == "misc-mem" and c.a.trap is None and not c.a.changes and c.illegal("b"), diffs)
-
-
-@rule("DEV-ISA-007", ISA_VM, *SPECS, stop=False)
-def interrupt_enable_stack(c: Context, diffs: set[str]) -> set[str]:
-    """Traps and `mret` do not change MIE (bit 3) and MPIE (bit 7) in Stage3Isa."""
-    if "mstatus" not in diffs:
-        return set()
-    old, before, a, b = c.sa.get("mstatus"), c.sb.get("mstatus"), c.after("a", "mstatus"), c.after("b", "mstatus")
-    if c.b.trap:
-        correct = b & 0x88 == (before & 0x08) << 4 and a & 0x88 == old & 0x88
-    elif c.name == "mret":
-        correct = b & 0x88 == 0x80 | (before & 0x80) >> 4 and a & 0x88 == old & 0x88
-    else:
-        correct = c.csr in ("mstatus", "sstatus") and all(c.after(side, "mstatus") & 0x88 == c.written(side) & 0x88 for side in "ab")
-    return when(correct and (a ^ b) & ~0x88 == 0, {"mstatus"})
-
-
-@rule("DEV-ISA-007", ISA_VM, *SPECS)
-def interrupt_enable_read(c: Context, diffs: set[str]) -> set[str]:
-    """`mstatus` is read after MIE or MPIE have become different."""
-    reg = f"x{c.insn.rd}" if c.csr == "mstatus" else ""
-    return when(reg in diffs and c.after("a", reg) == c.sa.get("mstatus") and (c.after("a", reg) ^ c.after("b", reg)) & ~0x88 == 0, {reg})
-
-
-UNMODELLED = {"mscratch", "mie", "mip", "medeleg", "mideleg", "mcounteren", "scounteren", "menvcfg", "senvcfg"}
+    return when(in_vault and c.name in LOADS and c.accesses("b"), diffs)
 
 
 @rule("DEV-ISA-008", ISA_VM, *SPECS, stop=False)
 def unmodelled_csr_write(c: Context, diffs: set[str]) -> set[str]:
     """`mscratch`, `mie`, `mip`, `medeleg` and five more do not exist in Stage3Isa: a write is ignored."""
-    return diffs & UNMODELLED & {c.csr}
+    if c.csr not in UNMODELLED or not c.reads("a", 0):
+        return set()
+    old, written, new = c.sb.get(c.csr), c.written("b"), c.after("b", c.csr)
+    if c.reference and c.csr != "mscratch":  # which bits can be written is up to the machine
+        return when((new ^ old) & (new ^ written) == 0, {c.csr})
+    return when(new == c.sb.legal(c.csr, written), {c.csr})
 
 
 @rule("DEV-ISA-008", ISA_VM, *SPECS)
 def unmodelled_csr_read(c: Context, diffs: set[str]) -> set[str]:
     """`mscratch`, `mie`, `mip`, `medeleg` and five more read 0 in Stage3Isa."""
     reg = f"x{c.insn.rd}" if c.csr in UNMODELLED else ""
-    return when(reg in diffs and c.after("a", reg) == 0, {reg})
-
-
-@rule("DEV-ISA-017", ISA_VM, *SPECS)
-def mepc_low_bits(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa stores the low two bits of `mepc`."""
-    return when(diffs == {"mepc"} and c.csr == "mepc" and c.after("a", "mepc") == c.written("a") and c.after("b", "mepc") == c.written("a") & ~3, diffs)
-
-
-@rule("DEV-ISA-017", ISA_VM)
-def mret_to_reserved_mode(c: Context, diffs: set[str]) -> set[str]:
-    """`mret` with MPP = 2 enters mode 2 in Stage3Isa."""
-    return when(c.name == "mret" and "priv" in diffs and c.after("a", "priv") == 2, diffs)
+    return when(reg in diffs and c.reads("a", 0) and c.after("b", reg) == c.sb.get(c.csr), {reg})
 
 
 @rule("DEV-VM-001", ISA_VM)
 def small_instruction_set(c: Context, diffs: set[str]) -> set[str]:
     """Instructions that the emulator does not have."""
     missing = {"divu", "remu", "slliw", "srliw", "sraiw", "subw", "sllw", "srlw", "sraw", "csrrsi", "csrrci", "sfence.vma"}
-    return when(c.name in missing and c.illegal("b") and c.retires("a", c.csr), diffs)
+    return when(c.name in missing and c.illegal("b") and (c.stage3_csr_access() if c.csr else c.retires("a")), diffs)
 
 
 @rule("DEV-VM-002", ISA_VM)
 def no_supervisor_mode(c: Context, diffs: set[str]) -> set[str]:
     """`mret` with MPP = 1 enters U-mode in the emulator."""
-    return when(c.name == "mret" and "priv" in diffs and c.after("a", "priv") == 1 and c.after("b", "priv") == 0, diffs)
+    to_s_mode = c.name == "mret" and c.sa.get("mstatus") >> 11 & 3 == 1
+    return when(to_s_mode and c.after("a", "priv") == 1 and c.after("b", "priv") == 0, {"priv"})
 
 
 @rule("DEV-VM-003", ISA_VM)
 def no_address_translation(c: Context, diffs: set[str]) -> set[str]:
     """The emulator stores `satp` but does not translate."""
-    return when(c.a.priv == 0 and c.sa.get("satp") >> 60 != 0, diffs)
+    if not c.sa.translated(c.a.priv):
+        return set()
+    if "word" in diffs or c.a.word is None:
+        return when(c.fetches("a") and c.fetches("b"), diffs)
+    return when(c.address is not None and c.accesses("a") and c.accesses("b"), diffs)
 
 
 @rule("DEV-VM-004", ISA_VM)
 def larger_uart(c: Context, diffs: set[str]) -> set[str]:
     """The UART of the emulator is 4 KiB large, takes every width and has registers that read back."""
-    if c.address is None or c.b.trap is not None:
-        return set()
-    width = LOADS.get(c.name) or STORES[c.name]
-    return when(UART < c.address + width and c.address < UART + 0x1000, diffs)
+    in_page = c.address is not None and UART < c.address + c.width and c.address < UART + 0x1000
+    return when(in_page and c.accesses("a") and c.accesses("b"), diffs)
 
 
 @rule("DEV-VM-005", ISA_VM)
 def csrs_that_read_0(c: Context, diffs: set[str]) -> set[str]:
     """`misa` and `minstret` read 0 in the emulator."""
-    reg = f"x{c.insn.rd}" if c.csr in ("misa", "minstret") else ""
-    return when(reg in diffs and c.after("b", reg) == 0, {reg})
+    return when(c.csr in ("misa", "minstret") and c.reads("a", c.constant) and c.reads("b", 0), diffs)
 
 
 @rule("DEV-VM-006", ISA_VM, stop=False)
@@ -558,14 +575,12 @@ def breakpoint_tval(c: Context, diffs: set[str]) -> set[str]:
 @rule("DEV-VM-006", ISA_VM)
 def breakpoint_tval_read(c: Context, diffs: set[str]) -> set[str]:
     """`mtval` is read or changed after an `ebreak`."""
-    if c.csr != "mtval":
-        return set()
-    return when(c.sa.get("mtval") == 0 != c.sb.get("mtval"), diffs & {"mtval", f"x{c.insn.rd}"})
+    return when(c.csr == "mtval" and c.sa.get("mtval") == 0 != c.sb.get("mtval") and c.csr_access("a") and c.csr_access("b"), diffs)
 
 
 @rule("DEV-ISA-009", SPEC_SOC)
 def custom_0_in_the_core(c: Context, diffs: set[str]) -> set[str]:
-    """`pp.mac61` and `pp.zeroize` exist only in the SoC core."""
+    """`pp.mac61`, `pp.zeroize` and the two counters exist only in the SoC core."""
     return custom_0(c.flipped(), diffs)
 
 
@@ -573,14 +588,6 @@ def custom_0_in_the_core(c: Context, diffs: set[str]) -> set[str]:
 def devices_in_the_core(c: Context, diffs: set[str]) -> set[str]:
     """The MAC unit, the zeroizer and the check for the vault exist only in the SoC core."""
     return devices_and_vault_gate(c.flipped(), diffs)
-
-
-@rule("DEV-ISA-007", SPEC_SOC)
-def interrupt_enable_after_sret(c: Context, diffs: set[str]) -> set[str]:
-    """`sret` does not change SIE (bit 1) and SPIE (bit 5) in the SoC core."""
-    old, before, a, b = c.sa.get("mstatus"), c.sb.get("mstatus"), c.after("a", "mstatus"), c.after("b", "mstatus")
-    correct = b & 0x22 == 0x20 | (before & 0x20) >> 4 and a & 0x22 == old & 0x22 and (a ^ b) & ~0x22 == (old ^ before) & 0x88  # MIE and MPIE differ after traps
-    return when(c.name == "sret" and diffs == {"mstatus"} and correct, diffs)
 
 
 @rule("DEV-ISA-007", *SPECS)
@@ -592,34 +599,10 @@ def status_bits_without_effect(c: Context, diffs: set[str]) -> set[str]:
         return when((mode != priv or mxr) and c.accesses("a") and c.accesses("b", mode, mxr), diffs)
     refused = status & TVM and (c.csr == "satp" or c.name == "sfence.vma") or status & TW and c.name == "wfi" or status & TSR and c.name == "sret"
     if c.name == "sret":
-        old = c.sa.get("mstatus")
-        returned = {"pc": c.sa.get("sepc"), "priv": old >> 8 & 1, "mstatus": old & ~0x100}
-        refused = refused and set(c.a.changes) <= returned.keys() and all(c.after("a", key) == value for key, value in returned.items())
-    if c.csr == "satp" and (c.insn.rd and c.after("a", f"x{c.insn.rd}") != c.sa.get("satp") or c.after("a", "satp") != c.written("a")):
-        return set()
+        refused = refused and c.sret("a")
+    if c.csr == "satp":
+        refused = refused and c.csr_access("a")
     return when(priv == 1 and refused and c.a.trap is None and c.illegal("b"), diffs)
-
-
-def refused_entry(c: Context, wrong: Callable[[int], bool]) -> bool:
-    """`b` raises a page fault for an address whose page walk reads an entry that is `wrong`, and `a` does what the
-    page tables say without this check."""
-    if c.b.trap is None or c.b.trap[0] not in (12, 13, 15) or not c.sb.translated(c.b.priv):
-        return False
-    if not (c.fetches("a") if c.b.trap[0] == 12 else c.address is not None and c.accesses("a")):
-        return False
-    return any(entry & 1 and wrong(entry) for _, entry in c.sb.walk(c.b.trap[1]))
-
-
-@rule("DEV-ISA-003", *SPECS)
-def reserved_entry_bits(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa ignores the bits 54 to 63 of a page-table entry."""
-    return when(refused_entry(c, lambda entry: entry >> 54 != 0), diffs)
-
-
-@rule("DEV-ISA-004", *SPECS)
-def flags_of_a_non_leaf_entry(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa ignores D, A and U in a non-leaf page-table entry."""
-    return when(refused_entry(c, lambda entry: entry & 0xE == 0 and entry & 0xD0 != 0), diffs)
 
 
 @rule("DEV-ISA-005a", *SPECS)
@@ -628,16 +611,6 @@ def access_across_a_page(c: Context, diffs: set[str]) -> set[str]:
     if c.address is None or not c.sa.translated(c.a.priv) or c.address % 0x1000 + c.width <= 0x1000:
         return set()
     return when(c.traps("a", 4 if c.name in LOADS else 6) and c.accesses("a"), diffs)
-
-
-@rule("DEV-ISA-008", *SPECS)
-def absent_csr(c: Context, diffs: set[str]) -> set[str]:
-    """An access to a CSR that does not exist is no illegal instruction in Stage3Isa. It reads 0 and writes nothing."""
-    if c.csr not in ("cycle", "merasure", "mtoggle", "other") or not c.retires("a") or not c.illegal("b"):
-        return set()
-    allowed = c.a.priv >= c.insn.csr >> 8 & 3 and (c.insn.csr >> 10 != 3 or not c.name.startswith("csrrw") and c.insn.rs1 == 0)
-    counter = c.core and c.csr in ("merasure", "mtoggle")  # DEV-ISA-009
-    return when(allowed and (counter or c.after("a", f"x{c.insn.rd}") == 0 or c.insn.rd == 0), diffs)
 
 
 @rule("DEV-ISA-013", *SPECS)
@@ -651,37 +624,6 @@ def m_in_misa(c: Context, diffs: set[str]) -> set[str]:
 def trap_without_handler(c: Context, diffs: set[str]) -> set[str]:
     """A trap stops Stage3Isa if `mtvec` is 0."""
     return when(c.sa.get("mtvec") == 0 and c.a.trap is not None and c.a.trap == c.b.trap and not c.a.changes and c.after("b", "pc") == 0, diffs)
-
-
-# The bits of `mstatus` that can be written in a machine with S-mode and without F, V and big-endian modes: SIE, MIE,
-# SPIE, MPIE, SPP, MPP, MPRV, SUM, MXR, TVM, TW and TSR.
-MSTATUS_FIELDS = 0x7E19AA
-
-
-@rule("DEV-ISA-017", *SPECS)
-def unsupported_mode(c: Context, diffs: set[str]) -> set[str]:
-    """The Lean models store an unsupported mode in `satp`, `mtvec` and `stvec`."""
-    if c.csr not in ("satp", "mtvec", "stvec") or diffs != {c.csr} or c.after("a", c.csr) != c.written("a"):
-        return set()
-    a, b, old = c.after("a", c.csr), c.after("b", c.csr), c.sb.get(c.csr)
-    return when(a >> 60 not in (0, 8) and b == old if c.csr == "satp" else a & 2 != 0 and b == a & ~3 | old & 3, diffs)
-
-
-@rule("DEV-ISA-017", *SPECS)
-def read_only_status_bits(c: Context, diffs: set[str]) -> set[str]:
-    """The Lean models store the bits of `mstatus` that a machine without F, V and big-endian modes does not have, and MPP = 2."""
-    if c.csr not in ("mstatus", "sstatus") or diffs != {"mstatus"} or c.after("a", "mstatus") != c.written("a"):
-        return set()
-    correct = c.sb.get("mstatus") & ~MSTATUS_FIELDS | c.written("b") & MSTATUS_FIELDS
-    if correct >> 11 & 3 == 2:
-        correct &= ~0x1800
-    return when(c.after("b", "mstatus") == correct, diffs)
-
-
-@rule("DEV-ISA-017", SPEC_SOC)
-def sepc_low_bits(c: Context, diffs: set[str]) -> set[str]:
-    """The SoC core stores the low two bits of `sepc`."""
-    return when(diffs == {"sepc"} and c.csr == "sepc" and c.after("a", "sepc") == c.written("a") and c.after("b", "sepc") == c.written("a") & ~3, diffs)
 
 
 @rule("DEV-ISA-018", *SPECS)
@@ -720,15 +662,6 @@ def unsupported_cause(c: Context, diffs: set[str]) -> set[str]:
     if c.csr not in ("mcause", "scause") or diffs != {c.csr} or c.after("a", c.csr) != c.written("a"):
         return set()
     return when(c.after("a", c.csr) not in EXCEPTIONS and c.after("b", c.csr) == c.sb.get(c.csr), diffs)
-
-
-@rule("DEV-ISA-026", *SPECS)
-def return_with_mprv(c: Context, diffs: set[str]) -> set[str]:
-    """`mret` and `sret` to a lower mode do not clear MPRV in the Lean models."""
-    if c.name not in ("mret", "sret") or diffs != {"mstatus"} or c.after("b", "priv") == 3:
-        return set()
-    a, b, enables = c.after("a", "mstatus"), c.after("b", "mstatus"), 0x88 if c.name == "mret" else 0xAA
-    return when(a & MPRV and c.sb.get("mstatus") & MPRV and (a ^ b) & ~enables == MPRV, diffs)
 
 
 @rule("DEV-SAIL-001", *SPECS)
@@ -778,7 +711,7 @@ class Tally:
 def compare(program: Program, pair: tuple[str, str], ta: tuple[list[str], str], tb: tuple[list[str], str], tally: Tally) -> Divergence | None:
     (lines_a, end_a), (lines_b, end_b) = ta, tb
     rules = [r for r in RULES if (pair if pair in PAIRS else SAIL_PAIRS.get(pair, SPEC)) in r.pairs]
-    sa, sb = State(program), State(program)
+    sa, sb = State(program), State(program, emulator=pair[1] == "vm-rv64-emu")
     known = 0  # steps that `sa` and `sb` include
     for n, (a, b) in enumerate(zip(lines_a, lines_b)):
         if a == b:
@@ -788,10 +721,11 @@ def compare(program: Program, pair: tuple[str, str], ta: tuple[list[str], str], 
             sb.apply(parse_step(line_b))
         known = n
         step_a, step_b = parse_step(a), parse_step(b)
-        c = Context(step_a, step_b, sa, sb, None if step_a.word is None else decode(step_a.word), n, pair[0] == "lean-soc")
+        core = {pair[0]: "a", pair[1]: "b"}.get("lean-soc", "")
+        c = Context(step_a, step_b, sa, sb, None if step_a.word is None else decode(step_a.word), n, core, pair not in PAIRS)
         open_items = c.differences()
         used = []
-        for r in rules if pair in PAIRS or not open_items or c.possible("a") and c.possible("b") else ():
+        for r in rules if not open_items or c.possible("a") and c.possible("b") else ():
             if explained := r.explain(c, open_items) & open_items:
                 open_items -= explained
                 used.append(r)

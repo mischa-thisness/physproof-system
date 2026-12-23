@@ -595,7 +595,7 @@ def build_metal_status(
                 "in_tcb": False,
                 "status": smt[0],
                 "proof_surface": "2WL CDCL + Wallace BV + CEGAR Arrays vs Z3 5.5.0 (LRAT checks propositional refutation; AIG/arrays uncertified)",
-                "metric": f"{smt[1]} · recorded: {rec('smt_fuzz_total')} formulas vs Z3, {rec('smt_lrat_verified')} LRAT",
+                "metric": f"{smt[1]} · recorded {recorded['smt_fuzz_total']['date']}: {rec('smt_fuzz_total')} formulas vs Z3, {rec('smt_lrat_verified')} LRAT",
             },
             {
                 "id": "trace2fsm",
@@ -604,7 +604,7 @@ def build_metal_status(
                 "in_tcb": False,
                 "status": trace[0],
                 "proof_surface": "Active L* + Interleaved BBC over 5 QEMU qtest devices (software Stage0GuardMode latches; offline m1n1 parser)",
-                "metric": f"{trace[1]} · recorded: {rec('trace2fsm_qtest_ops')} qtest ops, {rec('trace2fsm_dma_completions')} DMA",
+                "metric": f"{trace[1]} · recorded {recorded['trace2fsm_qtest_ops']['date']}: {rec('trace2fsm_qtest_ops')} qtest ops, {rec('trace2fsm_dma_completions')} DMA",
             },
             {
                 "id": "wasm-cores",

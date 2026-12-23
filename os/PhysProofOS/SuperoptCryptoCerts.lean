@@ -346,7 +346,8 @@ private theorem stepStage3_of_stepTargetC_aux (st st1 : Stage3State) (w : BitVec
     (hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = st1)
     (htrans : translateStage3 st1 st.pc 4 .exec = .ok st.pc)
     (hdram : inDramRange st.pc 4 = true)
-    (hW : readU32 st1.mem st.pc = w) (hT : stepTargetC w st.pc st1.regs = some (pc', regs')) :
+    (hW : readU32 st1.mem st.pc = w) (hT : stepTargetC w st.pc st1.regs = some (pc', regs'))
+    (hAl : stepAluC w st1.regs = none → jumpMisaligned pc' = false) :
     stepStage3 st = { st1 with pc := pc', regs := regs' } := by
   unfold stepTargetC stepAluC at hT
   cases hdec : decodeStage3 w with
@@ -373,12 +374,20 @@ private theorem stepStage3_of_stepTargetC_aux (st st1 : Stage3State) (w : BitVec
         rcases hT with ⟨rfl, rfl⟩
         unfold stepStage3; rw [hcond, ite_false_eq_trueC, hbump]; dsimp only; rw [htrans]; dsimp only
         rw [hdram, Bool.not_true, ite_false_eq_trueC, hW, hdec]
-        unfold writeReg3; simp only [hrd0, ↓reduceIte]; rfl
+        have hJ : jumpMisaligned ((readReg3 st1 rs1 + imm12.signExtend 64) &&& ~~~1#64) = false :=
+          hAl (by unfold stepAluC; rw [hdec])
+        unfold writeReg3; simp only [hrd0, hJ, Bool.false_eq_true, ↓reduceIte]; rfl
       · simp [hrd0] at hT
     | beq rs1 rs2 off =>
       cases hT
+      have hJ := hAl (by unfold stepAluC; rw [hdec])
       unfold stepStage3; rw [hcond, ite_false_eq_trueC, hbump]; dsimp only; rw [htrans]; dsimp only
-      rw [hdram, Bool.not_true, ite_false_eq_trueC, hW, hdec]; rfl
+      rw [hdram, Bool.not_true, ite_false_eq_trueC, hW, hdec]; dsimp only
+      rw [show (readReg3 st1 rs1 == readReg3 st1 rs2) = (regGetC st1.regs rs1 == regGetC st1.regs rs2) from rfl]
+      cases hc : regGetC st1.regs rs1 == regGetC st1.regs rs2
+      · rfl
+      · rw [hc] at hJ; simp only [↓reduceIte] at hJ
+        simp only [hJ, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
     | _ => cases hT
   | _ => rw [hdec] at hT; cases hT
 
@@ -390,6 +399,7 @@ private theorem stepStage3_of_stepAluC_pmp (st : Stage3State) (w : BitVec 32) (r
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } := by
   rcases stepStage3_fetch_okC st hPriv hH hT hLo hHi hPmp with ⟨hcond, hbump, htrans, hdram⟩
   exact stepStage3_of_stepTargetC_aux st { st with mcycle := st.mcycle + 1 } w (st.pc + 4#64) regs' hcond hbump htrans hdram hW (stepTargetC_of_stepAluC hA)
+    (fun h => by rw [hA] at h; cases h)
 
 private theorem runStage3_aluC (words : List (BitVec 32)) (st : Stage3State) (regs' : BitVec 5 → BitVec 64)
     (hReady : MModeRomExecReady st words) (hAlu : runAluC words st.regs = some regs') :
@@ -430,14 +440,15 @@ private theorem dec_retC : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#1
 private theorem stepStage3_retC {m : BitVec 64 → BitVec 8} {p : BitVec 64}
     {r : BitVec 5 → BitVec 64} {c : Nat}
     (hLo : 0x80000000 ≤ p.toNat) (hHi : p.toNat + 4 ≤ 0x80001000)
-    (hW : readU32 m p = 0x00008067#32) :
+    (hW : readU32 m p = 0x00008067#32)
+    (hAl : jumpMisaligned ((readReg3 { mem := m, pc := p, regs := r, mcycle := c } 1#5 + 0#64) &&& (~~~1#64)) = false) :
     stepStage3 { mem := m, pc := p, regs := r, mcycle := c } =
       { mem := m, regs := r, mcycle := c + 1, pc := (readReg3 { mem := m, pc := p, regs := r, mcycle := c } 1#5 + 0#64) &&& (~~~1#64) } := by
   let st : Stage3State := { mem := m, pc := p, regs := r, mcycle := c }
   rcases stepStage3_fetch_okC st rfl rfl rfl hLo hHi (pmpAllowsMModeRom_of_pmpOff st rfl) with ⟨hcond, hbump, htrans, hdram⟩
   have hT : stepTargetC 0x00008067#32 p r = some ((regGetC r 1#5 + 0#64) &&& ~~~1#64, r) := by
     unfold stepTargetC stepAluC; rw [dec_retC]; rfl
-  exact stepStage3_of_stepTargetC_aux st { st with mcycle := c + 1 } 0x00008067#32 _ r hcond hbump htrans hdram hW hT
+  exact stepStage3_of_stepTargetC_aux st { st with mcycle := c + 1 } 0x00008067#32 _ r hcond hbump htrans hdram hW hT (fun _ => hAl)
 
 private theorem pc_add_wordC (p : BitVec 64) (n : Nat) :
     p + 4#64 + BitVec.ofNat 64 (4 * n) = p + BitVec.ofNat 64 (4 * (n + 1)) := by
@@ -516,13 +527,14 @@ private theorem execRv64Func_body_retC (body : List (BitVec 32)) (extraFuel : Na
   have hNotRetMid : (stMid.pc == RustcValidation.RET_ADDR) = false := beq_false_of_ne fun heq =>
     Nat.ne_of_lt (Nat.lt_of_le_of_lt (hPcMid ▸ Nat.le_trans (Nat.le_add_right _ 4) hPcHi) (by decide)) (congrArg BitVec.toNat heq)
   have hRetWord : readU32 stMid.mem stMid.pc = 0x00008067#32 := hLoaded body.length 0x00008067#32 (by rw [List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl)
+  have hRaMid : readReg3 stMid 1#5 = RustcValidation.RET_ADDR := by
+    change regGetC regs' 1#5 = RustcValidation.RET_ADDR; rw [hRaKeep]; exact hRa
   have hRetStep : stepStage3 stMid =
       { mem := initStage3Mem (body ++ [0x00008067#32]) [] [],
          regs := regs', mcycle := 0 + body.length + 1,
          pc := (readReg3 stMid 1#5 + 0#64) &&& (~~~1#64) } :=
     stepStage3_retC (hPcMid ▸ Nat.le_add_right _ _) (hPcMid ▸ Nat.le_trans hPcHi (by decide)) hRetWord
-  have hRaMid : readReg3 stMid 1#5 = RustcValidation.RET_ADDR := by
-    change regGetC regs' 1#5 = RustcValidation.RET_ADDR; rw [hRaKeep]; exact hRa
+      (by rw [hRaMid]; decide)
   have hMaskRet : (RustcValidation.RET_ADDR + 0#64) &&& (~~~1#64) = RustcValidation.RET_ADDR := by decide
   have hStep1 : 1 + extraFuel = extraFuel + 1 := Nat.add_comm _ _
   change let st' := execRv64Func (1 + extraFuel) stMid
@@ -2220,13 +2232,15 @@ private theorem dec_eq1 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1
 private theorem stepStage3_branch_eqC (st : Stage3State) (w : BitVec 32) (rs1 rs2 : BitVec 5) (off : BitVec 13)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
-    (hW : readU32 st.mem st.pc = w) (hDec : decodeStage3 w = .base (.beq rs1 rs2 off)) :
+    (hW : readU32 st.mem st.pc = w) (hDec : decodeStage3 w = .base (.beq rs1 rs2 off))
+    (hAl : jumpMisaligned (st.pc + off.signExtend 64) = false) (hAl4 : jumpMisaligned (st.pc + 4#64) = false) :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := if readReg3 st rs1 == readReg3 st rs2 then st.pc + off.signExtend 64 else st.pc + 4#64 } := by
   rcases stepStage3_fetch_okC st hPriv hH hT hLo hHi (pmpAllowsMModeRom_of_pmpOff st hPmp) with ⟨hcond, hbump, htrans, hdram⟩
   have hTg : stepTargetC w st.pc st.regs =
       some (if regGetC st.regs rs1 == regGetC st.regs rs2 then st.pc + off.signExtend 64 else st.pc + 4#64, st.regs) := by
     unfold stepTargetC stepAluC; rw [hDec]
   exact stepStage3_of_stepTargetC_aux st { st with mcycle := st.mcycle + 1 } w _ st.regs hcond hbump htrans hdram hW hTg
+    (fun _ => by split <;> assumption)
 
 private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec 5)
     (hDec : decodeStage3 wBeq = .base (.beq rs1 rs2 12#13))
@@ -2253,6 +2267,8 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
   dsimp only [mkRv64CallState]
   have hS0 := stepStage3_branch_eqC { mem := initStage3Mem prog [] [], pc := MROM_BASE, regs := regs }
     wBeq rs1 rs2 12#13 rfl rfl rfl rfl (by show 0x80000000 ≤ MROM_BASE.toNat; decide) (by show MROM_BASE.toNat + 4 ≤ 0x80001000; decide) hW0 hDec
+    (by show jumpMisaligned (MROM_BASE + (12#13).signExtend 64) = false; decide)
+    (by show jumpMisaligned (MROM_BASE + 4#64) = false; decide)
   have hNot0 : (MROM_BASE == RustcValidation.RET_ADDR) = false := by decide
   have hNot1 : (MROM_BASE + 4#64 == RustcValidation.RET_ADDR) = false := by decide
   have hNot2 : (MROM_BASE + 8#64 == RustcValidation.RET_ADDR) = false := by decide
@@ -2275,13 +2291,13 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
       (pmpAllowsMModeRom_of_pmpOff _ rfl) hW3 hA3
     have hPc16 : MROM_BASE + 12#64 + 4#64 = MROM_BASE + 16#64 := by decide
     rw [hPc16] at hStep1
+    have hRa1 : readReg3 { mem := initStage3Mem prog [] [], pc := MROM_BASE + 16#64, regs := regSetC regs 10#5 1#64, mcycle := 2 } 1#5 = RustcValidation.RET_ADDR := by
+      unfold readReg3 regSetC; simp [hRa]
     have hStep2 := stepStage3_retC
       (m := initStage3Mem prog [] []) (p := MROM_BASE + 16#64) (r := regSetC regs 10#5 1#64) (c := 2)
       (by show 0x80000000 ≤ (MROM_BASE + 16#64).toNat; decide)
       (by show (MROM_BASE + 16#64).toNat + 4 ≤ 0x80001000; decide)
-      hW4
-    have hRa1 : readReg3 { mem := initStage3Mem prog [] [], pc := MROM_BASE + 16#64, regs := regSetC regs 10#5 1#64, mcycle := 2 } 1#5 = RustcValidation.RET_ADDR := by
-      unfold readReg3 regSetC; simp [hRa]
+      hW4 (by rw [hRa1]; decide)
     rw [hRa1, hMaskRet] at hStep2
     have hRun : execRv64Func 6 { mem := initStage3Mem prog [] [], pc := MROM_BASE, regs := regs } =
         { mem := initStage3Mem prog [] [], pc := RustcValidation.RET_ADDR, regs := regSetC regs 10#5 1#64, mcycle := 3 } := by
@@ -2308,13 +2324,13 @@ private theorem ref_beq_pattern_valid_frame (wBeq : BitVec 32) (rs1 rs2 : BitVec
       (pmpAllowsMModeRom_of_pmpOff _ rfl) hW1 hA1
     have hPc8 : MROM_BASE + 4#64 + 4#64 = MROM_BASE + 8#64 := by decide
     rw [hPc8] at hStep1
+    have hRa1 : readReg3 { mem := initStage3Mem prog [] [], pc := MROM_BASE + 8#64, regs := regSetC regs 10#5 0#64, mcycle := 2 } 1#5 = RustcValidation.RET_ADDR := by
+      unfold readReg3 regSetC; simp [hRa]
     have hStep2 := stepStage3_retC
       (m := initStage3Mem prog [] []) (p := MROM_BASE + 8#64) (r := regSetC regs 10#5 0#64) (c := 2)
       (by show 0x80000000 ≤ (MROM_BASE + 8#64).toNat; decide)
       (by show (MROM_BASE + 8#64).toNat + 4 ≤ 0x80001000; decide)
-      hW2
-    have hRa1 : readReg3 { mem := initStage3Mem prog [] [], pc := MROM_BASE + 8#64, regs := regSetC regs 10#5 0#64, mcycle := 2 } 1#5 = RustcValidation.RET_ADDR := by
-      unfold readReg3 regSetC; simp [hRa]
+      hW2 (by rw [hRa1]; decide)
     rw [hRa1, hMaskRet] at hStep2
     have hRun : execRv64Func 6 { mem := initStage3Mem prog [] [], pc := MROM_BASE, regs := regs } =
         { mem := initStage3Mem prog [] [], pc := RustcValidation.RET_ADDR, regs := regSetC regs 10#5 0#64, mcycle := 3 } := by

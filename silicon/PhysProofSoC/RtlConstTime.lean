@@ -472,6 +472,12 @@ private def ExecCtrlDefault (o : ExecOutcome) : Prop :=
   o.mac61Active = false ∧ o.custom0Active = false ∧
   o.uartTxValid = false ∧ o.uartTxByte = 0#8
 
+private theorem execCtrlDefault_ite (c : Bool) {a b : ExecOutcome}
+    (ha : ExecCtrlDefault a) (hb : ExecCtrlDefault b) : ExecCtrlDefault (if c then a else b) := by
+  cases c
+  · exact hb
+  · exact ha
+
 private theorem execCtrlEq_of_default {o1 o2 : ExecOutcome}
     (h1 : ExecCtrlDefault o1) (h2 : ExecCtrlDefault o2) : RtlExecCtrlEq o1 o2 :=
   ⟨h1.1.trans h2.1.symm, h1.2.1.trans h2.2.1.symm, h1.2.2.1.trans h2.2.2.1.symm,
@@ -563,7 +569,8 @@ private theorem execDatapath_jalr_ctrl_and_bus (s : SocState) (w : BitVec 32)
   dsimp only
   unfold rtlBusMemAddr execDatapath mkExecStateMmodeRom
   rw [hDecSoc, hDec]
-  exact ⟨by split <;> rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+  exact ⟨by split <;> rfl, execCtrlDefault_ite _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
 
 private theorem execDatapath_branch_ctrl_and_bus (s : SocState) (w : BitVec 32) (off : BitVec 64)
     (hBr : isBackBranchWithOff w off = true) :
@@ -582,7 +589,8 @@ private theorem execDatapath_branch_ctrl_and_bus (s : SocState) (w : BitVec 32) 
     rw [hdec] at hBr
     cases b with
     | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
-      exact ⟨by split <;> rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+      exact ⟨by split <;> rfl, execCtrlDefault_ite _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
     | _ => simp at hBr
   | _ => simp [hdec] at hBr
 
@@ -889,7 +897,9 @@ theorem rtl_checkBlockCt_trace_sound (ws : List (BitVec 32)) :
     cycles on `SocCore` RTL under ANY active M-mode PMP configuration (`SocCtLowEquivPmp`:
     unlocked PMP, Stage-1 locked PMP, or 7-entry locked Stage-3 `stage3PmpActive` with Bare or
     live Sv39 `satp`) with BIT-IDENTICAL cycle-by-cycle `collectRtlCtTrace`, preserved PMP CSRs
-    (`PmpRegsEq`), and exact architectural refinement to `runStage3`. -/
+    (`PmpRegsEq`), and exact architectural refinement to `runStage3`. The return address is a multiple
+    of 4 (`hRetAl`), as the ABI requires; the core traps on any other, and the trace then shows the
+    trap vector. -/
 theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12) (m m' : TaintMask) (s1 s2 : SocState)
     (hLow : SocCtLowEquivPmp m s1 s2)
@@ -899,6 +909,7 @@ theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitV
     (hCode2 : ctCodeAt s2.arch.mem s2.arch.pc (pre ++ [retWord]))
     (hPreAlu : pre.all isStraightLineCtAlu = true)
     (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
+    (hRetAl : jumpMisaligned ((readReg3 (runStage3 pre.length s1.arch) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false)
     (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
     collectRtlCtTrace (4 * (pre.length + 1)) s1 = collectRtlCtTrace (4 * (pre.length + 1)) s2 ∧
     SocCtLowEquivPmp m' (rtlRun (4 * (pre.length + 1)) s1) (rtlRun (4 * (pre.length + 1)) s2) ∧
@@ -951,6 +962,7 @@ theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitV
   have hRef2 := rtl_inst_refines_stepStage3 e2 hPh2 hStd2
   have hJalr := checkInstrCt_step_jalr_sound_pmp mMid m' retWord rd rs1 imm12 e1.arch e2.arch
     hRegMid hPriv1 hH1 hT1 hLoE hHiE hPmp1 hPmp2 hRetW1 hRetW2 hRetDec hRetCt
+  have hJalrLow := hJalr.2.1 (by rw [hPre.2.2.1]; exact hRetAl)
   have hU1 := rtl_4cycles_mmode_rom_unfold e1 retWord hPh1 hPriv1 hH1 hT1 hLoE hHiE hPmp1 hRetW1
   have hU2 := rtl_4cycles_mmode_rom_unfold e2 retWord hPh2 hPriv2 hH2 hT2
     (by rw [← hRegMid.1]; exact hLoE) (by rw [← hRegMid.1]; exact hHiE) hPmp2 hRetW2
@@ -967,9 +979,9 @@ theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitV
   have hRetTrace := rtl_4cycles_trace_eq_of_exec e1 e2 retWord hPh1 hPh2 hRegMid.1 hPriv1 hPriv2
     hH1 hH2 hT1 hT2 hLoE hHiE hPmpEqE hPmp1 hPmp2 hRetW1 hRetW2
     (hC1.1.trans hC2.1.symm) (execCtrlEq_of_default hC1.2 hC2.2)
-    (by rw [hO1Eq, hO2Eq]; exact hJalr.2.1.1)
+    (by rw [hO1Eq, hO2Eq]; exact hJalrLow.1)
     (by rw [hO1Eq]; exact hJalr.2.2.2.2)
-    (by rw [hO2Eq]; exact hJalr.2.1.2.2.1.symm.trans hJalr.2.2.2.2)
+    (by rw [hO2Eq]; exact hJalrLow.2.2.1.symm.trans hJalr.2.2.2.2)
     hNextPmpEq
   have hSplit : 4 * (pre.length + 1) = 4 * pre.length + 4 := by omega
   have hPmpEnd1 : PmpRegsEq (rtlRun 4 e1).arch s1.arch :=
@@ -981,7 +993,7 @@ theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitV
   · rw [collectRtlCtTrace_add (4 * pre.length) 4 s1, collectRtlCtTrace_add (4 * pre.length) 4 s2,
         hPre.1, hRetTrace]
   · rw [rtlRun_add (4 * pre.length) 4 s1, rtlRun_add (4 * pre.length) 4 s2]
-    exact ⟨hRef1.2, hRef2.2, by rw [hRef1.1, hRef2.1]; exact hJalr.2.1,
+    exact ⟨hRef1.2, hRef2.2, by rw [hRef1.1, hRef2.1]; exact hJalrLow,
            by rw [hPmpEnd1.1, hPmpEnd2.1, hLow.2.2.2.1],
            ctMModePmpReady_of_pmpRegsEq hPmpEnd1 hLow.2.2.2.2.1,
            ctMModePmpReady_of_pmpRegsEq hPmpEnd2 hLow.2.2.2.2.2⟩
@@ -1005,13 +1017,14 @@ theorem rtl_checkLeafCt_trace_sound (pre : List (BitVec 32)) (retWord : BitVec 3
     (hCode2 : ctCodeAt s2.arch.mem s2.arch.pc (pre ++ [retWord]))
     (hPreAlu : pre.all isStraightLineCtAlu = true)
     (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
+    (hRetAl : jumpMisaligned ((readReg3 (runStage3 pre.length s1.arch) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false)
     (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
     collectRtlCtTrace (4 * (pre.length + 1)) s1 = collectRtlCtTrace (4 * (pre.length + 1)) s2 ∧
     SocCtLowEquiv m' (rtlRun (4 * (pre.length + 1)) s1) (rtlRun (4 * (pre.length + 1)) s2) ∧
     (rtlRun (4 * (pre.length + 1)) s1).arch = runStage3 (pre.length + 1) s1.arch ∧
     (rtlRun (4 * (pre.length + 1)) s2).arch = runStage3 (pre.length + 1) s2.arch := by
   have h := rtl_checkLeafCt_trace_sound_pmp pre retWord rd rs1 imm12 m m' s1 s2
-    (socCtLowEquivPmp_of_socCtLowEquiv hLow) hPriv hH hT hLo hHi hCode1 hCode2 hPreAlu hRetDec hCt
+    (socCtLowEquivPmp_of_socCtLowEquiv hLow) hPriv hH hT hLo hHi hCode1 hCode2 hPreAlu hRetDec hRetAl hCt
   exact ⟨h.1, ⟨h.2.1.1, h.2.1.2.1, h.2.1.2.2.1,
                h.2.2.2.2.1.1.trans hLow.2.2.2.1, h.2.2.2.2.2.1.trans hLow.2.2.2.2⟩,
          h.2.2.1, h.2.2.2.1⟩
@@ -1030,6 +1043,7 @@ theorem rtl_checkLeafCt_trace_sound_stage3Pmp (pre : List (BitVec 32)) (retWord 
     (hCode2 : ctCodeAt s2.arch.mem s2.arch.pc (pre ++ [retWord]))
     (hPreAlu : pre.all isStraightLineCtAlu = true)
     (hRetDec : decodeStage3 retWord = .base (.jalr rd rs1 imm12))
+    (hRetAl : jumpMisaligned ((readReg3 (runStage3 pre.length s1.arch) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false)
     (hCt : checkBlockCt (pre ++ [retWord]) m = some m') :
     collectRtlCtTrace (4 * (pre.length + 1)) s1 = collectRtlCtTrace (4 * (pre.length + 1)) s2 ∧
     SocCtLowEquivPmp m' (rtlRun (4 * (pre.length + 1)) s1) (rtlRun (4 * (pre.length + 1)) s2) ∧
@@ -1039,7 +1053,7 @@ theorem rtl_checkLeafCt_trace_sound_stage3Pmp (pre : List (BitVec 32)) (retWord 
     (rtlRun (4 * (pre.length + 1)) s2).arch = runStage3 (pre.length + 1) s2.arch := by
   have h := rtl_checkLeafCt_trace_sound_pmp pre retWord rd rs1 imm12 m m' s1 s2
     (socCtLowEquivPmp_of_stage3PmpActive hPh1 hPh2 hReg hPmp1 hPmp2)
-    hPriv hH hT hLo hHi hCode1 hCode2 hPreAlu hRetDec hCt
+    hPriv hH hT hLo hHi hCode1 hCode2 hPreAlu hRetDec hRetAl hCt
   exact ⟨h.1, h.2.1,
          stage3PmpActive_of_pmpRegsEq h.2.2.2.2.1 hPmp1,
          stage3PmpActive_of_pmpRegsEq h.2.2.2.2.2 hPmp2,
@@ -1051,13 +1065,14 @@ theorem rtl_checkLeafCt_trace_sound_stage3Pmp (pre : List (BitVec 32)) (retWord 
     under ANY active M-mode PMP configuration (`SocCtLowEquivPmp`: unlocked PMP, Stage-1 locked PMP,
     or 7-entry locked Stage-3 `stage3PmpActive` with Bare or live Sv39 `satp`) with BIT-IDENTICAL
     cycle-by-cycle `collectRtlCtTrace`, preserved `SocCtLowEquivPmp mInv`, preserved PMP CSRs
-    (`PmpRegsEq`), and exact architectural refinement to `runStage3`. -/
+    (`PmpRegsEq`), and exact architectural refinement to `runStage3`. The loop starts at a multiple of 4
+    (`hAlign`), as every instruction the core reaches does (`stepStage3_pc_aligned`). -/
 theorem rtl_checkLoopCt_trace_sound_pmp (mInit mInv : TaintMask) (preBody : List (BitVec 32))
     (backBranch : BitVec 32)
     (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
     (iters : Nat) (basePc : BitVec 64) (s1 s2 : SocState)
     (hLowInit : SocCtLowEquivPmp mInit s1 s2)
-    (hPcBase : s1.arch.pc = basePc)
+    (hPcBase : s1.arch.pc = basePc) (hAlign : jumpMisaligned basePc = false)
     (hPriv : s1.arch.privMode = PRIV_M) (hH : s1.arch.halted = false) (hT : s1.arch.trapped = false)
     (hLo : 0x80000000 ≤ basePc.toNat)
     (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
@@ -1161,7 +1176,13 @@ theorem rtl_checkLoopCt_trace_sound_pmp (mInit mInv : TaintMask) (preBody : List
         have hRef2 := rtl_inst_refines_stepStage3 b2 hPh2 hStd2
         have hBr := checkInstrCt_step_branch_sound_pmp mEnd mAfter backBranch
           (-(BitVec.ofNat 64 (4 * preBody.length))) b1.arch b2.arch hRegB hBp1 hBh1 hBt1 hLoB hHiB
-          hPmp1 hPmp2 hBrW1 hBrW2 hBrOff hBrCt
+          hPmp1 hPmp2 hBrW1 hBrW2 hBrOff
+          (by
+            rw [show b1.arch.pc + -(BitVec.ofNat 64 (4 * preBody.length)) = basePc by
+              rw [show b1.arch.pc = a1.arch.pc + BitVec.ofNat 64 (4 * preBody.length) from hPre.2.2.2.2.1, hpc,
+                BitVec.add_assoc, BitVec.add_right_neg, BitVec.add_zero]]
+            exact hAlign)
+          hBrCt
         have hU1 := rtl_4cycles_mmode_rom_unfold b1 backBranch hPh1 hBp1 hBh1 hBt1 hLoB hHiB hPmp1 hBrW1
         have hU2 := rtl_4cycles_mmode_rom_unfold b2 backBranch hPh2 hBp2 hBh2 hBt2
           (by rw [← hRegB.1]; exact hLoB) (by rw [← hRegB.1]; exact hHiB) hPmp2 hBrW2
@@ -1272,7 +1293,7 @@ theorem rtl_checkLoopCt_trace_sound (mInit mInv : TaintMask) (preBody : List (Bi
     (hLoop : checkLoopCt mInit mInv preBody backBranch = true)
     (iters : Nat) (basePc : BitVec 64) (s1 s2 : SocState)
     (hLowInit : SocCtLowEquiv mInit s1 s2)
-    (hPcBase : s1.arch.pc = basePc)
+    (hPcBase : s1.arch.pc = basePc) (hAlign : jumpMisaligned basePc = false)
     (hPriv : s1.arch.privMode = PRIV_M) (hH : s1.arch.halted = false) (hT : s1.arch.trapped = false)
     (hLo : 0x80000000 ≤ basePc.toNat)
     (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
@@ -1289,7 +1310,7 @@ theorem rtl_checkLoopCt_trace_sound (mInit mInv : TaintMask) (preBody : List (Bi
     (rtlRun (4 * (iters * (preBody.length + 1))) s2).arch =
       runStage3 (iters * (preBody.length + 1)) s2.arch := by
   have h := rtl_checkLoopCt_trace_sound_pmp mInit mInv preBody backBranch hLoop iters basePc s1 s2
-    (socCtLowEquivPmp_of_socCtLowEquiv hLowInit) hPcBase hPriv hH hT hLo hHi hCode1 hCode2 hLoads hBack
+    (socCtLowEquivPmp_of_socCtLowEquiv hLowInit) hPcBase hAlign hPriv hH hT hLo hHi hCode1 hCode2 hLoads hBack
   exact ⟨h.1, ⟨h.2.1.1, h.2.1.2.1, h.2.1.2.2.1,
                h.2.2.2.2.1.1.trans hLowInit.2.2.2.1, h.2.2.2.2.2.1.trans hLowInit.2.2.2.2⟩,
          h.2.2.1, h.2.2.2.1⟩
@@ -1304,7 +1325,7 @@ theorem rtl_checkLoopCt_trace_sound_stage3Pmp (mInit mInv : TaintMask) (preBody 
     (hPh1 : s1.phase = .fetch) (hPh2 : s2.phase = .fetch)
     (hReg : RegLowEquiv mInit s1.arch s2.arch)
     (hPmp1 : stage3PmpActive s1.arch) (hPmp2 : stage3PmpActive s2.arch)
-    (hPcBase : s1.arch.pc = basePc)
+    (hPcBase : s1.arch.pc = basePc) (hAlign : jumpMisaligned basePc = false)
     (hPriv : s1.arch.privMode = PRIV_M) (hH : s1.arch.halted = false) (hT : s1.arch.trapped = false)
     (hLo : 0x80000000 ≤ basePc.toNat)
     (hHi : basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000)
@@ -1324,7 +1345,7 @@ theorem rtl_checkLoopCt_trace_sound_stage3Pmp (mInit mInv : TaintMask) (preBody 
       runStage3 (iters * (preBody.length + 1)) s2.arch := by
   have h := rtl_checkLoopCt_trace_sound_pmp mInit mInv preBody backBranch hLoop iters basePc s1 s2
     (socCtLowEquivPmp_of_stage3PmpActive hPh1 hPh2 hReg hPmp1 hPmp2)
-    hPcBase hPriv hH hT hLo hHi hCode1 hCode2 hLoads hBack
+    hPcBase hAlign hPriv hH hT hLo hHi hCode1 hCode2 hLoads hBack
   exact ⟨h.1, h.2.1,
          stage3PmpActive_of_pmpRegsEq h.2.2.2.2.1 hPmp1,
          stage3PmpActive_of_pmpRegsEq h.2.2.2.2.2 hPmp2,
@@ -1637,6 +1658,7 @@ theorem rtl_const_time_headline_bundle :
       ctCodeAt s2.arch.mem s2.arch.pc (pre ++ [retWord]) →
       pre.all isStraightLineCtAlu = true →
       decodeStage3 retWord = .base (.jalr rd rs1 imm12) →
+      jumpMisaligned ((readReg3 (runStage3 pre.length s1.arch) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false →
       checkBlockCt (pre ++ [retWord]) m = some m' →
       collectRtlCtTrace (4 * (pre.length + 1)) s1 = collectRtlCtTrace (4 * (pre.length + 1)) s2 ∧
       SocCtLowEquiv m' (rtlRun (4 * (pre.length + 1)) s1) (rtlRun (4 * (pre.length + 1)) s2) ∧
@@ -1646,7 +1668,8 @@ theorem rtl_const_time_headline_bundle :
       checkLoopCt mInit mInv preBody backBranch = true →
       ∀ iters basePc s1 s2,
       SocCtLowEquiv mInit s1 s2 →
-      s1.arch.pc = basePc → s1.arch.privMode = PRIV_M → s1.arch.halted = false → s1.arch.trapped = false →
+      s1.arch.pc = basePc → jumpMisaligned basePc = false →
+      s1.arch.privMode = PRIV_M → s1.arch.halted = false → s1.arch.trapped = false →
       0x80000000 ≤ basePc.toNat → basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000 →
       ctCodeAt s1.arch.mem basePc (preBody ++ [backBranch]) →
       ctCodeAt s2.arch.mem basePc (preBody ++ [backBranch]) →
@@ -1795,6 +1818,7 @@ theorem rtl_const_time_stage3Pmp_headline_bundle :
       ctCodeAt s2.arch.mem s2.arch.pc (pre ++ [retWord]) →
       pre.all isStraightLineCtAlu = true →
       decodeStage3 retWord = .base (.jalr rd rs1 imm12) →
+      jumpMisaligned ((readReg3 (runStage3 pre.length s1.arch) rs1 + imm12.signExtend 64) &&& ~~~1#64) = false →
       checkBlockCt (pre ++ [retWord]) m = some m' →
       collectRtlCtTrace (4 * (pre.length + 1)) s1 = collectRtlCtTrace (4 * (pre.length + 1)) s2 ∧
       SocCtLowEquivPmp m' (rtlRun (4 * (pre.length + 1)) s1) (rtlRun (4 * (pre.length + 1)) s2) ∧
@@ -1808,7 +1832,8 @@ theorem rtl_const_time_stage3Pmp_headline_bundle :
       s1.phase = .fetch → s2.phase = .fetch →
       RegLowEquiv mInit s1.arch s2.arch →
       stage3PmpActive s1.arch → stage3PmpActive s2.arch →
-      s1.arch.pc = basePc → s1.arch.privMode = PRIV_M → s1.arch.halted = false → s1.arch.trapped = false →
+      s1.arch.pc = basePc → jumpMisaligned basePc = false →
+      s1.arch.privMode = PRIV_M → s1.arch.halted = false → s1.arch.trapped = false →
       0x80000000 ≤ basePc.toNat → basePc.toNat + 4 * (preBody.length + 1) ≤ 0x80001000 →
       ctCodeAt s1.arch.mem basePc (preBody ++ [backBranch]) →
       ctCodeAt s2.arch.mem basePc (preBody ++ [backBranch]) →

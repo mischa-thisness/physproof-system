@@ -14,7 +14,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from rv64 import CSRS, LOADS, MASK64, STORES, encode
+from rv64 import CSRS, LOADS, MASK64, STORES, csr_exists, encode
 
 DRAM = 0x80000000
 DRAM_SIZE = 0x10000
@@ -97,7 +97,7 @@ class Builder:
         self.at(HANDLER, self.handler)
         self.at(HALT, lambda: self.i("wfi"))
         self.i("addi", rd=RESUME, rs1=BASE, imm=HALT - DRAM)
-        self.li(RESUME_CAUSES, sum(1 << cause for cause in (0, 1, 8, 9, 12)))
+        self.li(RESUME_CAUSES, sum(1 << cause for cause in (1, 8, 9, 12)))
 
     def handler(self) -> None:
         """After a fetch fault or an `ecall` from U-mode or S-mode, go on at x30 in M-mode, else after the instruction."""
@@ -353,13 +353,14 @@ class RandomProgram(Builder):
         rng = self.rng
         kind = rng.random()
         skip = rng.randrange(1, 4)
+        off = 2 if rng.random() < 0.06 else 0  # 2 makes a taken jump trap, and the handler goes on behind it
         if kind < 0.6:
-            self.i(rng.choice(["beq", "bne", "blt", "bge", "bltu", "bgeu"]), rs1=self.source(), rs2=self.source(), imm=4 + 4 * skip)
+            self.i(rng.choice(["beq", "bne", "blt", "bge", "bltu", "bgeu"]), rs1=self.source(), rs2=self.source(), imm=4 + 4 * skip + off)
         elif kind < 0.75:
-            self.i("jal", rd=rng.choice([0, 1]), imm=4 + 4 * skip)
+            self.i("jal", rd=rng.choice([0, 1]), imm=4 + 4 * skip + off)
         elif kind < 0.9:
             self.i("auipc", rd=1)
-            self.i("jalr", rd=rng.choice([0, 1]), rs1=1, imm=8 + 4 * skip + rng.choice([0, 1]))
+            self.i("jalr", rd=rng.choice([0, 1]), rs1=1, imm=8 + 4 * skip + rng.choice([0, 1]) + off)
         else:  # a loop
             self.i("addi", rd=COUNTER, imm=rng.randrange(1, 4))
             for _ in range(skip):
@@ -380,7 +381,7 @@ class RandomProgram(Builder):
             names += ["pp.mac61"] * 2 + ["pp.zeroize"] * 2 + (["sret"] * 2 if priv == PRIV_S else ["word"])
         name = rng.choice(names)
         if name == "word":
-            self.word(rng.choice([0, 0xFFFFFFFF, rng.getrandbits(32) | 3, rng.getrandbits(25) << 7 | 0x33]))
+            self.word(rng.choice([0, 0xFFFFFFFF, rng.getrandbits(32) | 3, rng.getrandbits(25) << 7 | 0x33, rng.getrandbits(25) << 7 | 0x0F]))
         elif name == "sret":  # to the instruction after it
             self.i("auipc", rd=SCRATCH2)
             self.i("addi", rd=SCRATCH2, rs1=SCRATCH2, imm=16)
@@ -535,6 +536,9 @@ def directed_programs() -> list[Program]:
         for csr in ("cycle", "mhartid"):
             for name, source in (("csrrw", 0), ("csrrs", 5), ("csrrc", 5), ("csrrwi", 1), ("csrrs", 0), ("csrrc", 0)):
                 b.i(name, rd=6, rs1=source, csr=CSRS[csr])
+        for source in (1, 0):  # the emulator does not have these two instructions, so they come last
+            for name in CSR_OPS["isa"]:
+                b.i(name, rd=6, rs1=source, csr=CSRS["mhartid"])
 
     programs.append(machine_program("read-only-csrs", read_only_csrs))
 
@@ -680,17 +684,19 @@ def directed_programs() -> list[Program]:
     programs.append(machine_program("mprv", mprv))
 
     def return_with_mprv(name: str, mstatus: int):
+        """MPIE and SPIE are set as well."""
+
         def body(b: Builder) -> None:
             b.csrw("pmpaddr0", ALLOW_ALL[1])
             b.csrw("pmpcfg0", ALLOW_ALL[0])
             b.csrw(name[0] + "epc", U_CODE)
-            b.csrw("mstatus", 0xA00000000 | 1 << 17 | mstatus)
+            b.csrw("mstatus", 0xA00000000 | 1 << 17 | 0xA0 | mstatus)
             b.i(name)
             b.at(U_CODE, lambda: b.i("ecall"))
 
         return body
 
-    programs.append(machine_program("mret-with-mprv", return_with_mprv("mret", PRIV_S << 11)))
+    programs += [machine_program(f"mret-with-mprv-to-mode-{mode}", return_with_mprv("mret", mode << 11)) for mode in (0, 1, 3)]
     programs.append(machine_program("sret-with-mprv", return_with_mprv("sret", 1 << 8)))
 
     def uart(b: Builder) -> None:
@@ -706,21 +712,96 @@ def directed_programs() -> list[Program]:
     programs.append(machine_program("uart-wide-access", lambda b: [uart(b), b.i("sw", rs1=20, rs2=5)]))
     programs.append(machine_program("uart-window", lambda b: [uart(b), b.i("lb", rd=7, rs1=20, imm=8)]))
 
+    def uart_from_user_mode(b: Builder) -> None:
+        pointer(b, 20, UART)
+        b.i("sb", rs1=20, rs2=20, imm=0)
+        b.i("lbu", rd=6, rs1=20, imm=5)
+
+    programs.append(user_program("uart-behind-pmp", uart_from_user_mode, ((NAPOT, napot(UART, 0x1000)),)))
+
+    def many_bytes(b: Builder) -> None:
+        """More bytes than a small buffer holds."""
+        b.li(20, UART)
+        b.i("addi", rd=COUNTER, imm=20)
+        for _ in range(16):
+            b.i("sb", rs1=20, rs2=COUNTER)
+        b.i("addi", rd=COUNTER, rs1=COUNTER, imm=-1)
+        b.i("bne", rs1=COUNTER, imm=-4 * 17)
+
+    programs.append(machine_program("uart-320-bytes", many_bytes))
+
     def one(name: str, *instructions: tuple[str, dict[str, int]]) -> None:
         programs.append(machine_program(name, lambda b: [b.li(5, MASK64), b.li(6, 12345), *(b.i(n, **o) for n, o in instructions)]))
 
     one("unknown-csr", ("csrrw", {"rs1": 5, "csr": CSRS["mscratch"]}), ("csrrs", {"rd": 7, "csr": CSRS["mscratch"]}))
     unmodelled = [CSRS[name] for name in ("mcounteren", "scounteren", "menvcfg", "senvcfg", "medeleg", "mideleg")]
     one("other-unmodelled-csrs", *(("csrrw", {"rs1": 5, "csr": csr}) for csr in unmodelled), ("csrrs", {"rd": 7, "csr": unmodelled[-1]}))
-    one("interrupt-csrs", ("csrrw", {"rs1": 5, "csr": CSRS["mie"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mip"]}))
+    one("interrupt-csrs", *(("csrrw", {"rs1": 5, "csr": CSRS[name]}) for name in ("mie", "mip")), ("csrrs", {"rd": 7, "csr": CSRS["mip"]}), ("csrrs", {"rd": 7, "csr": CSRS["mie"]}))
     one("misa", ("csrrs", {"rd": 7, "csr": CSRS["misa"]}))
     one("minstret", ("csrrs", {"rd": 7, "csr": CSRS["minstret"]}))
     one("mcycle", ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}), ("csrrw", {"rs1": 5, "csr": CSRS["mcycle"]}), ("csrrs", {"rd": 7, "csr": CSRS["mcycle"]}))
     one("ebreak", ("ebreak", {}), ("csrrs", {"rd": 7, "csr": CSRS["mtval"]}))
     one("reserved-pmpcfg", ("csrrwi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
+    one("csrrsi-reserved-pmpcfg", ("csrrsi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
+    one("csrrsi-mtvec-mode", ("csrrsi", {"rs1": 2, "csr": CSRS["mtvec"]}))
     one("mstatus-fields", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}))
     one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 3}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
-    programs.append(machine_program("reserved-fence", lambda b: b.word(encode("fence") | 7 << 12)))
+    programs.append(machine_program("reserved-fence", lambda b: [b.word(encode("fence") | funct3 << 12) for funct3 in range(8)]))
+
+    def short_handler(b: Builder) -> None:
+        for name, operands in (("csrrs", {"rd": 5, "csr": CSRS["mepc"]}), ("addi", {"rd": 5, "rs1": 5, "imm": 4}), ("csrrw", {"rs1": 5, "csr": CSRS["mepc"]}), ("mret", {})):
+            b.i(name, **operands)
+
+    # Every CSR instruction has its own check in the Lean models. These addresses are next to a CSR that exists, and
+    # none of them is read-only, so that only the check whether the CSR exists can refuse the access.
+    gaps = [csr for csr in range(0xC00) if not csr_exists(csr) and (csr_exists(csr - 1) or csr_exists(csr + 1))]
+    absent = [*gaps, 0x000, 0x7C0, CSRS["merasure"] - 1, CSRS["mtoggle"] + 1]
+
+    def absent_csrs(name: str):
+        return lambda b: [b.at(HANDLER, lambda: short_handler(b)), *(b.i(name, rd=6, rs1=1, csr=csr) for csr in absent)]
+
+    programs += [machine_program(f"{name}-of-csrs-that-do-not-exist", absent_csrs(name)) for names in CSR_OPS.values() for name in names]
+
+    def csr_sweep(first: int) -> Program:
+        """Reads 256 CSR addresses, except the few that a rule of `compare.py` is about. Longer programs are slow in Lean."""
+        skip = {CSRS[name] for name in ("sstatus", "misa", "mcycle", "minstret", "merasure", "mtoggle")}
+        start = DRAM + 0x8000
+
+        def body(b: Builder) -> None:
+            b.at(start, lambda: [*(b.i("csrrs", rd=6, csr=csr) for csr in range(first, first + 256) if csr not in skip), b.i("wfi")])
+            b.at(HANDLER, lambda: short_handler(b))
+            b.i("jal", imm=start - b.pc)
+
+        program = machine_program(f"csr-sweep-from-{first:03x}", body)
+        program.steps = 1500
+        return program
+
+    programs += [csr_sweep(first) for first in range(0, 1 << 12, 256)]
+
+    def csr_values(csr: str, values: list[int]):
+        """Writes each value and reads what the machine made of it. No other memory access is between the writes."""
+
+        def body(b: Builder) -> None:
+            for start in range(0, len(values), len(DATA_REGS)):
+                pairs = list(zip(DATA_REGS, values[start:]))
+                for reg, value in pairs:
+                    b.li(reg, value)
+                for reg, _ in pairs:
+                    b.i("csrrw", rd=20, rs1=reg, csr=CSRS[csr])
+            b.i("csrrs", rd=20, csr=CSRS[csr])
+
+        return body
+
+    patterns = [MASK64, 0, 0x5555555555555555, 0xAAAAAAAAAAAAAAAA, 1, 2, 3, 0x1000, 0x800, 0x1800]
+    modes = [mode << 60 | L2 >> 12 for mode in (0, 8, 1, 9, 10, 8, 15)]
+    bytes_without_lock = [sum((8 * i + j) << 8 * j for j in range(8)) for i in range(16)]
+    for csr, values in {
+        **dict.fromkeys(("mstatus", "sstatus"), patterns),
+        **dict.fromkeys(("mtvec", "stvec", "mepc", "sepc"), [DRAM + low for low in (1, 2, 0, 3, 5, 6, 4, 7)]),
+        "satp": modes,
+        "pmpcfg0": bytes_without_lock,
+    }.items():
+        programs.append(machine_program(f"values-of-{csr}", csr_values(csr, values)))
 
     def operand_pairs(name: str):
         def body(b: Builder) -> None:
@@ -754,6 +835,7 @@ def directed_programs() -> list[Program]:
     for csr in ("sstatus", "stvec", "sscratch", "sepc", "scause", "stval"):
         one(f"csr-{csr}", ("csrrw", {"rs1": 5, "csr": CSRS[csr]}), ("csrrs", {"rd": 7, "csr": CSRS[csr]}))
     one("op-sret", ("sret", {}))
+    one("sret-with-every-bit-of-mstatus", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}), ("sret", {}))
 
     def mac_unit(b: Builder) -> None:
         b.li(20, MMIO)
@@ -764,6 +846,24 @@ def directed_programs() -> list[Program]:
             b.i("ld", rd=6, rs1=20, imm=8 * i)
 
     programs.append(machine_program("mac-unit", mac_unit))
+
+    # The first access to the devices, because the comparison with `Stage3Isa` ends there.
+    program = machine_program("zeroizer", lambda b: [b.li(20, MMIO), b.i("addi", rd=5, imm=0x18), b.i("sd", rs1=20, rs2=5, imm=0x40)])
+    program.words |= {VAULT + 0x18: 0x89ABCDEF, VAULT + 0x1C: 0x01234567}
+    programs.append(program)
+
+    def locked_mac_unit(b: Builder) -> None:
+        """A locked PMP entry forbids M-mode first every access to the devices and then the stores."""
+        for i, permissions in enumerate((0, PMP_R)):
+            b.csrw(f"pmpaddr{i}", napot(MMIO + 0x40 * (1 - i), 0x40))
+            b.csrw("pmpcfg0", (LOCK | NAPOT | permissions) << 8 * i)
+        b.li(20, MMIO)
+        for offset in (0x40, 0, 0x20):
+            b.i("sd", rs1=20, rs2=5, imm=offset)
+        b.i("ld", rd=6, rs1=20, imm=0x40)
+        b.i("ld", rd=6, rs1=20)
+
+    programs.append(machine_program("mac-unit-behind-pmp", locked_mac_unit))
 
     def vault(b: Builder) -> None:
         pointer(b, 20, VAULT)
@@ -787,6 +887,7 @@ def directed_programs() -> list[Program]:
 
     def translated(b: Builder) -> None:
         pointer(b, 20, page)
+        b.i("add", rd=7, rs1=20, rs2=20)
         b.i("ld", rd=6, rs1=20)
         b.i("sd", rs1=20, rs2=20, imm=8)
         pointer(b, 20, page + 0x1000)  # is not mapped
@@ -796,7 +897,29 @@ def directed_programs() -> list[Program]:
 
     programs.append(user_program("user-mode-under-sv39", translated, before=tables))
 
-    def fetch_across_a_page(kind: str):
+    def reserved_entries(level: int, bits: list[int]):
+        """Entries at `level` with one of the `bits`, each of them behind a correct one of the same kind."""
+        table, first, size = {0: (L0, 16, 0x1000), 1: (L1, 2, 0x200000), 2: (L2, 3, 0x40000000)}[level]
+        entry = {0: DATA_PAGES[1] >> 2 | V | R | W | U | A | D, 1: L0 >> 2 | V, 2: L1 >> 2 | V}[level]
+
+        def before(b: Builder) -> None:
+            tables(b)
+            for i, bit in enumerate([None, *bits]):
+                b.dword(table + 8 * (first + i), entry | (0 if bit is None else 1 << bit))
+            b.li(20, (DRAM if level < 2 else 0) + first * size + (page - DRAM if level else 0))
+            b.li(21, size)
+
+        def body(b: Builder) -> None:
+            for _ in range(len(bits) + 1):
+                b.i("ld", rd=6, rs1=20)
+                b.i("add", rd=20, rs1=20, rs2=21)
+
+        return user_program(f"reserved-bits-at-level-{level}-from-{bits[0]}", body, before=before)
+
+    high = list(range(54, 64))
+    programs += [reserved_entries(level, bits) for level, bits in ((0, high), (1, high), (2, high), (1, [4, 6, 7]), (2, [4, 6, 7]))]
+
+    def jump_over_a_page_end(kind: str):
         def body(b: Builder) -> None:
             if kind == "jalr":
                 b.i("auipc", rd=1, imm=0x1000)
@@ -807,7 +930,7 @@ def directed_programs() -> list[Program]:
         return body
 
     for kind in ("jalr", "bgeu"):
-        programs.append(user_program(f"fetch-across-a-page-{kind}", fetch_across_a_page(kind), before=tables))
+        programs.append(user_program(f"misaligned-{kind}-to-the-end-of-a-page", jump_over_a_page_end(kind), before=tables))
 
     # Two superpages whose physical address is not a multiple of their size, and two addresses that are not canonical.
     bad_addresses = dict(zip(POINTER_REGS, (0x40000000, 0x80200000, page | 1 << 39, page | 1 << 63)))

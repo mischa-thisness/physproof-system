@@ -417,7 +417,8 @@ private theorem stepStage3_branch_abiFrame (st : Stage3State) (w : BitVec 32) (o
            (∃ rs1 rs2, decodeStage3 w = .base (.blt rs1 rs2 off)) ∨
            (∃ rs1 rs2, decodeStage3 w = .base (.bge rs1 rs2 off)) ∨
            (∃ rs1 rs2, decodeStage3 w = .base (.bltu rs1 rs2 off)) ∨
-           (∃ rs1 rs2, decodeStage3 w = .base (.bgeu rs1 rs2 off))) :
+           (∃ rs1 rs2, decodeStage3 w = .base (.bgeu rs1 rs2 off)))
+    (hAl : jumpMisaligned (st.pc + off.signExtend 64) = false) :
     let st' := stepStage3 st
     st'.mem = st.mem ∧ st'.privMode = PRIV_M ∧ st'.pmpcfg0 = 0#64 ∧
     st'.halted = false ∧ st'.trapped = false ∧
@@ -432,7 +433,7 @@ private theorem stepStage3_branch_abiFrame (st : Stage3State) (w : BitVec 32) (o
     simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hW]
     rcases hBr with ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩ |
                     ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩ | ⟨rs1, rs2, hdec⟩
-    all_goals (rw [hdec]; exact ⟨_, rfl⟩)
+    all_goals (rw [hdec]; simp only [hAl, Bool.and_false, Bool.false_eq_true, ↓reduceIte]; exact ⟨_, rfl⟩)
   rcases hEq with ⟨take, hSt⟩
   dsimp only; rw [hSt]
   refine ⟨rfl, hPriv, hPmp, hH, hT, fun _ _ => rfl, ⟨rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
@@ -452,7 +453,7 @@ private theorem stepStage3_ret_abiFrame (st : Stage3State)
   unfold stepStage3
   simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hW, dec_ret_abi]
   have hr1 : readReg3 { st with mcycle := st.mcycle + 1 } 1#5 = RustcValidation.RET_ADDR := hRa
-  rw [hr1, ret_addr_aligned_abi]
+  rw [hr1, ret_addr_aligned_abi, show jumpMisaligned RustcValidation.RET_ADDR = false by decide]
   unfold writeReg3; simp
 
 private theorem pureAbiFrame_extract_branch (w : BitVec 32)
@@ -543,6 +544,12 @@ private theorem mrom_branch_target_align (tgt : BitVec 64) (n : Nat) (hLen : 4 *
   rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
   omega
 
+private theorem mrom_word_aligned (k : Nat) :
+    jumpMisaligned (MROM_BASE + BitVec.ofNat 64 (4 * k)) = false := by
+  rw [jumpMisaligned_eq_false_iff]
+  simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]
+  omega
+
 private theorem stepStage3_leaf_abiFrame_inv (words : List (BitVec 32)) (st : Stage3State)
     (hFrame : checkLeafAbiFrame words = true)
     (hMem : st.mem = initStage3Mem words [] [])
@@ -604,14 +611,16 @@ private theorem stepStage3_leaf_abiFrame_inv (words : List (BitVec 32)) (st : St
                hS.2.2.2.2.2.2.2.2, Or.inr ⟨i + 1, hNotLast, hS.1.trans hNextIn⟩⟩
       · have ⟨off, hBr, hOkFn⟩ := pureAbiFrame_extract_branch w hPure hRet hSL
         have hOk := hOkFn words.length i hAtI
-        have hB := stepStage3_branch_abiFrame st w off hPriv hH hT hPmp hLo hHi hW hBr
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hOk
+        rcases hOk with ⟨⟨hGe, hLt⟩, hMod4⟩
+        have ⟨hIdxLt, hEq⟩ := mrom_branch_target_align _ words.length hLen hGe hLt hMod4
+        have hAl : jumpMisaligned (st.pc + off.signExtend 64) = false := by
+          rw [hpc, hEq]; exact mrom_word_aligned _
+        have hB := stepStage3_branch_abiFrame st w off hPriv hH hT hPmp hLo hHi hW hBr hAl
         refine ⟨hB.1, hB.2.1, hB.2.2.1, hB.2.2.2.1, hB.2.2.2.2.1, hB.2.2.2.2.2.1, hB.2.2.2.2.2.2.1, Or.inr ?_⟩
         rcases hB.2.2.2.2.2.2.2 with hFall | hTaken
         · exact ⟨i + 1, hNotLast, hFall.trans hNextIn⟩
-        · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hOk
-          rcases hOk with ⟨⟨hGe, hLt⟩, hMod4⟩
-          have ⟨hIdxLt, hEq⟩ := mrom_branch_target_align _ words.length hLen hGe hLt hMod4
-          exact ⟨_, hIdxLt, hTaken.trans (hpc ▸ hEq)⟩
+        · exact ⟨_, hIdxLt, hTaken.trans (hpc ▸ hEq)⟩
 
 /-- Generic pure-kernel C-ABI & system frame preservation theorem for `execRv64Func`:
     if EVERY instruction in `words` is a pure register ALU/M/W instruction, conditional branch
@@ -1072,12 +1081,11 @@ private theorem sv39_pte_is_valid_leaf_branchless_exec_exact (regs : BitVec 5 �
                Bool.false_eq_true, ↓reduceIte]; rfl
   have hStep5 : stepStage3 { mem := sv39Mem, pc := 0x80000014#64, regs := r5, mcycle := 5 } =
       { mem := sv39Mem, pc := RustcValidation.RET_ADDR, regs := r5, mcycle := 6 } := by
-    rw [stepStage3_bare_ret (by decide) sv39Mem_w5]
     have hRa5 : readReg3 { mem := sv39Mem, pc := 0x80000014#64, regs := r5, mcycle := 6 } 1#5 = RustcValidation.RET_ADDR := by
       simp only [readReg3, r5, r4, r3, r2, r1, show (1#5 == 0#5) = false by decide,
                  show (1#5 == 10#5) = false by decide, show (1#5 == 11#5) = false by decide,
                  Bool.false_eq_true, ↓reduceIte, hRa]
-    rw [hRa5, show (RustcValidation.RET_ADDR + 0#64) &&& ~~~1#64 = RustcValidation.RET_ADDR by decide]
+    rw [stepStage3_bare_ret (by decide) sv39Mem_w5 (by rw [hRa5]; decide), hRa5, show (RustcValidation.RET_ADDR + 0#64) &&& ~~~1#64 = RustcValidation.RET_ADDR by decide]
   have hn0 : (0x80000000#64 == RustcValidation.RET_ADDR) = false := by decide
   have hn1 : (0x80000004#64 == RustcValidation.RET_ADDR) = false := by decide
   have hn2 : (0x80000008#64 == RustcValidation.RET_ADDR) = false := by decide
@@ -1162,10 +1170,9 @@ private theorem rustc_sv39_pte_is_valid_leaf_sysFrame (regs : BitVec 5 → BitVe
       stepStage3 { mem := rustcSv39Mem, pc := p, regs := r, mcycle := c } =
         { mem := rustcSv39Mem, pc := RustcValidation.RET_ADDR, regs := r, mcycle := c + 1 } := by
     intro p r c hd hw hr1
-    rw [stepStage3_bare_ret hd hw]
     have h1 : readReg3 { mem := rustcSv39Mem, pc := p, regs := r, mcycle := c + 1 } 1#5 = RustcValidation.RET_ADDR := by
       simp [readReg3, hr1]
-    rw [h1, show (RustcValidation.RET_ADDR + 0#64) &&& ~~~1#64 = RustcValidation.RET_ADDR by decide]
+    rw [stepStage3_bare_ret hd hw (by rw [h1]; decide), h1, show (RustcValidation.RET_ADDR + 0#64) &&& ~~~1#64 = RustcValidation.RET_ADDR by decide]
   change SysFramePreserved { mem := rustcSv39Mem, pc := 0x80000000#64, regs := regs, mcycle := 0 }
     (execRv64Func 16 { mem := rustcSv39Mem, pc := 0x80000000#64, regs := regs, mcycle := 0 })
   -- +00: andi a1, a0, 1
@@ -1174,7 +1181,7 @@ private theorem rustc_sv39_pte_is_valid_leaf_sysFrame (regs : BitVec 5 → BitVe
       show 0x80000000#64 + 4#64 = 0x80000004#64 by decide]
   -- +04: bne a1, x0, +12
   unfold execRv64Func; simp only [show (0x80000004#64 == RustcValidation.RET_ADDR) = false by decide, Bool.false_eq_true, ↓reduceIte]
-  rw [stepStage3_bare_bne _ 11#5 0#5 12#13 (by decide) rustcSv39_w1 (by decide)]
+  rw [stepStage3_bare_bne _ 11#5 0#5 12#13 (by decide) rustcSv39_w1 (by decide) (by decide)]
   split
   · -- Branch 1 taken: +10 (0x80000010)
     rw [show 0x80000004#64 + (12#13).signExtend 64 = 0x80000010#64 by decide]
@@ -1184,7 +1191,7 @@ private theorem rustc_sv39_pte_is_valid_leaf_sysFrame (regs : BitVec 5 → BitVe
         show 0x80000010#64 + 4#64 = 0x80000014#64 by decide]
     -- +14: bne a1, x0, +16
     unfold execRv64Func; simp only [show (0x80000014#64 == RustcValidation.RET_ADDR) = false by decide, Bool.false_eq_true, ↓reduceIte]
-    rw [stepStage3_bare_bne _ 11#5 0#5 16#13 (by decide) rustcSv39_w5 (by decide)]
+    rw [stepStage3_bare_bne _ 11#5 0#5 16#13 (by decide) rustcSv39_w5 (by decide) (by decide)]
     split
     · -- Branch 2 taken: +24 (0x80000024)
       rw [show 0x80000014#64 + (16#13).signExtend 64 = 0x80000024#64 by decide]
@@ -1706,7 +1713,8 @@ private theorem stepStage3_ld_a2_exact (st : Stage3State)
 private theorem stepStage3_bne_a4_exact (st : Stage3State)
     (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
-    (hW : readU32 st.mem st.pc = hornerMac61BackBranch) :
+    (hW : readU32 st.mem st.pc = hornerMac61BackBranch)
+    (hAl : jumpMisaligned (st.pc + (-104#13).signExtend 64) = false) :
     stepStage3 st =
       { st with mcycle := st.mcycle + 1,
                 pc := if readReg3 st 14#5 != 0#64 then st.pc + (-104#13).signExtend 64 else st.pc + 4#64 } := by
@@ -1714,7 +1722,7 @@ private theorem stepStage3_bne_a4_exact (st : Stage3State)
   have hc : (st.halted || st.trapped) = false := by simp [hH, hT]
   have hDec : decodeStage3 hornerMac61BackBranch = .base (.bne 14#5 0#5 (-104#13)) := by decide
   unfold stepStage3
-  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw, hDec]
+  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw, hDec, hAl, Bool.and_false]
   rfl
 
 private theorem fastRunAlu_cons_of_step {w : BitVec 32} {ws : List (BitVec 32)} {r0 r1 r2 : BitVec 5 → BitVec 64}
@@ -1931,12 +1939,13 @@ private theorem horner_slice_code {mem : BitVec 64 → BitVec 8} {basePc : BitVe
 /-- **Theorem 3b (`hornerMac61LoopBody_step_exact`):**
     Single-iteration functional exactness of the 27-instruction `hornerMac61LoopBody`:
     starting from `(a0 = acc < P61, a1 = k1 < P61, a3 = ptr, mem64[ptr] = m < P61, a4 = rem + 1)`,
+    and from a loop address that is a multiple of 4 (a branch back to another address traps),
     executing 27 Stage-3 cycles computes `a0' = (((acc + m) % P61) * k1) % P61`, preserves `a1' = k1`,
     advances `a3' = ptr + 8`, decrements `a4' = rem`, and branches back to `basePc` iff `rem ≠ 0`
     (or exits cleanly to `basePc + 108` when `rem = 0`). -/
 theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 64)
     (acc k1 m : Fin P61) (rem : Nat) (hRem : rem + 1 < 2 ^ 64)
-    (hPc : st.pc = basePc) (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPc : st.pc = basePc) (hAlign : jumpMisaligned basePc = false) (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ basePc.toNat) (hHi : basePc.toNat + 4 * 27 ≤ 0x80001000)
     (hCode : ctCodeAt st.mem basePc hornerMac61LoopBody)
     (ha0 : readReg3 st 10#5 = BitVec.ofNat 64 acc.val)
@@ -2126,12 +2135,14 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
   have hW26 : readU32 s26.mem s26.pc = hornerMac61BackBranch := by
     rw [hS26Eq]; dsimp only; rw [hS24Mem]
     exact hCode 26 hornerMac61BackBranch rfl
+  have hBackPc : s26.pc + (-104#13).signExtend 64 = basePc := by
+    rw [hS26Eq]; exact bv64_add_104_sub_104 basePc
   have hStep26 := stepStage3_bne_a4_exact s26
     (by rw [hS26Eq]; exact hS24P)
     (by rw [hS26Eq]; exact hS24H)
     (by rw [hS26Eq]; exact hS24T)
     (by rw [hS26Eq]; exact hS24Pmp)
-    hS26Lo hS26Hi hW26
+    hS26Lo hS26Hi hW26 (by rw [hBackPc]; exact hAlign)
   have hRun27 : runStage3 27 st = stepStage3 s26 := by
     rw [show (27 : Nat) = 26 + 1 from rfl, runStage3_add_se 26 1 st, runStage3_one_se,
         show (26 : Nat) = 24 + 2 from rfl, runStage3_add_se 24 2 st,
@@ -2142,8 +2153,6 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
   have hA4_s26 : readReg3 s26 14#5 = BitVec.ofNat 64 rem := by rw [hS26Eq]; exact hFinRem
   have hNeIff : (BitVec.ofNat 64 rem != 0#64) = decide (rem ≠ 0) :=
     bv64_ne_zero_of_lt rem (Nat.lt_of_succ_lt hRem)
-  have hBackPc : s26.pc + (-104#13).signExtend 64 = basePc := by
-    rw [hS26Eq]; exact bv64_add_104_sub_104 basePc
   have hExitPc : s26.pc + 4#64 = basePc + 108#64 := by
     rw [hS26Eq]; exact bv64_add_104_add_4 basePc
   refine ⟨?_, by rw [hS26Eq]; exact hS24P,
@@ -2164,11 +2173,11 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
     (`0 < blocks.length < 2^64`) stored contiguously in DRAM at `ptr`, executing `blocks.length * 27`
     Stage-3 cycles of `hornerMac61LoopBody` from `(a0 = 0, a1 = k1, a3 = ptr, a4 = blocks.length)`
     computes the EXACT `PhysProofISA.ItsCrypto.wcPolyHash P61 k1 blocks` in `a0`, preserves `k1` in `a1`,
-    and exits cleanly at `basePc + 108#64`. -/
+    and exits cleanly at `basePc + 108#64`. The loop address must be a multiple of 4. -/
 theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVec 64)
     (k1 : Fin P61) (blocks : List (Fin P61))
     (hNonEmpty : 0 < blocks.length) (hLenLt : blocks.length < 2 ^ 64)
-    (hPc : st.pc = basePc) (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPc : st.pc = basePc) (hAlign : jumpMisaligned basePc = false) (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ basePc.toNat) (hHi : basePc.toNat + 4 * 27 ≤ 0x80001000)
     (hCode : ctCodeAt st.mem basePc hornerMac61LoopBody)
     (ha0 : readReg3 st 10#5 = 0#64)
@@ -2212,7 +2221,7 @@ theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVe
     have hb0 := sbuf 0 (by simp)
     simp only [Nat.mul_zero, BitVec.add_zero] at hb0
     have hStep := hornerMac61LoopBody_step_exact s basePc p acc k1 m rest.length (by simpa using hLen)
-      spc sp sh st' spmp hLo hHi scode sa0 sa1 sa3 (by simpa using sa4) hb0.1 hb0.2
+      spc hAlign sp sh st' spmp hLo hHi scode sa0 sa1 sa3 (by simpa using sa4) hb0.1 hb0.2
     have hLoads0 : CtLoadsInDram hornerMac61PreBody s := by
       intro i wi rd rs1 imm hwi hdec
       cases i with
@@ -2287,12 +2296,13 @@ theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVe
     End-to-end dynamic multi-iteration constant-time trace equivalence for the verified 27-insn
     Horner `wcPolyHash` loop: for ANY two secret keys `k1_1, k1_2 : Fin P61` and ANY two same-length
     non-empty secret message block arrays `blocks1, blocks2 : List (Fin P61)` in DRAM at shared public
-    pointer `ptr`, executing `blocks1.length * 27` cycles emits BIT-IDENTICAL `collectCtTrace`! -/
+    pointer `ptr`, executing `blocks1.length * 27` cycles emits BIT-IDENTICAL `collectCtTrace`! The
+    loop address must be a multiple of 4. -/
 theorem horner_mac61_loop_ct_trace_equiv (st1 st2 : Stage3State) (basePc ptr : BitVec 64)
     (k1_1 : Fin P61) (blocks1 : List (Fin P61))
     (hNonEmpty : 0 < blocks1.length) (hLenLt : blocks1.length < 2 ^ 64)
     (hLowInit : RegLowEquiv (taintMaskOf [10#5, 11#5]) st1 st2)
-    (hPc : st1.pc = basePc) (hP : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
+    (hPc : st1.pc = basePc) (hAlign : jumpMisaligned basePc = false) (hP : st1.privMode = PRIV_M) (hH : st1.halted = false) (hT : st1.trapped = false)
     (hPmp1 : st1.pmpcfg0 = 0#64) (hPmp2 : st2.pmpcfg0 = 0#64)
     (hLo : 0x80000000 ≤ basePc.toNat) (hHi : basePc.toNat + 4 * 27 ≤ 0x80001000)
     (hCode1 : ctCodeAt st1.mem basePc hornerMac61LoopBody)
@@ -2306,12 +2316,12 @@ theorem horner_mac61_loop_ct_trace_equiv (st1 st2 : Stage3State) (basePc ptr : B
       readU64 st1.mem (ptr + BitVec.ofNat 64 (8 * j)) = BitVec.ofNat 64 (blocks1[j]'hj).val) :
     collectCtTrace (blocks1.length * 27) st1 = collectCtTrace (blocks1.length * 27) st2 := by
   have hFunc := hornerMac61LoopBody_eq_wcPolyHash st1 basePc ptr k1_1 blocks1
-    hNonEmpty hLenLt hPc hP hH hT hPmp1 hLo hHi hCode1 ha0 ha1 ha3 ha4 hBuf1
+    hNonEmpty hLenLt hPc hAlign hP hH hT hPmp1 hLo hHi hCode1 ha0 ha1 ha3 ha4 hBuf1
   have hLen27 : hornerMac61PreBody.length + 1 = 27 := rfl
   have hCt := checkLoopCt_sound (taintMaskOf [10#5, 11#5])
     (taintMaskOf [5#5, 6#5, 7#5, 10#5, 11#5, 12#5])
     hornerMac61PreBody hornerMac61BackBranch horner_mac61_loop_ct_cert
-    blocks1.length basePc st1 st2 hLowInit hPc hP hH hT hLo hHi hPmp1 hPmp2
+    blocks1.length basePc st1 st2 hLowInit hPc hAlign hP hH hT hLo hHi hPmp1 hPmp2
     hCode1 hCode2 hFunc.2.2.2.1 hFunc.2.2.2.2
   exact hCt.1
 
