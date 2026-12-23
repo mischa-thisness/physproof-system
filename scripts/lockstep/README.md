@@ -24,6 +24,8 @@ A pass says that the models agree on these programs, except for the accepted dif
 nothing about other programs, and it does not say that the models follow the RISC-V specification:
 an error that all of them share is not visible here. That needs an outside reference (see below). The
 Lean traces come from compiled code, so they also depend on the Lean compiler, which the theorems do not.
+The test compares the state after each instruction. It does not compare the signals of single clock cycles
+(`RtlSignals` in Lean, `WireSample` in `soc-wasm`).
 
 ## Accepted differences
 
@@ -64,7 +66,7 @@ Every program starts in this state:
 
 - 64 KiB of RAM at `80000000`, and a UART whose transmit register is at `10000000`;
 - `pc` = `80000000`, M-mode, all registers 0;
-- `mstatus` = `a00001800`, which is `MPP` = 3 and 64-bit S-mode and U-mode; all other CSRs 0, no PMP entry in use.
+- `mstatus` = `a00001800`, which is `MPP` = 3 and 64-bit S-mode and U-mode (DEV-VM-007); all other CSRs 0, no PMP entry in use.
 
 ## Format of a trace
 
