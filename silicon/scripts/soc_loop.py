@@ -49,6 +49,8 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMersenne61Fold_toNat_eq_mod"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_universal_unique_key"),
+    ("PhysProofSoC.Mac61Ir", "PhysProofSoC.Mac61Ir.ir_mac61_tag_eq_hwMac61"),
+    ("PhysProofSoC.Mac61Ir", "PhysProofSoC.Mac61Ir.ir_mac61_verify_ok"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_le_bitToggles"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_zeroize_exact"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_vault_ce_low_in_non_mmode"),

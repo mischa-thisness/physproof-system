@@ -1,5 +1,6 @@
 import PhysProofSoC.RtlIr
 import PhysProofSoC.Mac61Tile
+import PhysProofSoC.Mac61Ir
 import PhysProofSoC.LandauerTile
 import PhysProofSoC.SocCore
 import PhysProofSoC.RefinementProof
