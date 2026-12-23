@@ -49,7 +49,7 @@ open PhysProofSoC.RefinementProof
 /-! ### Section 1: Cycle-Accurate RTL Timing, Control & Memory-Bus Observation Model -/
 
 /-- Effective memory address driven on the SoC data/MMIO bus during the `.exec` cycle (`none`
-    on non-memory cycles or halted/trapped/faulting cycles). -/
+    on non-memory cycles, on cycles after a failed fetch, and in a halted machine). -/
 def rtlBusMemAddr (s : SocState) : Option (BitVec 64) :=
   if s.phase == .exec && s.fetchStatus == .ok && !s.arch.stopped then
     match s.decOp with
@@ -291,7 +291,7 @@ private def mkExecStateMmodeRom (s : SocState) (w : BitVec 32) : SocState :=
 
 private theorem rtl_4cycles_mmode_rom_unfold (s : SocState) (w : BitVec 32)
     (hPhase : s.phase = .fetch) (hPriv : s.arch.privMode = PRIV_M)
-    (hH : s.arch.halted = false) (hT : s.arch.trapped = false)
+    (hH : s.arch.halted = false)
     (hLo : 0x80000000 ≤ s.arch.pc.toNat) (hHi : s.arch.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : CtMModePmpReady s.arch) (hW : readU32 s.arch.mem s.arch.pc = w) :
     let se := mkExecStateMmodeRom s w
@@ -403,7 +403,6 @@ private theorem rtl_4cycles_trace_eq_of_exec (s1 s2 : SocState) (w : BitVec 32)
     (hPcEq : s1.arch.pc = s2.arch.pc)
     (hPriv1 : s1.arch.privMode = PRIV_M) (hPriv2 : s2.arch.privMode = PRIV_M)
     (hH1 : s1.arch.halted = false) (hH2 : s2.arch.halted = false)
-    (hT1 : s1.arch.trapped = false) (hT2 : s2.arch.trapped = false)
     (hLo : 0x80000000 ≤ s1.arch.pc.toNat) (hHi : s1.arch.pc.toNat + 4 ≤ 0x80001000)
     (hPmpEq : s1.arch.pmpcfg0 = s2.arch.pmpcfg0)
     (hPmp1 : CtMModePmpReady s1.arch) (hPmp2 : CtMModePmpReady s2.arch)
@@ -418,8 +417,8 @@ private theorem rtl_4cycles_trace_eq_of_exec (s1 s2 : SocState) (w : BitVec 32)
     (hNextPmpEq : (execDatapath (mkExecStateMmodeRom s1 w)).nextArch.pmpcfg0 =
                   (execDatapath (mkExecStateMmodeRom s2 w)).nextArch.pmpcfg0) :
     collectRtlCtTrace 4 s1 = collectRtlCtTrace 4 s2 := by
-  have h1 := rtl_4cycles_mmode_rom_unfold s1 w hPhase1 hPriv1 hH1 hT1 hLo hHi hPmp1 hW1
-  have h2 := rtl_4cycles_mmode_rom_unfold s2 w hPhase2 hPriv2 hH2 hT2
+  have h1 := rtl_4cycles_mmode_rom_unfold s1 w hPhase1 hPriv1 hH1 hLo hHi hPmp1 hW1
+  have h2 := rtl_4cycles_mmode_rom_unfold s2 w hPhase2 hPriv2 hH2
     (by rw [← hPcEq]; exact hLo) (by rw [← hPcEq]; exact hHi) hPmp2 hW2
   dsimp only at h1 h2
   rw [h1.1, h2.1]
@@ -563,7 +562,7 @@ private theorem execDatapath_branch_ctrl_and_bus (s : SocState) (w : BitVec 32) 
 
 private theorem execDatapath_ld_dram_ctrl_and_bus (s : SocState) (w : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12)
-    (hPriv : s.arch.privMode = PRIV_M) (hH : s.arch.halted = false) (hT : s.arch.trapped = false)
+    (hPriv : s.arch.privMode = PRIV_M) (hH : s.arch.halted = false)
     (hPmp : CtMModePmpReady s.arch) (hMprv : s.arch.mstatus.getLsbD 17 = false)
     (hDec : decodeStage3 w = .base (.ld rd rs1 imm12))
     (hDram : inDramRange (readReg3 s.arch rs1 + imm12.signExtend 64) 8 = true) :
@@ -606,7 +605,7 @@ private theorem execDatapath_ld_dram_ctrl_and_bus (s : SocState) (w : BitVec 32)
       translateStage3_read_mmode_pmpReady _ _ hPriv hDram hPmp1'
     rw [hTrRead]
     dsimp only [hwLoad64Phys]
-    simp only [hPriv, beq_self_eq_true, hNoMmio, Bool.and_false, Bool.false_eq_true, ↓reduceIte, hDram]
+    simp only [hPriv, hNoMmio, Bool.and_false, Bool.false_eq_true, ↓reduceIte, hDram]
     by_cases hV : inVault (readReg3 s.arch rs1 + imm12.signExtend 64) = true
     · simp [hV, mkOutcome]
     · have hVf : inVault (readReg3 s.arch rs1 + imm12.signExtend 64) = false := Bool.eq_false_iff.mpr hV
@@ -641,8 +640,8 @@ private theorem rtl_step_ctStep_sound (m m' : TaintMask) (w : BitVec 32) (s1 s2 
   have hT2 : s2.arch.trapped = false := hReg.2.2.2.2.1.symm.trans hT
   have hLo2 : 0x80000000 ≤ s2.arch.pc.toNat := by rw [← hReg.1]; exact hLo
   have hHi2 : s2.arch.pc.toNat + 4 ≤ 0x80001000 := by rw [← hReg.1]; exact hHi
-  have hU1 := rtl_4cycles_mmode_rom_unfold s1 w hPh1 hPriv hH hT hLo hHi hPmp1 hW1
-  have hU2 := rtl_4cycles_mmode_rom_unfold s2 w hPh2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2 hW2
+  have hU1 := rtl_4cycles_mmode_rom_unfold s1 w hPh1 hPriv hH hLo hHi hPmp1 hW1
+  have hU2 := rtl_4cycles_mmode_rom_unfold s2 w hPh2 hPriv2 hH2 hLo2 hHi2 hPmp2 hW2
   dsimp only at hU1 hU2
   have hNoSd : ∀ rs1 rs2 imm, decodeStage3 w = .base (.sd rs1 rs2 imm) →
       inSocMmio (readReg3 s1.arch rs1 + imm.signExtend 64) = false := fun rs1 rs2 imm hdec => by
@@ -707,8 +706,8 @@ private theorem rtl_step_ctStep_sound (m m' : TaintMask) (w : BitVec 32) (s1 s2 
           have hd1 := hLdDram rd rs1 imm hdec
           have hd2 : inDramRange (readReg3 s2.arch rs1 + imm.signExtend 64) 8 = true := by
             rw [← hRs1]; exact hd1
-          have c1 := execDatapath_ld_dram_ctrl_and_bus s1 w rd rs1 imm hPriv hH hT hPmp1 (hMprv.resolve_left (by simp [hAlu])).1 hdec hd1
-          have c2 := execDatapath_ld_dram_ctrl_and_bus s2 w rd rs1 imm hPriv2 hH2 hT2 hPmp2 (hMprv.resolve_left (by simp [hAlu])).2 hdec hd2
+          have c1 := execDatapath_ld_dram_ctrl_and_bus s1 w rd rs1 imm hPriv hH hPmp1 (hMprv.resolve_left (by simp [hAlu])).1 hdec hd1
+          have c2 := execDatapath_ld_dram_ctrl_and_bus s2 w rd rs1 imm hPriv2 hH2 hPmp2 (hMprv.resolve_left (by simp [hAlu])).2 hdec hd2
           dsimp only at c1 c2
           rw [← hRs1] at c2
           exact ⟨c1.1.trans c2.1.symm,
@@ -725,7 +724,7 @@ private theorem rtl_step_ctStep_sound (m m' : TaintMask) (w : BitVec 32) (s1 s2 
   have hNextPmpEq : (execDatapath (mkExecStateMmodeRom s1 w)).nextArch.pmpcfg0 =
                     (execDatapath (mkExecStateMmodeRom s2 w)).nextArch.pmpcfg0 := by
     rw [hO1Eq, hO2Eq, hArchStep.2.2.2.2.1.1, hArchStep.2.2.2.2.2.1.1, hPmpEq]
-  have hTrace := rtl_4cycles_trace_eq_of_exec s1 s2 w hPh1 hPh2 hReg.1 hPriv hPriv2 hH hH2 hT hT2
+  have hTrace := rtl_4cycles_trace_eq_of_exec s1 s2 w hPh1 hPh2 hReg.1 hPriv hPriv2 hH hH2
     hLo hHi hPmpEq hPmp1 hPmp2 hW1 hW2 hBusCtrl.1 hBusCtrl.2
     (by rw [hO1Eq, hO2Eq]; exact hArchStep.1.1)
     (by rw [hO1Eq]; exact hArchStep.2.2.2.2.2.2.1)
@@ -942,8 +941,8 @@ theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitV
   have hJalr := checkInstrCt_step_jalr_sound_pmp mMid m' retWord rd rs1 imm12 e1.arch e2.arch
     hRegMid hPriv1 hH1 hT1 hLoE hHiE hPmp1 hPmp2 hRetW1 hRetW2 hRetDec hRetCt
   have hJalrLow := hJalr.2.1 (by rw [hPre.2.2.1]; exact hRetAl)
-  have hU1 := rtl_4cycles_mmode_rom_unfold e1 retWord hPh1 hPriv1 hH1 hT1 hLoE hHiE hPmp1 hRetW1
-  have hU2 := rtl_4cycles_mmode_rom_unfold e2 retWord hPh2 hPriv2 hH2 hT2
+  have hU1 := rtl_4cycles_mmode_rom_unfold e1 retWord hPh1 hPriv1 hH1 hLoE hHiE hPmp1 hRetW1
+  have hU2 := rtl_4cycles_mmode_rom_unfold e2 retWord hPh2 hPriv2 hH2
     (by rw [← hRegMid.1]; exact hLoE) (by rw [← hRegMid.1]; exact hHiE) hPmp2 hRetW2
   dsimp only at hU1 hU2
   have hO1Eq : (execDatapath (mkExecStateMmodeRom e1 retWord)).nextArch = stepStage3 e1.arch :=
@@ -956,7 +955,7 @@ theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitV
                     (execDatapath (mkExecStateMmodeRom e2 retWord)).nextArch.pmpcfg0 := by
     rw [hO1Eq, hO2Eq, hJalr.2.2.1.1, hJalr.2.2.2.1.1, hPmpEqE]
   have hRetTrace := rtl_4cycles_trace_eq_of_exec e1 e2 retWord hPh1 hPh2 hRegMid.1 hPriv1 hPriv2
-    hH1 hH2 hT1 hT2 hLoE hHiE hPmpEqE hPmp1 hPmp2 hRetW1 hRetW2
+    hH1 hH2 hLoE hHiE hPmpEqE hPmp1 hPmp2 hRetW1 hRetW2
     (hC1.1.trans hC2.1.symm) (execCtrlEq_of_default hC1.2 hC2.2)
     (by rw [hO1Eq, hO2Eq]; exact hJalrLow.1)
     (by rw [hO1Eq]; exact hJalr.2.2.2.2)
@@ -1170,8 +1169,8 @@ theorem rtl_checkLoopCt_trace_sound_pmp (mInit mInv : TaintMask) (preBody : List
                 BitVec.add_assoc, BitVec.add_right_neg, BitVec.add_zero]]
             exact hAlign)
           hBrCt
-        have hU1 := rtl_4cycles_mmode_rom_unfold b1 backBranch hPh1 hBp1 hBh1 hBt1 hLoB hHiB hPmp1 hBrW1
-        have hU2 := rtl_4cycles_mmode_rom_unfold b2 backBranch hPh2 hBp2 hBh2 hBt2
+        have hU1 := rtl_4cycles_mmode_rom_unfold b1 backBranch hPh1 hBp1 hBh1 hLoB hHiB hPmp1 hBrW1
+        have hU2 := rtl_4cycles_mmode_rom_unfold b2 backBranch hPh2 hBp2 hBh2
           (by rw [← hRegB.1]; exact hLoB) (by rw [← hRegB.1]; exact hHiB) hPmp2 hBrW2
         dsimp only at hU1 hU2
         have hO1Eq : (execDatapath (mkExecStateMmodeRom b1 backBranch)).nextArch = stepStage3 b1.arch :=
@@ -1184,7 +1183,7 @@ theorem rtl_checkLoopCt_trace_sound_pmp (mInit mInv : TaintMask) (preBody : List
                           (execDatapath (mkExecStateMmodeRom b2 backBranch)).nextArch.pmpcfg0 := by
           rw [hO1Eq, hO2Eq, hBr.2.2.2.2.2.2.1.1, hBr.2.2.2.2.2.2.2.1.1, hPmpEqB]
         have hBrTrace := rtl_4cycles_trace_eq_of_exec b1 b2 backBranch hPh1 hPh2 hRegB.1 hBp1 hBp2
-          hBh1 hBh2 hBt1 hBt2 hLoB hHiB hPmpEqB hPmp1 hPmp2 hBrW1 hBrW2
+          hBh1 hBh2 hLoB hHiB hPmpEqB hPmp1 hPmp2 hBrW1 hBrW2
           (hC1.1.trans hC2.1.symm) (execCtrlEq_of_default hC1.2 hC2.2)
           (by rw [hO1Eq, hO2Eq]; exact hBr.2.2.1.1)
           (by rw [hO1Eq]; exact hBr.2.2.2.2.2.2.2.2.1)
@@ -1384,8 +1383,8 @@ theorem rtl_custom0_mac61_ct_trace_sound_pmp (m : TaintMask) (rd rs1 rs2 rs3 : B
     hPh1 (by rw [hH, hT]; rfl) hTr1 hDr1 hW1 hRd hA1 hA2 hA3
   have hMac2 := rtl_custom0_mac61_eq_wcMac61 s2 s2.arch.pc rd rs1 rs2 rs3 k1b k2b msgb
     hPh2 (by rw [hH2, hT2]; rfl) hTr2 hDr2 hW2 hRd hB1 hB2 hB3
-  have hU1 := rtl_4cycles_mmode_rom_unfold s1 (encPpMac61 rd rs1 rs2 rs3) hPh1 hPriv hH hT hLo hHi hPmp1 hW1
-  have hU2 := rtl_4cycles_mmode_rom_unfold s2 (encPpMac61 rd rs1 rs2 rs3) hPh2 hPriv2 hH2 hT2 hLo2 hHi2 hPmp2 hW2
+  have hU1 := rtl_4cycles_mmode_rom_unfold s1 (encPpMac61 rd rs1 rs2 rs3) hPh1 hPriv hH hLo hHi hPmp1 hW1
+  have hU2 := rtl_4cycles_mmode_rom_unfold s2 (encPpMac61 rd rs1 rs2 rs3) hPh2 hPriv2 hH2 hLo2 hHi2 hPmp2 hW2
   dsimp only at hU1 hU2
   have hExecMac : ∀ (s : SocState), s.arch.privMode = PRIV_M →
       let se := mkExecStateMmodeRom s (encPpMac61 rd rs1 rs2 rs3)
@@ -1426,7 +1425,7 @@ theorem rtl_custom0_mac61_ct_trace_sound_pmp (m : TaintMask) (rd rs1 rs2 rs3 : B
   have hPmpEnd2 : PmpRegsEq (rtlRun 4 s2).arch s2.arch := by
     rw [hU2.2.1, hE2.2.2.2.2.2.2.2.2]; exact hM2.2.2.1
   have hTrace := rtl_4cycles_trace_eq_of_exec s1 s2 (encPpMac61 rd rs1 rs2 rs3)
-    hPh1 hPh2 hReg.1 hPriv hPriv2 hH hH2 hT hT2 hLo hHi hPmpEq hPmp1 hPmp2 hW1 hW2
+    hPh1 hPh2 hReg.1 hPriv hPriv2 hH hH2 hLo hHi hPmpEq hPmp1 hPmp2 hW1 hW2
     (hE1.1.trans hE2.1.symm)
     ⟨hE1.2.1.trans hE2.2.1.symm, hE1.2.2.1.trans hE2.2.2.1.symm,
      hE1.2.2.2.1.trans hE2.2.2.2.1.symm, hE1.2.2.2.2.1.trans hE2.2.2.2.2.1.symm,

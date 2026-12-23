@@ -1,10 +1,15 @@
 import PhysProofISA.Stage3Isa
+
 /-! One view of `stepStage3` for proofs: the execute stage as a separate function. -/
+
 namespace PhysProofISA.Stage3Isa
+
 open PhysProofISA.Rv64
+
 theorem ite_false_view {α : Sort u} {a b : α} : (if false = true then a else b) = b := rfl
 
-
+/-- The part of `stepStage3` after a successful fetch. `st` is the state before the step, `stf` the same state with
+    the counters advanced, `word` the fetched word and `ins` its decoding. -/
 def s3ExecBody (st stf : Stage3State) (word : BitVec 32) (ins : Stage3Instr) : Stage3State :=
   let nextPc := st.pc + 4#64
   match ins with
@@ -243,6 +248,7 @@ def s3ExecBody (st stf : Stage3State) (word : BitVec 32) (ins : Stage3Instr) : S
     | .illegal _ =>
       trap3 stf CAUSE_ILLEGAL_INSN (word.zeroExtend 64)
 
+/-- If the fetch succeeds, a step is the execute stage of the fetched word. -/
 theorem stepStage3_eq_execBody (st stf : Stage3State) (pcPa : BitVec 64) (w : BitVec 32)
     (hCond : st.stopped = false)
     (hStf : bumpWalk { st with mcycle := st.mcycle + 1 } = stf)
@@ -264,6 +270,5 @@ theorem stepStage3_eq_execBody (st stf : Stage3State) (pcPa : BitVec 64) (w : Bi
             (decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pa)) := rfl
   rw [hShape, hCond, ite_false_view, hStf, hTr]; dsimp only
   rw [hDr, Bool.not_true, ite_false_view, hW]
-
 
 end PhysProofISA.Stage3Isa

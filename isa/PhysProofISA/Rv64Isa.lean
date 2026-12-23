@@ -3,8 +3,8 @@ import PhysProofISA.Bits
 # PhysProofISA.Rv64Isa — Formal RISC-V `rv64gc` (RV64I + Zicsr + 4-Entry Locked PMP + NS16550A UART)
 
 Bit-precise operational semantics over `BitVec 64` registers, CSRs (`pmpcfg0`, `pmpaddr0..3`,
-`mstatus`, `misa`, `mtvec`, `mepc`, `mcause`, `mtval`, `mcycle`, `minstret`, `satp`),
-M/S/U privilege modes, hardware-locked W^X 4-entry PMP (RISC-V Privileged Spec v1.12 §3.7.1),
+`mstatus`, `misa`, `mtvec`, `mepc`, `mcause`, `mtval`, `mcycle`, `minstret`, `satp`, `sstatus` and those of
+`Stage3Aux`), M/S/U privilege modes, hardware-locked W^X 4-entry PMP (RISC-V Privileged Spec v1.12 §3.7.1),
 unified 64 KB physical DRAM, and QEMU `virt` NS16550A UART MMIO (`0x10000000`).
 
 Preserves the Phase-1 `MachineState` / `step` / `run` model for full backward compatibility with
@@ -47,9 +47,9 @@ def CSR_PMPADDR3 : BitVec 12 := 0x3B3#12
 def CSR_MCYCLE   : BitVec 12 := 0xB00#12
 def CSR_MINSTRET : BitVec 12 := 0xB02#12
 
-/-- `misa`, read-only here: `MXL = 2` (RV64) and the letters I (bit 8), S (18) and U (20). A, C, D and
-    F are absent. M (12) is not reported because the models decode only `mul`, `mulhu`, `divu` and
-    `remu`. -/
+/-- `misa`, read-only here: `MXL = 2` (RV64) and the letters I (bit 8), M (12), S (18) and U (20). A, C, D
+    and F are absent. All models share this constant. `Stage3Isa` and `SocCore` have the whole M extension;
+    `stepSecure` reports M too, but every instruction of M is illegal there. -/
 def MISA_VALUE : BitVec 64 := 0x8000000000141100#64
 
 /-- RISC-V Privilege Modes (`mstatus.MPP` encoding). -/
@@ -288,7 +288,7 @@ inductive Instr where
   | illegal (word : BitVec 32)
   deriving DecidableEq, Repr
 
-/-- Exact 32-bit RV64GC (RV64I + Zicsr + Privileged System) instruction decoder. -/
+/-- Exact 32-bit RV64I (without `fence` and the `*w` instructions) + Zicsr + Privileged System instruction decoder. -/
 def decode (w : BitVec 32) : Instr :=
   let opcode := w.extractLsb' 0 7
   let rd     := w.extractLsb' 7 5
@@ -390,7 +390,7 @@ def decode (w : BitVec 32) : Instr :=
 
 /-! ### Phase-1 M-Mode Boot Verification Model (Preserved Unchanged for Backward Compatibility) -/
 
-/-- Architectural machine state for Phase-1 RV64GC M-mode boot verification. -/
+/-- Architectural machine state for Phase-1 RV64I M-mode boot verification. -/
 structure MachineState where
   pc       : BitVec 64 := RESET_PC
   regs     : BitVec 5 → BitVec 64 := fun _ => 0#64
@@ -433,7 +433,7 @@ def fetchWord (rom : List (BitVec 32)) (pc : BitVec 64) : Option (BitVec 32) :=
     if delta % 4 != 0 then none
     else rom[delta / 4]?
 
-/-- Single-step small-step operational semantics of Phase-1 RV64GC boot execution. -/
+/-- Single-step small-step operational semantics of Phase-1 RV64I boot execution. -/
 def step (rom : List (BitVec 32)) (st : MachineState) : MachineState :=
   if st.halted || st.trapped then st
   else
@@ -498,7 +498,7 @@ structure Stage3Aux where
   instretOff : BitVec 64 := 0#64
   deriving DecidableEq, Repr
 
-/-- Full Stage-1 RV64GC architectural state with unified byte-addressable DRAM,
+/-- Full Stage-1 RV64I architectural state with unified byte-addressable DRAM,
     4-entry hardware-locked PMP (`pmpcfg0`, `pmpaddr0..3`), privilege modes (`M`/`S`/`U`),
     and real `mtvec`/`mepc`/`mcause`/`mtval` trap vectoring. -/
 structure SecureState where
@@ -697,14 +697,17 @@ def CSR_STVAL    : BitVec 12 := 0x143#12
 def CSR_MENVCFG  : BitVec 12 := 0x30A#12
 def CSR_MSCRATCH : BitVec 12 := 0x340#12
 
-/-- The bits of `mstatus` that `sstatus` shows. -/
+/-- The bits of `mstatus` that `sstatus` shows: SIE, SPIE, SPP, FS, XS, SUM, MXR and UXL = 2. FS and XS are 0
+    in a machine without F and V. -/
 def SSTATUS_MASK : BitVec 64 := 0x00000002000DE122#64
+/-- The bit of `menvcfg` and `senvcfg` that can be written: `FIOM`. The others belong to absent extensions. -/
 def ENVCFG_MASK : BitVec 64 := 1#64
 
 /-- `mstatus` after `sret`: `SIE = SPIE`, `SPIE = 1`, `SPP = U` and `MPRV = 0`. -/
 def mstatusSret (m : BitVec 64) : BitVec 64 :=
   (m &&& ~~~0x20122#64) ||| 0x20#64 ||| ((m &&& 0x20#64) >>> 4)
 
+/-- The CSRs of `Stage3Aux`. Every other CSR that has no register of its own reads 0. -/
 def readAux (a : Stage3Aux) (csr : BitVec 12) : BitVec 64 :=
   if csr == CSR_MSCRATCH then a.mscratch
   else if csr == CSR_MENVCFG then a.menvcfg
@@ -716,7 +719,8 @@ def readAux (a : Stage3Aux) (csr : BitVec 12) : BitVec 64 :=
   else if csr == CSR_STVAL then a.stval
   else 0#64
 
-/-- `cnt` is the number of steps including this one. The next instruction reads `v` from `minstret`, since the write
+/-- A write to a CSR of `Stage3Aux` or to a counter. A write to any other CSR has no effect.
+    `cnt` is the number of steps including this one. The next instruction reads `v` from `minstret`, since the write
     replaces the count of the writing instruction, and `v + 1` from `mcycle`. -/
 def writeAux (a : Stage3Aux) (cnt : BitVec 64) (csr : BitVec 12) (v : BitVec 64) : Stage3Aux :=
   if csr == CSR_MSCRATCH then { a with mscratch := v }
@@ -945,10 +949,9 @@ def mkSecureState (mRom uRom : List (BitVec 32)) : SecureState :=
 
 /-! ### Stage-1 Trap Vectoring & Small-Step Operational Semantics -/
 
-/-- Hardware synchronous trap transition:
-    records `mepc = pc`, `mcause = cause`, `mtval = tval`; if `mtvec != 0`, switches to M-mode,
-    saves prior privilege mode in `mstatus.MPP` (`[12:11]`) and `MIE` in `MPIE`, and jumps to `mtvec &&& ~~~3`;
-    if `mtvec == 0`, halts in trapped state (`trapped := true`). -/
+/-- Synchronous trap: records `mepc = pc`, `mcause = cause` and `mtval = tval`, saves the privilege mode in
+    `mstatus.MPP` and `MIE` in `MPIE`, enters M-mode and jumps to `mtvec &&& ~~~3`. A trap with `mtvec = 0`
+    also sets `trapped`: the program has not set up a handler. The machine goes on at address 0. -/
 def trapSecure (st : SecureState) (cause tval : BitVec 64) : SecureState :=
   let st' :=
     { st with
@@ -1010,7 +1013,8 @@ theorem accessFaultAddr_first (allow : BitVec 64 → Bool) (va pa : BitVec 64) (
 def noRetire (st : SecureState) : SecureState :=
   { st with aux := { st.aux with instretOff := st.aux.instretOff - 1#64 } }
 
-/-- Execute one hardware cycle of the full Stage-1 RV64GC machine (`SecureState`). -/
+/-- Execute one hardware cycle of the full Stage-1 RV64I machine (`SecureState`). A step that ends in a
+    fetch access fault does not advance `mcycle`; every other step of a running machine does. -/
 def stepSecure (st : SecureState) : SecureState :=
   if st.stopped then st
   else if !(pmpAllowRange st st.pc 4 PMP_X && inDramRange st.pc 4) then
@@ -1291,8 +1295,8 @@ theorem jumpMisaligned_mask (v : BitVec 64) : jumpMisaligned (v &&& ~~~3#64) = f
   rw [jumpMisaligned, bne_eq_false_iff_eq, BitVec.and_assoc]
   rw [show (~~~3#64 &&& 3#64 : BitVec 64) = 0#64 from rfl, BitVec.and_zero]
 
-theorem trapSecure_pc_aligned (st : SecureState) (cause tval : BitVec 64)
-    (_h : jumpMisaligned st.pc = false) : jumpMisaligned (trapSecure st cause tval).pc = false := by
+theorem trapSecure_pc_aligned (st : SecureState) (cause tval : BitVec 64) :
+    jumpMisaligned (trapSecure st cause tval).pc = false := by
   unfold trapSecure
   split <;> exact jumpMisaligned_mask _
 
@@ -1301,24 +1305,23 @@ theorem trapSecure_pc_aligned (st : SecureState) (cause tval : BitVec 64)
 theorem stepSecure_pc_aligned (st : SecureState) (h : jumpMisaligned st.pc = false) :
     jumpMisaligned (stepSecure st).pc = false := by
   have hn := jumpMisaligned_next h
-  have hb : jumpMisaligned ({ st with mcycle := st.mcycle + 1 } : SecureState).pc = false := h
   unfold stepSecure
   split
   · exact h
   · split
-    · exact trapSecure_pc_aligned _ _ _ h
+    · exact trapSecure_pc_aligned _ _ _
     · dsimp only
       generalize decode _ = insn
       cases insn with
       | jal _ _ | jalr _ _ _ =>
         dsimp only
         split
-        · exact trapSecure_pc_aligned _ _ _ hb
+        · exact trapSecure_pc_aligned _ _ _
         · next hj => exact Bool.eq_false_iff.mpr hj
       | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
         dsimp only
         split
-        · exact trapSecure_pc_aligned _ _ _ hb
+        · exact trapSecure_pc_aligned _ _ _
         · next hj =>
           dsimp only
           split
@@ -1328,17 +1331,17 @@ theorem stepSecure_pc_aligned (st : SecureState) (h : jumpMisaligned st.pc = fal
       | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ =>
         dsimp only
         repeat' split
-        all_goals first | exact hn | exact trapSecure_pc_aligned _ _ _ hb
+        all_goals first | exact hn | exact trapSecure_pc_aligned _ _ _
       | csrrw _ _ _ | csrrs _ _ _ | csrrc _ _ _ | csrrwi _ _ _ | csrrsi _ _ _ | csrrci _ _ _ | wfi =>
         dsimp only
         split
-        · exact trapSecure_pc_aligned _ _ _ hb
+        · exact trapSecure_pc_aligned _ _ _
         · exact hn
-      | ecall | ebreak | illegal _ => exact trapSecure_pc_aligned _ _ _ hb
+      | ecall | ebreak | illegal _ => exact trapSecure_pc_aligned _ _ _
       | mret =>
         dsimp only
         split
-        · exact trapSecure_pc_aligned _ _ _ hb
+        · exact trapSecure_pc_aligned _ _ _
         · exact jumpMisaligned_mask st.mepc
       | _ => exact hn
 

@@ -2,19 +2,21 @@ import PhysProofISA.Rv64Isa
 import PhysProofISA.Sv39Mmu
 
 /-!
-# PhysProofISA.Stage3Isa — RV64GC (RV64I + M + W + Zicsr + 8-Entry Locked PMP + Live Sv39 MMU)
+# PhysProofISA.Stage3Isa — RV64IM + Zicsr + 8-Entry Locked PMP + Live Sv39 MMU
 
 Self-contained Stage-3 operational semantics extending `PhysProofISA.Rv64` without modifying any
 Phase-1 / Stage-1 / Stage-2 definitions or proofs:
 
-- **RV64I + RV64M (`mul`, `mulhu`, `divu`, `remu`) + RV64W (`addiw`/`slliw`/`srliw`/`sraiw`/
-  `addw`/`subw`/`sllw`/`srlw`/`sraw`) + Zicsr + Privileged (`ecall`, `wfi`, `mret`, `sfence.vma`)**
-  for exact bare-metal $\mathbb{F}_{2^{61}-1}$ Wegman–Carter MAC arithmetic and `rustc` RV64GC
+- **RV64I + all 13 instructions of RV64M + RV64W (`addiw`/`slliw`/`srliw`/`sraiw`/
+  `addw`/`subw`/`sllw`/`srlw`/`sraw`) + Zicsr + Privileged (`ecall`, `ebreak`, `wfi`, `mret`, `sret`,
+  `sfence.vma`)** for exact bare-metal $\mathbb{F}_{2^{61}-1}$ Wegman–Carter MAC arithmetic and `rustc` RV64GC
   translation validation.
 - **Full 8-Entry Priority Hardware-Locked PMP (`pmpcfg0` bytes `0..7`, `pmpaddr0..7`)** enforcing
   `L=1` immutability across all 8 entries (preserving `pmp0..3` bit-for-bit identical to Stage-1/2
   while adding Domain B code/data sandboxes `pmp4..5` and a hardware-locked read-only 32 KB
   Sv39 page-table arena `pmp6`).
+- **M, S and U-mode** with the CSRs of S-mode and the fields `MPRV`, `SUM`, `MXR`, `TVM`, `TW` and `TSR` of
+  `mstatus`. All traps go to M-mode.
 - **Live 3-Level Sv39 Virtual-to-Physical Translation (`translateStage3`)** inside `stepStage3`:
   separates Sv39 Page Faults (`mcause = 12/13/15`) from hardware PMP Access Faults
   (`mcause = 1/5/7`), matching QEMU `virt` and `physproof-live/crates/physproof-riscv/src/lib.rs`
@@ -187,7 +189,7 @@ def encRemuw  (rd rs1 rs2 : BitVec 5) : BitVec 32 := encMulDiv .remuw rd rs1 rs2
 /-- Supervisor trap return `SRET` (`0x1020_0073`, RISC-V Privileged Spec §3.3.2). -/
 def encSret : BitVec 32 := 0x10200073#32
 
-/-! ### Decoded Stage-3 RV64GC (I + M + W + Zicsr + Priv) AST & Exact Decoder -/
+/-! ### Decoded Stage-3 RV64IM (I + M + Zicsr + Priv) AST & Exact Decoder -/
 
 inductive Stage3Instr where
   | base      (i : Instr)
@@ -210,7 +212,7 @@ inductive Stage3Instr where
   | sret
   deriving DecidableEq, Repr
 
-/-- Exact 32-bit Stage-3 RV64GC decoder extending `PhysProofISA.Rv64.decode`. -/
+/-- Exact 32-bit Stage-3 RV64IM decoder extending `PhysProofISA.Rv64.decode`. -/
 def decodeStage3 (w : BitVec 32) : Stage3Instr :=
   let opcode := w.extractLsb' 0 7
   let rd     := w.extractLsb' 7 5
@@ -614,6 +616,7 @@ def bumpDataWalk (st : Stage3State) : Stage3State :=
     { st with mmuWalks := st.mmuWalks + 1 }
   else st
 
+/-- Synchronous trap to M-mode, as `PhysProofISA.Rv64.trapSecure`. It does not count in `minstret`. -/
 def trap3 (st : Stage3State) (cause tval : BitVec 64) : Stage3State :=
   let st' :=
     { st with
@@ -736,7 +739,7 @@ def doStore3 (st1 : Stage3State) (nextPc : BitVec 64)
       else trap3 stw CAUSE_STORE_FAULT va
     | _ => trap3 stw CAUSE_STORE_FAULT va
 
-/-- Execute one Stage-3 RV64GC hardware cycle (with live Sv39 + 8-entry PMP + RV64M/W). -/
+/-- Execute one Stage-3 RV64IM hardware cycle (with live Sv39 + 8-entry PMP + RV64M/W). -/
 def stepStage3 (st : Stage3State) : Stage3State :=
   if st.stopped then st
   else
@@ -999,88 +1002,83 @@ private theorem bumpWalk_pc (st : Stage3State) : (bumpWalk st).pc = st.pc := by
 private theorem bumpDataWalk_pc (st : Stage3State) : (bumpDataWalk st).pc = st.pc := by
   unfold bumpDataWalk; split <;> rfl
 
-private theorem trap3_pc_aligned (st : Stage3State) (cause tval : BitVec 64)
-    (_h : jumpMisaligned st.pc = false) : jumpMisaligned (trap3 st cause tval).pc = false := by
+private theorem trap3_pc_aligned (st : Stage3State) (cause tval : BitVec 64) :
+    jumpMisaligned (trap3 st cause tval).pc = false := by
   unfold trap3
   split <;> exact jumpMisaligned_mask _
 
 private theorem doLoad3_pc_aligned (st : Stage3State) (nextPc va : BitVec 64) (rd : BitVec 5)
-    (width : Nat) (signed : Bool) (h : jumpMisaligned st.pc = false) (hn : jumpMisaligned nextPc = false) :
+    (width : Nat) (signed : Bool) (hn : jumpMisaligned nextPc = false) :
     jumpMisaligned (doLoad3 st nextPc rd va width signed).pc = false := by
-  rw [← bumpDataWalk_pc] at h
   unfold doLoad3
   dsimp only
   repeat' split
-  all_goals first | exact hn | exact trap3_pc_aligned _ _ _ h
+  all_goals first | exact hn | exact trap3_pc_aligned _ _ _
 
 private theorem doStore3_pc_aligned (st : Stage3State) (nextPc va val : BitVec 64) (width : Nat)
-    (h : jumpMisaligned st.pc = false) (hn : jumpMisaligned nextPc = false) :
-    jumpMisaligned (doStore3 st nextPc va val width).pc = false := by
-  rw [← bumpDataWalk_pc] at h
+    (hn : jumpMisaligned nextPc = false) : jumpMisaligned (doStore3 st nextPc va val width).pc = false := by
   unfold doStore3
   dsimp only
   repeat' split
-  all_goals first | exact hn | exact trap3_pc_aligned _ _ _ h
+  all_goals first | exact hn | exact trap3_pc_aligned _ _ _
 
 /-- If the program counter is a multiple of 4, it still is after one step: jumps and taken branches to
-    other addresses trap, and traps and `mret` mask their target. The machine starts at an aligned
+    other addresses trap, and traps, `mret` and `sret` mask their target. The machine starts at an aligned
     address, so every program counter it reaches is a multiple of 4. -/
 theorem stepStage3_pc_aligned (st : Stage3State) (h : jumpMisaligned st.pc = false) :
     jumpMisaligned (stepStage3 st).pc = false := by
   have hn := jumpMisaligned_next h
-  have hb : jumpMisaligned (bumpWalk { st with mcycle := st.mcycle + 1 }).pc = false := by
-    rw [bumpWalk_pc]; exact h
   unfold stepStage3
   dsimp only
   split
   · exact h
   · split
-    · exact trap3_pc_aligned _ _ _ hb
-    · exact trap3_pc_aligned _ _ _ hb
-    · exact trap3_pc_aligned _ _ _ hb
+    · exact trap3_pc_aligned _ _ _
+    · exact trap3_pc_aligned _ _ _
+    · exact trap3_pc_aligned _ _ _
     · split
-      · exact trap3_pc_aligned _ _ _ hb
+      · exact trap3_pc_aligned _ _ _
       · generalize decodeStage3 _ = ins
         cases ins with
         | sfenceVma _ _ =>
           dsimp only
           split
-          · exact trap3_pc_aligned _ _ _ hb
+          · exact trap3_pc_aligned _ _ _
           · exact hn
         | sret =>
           dsimp only
           split
-          · exact trap3_pc_aligned _ _ _ hb
+          · exact trap3_pc_aligned _ _ _
           · exact jumpMisaligned_mask _
         | base insn =>
           cases insn with
           | jal _ _ | jalr _ _ _ =>
             dsimp only
             split
-            · exact trap3_pc_aligned _ _ _ hb
+            · exact trap3_pc_aligned _ _ _
             · next hj => exact Bool.eq_false_iff.mpr hj
           | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
             dsimp only
             split
-            · exact trap3_pc_aligned _ _ _ hb
+            · exact trap3_pc_aligned _ _ _
             · next hj =>
               dsimp only
               split
               · next ht => rw [ht, Bool.true_and] at hj; exact Bool.eq_false_iff.mpr hj
               · exact hn
           | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
-            exact doLoad3_pc_aligned _ _ _ _ _ _ hb hn
-          | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ => exact doStore3_pc_aligned _ _ _ _ _ hb hn
+            exact doLoad3_pc_aligned _ _ _ _ _ _ hn
+          | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ => exact doStore3_pc_aligned _ _ _ _ _ hn
           | csrrw _ _ _ | csrrs _ _ _ | csrrc _ _ _ | csrrwi _ _ _ | csrrsi _ _ _ | csrrci _ _ _ | wfi =>
             dsimp only
             split
-            · exact trap3_pc_aligned _ _ _ hb
+            · exact trap3_pc_aligned _ _ _
             · exact hn
-          | ecall | ebreak | illegal _ => exact trap3_pc_aligned _ _ _ hb
+          | ecall | ebreak | illegal _ => exact trap3_pc_aligned _ _ _
           | mret =>
             dsimp only
             split
-            · exact trap3_pc_aligned _ _ _ hb
+            · exact trap3_pc_aligned _ _ _
             · exact jumpMisaligned_mask (bumpWalk { st with mcycle := st.mcycle + 1 }).mepc
           | _ => exact hn
         | _ => exact hn
@@ -1337,7 +1335,7 @@ example (st : Stage3State) (csr : BitVec 12) (v : BitVec 64)
   rw [show 8 * ((⟨0, by decide⟩ : Fin 8).val + 1) = 8 from rfl, h, Bool.or_eq_true]
   exact Or.inr (by decide)
 
-/-- `misa` reports RV64 (`MXL = 2`) with exactly the letters I, S and U. -/
+/-- `misa` reports RV64 (`MXL = 2`) with exactly the letters I, M, S and U. -/
 theorem readCsr3_misa (st : Stage3State) :
     readCsr3 st CSR_MISA = 2#2 ++ 0#36 ++ (1#26 <<< 8 ||| 1#26 <<< 12 ||| 1#26 <<< 18 ||| 1#26 <<< 20) := by
   change MISA_VALUE = _
@@ -1827,8 +1825,8 @@ private theorem doStore3_csrLegal {st : Stage3State} (nextPc va val : BitVec 64)
     | exact hb
     | (next hs => have h2 := storeBytePhys3_csrLegal hb hs; exact h2)
 
-/-- One step keeps the values of the CSRs legal: writes store legal values, and traps and `mret` move only legal
-    ones. The program counter has to be aligned because a trap copies it to `mepc`; `stepStage3_pc_aligned` shows
+/-- One step keeps the values of the CSRs legal: writes store legal values, and traps, `mret` and `sret` move only
+    legal ones. The program counter has to be aligned because a trap copies it to `mepc`; `stepStage3_pc_aligned` shows
     that it always is. -/
 theorem stepStage3_csrLegal (st : Stage3State) (h : CsrLegal st) (hpc : jumpMisaligned st.pc = false) :
     CsrLegal (stepStage3 st) := by
@@ -2015,7 +2013,7 @@ theorem translateStage3_ok_not_reserved (st : Stage3State) (va pa : BitVec 64) (
 
 /-! ### `MPRV` -/
 
-/-- `MPRV` is set only in M-mode. -/
+/-- `MPRV` is set only in M-mode. Then `effectivePriv` need not look at it in the other modes. -/
 def MprvOnlyM (st : Stage3State) : Prop := st.mstatus.getLsbD 17 = true → st.privMode = PRIV_M
 
 private theorem mstatusTrap_mprv (m : BitVec 64) (p : BitVec 2) :
@@ -2039,7 +2037,7 @@ private theorem mstatusMret_bit17 (m : BitVec 64) :
     rw [BitVec.getLsbD_and, show (~~~0x20000#64).getLsbD 17 = false by decide, Bool.and_false]
   · simp only [↓reduceIte, Bool.and_true]; exact h
 
-private theorem trap3_mstatus {P : BitVec 64 → Prop} {st : Stage3State} (cause tval : BitVec 64) (_h : P st.mstatus)
+private theorem trap3_mstatus {P : BitVec 64 → Prop} {st : Stage3State} (cause tval : BitVec 64)
     (hp : P (mstatusTrap st.mstatus st.privMode)) : P (trap3 st cause tval).mstatus :=
   ite_pred (P := fun s => P s.mstatus) hp hp
 
@@ -2116,7 +2114,7 @@ theorem stepStage3_mprv_zero (st : Stage3State) (h : st.mstatus.getLsbD 17 = fal
   have hd : (bumpDataWalk (bumpWalk { st with mcycle := st.mcycle + 1 })).mstatus = st.mstatus := by
     unfold bumpDataWalk; split <;> exact hc
   have trap : ∀ (s : Stage3State) c t, s.mstatus = st.mstatus → (trap3 s c t).mstatus.getLsbD 17 = false :=
-    fun s c t hs => trap3_mstatus (P := fun m => m.getLsbD 17 = false) c t (key s hs) ((mstatusTrap_mprv _ _).trans (key s hs))
+    fun s c t hs => trap3_mstatus (P := fun m => m.getLsbD 17 = false) c t ((mstatusTrap_mprv _ _).trans (key s hs))
   have reg : ∀ (s : Stage3State) r v, s.mstatus = st.mstatus → (writeReg3 s r v).mstatus = st.mstatus :=
     fun s r v hs => by unfold writeReg3; split <;> exact hs
   have ht := fun c t => trap _ c t hc
@@ -2162,8 +2160,8 @@ theorem stepStage3_mprv_zero (st : Stage3State) (h : st.mstatus.getLsbD 17 = fal
           | _ => exact key _ (reg _ _ _ hc)
         | _ => exact key _ (reg _ _ _ hc)
 
-/-- `MPRV` is set only in M-mode, after every step too: only M-mode writes `mstatus`, traps enter M-mode, and `mret` to
-    a mode below M clears the bit. -/
+/-- `MPRV` is set only in M-mode, after every step too: only M-mode writes `mstatus`, a write to `sstatus`
+    leaves the bit alone, traps enter M-mode, and `sret` and an `mret` to a mode below M clear it. -/
 theorem stepStage3_mprvOnlyM (st : Stage3State) (h : MprvOnlyM st) : MprvOnlyM (stepStage3 st) := by
   have hc : (bumpWalk { st with mcycle := st.mcycle + 1 }).mstatus = st.mstatus ∧
       (bumpWalk { st with mcycle := st.mcycle + 1 }).privMode = st.privMode := by unfold bumpWalk; split <;> exact ⟨rfl, rfl⟩
