@@ -130,6 +130,36 @@ pub struct Rv64Emulator {
     uart_tx: std::vec::Vec<u8>,
 }
 
+/// The CSRs of `PhysProofISA.Rv64.csrExists`. An access to any other CSR is an illegal instruction.
+#[cfg(any(feature = "std", test))]
+fn csr_exists(addr: u16) -> bool {
+    matches!(addr,
+        0x300..=0x306 | 0x30A | 0x320 | 0x323..=0x33F | 0x340..=0x344 | 0x3A0 | 0x3A2 | 0x3B0..=0x3BF
+        | 0x100 | 0x104..=0x106 | 0x10A | 0x140..=0x144 | 0x180
+        | 0xB00 | 0xB02..=0xB1F | 0xF11..=0xF15)
+}
+
+/// `mstatus` after a write of `val`: only the bits of `PhysProofISA.Rv64.MSTATUS_FIELDS` can change, and
+/// `MPP = 2`, which is not a mode, becomes U-mode.
+#[cfg(any(feature = "std", test))]
+fn legal_mstatus(old: u64, val: u64) -> u64 {
+    const FIELDS: u64 = 0x7E_19AA;
+    let new = (old & !FIELDS) | (val & FIELDS);
+    if (new >> 11) & 0b11 == 2 { new & !(0b11 << 11) } else { new }
+}
+
+/// `mtvec` after a write of `val`. The modes 2 and 3 are reserved and leave the mode as it is.
+#[cfg(any(feature = "std", test))]
+fn legal_mtvec(old: u64, val: u64) -> u64 {
+    if val & 0b10 != 0 { (val & !0b11) | (old & 0b11) } else { val }
+}
+
+/// `satp` after a write of `val`. A mode other than Bare (0) and Sv39 (8) makes the write have no effect.
+#[cfg(any(feature = "std", test))]
+fn legal_satp(old: u64, val: u64) -> u64 {
+    if matches!(val >> 60, 0 | 8) { val } else { old }
+}
+
 #[cfg(any(feature = "std", test))]
 impl Rv64Emulator {
     /// Create a fresh M-mode bare-metal RV64IM machine with `DEFAULT_RAM_SIZE` zeroed DRAM.
@@ -562,6 +592,9 @@ impl Rv64Emulator {
                 // Set MIE = MPIE, MPIE = 1, MPP = U(0)
                 self.mstatus &= !((1 << 3) | (1 << 7) | (0b11 << 11));
                 self.mstatus |= (mpie << 3) | (1 << 7);
+                if self.priv_mode != PrivMode::Machine {
+                    self.mstatus &= !(1 << 17); // MPRV
+                }
                 next_pc = self.mepc & !0b11;
             }
             Instruction::Wfi => {
@@ -624,7 +657,7 @@ impl Rv64Emulator {
     fn csr_accessible(&self, addr: u16, write: bool) -> bool {
         let read_only = (addr >> 10) & 0b11 == 0b11;
         let min_priv = (addr >> 8) & 0b11;
-        !(write && read_only) && (self.priv_mode == PrivMode::Machine || min_priv == 0)
+        csr_exists(addr) && !(write && read_only) && (self.priv_mode == PrivMode::Machine || min_priv == 0)
     }
 
     /// Read a CSR (M-mode view).
@@ -649,15 +682,15 @@ impl Rv64Emulator {
     /// Write a CSR while enforcing hardware `L=1` PMP lock immutability.
     pub fn write_csr_mmode(&mut self, addr: u16, val: u64) {
         match addr {
-            csr::MSTATUS => self.mstatus = val,
+            csr::MSTATUS => self.mstatus = legal_mstatus(self.mstatus, val),
             csr::MIE => self.mie = val,
-            csr::MTVEC => self.mtvec = val,
+            csr::MTVEC => self.mtvec = legal_mtvec(self.mtvec, val),
             csr::MSCRATCH => self.mscratch = val,
             csr::MEPC => self.mepc = val & !0b11,
             csr::MCAUSE => self.mcause = val,
             csr::MTVAL => self.mtval = val,
             csr::MIP => self.mip = val,
-            csr::SATP => self.satp = val,
+            csr::SATP => self.satp = legal_satp(self.satp, val),
             csr::PMPCFG0 => {
                 let mut next = self.pmpcfg0;
                 for i in 0..8 {
@@ -668,9 +701,9 @@ impl Rv64Emulator {
                         continue;
                     }
                     let mut new_cfg = ((val >> shift) & 0xFF) as u8;
-                    // Reserved R=0, W=1 combination is cleared per RISC-V spec.
+                    // R=0, W=1 is reserved. It clears R, W and X, as in the official Sail model.
                     if (new_cfg & (PMP_R | PMP_W)) == PMP_W {
-                        new_cfg &= !PMP_W;
+                        new_cfg &= !(PMP_R | PMP_W | PMP_X);
                     }
                     // Clear reserved bits 6:5.
                     new_cfg &= !(0b11 << 5);

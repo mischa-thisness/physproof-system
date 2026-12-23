@@ -97,7 +97,7 @@ class Builder:
         self.at(HANDLER, self.handler)
         self.at(HALT, lambda: self.i("wfi"))
         self.i("addi", rd=RESUME, rs1=BASE, imm=HALT - DRAM)
-        self.li(RESUME_CAUSES, sum(1 << cause for cause in (0, 1, 8, 9, 12)))
+        self.li(RESUME_CAUSES, sum(1 << cause for cause in (1, 8, 9, 12)))
 
     def handler(self) -> None:
         """After a fetch fault or an `ecall` from U-mode or S-mode, go on at x30 in M-mode, else after the instruction."""
@@ -353,13 +353,14 @@ class RandomProgram(Builder):
         rng = self.rng
         kind = rng.random()
         skip = rng.randrange(1, 4)
+        off = 2 if rng.random() < 0.06 else 0  # 2 makes a taken jump trap, and the handler goes on behind it
         if kind < 0.6:
-            self.i(rng.choice(["beq", "bne", "blt", "bge", "bltu", "bgeu"]), rs1=self.source(), rs2=self.source(), imm=4 + 4 * skip)
+            self.i(rng.choice(["beq", "bne", "blt", "bge", "bltu", "bgeu"]), rs1=self.source(), rs2=self.source(), imm=4 + 4 * skip + off)
         elif kind < 0.75:
-            self.i("jal", rd=rng.choice([0, 1]), imm=4 + 4 * skip)
+            self.i("jal", rd=rng.choice([0, 1]), imm=4 + 4 * skip + off)
         elif kind < 0.9:
             self.i("auipc", rd=1)
-            self.i("jalr", rd=rng.choice([0, 1]), rs1=1, imm=8 + 4 * skip + rng.choice([0, 1]))
+            self.i("jalr", rd=rng.choice([0, 1]), rs1=1, imm=8 + 4 * skip + rng.choice([0, 1]) + off)
         else:  # a loop
             self.i("addi", rd=COUNTER, imm=rng.randrange(1, 4))
             for _ in range(skip):
@@ -380,7 +381,7 @@ class RandomProgram(Builder):
             names += ["pp.mac61"] * 2 + ["pp.zeroize"] * 2 + (["sret"] * 2 if priv == PRIV_S else ["word"])
         name = rng.choice(names)
         if name == "word":
-            self.word(rng.choice([0, 0xFFFFFFFF, rng.getrandbits(32) | 3, rng.getrandbits(25) << 7 | 0x33]))
+            self.word(rng.choice([0, 0xFFFFFFFF, rng.getrandbits(32) | 3, rng.getrandbits(25) << 7 | 0x33, rng.getrandbits(25) << 7 | 0x0F]))
         elif name == "sret":  # to the instruction after it
             self.i("auipc", rd=SCRATCH2)
             self.i("addi", rd=SCRATCH2, rs1=SCRATCH2, imm=16)
@@ -690,7 +691,7 @@ def directed_programs() -> list[Program]:
 
         return body
 
-    programs.append(machine_program("mret-with-mprv", return_with_mprv("mret", PRIV_S << 11)))
+    programs += [machine_program(f"mret-with-mprv-to-mode-{mode}", return_with_mprv("mret", mode << 11)) for mode in (0, 1, 3)]
     programs.append(machine_program("sret-with-mprv", return_with_mprv("sret", 1 << 8)))
 
     def uart(b: Builder) -> None:
@@ -720,7 +721,45 @@ def directed_programs() -> list[Program]:
     one("reserved-pmpcfg", ("csrrwi", {"rs1": PMP_W, "csr": CSRS["pmpcfg0"]}))
     one("mstatus-fields", ("csrrw", {"rs1": 5, "csr": CSRS["mstatus"]}))
     one("mtvec-mode", ("csrrwi", {"rd": 7, "rs1": 0, "csr": CSRS["mtvec"]}), ("addi", {"rd": 7, "rs1": 7, "imm": 3}), ("csrrw", {"rs1": 7, "csr": CSRS["mtvec"]}), ("ecall", {}))
-    programs.append(machine_program("reserved-fence", lambda b: b.word(encode("fence") | 7 << 12)))
+    programs.append(machine_program("reserved-fence", lambda b: [b.word(encode("fence") | funct3 << 12) for funct3 in range(8)]))
+
+    def csr_sweep(b: Builder) -> None:
+        """Reads the CSRs of the machine and their neighbours, except the few that a rule of `compare.py` is about."""
+        skip = {CSRS[name] for name in ("sstatus", "misa", "mcycle", "minstret", "merasure", "mtoggle")}
+        numbers = [0, 1, 2, 3, 0x15, 0x200, 0x7A0, 0x7C0, 0x800, *range(0x100, 0x200), *range(0x300, 0x400), *range(0xB00, 0xC20), *range(0xF00, 0x1000)]
+        start = DRAM + 0x8000
+        b.at(start, lambda: [*(b.i("csrrs", rd=6, csr=csr) for csr in numbers if csr not in skip), b.i("wfi")])
+        b.at(HANDLER, lambda: [b.i("csrrs", rd=5, csr=CSRS["mepc"]), b.i("addi", rd=5, rs1=5, imm=4), b.i("csrrw", rs1=5, csr=CSRS["mepc"]), b.i("mret")])
+        b.i("jal", imm=start - b.pc)
+
+    sweep = machine_program("csr-sweep", csr_sweep)
+    sweep.steps = 6000
+    programs.append(sweep)
+
+    def csr_values(csr: str, values: list[int]):
+        """Writes each value and reads what the machine made of it. No other memory access is between the writes."""
+
+        def body(b: Builder) -> None:
+            for start in range(0, len(values), len(DATA_REGS)):
+                pairs = list(zip(DATA_REGS, values[start:]))
+                for reg, value in pairs:
+                    b.li(reg, value)
+                for reg, _ in pairs:
+                    b.i("csrrw", rd=20, rs1=reg, csr=CSRS[csr])
+            b.i("csrrs", rd=20, csr=CSRS[csr])
+
+        return body
+
+    patterns = [MASK64, 0, 0x5555555555555555, 0xAAAAAAAAAAAAAAAA, 1, 2, 3, 0x1000, 0x800, 0x1800]
+    modes = [mode << 60 | L2 >> 12 for mode in (0, 8, 1, 9, 10, 8, 15)]
+    bytes_without_lock = [sum((8 * i + j) << 8 * j for j in range(8)) for i in range(16)]
+    for csr, values in {
+        **dict.fromkeys(("mstatus", "sstatus"), patterns),
+        **dict.fromkeys(("mtvec", "stvec", "mepc", "sepc"), [DRAM + low for low in (1, 2, 0, 3, 5, 6, 4, 7)]),
+        "satp": modes,
+        "pmpcfg0": bytes_without_lock,
+    }.items():
+        programs.append(machine_program(f"values-of-{csr}", csr_values(csr, values)))
 
     def operand_pairs(name: str):
         def body(b: Builder) -> None:
@@ -796,7 +835,29 @@ def directed_programs() -> list[Program]:
 
     programs.append(user_program("user-mode-under-sv39", translated, before=tables))
 
-    def fetch_across_a_page(kind: str):
+    def reserved_entries(level: int, bits: list[int]):
+        """Entries at `level` with one of the `bits`, each of them behind a correct one of the same kind."""
+        table, first, size = {0: (L0, 16, 0x1000), 1: (L1, 2, 0x200000), 2: (L2, 3, 0x40000000)}[level]
+        entry = {0: DATA_PAGES[1] >> 2 | V | R | W | U | A | D, 1: L0 >> 2 | V, 2: L1 >> 2 | V}[level]
+
+        def before(b: Builder) -> None:
+            tables(b)
+            for i, bit in enumerate([None, *bits]):
+                b.dword(table + 8 * (first + i), entry | (0 if bit is None else 1 << bit))
+            b.li(20, (DRAM if level < 2 else 0) + first * size + (page - DRAM if level else 0))
+            b.li(21, size)
+
+        def body(b: Builder) -> None:
+            for _ in range(len(bits) + 1):
+                b.i("ld", rd=6, rs1=20)
+                b.i("add", rd=20, rs1=20, rs2=21)
+
+        return user_program(f"reserved-bits-at-level-{level}-from-{bits[0]}", body, before=before)
+
+    high = list(range(54, 64))
+    programs += [reserved_entries(level, bits) for level, bits in ((0, high), (1, high), (2, high), (1, [4, 6, 7]), (2, [4, 6, 7]))]
+
+    def jump_over_a_page_end(kind: str):
         def body(b: Builder) -> None:
             if kind == "jalr":
                 b.i("auipc", rd=1, imm=0x1000)
@@ -807,7 +868,7 @@ def directed_programs() -> list[Program]:
         return body
 
     for kind in ("jalr", "bgeu"):
-        programs.append(user_program(f"fetch-across-a-page-{kind}", fetch_across_a_page(kind), before=tables))
+        programs.append(user_program(f"misaligned-{kind}-to-the-end-of-a-page", jump_over_a_page_end(kind), before=tables))
 
     # Two superpages whose physical address is not a multiple of their size, and two addresses that are not canonical.
     bad_addresses = dict(zip(POINTER_REGS, (0x40000000, 0x80200000, page | 1 << 39, page | 1 << 63)))

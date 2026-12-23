@@ -131,14 +131,14 @@ class State:
         return priv != 3 and self.get("satp") >> 60 == 8
 
     def walk(self, va: int) -> list[tuple[int, int]]:
-        """Address and value of the page-table entries that Sv39 reads for `va`, up to an invalid one or a leaf."""
+        """Address and value of the page-table entries that Sv39 reads for `va`, up to one that is invalid or reserved, or a leaf."""
         table = (self.get("satp") & (1 << 44) - 1) << 12
         found: list[tuple[int, int]] = []
         for level in (2, 1, 0):
             address = table + (va >> 12 + 9 * level & 0x1FF) * 8
             entry = self.dword(address)
             found.append((address, entry))
-            if not entry & 1 or entry & 0xE:
+            if not entry & 1 or entry & 0xE or reserved(entry):
                 break
             table = (entry >> 10 & (1 << 44) - 1) << 12
         return found
@@ -160,7 +160,7 @@ class State:
 
     def permits(self, leaf: tuple[int, int], kind: int, priv: int, mxr: bool) -> bool:
         level, entry = leaf
-        if entry & (R | W) == W or entry >> 10 & (1 << 9 * level) - 1:  # reserved, or a superpage at a wrong address
+        if reserved(entry) or entry >> 10 & (1 << 9 * level) - 1:  # or a superpage at a wrong address
             return False
         if priv == 0 and not entry & U or priv == 1 and entry & U and (kind == X or not self.get("mstatus") & SUM):
             return False
@@ -209,6 +209,11 @@ class State:
             return 0x60 if pa == UART + 5 else 0
         low = pa & ~7
         return (self.dword(low) | self.dword(low + 8) << 64) >> 8 * (pa - low) & (1 << 8 * width) - 1
+
+
+def reserved(entry: int) -> bool:
+    """A page-table entry with W and without R, with one of the bits 54 to 63, or one that points to a table and has U, A or D."""
+    return entry & (R | W) == W or entry >> 54 != 0 or entry & 0xE == 0 and entry & (U | A | D) != 0
 
 
 def in_ram(pa: int, width: int) -> bool:
@@ -289,9 +294,8 @@ class Context:
                 if state.get("mtvec") == 0:  # DEV-ISA-016
                     return not step.changes
             # In the reference, the part of a store in front of the address that faults can be carried out.
-            status = state.get("mstatus") & ~0x1800 | step.priv << 11
-            if side == "b":
-                status = status & ~0x88 | (status & 0x08) << 4
+            old = state.get("mstatus")
+            status = old & ~0x1888 | step.priv << 11 | (old & 0x08) << 4
             cause, tval = step.trap
             entry = {"pc": state.get("mtvec") & ~3, "priv": 3, "mstatus": status, "mepc": step.pc, "mcause": cause, "mtval": tval}
             return set(step.changes) - written <= entry.keys() and all(self.after(side, key) == value for key, value in entry.items())
@@ -395,11 +399,10 @@ def when(condition: bool, diffs: set[str]) -> set[str]:
 
 @rule("DEV-ISA-009", ISA_SOC)
 def custom_0(c: Context, diffs: set[str]) -> set[str]:
-    """`pp.mac61`, `pp.zeroize` and the counters 0xBC0 and 0xBC1."""
-    if c.csr in ("merasure", "mtoggle"):
-        return when(diffs == {f"x{c.insn.rd}"}, diffs)
+    """`pp.mac61`, `pp.zeroize` and the counters 0xBC0 and 0xBC1 exist only in the SoC core."""
     cleared = f"[{VAULT + (c.sb.reg(c.insn.rs1) & 0xFF8):x}]" if c.name == "pp.zeroize" else None
-    return when(c.name.startswith("pp.") and c.illegal("a") and c.retires("b", cleared), diffs)
+    only_here = c.name.startswith("pp.") or c.csr in ("merasure", "mtoggle") and c.b.priv == 3
+    return when(only_here and c.illegal("a") and c.retires("b", cleared), diffs)
 
 
 @rule("DEV-ISA-013", ISA_SOC, SPEC)
@@ -434,58 +437,6 @@ def devices_and_vault_gate(c: Context, diffs: set[str]) -> set[str]:
     return when(in_vault and c.name in LOADS and diffs == {f"x{c.insn.rd}"} and c.after("b", f"x{c.insn.rd}") == 0, diffs)
 
 
-@rule("DEV-ISA-002", ISA_VM, *SPECS)
-def reserved_pmpcfg(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa stores the reserved bits 5 and 6 and the reserved combination R=0, W=1."""
-
-    def legal(cfg: int) -> set[int]:
-        """Without R and W, and also without X in the Sail model."""
-        return {cfg & 0x9D, cfg & 0x98} if cfg & 3 == 2 else {cfg & 0x9F}
-
-    if diffs != {"pmpcfg0"} or c.csr != "pmpcfg0":
-        return set()
-    old, new, a, b = (v.to_bytes(8, "little") for v in (c.sa.get("pmpcfg0"), c.written("a"), c.after("a", "pmpcfg0"), c.after("b", "pmpcfg0")))
-    return when(all(x == (o if o & LOCK else n) and y in legal(x) for o, n, x, y in zip(old, new, a, b)), diffs)
-
-
-@rule("DEV-ISA-005b", ISA_VM, *SPECS)
-def misaligned_jump(c: Context, diffs: set[str]) -> set[str]:
-    """In Stage3Isa a jump to an address that is not a multiple of 4 succeeds."""
-    if c.name not in BRANCHES | {"jal", "jalr"} or c.after("a", "pc") % 4 == 0:
-        return set()
-    link = {} if c.name in BRANCHES or c.insn.rd == 0 else {f"x{c.insn.rd}": c.a.pc + 4 & MASK64}
-    jumps = c.a.trap is None and set(c.a.changes) <= {"pc", *link} and all(c.after("a", key) == value for key, value in link.items())
-    return when(jumps and c.traps("b", 0) and c.b.trap[1] == c.after("a", "pc"), diffs)
-
-
-@rule("DEV-ISA-006", ISA_VM, *SPECS)
-def reserved_fence(c: Context, diffs: set[str]) -> set[str]:
-    """In Stage3Isa every word with the opcode of `fence` is a `fence`."""
-    return when(c.name == "misc-mem" and c.a.trap is None and not c.a.changes and c.illegal("b"), diffs)
-
-
-@rule("DEV-ISA-007", ISA_VM, *SPECS, stop=False)
-def interrupt_enable_stack(c: Context, diffs: set[str]) -> set[str]:
-    """Traps and `mret` do not change MIE (bit 3) and MPIE (bit 7) in Stage3Isa."""
-    if "mstatus" not in diffs:
-        return set()
-    old, before, a, b = c.sa.get("mstatus"), c.sb.get("mstatus"), c.after("a", "mstatus"), c.after("b", "mstatus")
-    if c.b.trap:
-        correct = b & 0x88 == (before & 0x08) << 4 and a & 0x88 == old & 0x88
-    elif c.name == "mret":
-        correct = b & 0x88 == 0x80 | (before & 0x80) >> 4 and a & 0x88 == old & 0x88
-    else:
-        correct = c.csr in ("mstatus", "sstatus") and all(c.after(side, "mstatus") & 0x88 == c.written(side) & 0x88 for side in "ab")
-    return when(correct and (a ^ b) & ~0x88 == 0, {"mstatus"})
-
-
-@rule("DEV-ISA-007", ISA_VM, *SPECS)
-def interrupt_enable_read(c: Context, diffs: set[str]) -> set[str]:
-    """`mstatus` is read after MIE or MPIE have become different."""
-    reg = f"x{c.insn.rd}" if c.csr == "mstatus" else ""
-    return when(reg in diffs and c.after("a", reg) == c.sa.get("mstatus") and (c.after("a", reg) ^ c.after("b", reg)) & ~0x88 == 0, {reg})
-
-
 UNMODELLED = {"mscratch", "mie", "mip", "medeleg", "mideleg", "mcounteren", "scounteren", "menvcfg", "senvcfg"}
 
 
@@ -500,18 +451,6 @@ def unmodelled_csr_read(c: Context, diffs: set[str]) -> set[str]:
     """`mscratch`, `mie`, `mip`, `medeleg` and five more read 0 in Stage3Isa."""
     reg = f"x{c.insn.rd}" if c.csr in UNMODELLED else ""
     return when(reg in diffs and c.after("a", reg) == 0, {reg})
-
-
-@rule("DEV-ISA-017", ISA_VM, *SPECS)
-def mepc_low_bits(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa stores the low two bits of `mepc`."""
-    return when(diffs == {"mepc"} and c.csr == "mepc" and c.after("a", "mepc") == c.written("a") and c.after("b", "mepc") == c.written("a") & ~3, diffs)
-
-
-@rule("DEV-ISA-017", ISA_VM)
-def mret_to_reserved_mode(c: Context, diffs: set[str]) -> set[str]:
-    """`mret` with MPP = 2 enters mode 2 in Stage3Isa."""
-    return when(c.name == "mret" and "priv" in diffs and c.after("a", "priv") == 2, diffs)
 
 
 @rule("DEV-VM-001", ISA_VM)
@@ -565,7 +504,7 @@ def breakpoint_tval_read(c: Context, diffs: set[str]) -> set[str]:
 
 @rule("DEV-ISA-009", SPEC_SOC)
 def custom_0_in_the_core(c: Context, diffs: set[str]) -> set[str]:
-    """`pp.mac61` and `pp.zeroize` exist only in the SoC core."""
+    """`pp.mac61`, `pp.zeroize` and the two counters exist only in the SoC core."""
     return custom_0(c.flipped(), diffs)
 
 
@@ -573,14 +512,6 @@ def custom_0_in_the_core(c: Context, diffs: set[str]) -> set[str]:
 def devices_in_the_core(c: Context, diffs: set[str]) -> set[str]:
     """The MAC unit, the zeroizer and the check for the vault exist only in the SoC core."""
     return devices_and_vault_gate(c.flipped(), diffs)
-
-
-@rule("DEV-ISA-007", SPEC_SOC)
-def interrupt_enable_after_sret(c: Context, diffs: set[str]) -> set[str]:
-    """`sret` does not change SIE (bit 1) and SPIE (bit 5) in the SoC core."""
-    old, before, a, b = c.sa.get("mstatus"), c.sb.get("mstatus"), c.after("a", "mstatus"), c.after("b", "mstatus")
-    correct = b & 0x22 == 0x20 | (before & 0x20) >> 4 and a & 0x22 == old & 0x22 and (a ^ b) & ~0x22 == (old ^ before) & 0x88  # MIE and MPIE differ after traps
-    return when(c.name == "sret" and diffs == {"mstatus"} and correct, diffs)
 
 
 @rule("DEV-ISA-007", *SPECS)
@@ -593,33 +524,14 @@ def status_bits_without_effect(c: Context, diffs: set[str]) -> set[str]:
     refused = status & TVM and (c.csr == "satp" or c.name == "sfence.vma") or status & TW and c.name == "wfi" or status & TSR and c.name == "sret"
     if c.name == "sret":
         old = c.sa.get("mstatus")
-        returned = {"pc": c.sa.get("sepc"), "priv": old >> 8 & 1, "mstatus": old & ~0x100}
+        status = old & ~(MPRV | 0x122) | 0x20 | (old & 0x20) >> 4  # SIE = SPIE, SPIE = 1, SPP = 0
+        returned = {"pc": c.sa.get("sepc"), "priv": old >> 8 & 1, "mstatus": status}
         refused = refused and set(c.a.changes) <= returned.keys() and all(c.after("a", key) == value for key, value in returned.items())
-    if c.csr == "satp" and (c.insn.rd and c.after("a", f"x{c.insn.rd}") != c.sa.get("satp") or c.after("a", "satp") != c.written("a")):
-        return set()
+    if c.csr == "satp":
+        old, new = c.sa.get("satp"), c.written("a")
+        if c.insn.rd and c.after("a", f"x{c.insn.rd}") != old or c.after("a", "satp") != (new if new >> 60 in (0, 8) else old):
+            return set()
     return when(priv == 1 and refused and c.a.trap is None and c.illegal("b"), diffs)
-
-
-def refused_entry(c: Context, wrong: Callable[[int], bool]) -> bool:
-    """`b` raises a page fault for an address whose page walk reads an entry that is `wrong`, and `a` does what the
-    page tables say without this check."""
-    if c.b.trap is None or c.b.trap[0] not in (12, 13, 15) or not c.sb.translated(c.b.priv):
-        return False
-    if not (c.fetches("a") if c.b.trap[0] == 12 else c.address is not None and c.accesses("a")):
-        return False
-    return any(entry & 1 and wrong(entry) for _, entry in c.sb.walk(c.b.trap[1]))
-
-
-@rule("DEV-ISA-003", *SPECS)
-def reserved_entry_bits(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa ignores the bits 54 to 63 of a page-table entry."""
-    return when(refused_entry(c, lambda entry: entry >> 54 != 0), diffs)
-
-
-@rule("DEV-ISA-004", *SPECS)
-def flags_of_a_non_leaf_entry(c: Context, diffs: set[str]) -> set[str]:
-    """Stage3Isa ignores D, A and U in a non-leaf page-table entry."""
-    return when(refused_entry(c, lambda entry: entry & 0xE == 0 and entry & 0xD0 != 0), diffs)
 
 
 @rule("DEV-ISA-005a", *SPECS)
@@ -628,16 +540,6 @@ def access_across_a_page(c: Context, diffs: set[str]) -> set[str]:
     if c.address is None or not c.sa.translated(c.a.priv) or c.address % 0x1000 + c.width <= 0x1000:
         return set()
     return when(c.traps("a", 4 if c.name in LOADS else 6) and c.accesses("a"), diffs)
-
-
-@rule("DEV-ISA-008", *SPECS)
-def absent_csr(c: Context, diffs: set[str]) -> set[str]:
-    """An access to a CSR that does not exist is no illegal instruction in Stage3Isa. It reads 0 and writes nothing."""
-    if c.csr not in ("cycle", "merasure", "mtoggle", "other") or not c.retires("a") or not c.illegal("b"):
-        return set()
-    allowed = c.a.priv >= c.insn.csr >> 8 & 3 and (c.insn.csr >> 10 != 3 or not c.name.startswith("csrrw") and c.insn.rs1 == 0)
-    counter = c.core and c.csr in ("merasure", "mtoggle")  # DEV-ISA-009
-    return when(allowed and (counter or c.after("a", f"x{c.insn.rd}") == 0 or c.insn.rd == 0), diffs)
 
 
 @rule("DEV-ISA-013", *SPECS)
@@ -651,37 +553,6 @@ def m_in_misa(c: Context, diffs: set[str]) -> set[str]:
 def trap_without_handler(c: Context, diffs: set[str]) -> set[str]:
     """A trap stops Stage3Isa if `mtvec` is 0."""
     return when(c.sa.get("mtvec") == 0 and c.a.trap is not None and c.a.trap == c.b.trap and not c.a.changes and c.after("b", "pc") == 0, diffs)
-
-
-# The bits of `mstatus` that can be written in a machine with S-mode and without F, V and big-endian modes: SIE, MIE,
-# SPIE, MPIE, SPP, MPP, MPRV, SUM, MXR, TVM, TW and TSR.
-MSTATUS_FIELDS = 0x7E19AA
-
-
-@rule("DEV-ISA-017", *SPECS)
-def unsupported_mode(c: Context, diffs: set[str]) -> set[str]:
-    """The Lean models store an unsupported mode in `satp`, `mtvec` and `stvec`."""
-    if c.csr not in ("satp", "mtvec", "stvec") or diffs != {c.csr} or c.after("a", c.csr) != c.written("a"):
-        return set()
-    a, b, old = c.after("a", c.csr), c.after("b", c.csr), c.sb.get(c.csr)
-    return when(a >> 60 not in (0, 8) and b == old if c.csr == "satp" else a & 2 != 0 and b == a & ~3 | old & 3, diffs)
-
-
-@rule("DEV-ISA-017", *SPECS)
-def read_only_status_bits(c: Context, diffs: set[str]) -> set[str]:
-    """The Lean models store the bits of `mstatus` that a machine without F, V and big-endian modes does not have, and MPP = 2."""
-    if c.csr not in ("mstatus", "sstatus") or diffs != {"mstatus"} or c.after("a", "mstatus") != c.written("a"):
-        return set()
-    correct = c.sb.get("mstatus") & ~MSTATUS_FIELDS | c.written("b") & MSTATUS_FIELDS
-    if correct >> 11 & 3 == 2:
-        correct &= ~0x1800
-    return when(c.after("b", "mstatus") == correct, diffs)
-
-
-@rule("DEV-ISA-017", SPEC_SOC)
-def sepc_low_bits(c: Context, diffs: set[str]) -> set[str]:
-    """The SoC core stores the low two bits of `sepc`."""
-    return when(diffs == {"sepc"} and c.csr == "sepc" and c.after("a", "sepc") == c.written("a") and c.after("b", "sepc") == c.written("a") & ~3, diffs)
 
 
 @rule("DEV-ISA-018", *SPECS)
@@ -720,15 +591,6 @@ def unsupported_cause(c: Context, diffs: set[str]) -> set[str]:
     if c.csr not in ("mcause", "scause") or diffs != {c.csr} or c.after("a", c.csr) != c.written("a"):
         return set()
     return when(c.after("a", c.csr) not in EXCEPTIONS and c.after("b", c.csr) == c.sb.get(c.csr), diffs)
-
-
-@rule("DEV-ISA-026", *SPECS)
-def return_with_mprv(c: Context, diffs: set[str]) -> set[str]:
-    """`mret` and `sret` to a lower mode do not clear MPRV in the Lean models."""
-    if c.name not in ("mret", "sret") or diffs != {"mstatus"} or c.after("b", "priv") == 3:
-        return set()
-    a, b, enables = c.after("a", "mstatus"), c.after("b", "mstatus"), 0x88 if c.name == "mret" else 0xAA
-    return when(a & MPRV and c.sb.get("mstatus") & MPRV and (a ^ b) & ~enables == MPRV, diffs)
 
 
 @rule("DEV-SAIL-001", *SPECS)

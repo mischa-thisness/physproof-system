@@ -1453,4 +1453,309 @@ theorem stage3_pt_arena_read_ok (st : Stage3State) (priv : BitVec 2)
   rw [hLock, Bool.and_false]
   decide
 
+/-! ### CSRs hold only legal values, and reserved encodings are refused
+
+The specification gives every WARL field a set of legal values. `CsrLegal` says that the CSRs of the model
+hold such values. It is true after reset, and no step makes it false. -/
+
+/-- Values that the registers of a machine with M, S and U-mode, Sv39 and without the C extension can hold. -/
+structure CsrValuesLegal (priv : BitVec 2) (mstatus mtvec mepc satp pmpcfg0 : BitVec 64) : Prop where
+  /-- The privilege mode is U, S or M. -/
+  priv : priv ≠ 2#2
+  /-- So is the mode to which `mret` returns. -/
+  mpp : mstatus.extractLsb' 11 2 ≠ 2#2
+  /-- `mtvec` has the mode Direct or Vectored. -/
+  mtvec : mtvec.getLsbD 1 = false
+  /-- `mepc` is a multiple of 4. -/
+  mepc : jumpMisaligned mepc = false
+  /-- `satp` has the mode Bare or Sv39. -/
+  satp : satpMode satp = SATP_MODE_BARE ∨ satpMode satp = SATP_MODE_SV39
+  /-- No byte of `pmpcfg0` has a reserved bit set, or `W` without `R`. -/
+  pmpcfg : ∀ i : Fin 8, legalPmpCfg (pmpCfgByte8 pmpcfg0 i) = pmpCfgByte8 pmpcfg0 i
+
+/-- The CSRs and the privilege mode of `st` have legal values. -/
+def CsrLegal (st : Stage3State) : Prop :=
+  CsrValuesLegal st.privMode st.mstatus st.mtvec st.mepc st.satp st.pmpcfg0
+
+/-- The machine starts with legal values. -/
+theorem csrLegal_reset (mRom domACode domBCode : List (BitVec 32)) :
+    CsrLegal (mkStage3State mRom domACode domBCode) :=
+  show CsrValuesLegal PRIV_M 0x0000000A00001800#64 0#64 0#64 0#64 0#64 from
+    ⟨by decide, by decide, by decide, by decide, Or.inl (by decide), by decide⟩
+
+private theorem legalPmpCfg_idem (b : BitVec 8) : legalPmpCfg (legalPmpCfg b) = legalPmpCfg b := by
+  revert b; decide
+
+private theorem extract_byte_of_pack (b7 b6 b5 b4 b3 b2 b1 b0 : BitVec 8) (i : Fin 8) :
+    pmpCfgByte8 (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0) i =
+      match i with
+      | ⟨0, _⟩ => b0 | ⟨1, _⟩ => b1 | ⟨2, _⟩ => b2 | ⟨3, _⟩ => b3
+      | ⟨4, _⟩ => b4 | ⟨5, _⟩ => b5 | ⟨6, _⟩ => b6 | ⟨7, _⟩ => b7 := by
+  match i with
+  | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ | ⟨4, _⟩ | ⟨5, _⟩ | ⟨6, _⟩ | ⟨7, _⟩ =>
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [pmpCfgByte8, BitVec.getLsbD_extractLsb', BitVec.getLsbD_append, hk, decide_true, Bool.true_and]
+    repeat' split
+    all_goals first | omega | (congr 1; omega)
+
+private theorem mergePmpCfgByte_legal {old : BitVec 8} (new : BitVec 8) (h : legalPmpCfg old = old) :
+    legalPmpCfg (mergePmpCfgByte old new) = mergePmpCfgByte old new := by
+  unfold mergePmpCfgByte
+  split
+  · exact h
+  · exact legalPmpCfg_idem new
+
+private theorem writePmpCfg0Locked_legal {old : BitVec 64} (new : BitVec 64)
+    (h : ∀ i : Fin 8, legalPmpCfg (pmpCfgByte8 old i) = pmpCfgByte8 old i) (i : Fin 8) :
+    legalPmpCfg (pmpCfgByte8 (writePmpCfg0Locked old new) i) = pmpCfgByte8 (writePmpCfg0Locked old new) i := by
+  unfold writePmpCfg0Locked
+  dsimp only
+  rw [extract_byte_of_pack]
+  match i with
+  | ⟨0, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨0, by decide⟩)
+  | ⟨1, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨1, by decide⟩)
+  | ⟨2, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨2, by decide⟩)
+  | ⟨3, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨3, by decide⟩)
+  | ⟨4, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨4, by decide⟩)
+  | ⟨5, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨5, by decide⟩)
+  | ⟨6, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨6, by decide⟩)
+  | ⟨7, _⟩ => exact mergePmpCfgByte_legal _ (h ⟨7, by decide⟩)
+
+private theorem mpp_ext {a b : BitVec 64} (h11 : a.getLsbD 11 = b.getLsbD 11) (h12 : a.getLsbD 12 = b.getLsbD 12) :
+    a.extractLsb' 11 2 = b.extractLsb' 11 2 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  rw [BitVec.getLsbD_extractLsb', BitVec.getLsbD_extractLsb']
+  match k, hk with
+  | 0, _ => rw [h11]
+  | 1, _ => rw [h12]
+
+private theorem legalMstatus_mpp (old v : BitVec 64) : (legalMstatus old v).extractLsb' 11 2 ≠ 2#2 := by
+  unfold legalMstatus
+  dsimp only
+  generalize (old &&& ~~~MSTATUS_FIELDS) ||| (v &&& MSTATUS_FIELDS) = m
+  split
+  · have h0 : (m &&& ~~~0x1800#64).extractLsb' 11 2 = (0#64).extractLsb' 11 2 := by
+      apply mpp_ext <;> simp
+    rw [h0]; decide
+  · next h => exact fun hc => h (beq_iff_eq.mpr hc)
+
+private theorem mstatusTrap_mpp (m : BitVec 64) (priv : BitVec 2) :
+    (mstatusTrap m priv).extractLsb' 11 2 = priv := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  rw [BitVec.getLsbD_extractLsb']
+  match k, hk with
+  | 0, _ => simp [mstatusTrap]
+  | 1, _ => simp [mstatusTrap]
+
+private theorem mstatusMret_mpp (m : BitVec 64) : (mstatusMret m).extractLsb' 11 2 ≠ 2#2 := by
+  have h0 : (mstatusMret m).extractLsb' 11 2 = (0#64).extractLsb' 11 2 := by
+    unfold mstatusMret
+    dsimp only
+    split <;> apply mpp_ext <;> simp
+  rw [h0]; decide
+
+private theorem legalTvec_mode {old : BitVec 64} (v : BitVec 64) (h : old.getLsbD 1 = false) :
+    (legalTvec old v).getLsbD 1 = false := by
+  unfold legalTvec
+  cases hv : v.getLsbD 1
+  · exact hv
+  · rw [ite_eq_left rfl, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_and, h,
+      show (~~~3#64).getLsbD 1 = false by decide, Bool.and_false, Bool.false_and, Bool.or_false]
+
+private theorem legalSatp_mode {old : BitVec 64} (v : BitVec 64)
+    (h : satpMode old = SATP_MODE_BARE ∨ satpMode old = SATP_MODE_SV39) :
+    satpMode (legalSatp old v) = SATP_MODE_BARE ∨ satpMode (legalSatp old v) = SATP_MODE_SV39 := by
+  unfold legalSatp
+  split
+  · next hv => exact (Bool.or_eq_true _ _ ▸ hv).imp beq_iff_eq.mp beq_iff_eq.mp
+  · exact h
+
+private theorem ite_pred {P : Stage3State → Prop} {c : Prop} [Decidable c] {a b : Stage3State}
+    (ha : P a) (hb : P b) : P (if c then a else b) := by
+  split
+  · exact ha
+  · exact hb
+
+private theorem writeReg3_csrLegal {st : Stage3State} (r : BitVec 5) (v : BitVec 64) (h : CsrLegal st) :
+    CsrLegal (writeReg3 st r v) :=
+  ite_pred h h
+
+private theorem writeCsr3_csrLegal {st : Stage3State} (csr : BitVec 12) (v : BitVec 64) (h : CsrLegal st) :
+    CsrLegal (writeCsr3 st csr v) := by
+  unfold writeCsr3
+  refine ite_pred ⟨h.priv, legalMstatus_mpp _ _, h.mtvec, h.mepc, h.satp, h.pmpcfg⟩ ?_
+  refine ite_pred ⟨h.priv, h.mpp, legalTvec_mode _ h.mtvec, h.mepc, h.satp, h.pmpcfg⟩ ?_
+  refine ite_pred ⟨h.priv, h.mpp, h.mtvec, jumpMisaligned_mask _, h.satp, h.pmpcfg⟩ ?_
+  refine ite_pred h (ite_pred h ?_)
+  refine ite_pred ⟨h.priv, h.mpp, h.mtvec, h.mepc, h.satp, writePmpCfg0Locked_legal _ h.pmpcfg⟩ ?_
+  refine ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) ?_)))
+  refine ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) (ite_pred (ite_pred h h) ?_)))
+  exact ite_pred ⟨h.priv, h.mpp, h.mtvec, h.mepc, legalSatp_mode _ h.satp, h.pmpcfg⟩ h
+
+private theorem trap3_csrLegal {st : Stage3State} (cause tval : BitVec 64) (h : CsrLegal st)
+    (hpc : jumpMisaligned st.pc = false) : CsrLegal (trap3 st cause tval) := by
+  unfold trap3
+  refine ite_pred ⟨(by decide : PRIV_M ≠ 2#2), ?_, h.mtvec, hpc, h.satp, h.pmpcfg⟩
+    ⟨h.priv, h.mpp, h.mtvec, hpc, h.satp, h.pmpcfg⟩
+  rw [mstatusTrap_mpp]; exact h.priv
+
+private theorem bumpWalk_csrLegal {st : Stage3State} (h : CsrLegal st) : CsrLegal (bumpWalk st) :=
+  ite_pred h h
+
+private theorem doLoad3_csrLegal {st : Stage3State} (nextPc va : BitVec 64) (rd : BitVec 5) (width : Nat)
+    (signed : Bool) (h : CsrLegal st) (hpc : jumpMisaligned st.pc = false) :
+    CsrLegal (doLoad3 st nextPc rd va width signed) := by
+  have hb := bumpWalk_csrLegal h
+  rw [← bumpWalk_pc] at hpc
+  unfold doLoad3
+  dsimp only
+  repeat' split
+  all_goals first | exact trap3_csrLegal _ _ hb hpc | exact writeReg3_csrLegal _ _ hb
+
+private theorem storeBytePhys3_csrLegal {st st2 : Stage3State} {pa : BitVec 64} {v : BitVec 8} (h : CsrLegal st)
+    (hs : storeBytePhys3 st pa v = some st2) : CsrLegal st2 := by
+  unfold storeBytePhys3 at hs
+  repeat' split at hs
+  all_goals first | (cases hs; exact h) | cases hs
+
+private theorem doStore3_csrLegal {st : Stage3State} (nextPc va val : BitVec 64) (width : Nat)
+    (h : CsrLegal st) (hpc : jumpMisaligned st.pc = false) : CsrLegal (doStore3 st nextPc va val width) := by
+  have hb := bumpWalk_csrLegal h
+  rw [← bumpWalk_pc] at hpc
+  unfold doStore3
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact trap3_csrLegal _ _ hb hpc
+    | exact hb
+    | (next hs => have h2 := storeBytePhys3_csrLegal hb hs; exact h2)
+
+/-- One step keeps the values of the CSRs legal: writes store legal values, and traps and `mret` move only legal
+    ones. The program counter has to be aligned because a trap copies it to `mepc`; `stepStage3_pc_aligned` shows
+    that it always is. -/
+theorem stepStage3_csrLegal (st : Stage3State) (h : CsrLegal st) (hpc : jumpMisaligned st.pc = false) :
+    CsrLegal (stepStage3 st) := by
+  have hc : CsrLegal (bumpWalk { st with mcycle := st.mcycle + 1 }) := bumpWalk_csrLegal h
+  have hb : jumpMisaligned (bumpWalk { st with mcycle := st.mcycle + 1 }).pc = false := by
+    rw [bumpWalk_pc]; exact hpc
+  have ht := fun cause tval => trap3_csrLegal cause tval hc hb
+  unfold stepStage3
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact ht _ _
+    · exact ht _ _
+    · exact ht _ _
+    · split
+      · exact ht _ _
+      · generalize decodeStage3 _ = ins
+        cases ins with
+        | fence => exact hc
+        | sfenceVma _ _ => exact ite_pred (ht _ _) hc
+        | base insn =>
+          cases insn with
+          | jal _ _ | jalr _ _ _ => exact ite_pred (ht _ _) (writeReg3_csrLegal _ _ hc)
+          | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ => exact ite_pred (ht _ _) hc
+          | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _ =>
+            exact doLoad3_csrLegal _ _ _ _ _ hc hb
+          | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ => exact doStore3_csrLegal _ _ _ _ hc hb
+          | csrrw _ _ _ | csrrwi _ _ _ =>
+            exact ite_pred (ht _ _) (writeCsr3_csrLegal _ _ (writeReg3_csrLegal _ _ hc))
+          | csrrs _ _ _ | csrrc _ _ _ | csrrsi _ _ _ | csrrci _ _ _ =>
+            exact ite_pred (ht _ _) (ite_pred (P := CsrLegal) (writeCsr3_csrLegal _ _ (writeReg3_csrLegal _ _ hc))
+              (writeReg3_csrLegal _ _ hc))
+          | wfi => exact ite_pred (ht _ _) hc
+          | ecall | ebreak | illegal _ => exact ht _ _
+          | mret =>
+            exact ite_pred (ht _ _) ⟨hc.mpp, mstatusMret_mpp _, hc.mtvec, hc.mepc, hc.satp, hc.pmpcfg⟩
+          | _ => exact writeReg3_csrLegal _ _ hc
+        | _ => exact writeReg3_csrLegal _ _ hc
+
+/-- The CSRs have legal values after any number of steps, whatever the program is. -/
+theorem runStage3_csrLegal (n : Nat) (st : Stage3State) (h : CsrLegal st) (hpc : jumpMisaligned st.pc = false) :
+    CsrLegal (runStage3 n st) := by
+  induction n generalizing st with
+  | zero => exact h
+  | succ n ih => exact ih _ (stepStage3_csrLegal st h hpc) (stepStage3_pc_aligned st hpc)
+
+/-- No CSR can be read or written in U-mode: the lowest privilege of every CSR that exists is S-mode. In particular
+    there is no clock (`cycle`, `time`, `instret`). -/
+theorem csrExists_not_umode : ∀ csr : BitVec 12, csrExists csr = true → PRIV_U < csrMinPriv csr := by
+  decide +kernel
+
+/-- An access to a CSR that does not exist is an illegal instruction in every mode. -/
+theorem stepStage3_absent_csr (st : Stage3State) (pcPa : BitVec 64) (rd rs1 : BitVec 5) (csr : BitVec 12)
+    (hRun : (st.halted || st.trapped) = false)
+    (hTr : translateStage3 (bumpWalk { st with mcycle := st.mcycle + 1 }) st.pc 4 .exec = .ok pcPa)
+    (hDram : inDramRange pcPa 4 = true)
+    (hDec : decodeStage3 (readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa) = .base (.csrrs rd rs1 csr))
+    (hCsr : csrExists csr = false) :
+    stepStage3 st =
+      trap3 (bumpWalk { st with mcycle := st.mcycle + 1 }) CAUSE_ILLEGAL_INSN
+        ((readU32 (bumpWalk { st with mcycle := st.mcycle + 1 }).mem pcPa).zeroExtend 64) := by
+  unfold stepStage3
+  simp only [hRun, Bool.false_eq_true, ↓reduceIte, hTr, hDram, Bool.not_true, hDec, hCsr, Bool.not_false, Bool.or_true]
+
+/-- A word with the opcode of `fence` and a `funct3` other than 0 (`fence`) and 1 (`fence.i`) is illegal. -/
+theorem decodeStage3_reserved_fence (w : BitVec 32) (hOp : w.extractLsb' 0 7 = 0b0001111#7)
+    (h0 : w.extractLsb' 12 3 ≠ 0#3) (h1 : w.extractLsb' 12 3 ≠ 1#3) :
+    decodeStage3 w = .base (.illegal w) := by
+  unfold decodeStage3
+  dsimp only
+  rw [ite_eq_left (beq_iff_eq.mpr hOp), beq_eq_false_iff_ne.mpr h0, beq_eq_false_iff_ne.mpr h1]
+  rfl
+
+/-- Address of entry `vpn` of the page table in the physical page `ppn`. -/
+def pteAddr (ppn : BitVec 44) (vpn : BitVec 9) : BitVec 64 :=
+  (ppn.zeroExtend 64 <<< 12) + (vpn.zeroExtend 64 <<< 3)
+
+private theorem walk_else {c : Prop} [Decidable c] {x y : TransResult} {pa : BitVec 64}
+    (h : (if c then x else y) = .ok pa) (hc : ¬c) : y = .ok pa := by
+  rwa [ite_eq_right hc] at h
+
+private theorem walk_no_fault {c : Prop} [Decidable c] {x y : TransResult} {pa : BitVec 64}
+    (h : (if c then x else y) = .ok pa) (hx : x ≠ .ok pa) : ¬c ∧ y = .ok pa := by
+  by_cases hc : c
+  · rw [ite_eq_left hc] at h; exact absurd h hx
+  · exact ⟨hc, walk_else h hc⟩
+
+/-- A successful translation has read no page-table entry with a reserved encoding, at any level: no bit in
+    `[63:54]`, no `W` without `R`, and no `D`, `A` or `U` in an entry that points to the next table. -/
+theorem translateStage3_ok_not_reserved (st : Stage3State) (va pa : BitVec 64) (width : Nat) (acc : MemAccess)
+    (hPriv : st.privMode ≠ PRIV_M) (hMode : satpMode st.satp = SATP_MODE_SV39)
+    (h : translateStage3 st va width acc = .ok pa) :
+    let pte2 := readU64 st.mem (pteAddr (satpPpn st.satp) (va.extractLsb' 30 9))
+    let pte1 := readU64 st.mem (pteAddr (ptePpn pte2) (va.extractLsb' 21 9))
+    let pte0 := readU64 st.mem (pteAddr (ptePpn pte1) (va.extractLsb' 12 9))
+    pteReserved pte2 = false ∧
+    (pteIsLeaf pte2 = false → pteReserved pte1 = false ∧ (pteIsLeaf pte1 = false → pteReserved pte0 = false)) := by
+  have hRaw : ∃ pa', sv39RawWalk3 st va acc = .ok pa' := by
+    unfold translateStage3 at h
+    split at h
+    · next pa' hw => exact ⟨pa', hw⟩
+    all_goals cases h
+  obtain ⟨pa', hw⟩ := hRaw
+  have hBare : ¬(st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = true := by
+    rw [beq_eq_false_iff_ne.mpr hPriv, hMode]; decide
+  unfold sv39RawWalk3 at hw
+  have hw := walk_else hw hBare
+  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
+  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
+  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
+  obtain ⟨h2, hw⟩ := walk_no_fault hw nofun
+  intro pte2 pte1 pte0
+  refine ⟨(Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h2)).2, fun hl2 => ?_⟩
+  have hw := walk_else hw (Bool.eq_false_iff.mp hl2)
+  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
+  obtain ⟨h1, hw⟩ := walk_no_fault hw nofun
+  refine ⟨(Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h1)).2, fun hl1 => ?_⟩
+  have hw := walk_else hw (Bool.eq_false_iff.mp hl1)
+  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
+  obtain ⟨h0, _⟩ := walk_no_fault hw nofun
+  exact (Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h0)).1).2
+
 end PhysProofISA.Stage3Isa
