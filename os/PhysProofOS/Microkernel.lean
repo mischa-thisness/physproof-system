@@ -252,7 +252,7 @@ theorem ecall_entry_preserves_pmp_and_vault (st : SecureState)
     simp [bne_iff_ne, hMtvec]
   unfold stepSecure
   have hc : st.stopped = false := hH
-  simp only [hc, hT, hH, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+  simp only [hc, hT, hH, Bool.false_eq_true, ↓reduceIte,
              hPmpRange, hDramRange, Bool.and_self, Bool.not_true,
              hEcall, hDec, hU, beq_self_eq_true, trapSecure, noRetire, hMtvecNe,
              true_and, and_true, implies_true]
@@ -469,11 +469,11 @@ private theorem runMicrokernel_no_uart_without_cap (n : Nat) (st : SecureState)
 /-- Theorem 2 (`cap_uart_enforcement`): if the capability mask in the vault lacks
     `CAP_UART_PUTC (0x01)`, no sequence of `n : Nat` user-mode and `ECALL` steps under active
     Stage-1 PMP appends a byte to the UART. The mask is read from memory at every syscall, so this
-    includes that user code cannot give itself the capability. -/
+    includes that user code cannot give itself the capability. The run may start in user mode or at a
+    trap. -/
 theorem cap_uart_enforcement (n : Nat) (st : SecureState)
     (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8)
-    (hPmp : stage1PmpActive st)
-    (_hU : st.privMode = PRIV_U) :
+    (hPmp : stage1PmpActive st) :
     (runMicrokernel n st).uartTx = st.uartTx :=
   runMicrokernel_no_uart_without_cap n st hNoCap hPmp
 
@@ -663,6 +663,64 @@ theorem roundtrip_ecall_noninterference_obs (n : Nat) (s1 s2 : SecureState)
   have h := roundtrip_ecall_noninterference n s1 s2 hPmp1 hPmp2 hLow hCaps hPad
   exact ⟨h.pc, h.regs, fun a hD => h.memNonVault a (inUData_not_inVault a hD),
          h.uartTx, h.mcause, h.mepc, h.mtval, h.privMode, h.halted, h.trapped⟩
+
+private theorem returnToUser_aux (st : SecureState) (a : Stage3Aux) (v : BitVec 64) (c : Nat) :
+    returnToUser { st with aux := a } v c = { returnToUser st v c with aux := a } := by
+  unfold returnToUser
+  simp only [writeRegSecure]
+  split <;> split <;> split <;> rfl
+
+private theorem handleEcallModel_aux (st : SecureState) (a : Stage3Aux) :
+    handleEcallModel { st with aux := a } = { handleEcallModel st with aux := a } := by
+  have hOut : ecallOutcome { st with aux := a } = ecallOutcome st := rfl
+  unfold handleEcallModel
+  simp only [hOut]
+  by_cases hc : (st.privMode == PRIV_M && st.mcause == CAUSE_ECALL_U) = true
+  · simp only [hc, ↓reduceIte]
+    cases ecallOutcome st
+    · exact returnToUser_aux { st with uartTx := st.uartTx ++ [(readRegSecure st 10#5).extractLsb' 0 8] } a _ _
+    · exact returnToUser_aux st a _ _
+    · exact returnToUser_aux { st with mem := writeByte (writeByte st.mem VAULT_CAP_ADDR
+        (st.mem VAULT_CAP_ADDR &&& ~~~CAP_OTP_SEAL)) VAULT_OTP_ADDR 0#8 } a _ _
+    · exact returnToUser_aux st a _ _
+    · exact returnToUser_aux st a _ _
+  · simp only [hc, Bool.false_eq_true, ↓reduceIte]
+
+private theorem runMicrokernel_aux (n : Nat) (st : SecureState) (a : Stage3Aux) :
+    ∃ a', runMicrokernel n { st with aux := a } = { runMicrokernel n st with aux := a' } := by
+  induction n generalizing st a with
+  | zero => exact ⟨a, rfl⟩
+  | succ k ih =>
+    have hStep : ∃ a', stepMicrokernel { st with aux := a } = { stepMicrokernel st with aux := a' } := by
+      have hP : ecallPending { st with aux := a } = ecallPending st := rfl
+      unfold stepMicrokernel
+      rw [hP]
+      by_cases hU : (st.privMode == PRIV_U) = true
+      · rw [ite_eq_left hU, ite_eq_left hU]
+        exact umode_step_ignores_aux st a (beq_iff_eq.mp hU)
+      · rw [ite_eq_right hU, ite_eq_right hU]
+        split
+        · exact ⟨a, handleEcallModel_aux st a⟩
+        · exact ⟨a, rfl⟩
+    obtain ⟨a', h⟩ := hStep
+    show ∃ a'', runMicrokernel k (stepMicrokernel { st with aux := a }) =
+      { runMicrokernel k (stepMicrokernel st) with aux := a'' }
+    rw [h]
+    exact ih _ _
+
+/-- `roundtrip_ecall_noninterference` without the clause `aux` of `LowEquiv` on both sides. The two
+    states may have different values in `mscratch`, in the S-mode trap CSRs and in the counters, and
+    user mode learns nothing about them, also not through a syscall. -/
+theorem roundtrip_ecall_noninterference_any_aux (n : Nat) (s1 s2 : SecureState)
+    (hPmp1 : stage1PmpActive s1) (hPmp2 : stage1PmpActive s2)
+    (hLow : LowEquiv s1 { s2 with aux := s1.aux })
+    (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
+    (hPad : releasesPadWithin n s1 = true → s1.mem VAULT_OTP_ADDR = s2.mem VAULT_OTP_ADDR) :
+    LowEquiv (runMicrokernel n s1) { runMicrokernel n s2 with aux := (runMicrokernel n s1).aux } := by
+  have h := roundtrip_ecall_noninterference n s1 { s2 with aux := s1.aux } hPmp1 hPmp2 hLow hCaps hPad
+  obtain ⟨a', hr⟩ := runMicrokernel_aux n s2 s1.aux
+  rw [hr] at h
+  exact { h with aux := rfl }
 
 /-- What one syscall can release, for two states that agree outside the vault and have the same
     capability mask but possibly different pad bytes. Without a release the results agree outside the

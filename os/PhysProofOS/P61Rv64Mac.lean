@@ -391,8 +391,9 @@ def isBranchInstr (i : Stage3Instr) : Bool :=
   | .base (.bgeu _ _ _) => true
   | _ => false
 
-/-- Returns `true` iff a decoded Stage-3 RV64GC instruction is a pure constant-time register
-    ALU/M-ext multiply instruction (zero branches, zero jumps, zero divisions, zero memory ops). -/
+/-- Returns `true` for `mul`, `mulhu` and the register and immediate ALU instructions of RV64I.
+    They are constant-time (zero branches, zero jumps, zero divisions, zero memory ops). Every other
+    instruction gives `false`, also the other multiplications and the 32-bit forms. -/
 def isConstantTimeAluInstr (i : Stage3Instr) : Bool :=
   match i with
   | .mul _ _ _           => true
@@ -570,13 +571,14 @@ private theorem inDram_of_inMModeRom (a : BitVec 64) (h : inMModeRom a = true) :
              BitVec.toNat_add, BitVec.toNat_ofNat] at h ⊢
   omega
 
-/-- Pure kernel helper: in M-mode, `translateStage3` bypasses Sv39 and checks only `pmpAllow8Range`. -/
+/-- Pure kernel helper: in M-mode, `translateStage3` bypasses Sv39 and checks only `pmpAllow8Range`.
+    Instruction fetch uses it. Loads and stores use it on `dataView`, which is in M-mode if `MPRV = 0`. -/
 private theorem translateStage3_privM (st : Stage3State) (va : BitVec 64) (width : Nat)
     (acc : MemAccess) (hPriv : st.privMode = PRIV_M) :
     translateStage3 st va width acc =
       if pmpAllow8Range st PRIV_M va width (accessToPmpMask acc) then .ok va else .accessFault := by
   cases st with
-  | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
+  | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
     simp only at hPriv
     subst hPriv
     rfl
@@ -721,7 +723,7 @@ private theorem aluInsn_ok (st stf : Stage3State) (hPc : st.pc = stf.pc) (w : Bi
 theorem stepStage3_eq_of_stepAluWord (st : Stage3State) (w : BitVec 32)
     (regs' : BitVec 5 → BitVec 64)
     (hPriv : st.privMode = PRIV_M)
-    (hHalted : st.halted = false) (hTrapped : st.trapped = false)
+    (hHalted : st.halted = false)
     (hPcLo : 0x80000000 ≤ st.pc.toNat) (hPcHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hWord : readU32 st.mem st.pc = w)
@@ -767,7 +769,7 @@ private theorem runStage3_aluWords (words : List (BitVec 32)) (st : Stage3State)
         have h := hMem 0 w rfl
         simpa using h
       have hst1 : stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs1 } :=
-        stepStage3_eq_of_stepAluWord st w regs1 hPriv hHalted hTrapped hPcLo (by omega) hPmp hw0 hstep
+        stepStage3_eq_of_stepAluWord st w regs1 hPriv hHalted hPcLo (by omega) hPmp hw0 hstep
       have hpc1_toNat : (st.pc + 4#64).toNat = st.pc.toNat + 4 := by
         simp only [BitVec.toNat_add, BitVec.toNat_ofNat]
         exact Nat.mod_eq_of_lt (by omega)

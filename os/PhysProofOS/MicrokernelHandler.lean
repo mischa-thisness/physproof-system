@@ -51,16 +51,19 @@ def RomLoaded (mem : BitVec 64 → BitVec 8) : Prop :=
     readU32 mem (MROM_BASE + BitVec.ofNat 64 (4 * i.val)) = bootMicrokernelSuperoptRom[i]
 
 /-- The machine has just trapped from user mode to the first instruction of the handler. Registers,
-    vault, user memory, `mcause`, `mepc`, `mtval`, `mtvec`, `satp`, the other `mstatus` bits, the UART
-    history and the cycle counter are arbitrary. -/
+    vault, user memory, `mcause`, `mepc`, `mtval`, `mtvec`, `satp`, the CSRs in `aux`, every `mstatus`
+    bit but `MPP` and `MPRV`, the UART history and the cycle counter are arbitrary. -/
 structure HandlerEntry (st : SecureState) : Prop where
   pc       : st.pc = HANDLER_ENTRY
   privMode : st.privMode = PRIV_M
   /-- `mstatus.MPP`: the trap came from user mode, so `mret` returns there. -/
   mpp      : st.mstatus.extractLsb' 11 2 = PRIV_U
   halted   : st.halted = false
+  /-- No trap has happened while no handler was installed. -/
   trapped  : st.trapped = false
-  /-- `mstatus.MPRV` is 0, so the handler loads and stores as M-mode. -/
+  /-- `mstatus.MPRV` is 0, so the handler loads and stores with the rights of M-mode. `mret` to user
+      mode clears the bit and user mode cannot set it. With `MPRV = 1` the handler would use the rights
+      of user mode, and its loads from the vault would trap. -/
   mprv     : st.mstatus.getLsbD 17 = false
   pmp      : stage1PmpActive st
   rom      : RomLoaded st.mem
@@ -96,7 +99,7 @@ private theorem setReg_setReg (r : BitVec 5 → BitVec 64) (d : BitVec 5) (v w :
 private def fetchOk (pc : BitVec 64) : Bool :=
   pmpAllowRange (mstate pc (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 [] {}) pc 4 PMP_X && inDramRange pc 4
 
-/-- M-mode may access the byte `a` with `access`, and `a` is DRAM, not a UART register. -/
+/-- With `MPRV = 0` M-mode may access the byte `a` with `access`, and `a` is DRAM, not a UART register. -/
 private def dramOk (access : BitVec 8) (a : BitVec 64) : Bool :=
   pmpAllowRange (mstate 0 (fun _ => 0) (fun _ => 0) 0 0 0 0 0 0 0 [] {}) a 1 access &&
     !(UART0_BASE <= a && a < UART0_BASE + 8#64) && !(a == UART0_BASE) && inDram a
@@ -223,7 +226,7 @@ private theorem step_lbu {d s : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.lb
   have hf := stepSecure_fetch (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
     (satp := satp) (cause := cause) (c := c) (u := u) (aux := aux) h
   unfold stepSecure SecureState.stopped
-  simp only [Bool.or_self, hf.2, Bool.not_true, hf.1, ha', hload]
+  simp only [hf.2, Bool.not_true, hf.1, ha', hload]
   simp [writeRegSecure, hd, funext_iff, setReg]
 
 private theorem step_sb {s t : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.sb s t i))
@@ -247,7 +250,7 @@ private theorem step_sb {s t : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.sb 
   have hf := stepSecure_fetch (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
     (satp := satp) (cause := cause) (c := c) (u := u) (aux := aux) h
   unfold stepSecure SecureState.stopped
-  simp only [Bool.or_self, hf.2, Bool.not_true, hf.1, ha', ht, hstore]
+  simp only [hf.2, Bool.not_true, hf.1, ha', ht, hstore]
   simp
 
 private theorem step_sb_uart {s t : BitVec 5} {i : BitVec 12} (h : Fetches m pc (.sb s t i))
@@ -268,7 +271,7 @@ private theorem step_sb_uart {s t : BitVec 5} {i : BitVec 12} (h : Fetches m pc 
   have hf := stepSecure_fetch (r := r) (epc := epc) (ms := ms) (tvec := tvec) (tval := tval)
     (satp := satp) (cause := cause) (c := c) (u := u) (aux := aux) h
   unfold stepSecure SecureState.stopped
-  simp only [Bool.or_self, hf.2, Bool.not_true, hf.1, ha', ht, hstore]
+  simp only [hf.2, Bool.not_true, hf.1, ha', ht, hstore]
   simp
 
 private theorem step_wfi (h : Fetches m pc .wfi) :
@@ -654,7 +657,9 @@ private theorem capBit_otp : ∀ caps : BitVec 8,
     register, memory byte, CSR, UART byte and the cycle counter included, is `handleEcallModel st`.
 
     `st` is otherwise arbitrary, so this covers every value of `a7` and every capability mask: the
-    five values of `EcallOutcome` are all there are. -/
+    five values of `EcallOutcome` are all there are.
+
+    `HandlerEntry` contains `mstatus.MPRV = 0`: the handler reads the vault with the rights of M-mode. -/
 theorem superopt_handler_refines_model (st : SecureState) (h : HandlerEntry st)
     (hCause : st.mcause = CAUSE_ECALL_U) :
     runSecure (ecallOutcome st).cycles st = handleEcallModel st := by
@@ -706,7 +711,9 @@ theorem runSecure_add (m n : Nat) (st : SecureState) :
     halts within 15 clock cycles, still in machine mode, and never returns to user mode. It changes
     no memory. It prints `"_OK\n"` if the trap was a load access fault and nothing otherwise, so the
     output does not depend on the vault. Together with `superopt_handler_refines_model` this covers
-    every trap from user mode. -/
+    every trap from user mode.
+
+    `HandlerEntry` contains `mstatus.MPRV = 0`: the handler prints with the rights of M-mode. -/
 theorem superopt_handler_halts_on_fault (st : SecureState) (h : HandlerEntry st)
     (hCause : st.mcause ≠ CAUSE_ECALL_U) (n : Nat) :
     let st' := runSecure (15 + n) st
@@ -731,8 +738,9 @@ theorem superopt_handler_halts_on_fault (st : SecureState) (h : HandlerEntry st)
 /-! ### From reset to user mode, and from user mode into the handler -/
 
 /-- The superopt ROM runs a user program: it is loaded, its handler is installed, the Stage-1 PMP is
-    active, and the machine is either in user mode or at the handler entry after a trap from user
-    mode. This is an invariant of `stepMicrokernel` (`SuperoptReady.step`). -/
+    active, `mstatus.MPRV` is 0 (M-mode loads and stores with its own rights), and the machine is
+    either in user mode or at the handler entry after a trap from user mode. This is an invariant of
+    `stepMicrokernel` (`SuperoptReady.step`), and every boot reaches it (`superopt_boot_is_ready`). -/
 structure SuperoptReady (st : SecureState) : Prop where
   pmp     : stage1PmpActive st
   rom     : RomLoaded st.mem
@@ -743,7 +751,8 @@ structure SuperoptReady (st : SecureState) : Prop where
   mode    : st.privMode = PRIV_U ∨
     (st.privMode = PRIV_M ∧ st.pc = HANDLER_ENTRY ∧ st.mstatus.extractLsb' 11 2 = PRIV_U)
 
-/-- A `SuperoptReady` state in machine mode satisfies the hypotheses of the two handler theorems. -/
+/-- A `SuperoptReady` state in machine mode satisfies the hypotheses of the two handler theorems,
+    `MPRV = 0` included. -/
 theorem SuperoptReady.handlerEntry {st : SecureState} (h : SuperoptReady st)
     (hM : st.privMode = PRIV_M) : HandlerEntry st := by
   rcases h.mode with hU | ⟨_, hPc, hMpp⟩
@@ -948,7 +957,8 @@ private theorem runSecure_romSteps (st : SecureState) (h : SuperoptReady st) :
     · rfl
 
 /-- **The machine runs the model.** User instructions, the hardware trap, the handler words and
-    `mret`, executed one clock cycle at a time, lead from `st` to every state of `runMicrokernel`. -/
+    `mret`, executed one clock cycle at a time, lead from `st` to every state of `runMicrokernel`.
+    `SuperoptReady` contains `mstatus.MPRV = 0`: the handler reads the vault with the rights of M-mode. -/
 theorem superopt_rom_runs_model (n : Nat) (st : SecureState) (h : SuperoptReady st) :
     runSecure (romStepsUpTo n st) st = runMicrokernel n st := by
   induction n generalizing st with
@@ -985,7 +995,8 @@ private theorem romSteps_eq_of_lowEquiv {s1 s2 : SecureState} (hLow : LowEquiv s
     `s1` and `s2` agree outside the vault, have the same capability mask, and, if the run answers a
     `SYS_OTP_SEAL` call, the same pad byte. Then both machines need the same number of clock cycles
     for the first `n` steps, and after these cycles they still agree outside the vault. In particular
-    user mode sees the same registers, memory and timing, and the UART output is the same. -/
+    user mode sees the same registers, memory and timing, and the UART output is the same.
+    `SuperoptReady` contains `mstatus.MPRV = 0`: the handler reads the vault with the rights of M-mode. -/
 theorem superopt_rom_noninterference (n : Nat) (s1 s2 : SecureState)
     (h1 : SuperoptReady s1) (hLow : LowEquiv s1 s2)
     (hCaps : s1.mem VAULT_CAP_ADDR = s2.mem VAULT_CAP_ADDR)
@@ -1286,5 +1297,26 @@ theorem superopt_boot_reaches_handler :
     exact (superopt_boot_is_ready umodeMicrokernelPayload).1.step.step.step
   dsimp only
   exact ⟨hReady.handlerEntry (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+private theorem handler_needs_mprv_zero_of (s : SecureState) (h : HandlerEntry s) (hC : s.mcause = CAUSE_ECALL_U)
+    (hRun : (runSecure (ecallOutcome { s with mstatus := 0x20000#64 }).cycles
+      { s with mstatus := 0x20000#64 }).privMode ≠ PRIV_U)
+    (hModel : (handleEcallModel { s with mstatus := 0x20000#64 }).privMode = PRIV_U) :
+    ∃ st : SecureState, st.pc = HANDLER_ENTRY ∧ st.privMode = PRIV_M ∧
+      st.mstatus.extractLsb' 11 2 = PRIV_U ∧ st.halted = false ∧ st.trapped = false ∧
+      stage1PmpActive st ∧ RomLoaded st.mem ∧ st.mcause = CAUSE_ECALL_U ∧
+      runSecure (ecallOutcome st).cycles st ≠ handleEcallModel st :=
+  ⟨{ s with mstatus := 0x20000#64 }, h.pc, h.privMode, (by decide : (0x20000#64).extractLsb' 11 2 = PRIV_U),
+    h.halted, h.trapped, h.pmp, h.rom, hC, fun he => hRun ((congrArg SecureState.privMode he).trans hModel)⟩
+
+/-- The field `mprv` of `HandlerEntry` is necessary: with every other hypothesis of
+    `superopt_handler_refines_model`, but `MPRV = 1`, the ROM words do not compute the model. -/
+theorem superopt_handler_needs_mprv_zero :
+    ∃ st : SecureState, st.pc = HANDLER_ENTRY ∧ st.privMode = PRIV_M ∧
+      st.mstatus.extractLsb' 11 2 = PRIV_U ∧ st.halted = false ∧ st.trapped = false ∧
+      stage1PmpActive st ∧ RomLoaded st.mem ∧ st.mcause = CAUSE_ECALL_U ∧
+      runSecure (ecallOutcome st).cycles st ≠ handleEcallModel st :=
+  handler_needs_mprv_zero_of _ superopt_boot_reaches_handler.1 superopt_boot_reaches_handler.2.1
+    (by decide +kernel) (by decide +kernel)
 
 end PhysProofOS.MicrokernelHandler

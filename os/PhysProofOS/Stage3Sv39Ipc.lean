@@ -155,7 +155,7 @@ def rv64mMersenne61Mac (k1 k2 m : BitVec 64) : BitVec 64 :=
   let f     : BitVec 64 := (s2 &&& p61) + (s2 >>> 61)
   if BitVec.ult f p61 then f else f - p61
 
-private theorem bv64_shift3_or_small (a b : BitVec 64) (_ha : a.toNat < 2 ^ 58) (hb : b.toNat < 8) :
+private theorem bv64_shift3_or_small (a b : BitVec 64) (hb : b.toNat < 8) :
     ((a <<< 3) ||| b) = BitVec.ofNat 64 (a.toNat * 8 + b.toNat) := by
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
@@ -233,7 +233,7 @@ theorem rv64m_mersenne61_mac_exact (k1 k2 m : Fin P61) :
     omega
   have hupper_toNat : upper.toNat = (k1.val * m.val) / 2 ^ 61 := by
     have hor : upper = BitVec.ofNat 64 (hi.toNat * 8 + (lo >>> 61).toNat) :=
-      bv64_shift3_or_small hi (lo >>> 61) hhi_lt58 hlo_hi_lt8
+      bv64_shift3_or_small hi (lo >>> 61) hlo_hi_lt8
     rw [hor, BitVec.toNat_ofNat]
     have hlt64 : hi.toNat * 8 + (lo >>> 61).toNat < 2 ^ 64 := by omega
     rw [Nat.mod_eq_of_lt hlt64]
@@ -3528,7 +3528,7 @@ private theorem s3_romTarget_aligned (tgt : BitVec 64) (hLo : 0x80000000 ≤ tgt
     (Nat.sub_add_cancel hLo ▸ Nat.dvd_add (Nat.dvd_of_mod_eq_zero hMod) ⟨0x20000000, rfl⟩))
 
 private theorem s3Fast_fetch_ready (f : S3FastState) (w : BitVec 32)
-    (_hH : f.halted = false) (hInv : S3FastInv f) (hw : s3RomTree.get f.pcIdx = some w) :
+    (hInv : S3FastInv f) (hw : s3RomTree.get f.pcIdx = some w) :
     let st := f.toStage3State
     let stf := { st with mcycle := st.mcycle + 1 }
     bumpWalk stf = stf ∧
@@ -3678,7 +3678,7 @@ private theorem s3Fast_alu_step (f : S3FastState) (w : BitVec 32) (rd : BitVec 5
     (hAlu : s3EvalAlu (MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx)) f.regs (decodeStage3 w) = some (rd, v)) :
     stepStage3 f.toStage3State = { f with pcIdx := f.pcIdx + 1, regs := f.regs.set rd v, mcycle := f.mcycle + 1 }.toStage3State := by
   have hIdx := s3RomTree_get_some_lt f.pcIdx w hw
-  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hH hInv hw
+  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hInv hw
   have hCond : f.toStage3State.stopped = false := by
     simp [Stage3State.stopped, S3FastState.toStage3State, hH]
   have hNext : f.toStage3State.pc + 4#64 = MROM_BASE + BitVec.ofNat 64 (4 * (f.pcIdx + 1)) :=
@@ -3742,7 +3742,7 @@ private theorem s3Fast_csrrw0_step (f : S3FastState) (w : BitVec 32) (rs1 : BitV
       { writeCsr3 { f with mcycle := f.mcycle + 1 }.toStage3State csr (f.regs.get rs1) with
         pc := MROM_BASE + BitVec.ofNat 64 (4 * (f.pcIdx + 1)) } := by
   have hIdx := s3RomTree_get_some_lt f.pcIdx w hw
-  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hH hInv hw
+  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hInv hw
   have hCond : f.toStage3State.stopped = false := by
     simp [Stage3State.stopped, S3FastState.toStage3State, hH]
   have hNext := s3_nextPc_eq f.pcIdx hIdx
@@ -3868,7 +3868,7 @@ private theorem s3Fast_ld_refines (f f' : S3FastState) (w : BitVec 32)
     simp [Stage3State.stopped, S3FastState.toStage3State, hH]
   have hRd : ∀ r, readReg3 { f.toStage3State with mcycle := f.toStage3State.mcycle + 1 } r = f.regs.get r :=
     fun r => readReg3_toStage3State { f with mcycle := f.mcycle + 1 } r
-  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hH hInv hw
+  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hInv hw
   have hV1 : 0x80001000 ≤ (f.regs.get rs1 + imm.signExtend 64).toNat := hV.1
   have hV2 : (f.regs.get rs1 + imm.signExtend 64).toNat + 8 ≤ 0x80002000 := hV.2
   let stf := { f.toStage3State with mcycle := f.toStage3State.mcycle + 1 }
@@ -3950,7 +3950,7 @@ private theorem s3Fast_sd_refines (f f' : S3FastState) (w : BitVec 32)
       simp [Stage3State.stopped, S3FastState.toStage3State, hH]
     have hRd : ∀ r, readReg3 { f.toStage3State with mcycle := f.toStage3State.mcycle + 1 } r = f.regs.get r :=
       fun r => readReg3_toStage3State { f with mcycle := f.mcycle + 1 } r
-    have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hH hInv hw
+    have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hInv hw
     have ⟨hPaEq, hPgLt, hPg1Imp⟩ := s3_sd_arith (f.regs.get rs1 + imm.signExtend 64).toNat hLo hHi
     have hAllow : f.toStage3State.pmpcfg0 = 0#64 ∨
         (0x80001000 ≤ (f.regs.get rs1 + imm.signExtend 64).toNat ∧
@@ -3985,7 +3985,7 @@ private theorem s3Fast_sb_refines (f f' : S3FastState) (w : BitVec 32)
     simp [Stage3State.stopped, S3FastState.toStage3State, hH]
   have hRd : ∀ r, readReg3 { f.toStage3State with mcycle := f.toStage3State.mcycle + 1 } r = f.regs.get r :=
     fun r => readReg3_toStage3State { f with mcycle := f.mcycle + 1 } r
-  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hH hInv hw
+  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hInv hw
   cases hUart : (f.regs.get rs1 + imm.signExtend 64 == UART0_BASE) with
   | true =>
     rw [hUart] at hStep; dsimp only at hStep; cases hStep
@@ -4061,7 +4061,7 @@ private theorem s3FastStep_refines (f f' : S3FastState)
         exact ⟨s3Fast_alu_step f w rd v hH hInv hw hAlu, hInv⟩
       | none =>
         rw [hAlu] at hStep
-        have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hH hInv hw
+        have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f w hInv hw
         cases hCls : s3ClassifyMOp (decodeStage3 w) with
         | none => rw [hCls] at hStep; cases hStep
         | some op =>
@@ -4321,7 +4321,7 @@ private theorem s3Fast_mret_general (f : S3FastState) (hH : f.halted = false) (h
           pc := legalEpc f.mepc, privMode := PRIV_U, mstatus := 0x0000000A00000080#64, mcycle := f.mcycle + 1 } := by
   have hCond : f.toStage3State.stopped = false := by
     simp [Stage3State.stopped, S3FastState.toStage3State, hH]
-  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f encMret hH hInv hw
+  have ⟨hb, ht, hd, hW⟩ := s3Fast_fetch_ready f encMret hInv hw
   have hDec : decodeStage3 encMret = .base .mret := rfl
   rw [stepStage3_eq_execBody _ _ _ encMret hCond hb ht hd hW, hDec]; dsimp only [s3ExecBody]
   change { f.toStage3State with

@@ -326,7 +326,7 @@ private theorem ite_not_true_cp {α : Sort u} {b : Bool} {a c : α} (h : b = tru
 private def setPcCP (st : Stage3State) (pc : BitVec 64) : Stage3State := { st with pc := pc }
 
 private theorem stepStage3_retCP (st : Stage3State)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hRa : readReg3 st 1#5 = RustcValidation.RET_ADDR)
     (hW : readU32 st.mem st.pc = 0x00008067#32) :
@@ -338,7 +338,7 @@ private theorem stepStage3_retCP (st : Stage3State)
       RustcValidation.RET_ADDR := by
     change (readReg3 st 1#5 + (0#12).signExtend 64) &&& (~~~1#64) = RustcValidation.RET_ADDR
     rw [hRa]; decide
-  clear hPriv hH hT hPmp hLo hHi hRa hW
+  clear hPriv hH hPmp hLo hHi hRa hW
   unfold stepStage3
   rw [ite_false_cp hc, hb]
   generalize ({ st with mcycle := st.mcycle + 1 } : Stage3State) = stf at ht hd hW' hReg ⊢
@@ -478,7 +478,7 @@ private theorem execRv64Func_simBlock_ret (body : List (BitVec 32)) (inss : List
     rw [hPcMidNat, Nat.add_assoc]; exact Nat.le_trans (Nat.add_le_add_left hLenBody 0x80000000) (by decide)
   have hRaMid : readReg3 stMid 1#5 = RustcValidation.RET_ADDR := by
     change regGetCP regs' 1#5 = RustcValidation.RET_ADDR; rw [hFr 1#5 (by decide)]; exact hRa
-  have hRetStep := stepStage3_retCP stMid rfl rfl rfl rfl hMidLo hMidHi hRaMid hRetWord
+  have hRetStep := stepStage3_retCP stMid rfl rfl rfl hMidLo hMidHi hRaMid hRetWord
   have hStep1 : 1 + extraFuel = extraFuel + 1 := Nat.add_comm 1 extraFuel
   change let st' := execRv64Func (1 + extraFuel) stMid
          st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧

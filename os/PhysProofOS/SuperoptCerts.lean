@@ -39,9 +39,9 @@ open PhysProofOS.SuperoptEquiv
 
 local macro "opt_step" t:term : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   rw [$t:term]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   simp only [readReg3_0_bare, readReg3_1_bare, readReg3_10_bare, readReg3_11_bare,
              readReg3_12_bare, readReg3_13_bare, readReg3_14_bare,
              writeReg3_10_bare, writeReg3_11_bare, writeReg3_12_bare,
@@ -50,9 +50,9 @@ local macro "opt_step" t:term : tactic => `(tactic| (
 
 local macro "opt_ret" : tactic => `(tactic| (
   rw [execRv64Func_bare_step]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | skip
   rw [stepStage3_bare_ret]
-  all_goals first | (with_reducible (refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | (rw [readReg3_1_bare]; decide) | skip
+  all_goals first | ((with_reducible refine (?_ : decodeStage3 _ = _)); exact rfl) | decide | (rw [readReg3_1_bare]; decide) | skip
   rw [readReg3_1_bare]
   have hpc_ret : (RustcValidation.RET_ADDR + 0#64) &&& ~~~1#64 = RustcValidation.RET_ADDR := by decide
   rw [hpc_ret, execRv64Func_at_ret _ _ rfl]

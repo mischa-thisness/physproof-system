@@ -6,6 +6,7 @@ defaultTargets = [
   "PhysProofISA.Sv39Mmu",
   "PhysProofISA.Stage3Isa",
   "PhysProofISA.Stage3Spec",
+  "PhysProofISA.Sv39Hw",
   "PhysProofISA.ItsCrypto",
   "PhysProofISA.ConstTime"
 ]
@@ -18,6 +19,7 @@ roots = [
   "PhysProofISA.Sv39Mmu",
   "PhysProofISA.Stage3Isa",
   "PhysProofISA.Stage3Spec",
+  "PhysProofISA.Sv39Hw",
   "PhysProofISA.ItsCrypto",
   "PhysProofISA.ConstTime"
 ]

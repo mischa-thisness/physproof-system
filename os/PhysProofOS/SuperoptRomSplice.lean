@@ -313,6 +313,7 @@ structure SubSimRel (subBase retAddr : BitVec 64) (prog : List (BitVec 32))
             (∃ idx < prog.length,
               ref.pc = MROM_BASE + BitVec.ofNat 64 (4 * idx) ∧
               live.pc = subBase + BitVec.ofNat 64 (4 * idx))
+  /-- The subroutine leaves `mstatus` alone, so `MPRV` keeps its value across the call. -/
   lMst    : live.mstatus = st0.mstatus
 
 private theorem of_not_bool {b : Bool} (h : (!b) = true) : b = false := by
@@ -606,7 +607,7 @@ private theorem mrom_word_aligned (k : Nat) :
   simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
 
 private theorem stepStage3_mmode_ret_pmpAllow (st : Stage3State) (w : BitVec 32) (retAddr : BitVec 64)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hW : readU32 st.mem st.pc = w) (hDec : decodeStage3 w = .base (.jalr 0#5 1#5 0#12))
@@ -634,7 +635,7 @@ private def evalRelocBranch (st : Stage3State) (ins : Stage3Instr) : Option (Boo
 
 private theorem stepStage3_mmode_branch_pmpAllow (st : Stage3State) (w : BitVec 32)
     (take : Bool) (off : BitVec 13)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hW : readU32 st.mem st.pc = w)
@@ -647,7 +648,7 @@ private theorem stepStage3_mmode_branch_pmpAllow (st : Stage3State) (w : BitVec 
   have hc : st.stopped = false := hH
   have hEv' : evalRelocBranch { st with mcycle := st.mcycle + 1 } (decodeStage3 w) = some (take, off) := hEv
   have hW' : readU32 ({ st with mcycle := st.mcycle + 1 }).mem st.pc = w := hW
-  clear hPriv hH hT hLo hHi hPmp hEv hW
+  clear hPriv hH hLo hHi hPmp hEv hW
   change stepStage3 st = { ({ st with mcycle := st.mcycle + 1 }) with pc := if take then st.pc + off.signExtend 64 else st.pc + 4#64 }
   unfold stepStage3
   rw [hc, ite_eq_right (fun h => Bool.false_ne_true h), hb]
@@ -854,8 +855,8 @@ private theorem step_subSimRel (subBase retAddr : BitVec 64) (prog : List (BitVe
       by_cases hRet : w = 0x00008067#32
       · -- Case A: `ret` (`jalr x0, 0(ra)`)
         have hDecRet : decodeStage3 w = .base (.jalr 0#5 1#5 0#12) := by rw [hRet]; exact dec_ret_splice
-        have hSL := stepStage3_mmode_ret_pmpAllow live w retAddr hSim.lPriv hSim.lHalted hSim.lTrap hLoL hHiL hPmpLive.1 hWL hDecRet hSim.lRa hRetAlign
-        have hSR := stepStage3_mmode_ret_pmpAllow ref w RustcValidation.RET_ADDR hSim.rPriv hSim.rHalted hSim.rTrap hLoR hHiR
+        have hSL := stepStage3_mmode_ret_pmpAllow live w retAddr hSim.lPriv hSim.lHalted hLoL hHiL hPmpLive.1 hWL hDecRet hSim.lRa hRetAlign
+        have hSR := stepStage3_mmode_ret_pmpAllow ref w RustcValidation.RET_ADDR hSim.rPriv hSim.rHalted hLoR hHiR
           (ctMModePmpReady_of_pmpOff ref hSim.rPmpOff).1 hWR hDecRet hSim.rRa (by decide)
         rw [hSL, hSR]
         exact ⟨⟨hSim.lPriv, hSim.lHalted, hSim.lTrap, hSim.rPriv, hSim.rHalted, hSim.rTrap,
@@ -972,9 +973,9 @@ private theorem step_subSimRel (subBase retAddr : BitVec 64) (prog : List (BitVe
             simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
           have hAlR : jumpMisaligned (ref.pc + off.signExtend 64) = false := by
             rw [hRefPc, hTgtR]; exact mrom_word_aligned idx'
-          have hSL := stepStage3_mmode_branch_pmpAllow live w take off hSim.lPriv hSim.lHalted hSim.lTrap hLoL hHiL hPmpLive.1 hWL hEvL
+          have hSL := stepStage3_mmode_branch_pmpAllow live w take off hSim.lPriv hSim.lHalted hLoL hHiL hPmpLive.1 hWL hEvL
             (fun _ => hAlL)
-          have hSR := stepStage3_mmode_branch_pmpAllow ref w take off hSim.rPriv hSim.rHalted hSim.rTrap hLoR hHiR
+          have hSR := stepStage3_mmode_branch_pmpAllow ref w take off hSim.rPriv hSim.rHalted hLoR hHiR
             (ctMModePmpReady_of_pmpOff ref hSim.rPmpOff).1 hWR hEvR (fun _ => hAlR)
           rw [hSL, hSR]
           refine ⟨⟨hSim.lPriv, hSim.lHalted, hSim.lTrap, hSim.rPriv, hSim.rHalted, hSim.rTrap,
@@ -1339,7 +1340,7 @@ private theorem execRv64Func_straightLine_eval (pre : List (BitVec 32)) (fuel : 
         rw [hpc]; simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
       have hHi : st.pc.toNat + 4 ≤ 0x80001000 := by
         rw [hpc]; simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-      have hRetStep := stepStage3_mmode_ret_pmpAllow st 0x00008067#32 RustcValidation.RET_ADDR hp hh ht hLo hHi
+      have hRetStep := stepStage3_mmode_ret_pmpAllow st 0x00008067#32 RustcValidation.RET_ADDR hp hh hLo hHi
         (ctMModePmpReady_of_pmpOff st hpmp).1 hW dec_ret_splice hra (by decide)
       dsimp only
       unfold execRv64Func
@@ -1951,7 +1952,7 @@ private theorem decodeStage3_encJal_ra (off : BitVec 21) (hEven : off.getLsbD 0 
           rfl
 
 private theorem stepStage3_mmode_exec_fetch (st : Stage3State) (w : BitVec 32)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : CtMModePmpReady st) (hW : readU32 st.mem st.pc = w) :
     st.stopped = false ∧
@@ -1989,7 +1990,7 @@ private theorem pmpAllow8_stage1_uart_write (st : Stage3State)
   decide
 
 private theorem stepStage3_mmode_sb_uart_dec (st : Stage3State) (w : BitVec 32) (b : BitVec 8)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : CtMModePmpReady st)
     (hMp : st.mstatus.getLsbD 17 = false)
@@ -2001,7 +2002,7 @@ private theorem stepStage3_mmode_sb_uart_dec (st : Stage3State) (w : BitVec 32) 
     (hBase : readReg3 st rA0 = UART0_BASE)
     (hByte : (readReg3 st rA1).extractLsb' 0 8 = b) :
     stepStage3 st = { st with mcycle := st.mcycle + 1, uartTx := st.uartTx ++ [b], pc := st.pc + 4#64 } := by
-  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st w hPriv hH hT hLo hHi hPmp hW
+  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st w hPriv hH hLo hHi hPmp hW
   unfold stepStage3
   simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw, hDec]
   let st1 : Stage3State := { st with mcycle := st.mcycle + 1 }
@@ -2012,7 +2013,7 @@ private theorem stepStage3_mmode_sb_uart_dec (st : Stage3State) (w : BitVec 32) 
     have hp : pmpAllow8Range st1 PRIV_M UART0_BASE 1 PMP_W = true :=
       pmpAllow8_stage1_uart_write st1 hCfg hA0 hA1 hA2 hA3
     cases hst : st with
-    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
+    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
       rw [hst] at hPriv; simp only at hPriv; subst hPriv
       dsimp only [st1] at hp ⊢; rw [hst] at hp ⊢
       change (if pmpAllow8Range _ PRIV_M UART0_BASE 1 PMP_W then TransResult.ok UART0_BASE else TransResult.accessFault) = _
@@ -2040,7 +2041,7 @@ private theorem stepStage3_mmode_sb_uart_dec (st : Stage3State) (w : BitVec 32) 
   simp
 
 private theorem stepStage3_mmode_sb_uart (st : Stage3State) (b : BitVec 8)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : CtMModePmpReady st)
     (hMp : st.mstatus.getLsbD 17 = false)
@@ -2051,7 +2052,7 @@ private theorem stepStage3_mmode_sb_uart (st : Stage3State) (b : BitVec 8)
     (hBase : readReg3 st rA0 = UART0_BASE)
     (hByte : (readReg3 st rA1).extractLsb' 0 8 = b) :
     stepStage3 st = { st with mcycle := st.mcycle + 1, uartTx := st.uartTx ++ [b], pc := st.pc + 4#64 } :=
-  stepStage3_mmode_sb_uart_dec st (encSb rA0 rA1 0#12) b hPriv hH hT hLo hHi hPmp hMp hCfg hA0 hA1 hA2 hA3 hW
+  stepStage3_mmode_sb_uart_dec st (encSb rA0 rA1 0#12) b hPriv hH hLo hHi hPmp hMp hCfg hA0 hA1 hA2 hA3 hW
     (by decide) hBase hByte
 
 private theorem spliceDriver_len (p : KernelPack) : (spliceDriver p).length = SPLICE_DRIVER_LEN := rfl
@@ -2241,7 +2242,7 @@ private theorem run_driver_jal_sub (p : KernelPack) (sub : List (BitVec 32))
         Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
         Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
     omega
-  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st _ hInv.priv hInv.halted hInv.trap hLo hHi hInv.pmpRdy hW
+  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st _ hInv.priv hInv.halted hLo hHi hInv.pmpRdy hW
   let subBase := MROM_BASE + BitVec.ofNat 64 (4 * targetOff)
   let retAddr := MROM_BASE + BitVec.ofNat 64 (4 * (callIdx + 1))
   have hStepJal : stepStage3 st =
@@ -2405,7 +2406,7 @@ private theorem step_driver_csrrw (p : KernelPack) (idx cyc : Nat) (rs1 : BitVec
     rw [hInv.mem, hInv.pc]
     exact readU32_initStage3Mem_at (buildSplicedRom p) idx _ hRomLen
       ((buildSplicedRom_driver_get p idx hIdxLt).trans hWord)
-  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st _ hInv.priv hInv.halted hInv.trap hLo hHi hInv.pmpRdy hW
+  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st _ hInv.priv hInv.halted hLo hHi hInv.pmpRdy hW
   have hMin : decide (PRIV_M < csrMinPriv csr) = false := by
     apply decide_eq_false
     rw [BitVec.lt_def]
@@ -2447,7 +2448,7 @@ private theorem step_driver_assert_branch (p : KernelPack) (idx cyc : Nat) (w : 
     rw [hInv.mem, hInv.pc]
     exact readU32_initStage3Mem_at (buildSplicedRom p) idx w hRomLen
       ((buildSplicedRom_driver_get p idx hIdxLt).trans hWord)
-  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st w hInv.priv hInv.halted hInv.trap hLo hHi hInv.pmpRdy hW
+  have ⟨hc, hb, ht, hd, hw⟩ := stepStage3_mmode_exec_fetch st w hInv.priv hInv.halted hLo hHi hInv.pmpRdy hW
   have hNextPc : st.pc + 4#64 = MROM_BASE + BitVec.ofNat 64 (4 * (idx + 1)) := by
     rw [hInv.pc]; apply BitVec.eq_of_toNat_eq
     simp only [BitVec.toNat_add, BitVec.toNat_ofNat, hM]
@@ -2517,7 +2518,7 @@ private theorem run_driver_emit_uart_byte (p : KernelPack) (idx cyc : Nat) (ch :
       ((buildSplicedRom_driver_get p (idx + 1) hIdxLt).trans hW1)
   have hRa0_1 : readReg3 s1 rA0 = UART0_BASE := (hS0.read_ne rA0 (by decide) (by decide)).trans hU.a0
   have hRa1_1 : readReg3 s1 rA1 = 0#64 + ch.signExtend 64 := hS0.read_eq (by decide)
-  have hS1 := stepStage3_mmode_sb_uart s1 b hS0.inv.priv hS0.inv.halted hS0.inv.trap hLo1 hHi1 hS0.inv.pmpRdy hS0.inv.mprv
+  have hS1 := stepStage3_mmode_sb_uart s1 b hS0.inv.priv hS0.inv.halted hLo1 hHi1 hS0.inv.pmpRdy hS0.inv.mprv
     hCfg1 hA01 hA11 hA21 hA31 hWSb hRa0_1 (by rw [hRa1_1]; exact hByteEq)
   have hPc2 : s1.pc + 4#64 = MROM_BASE + BitVec.ofNat 64 (4 * (idx + 2)) := by
     rw [hS0.inv.pc]; apply BitVec.eq_of_toNat_eq
@@ -3121,7 +3122,7 @@ private theorem spliced_rom_phase3_uart_wfi (p : KernelPack)
     exact readU32_initStage3Mem_at (buildSplicedRom p) 67 encWfi hRomLen
       ((buildSplicedRom_driver_get p 67 (by decide)).trans rfl)
   have ⟨hc67, hb67, ht67, hd67, hw67⟩ := stepStage3_mmode_exec_fetch st67 encWfi
-    hu10.inv.priv hu10.inv.halted hu10.inv.trap
+    hu10.inv.priv hu10.inv.halted
     (by rw [hu10.inv.pc]; decide) (by rw [hu10.inv.pc]; decide) hu10.inv.pmpRdy hW67
   have hDecWfi : decodeStage3 encWfi = .base .wfi := rfl
   have hStepWfi : stepStage3 st67 = { st67 with mcycle := st67.mcycle + 1, halted := true, pc := st67.pc + 4#64 } := by
@@ -3378,7 +3379,7 @@ private theorem rustc_pte_call_exact (regs : BitVec 5 → BitVec 64) (pte : BitV
     have hev : evalRelocBranch s1 (decodeStage3 0x00059663#32) = some (true, 12#13) := by
       rw [show decodeStage3 0x00059663#32 = .base (.bne 11#5 0#5 12#13) from rfl]
       dsimp only [evalRelocBranch]; rw [hs1A1]; change some (pte &&& 1#64 != 0#64, 12#13) = _; rw [hPte1]
-    have hEq := stepStage3_mmode_branch_pmpAllow s1 0x00059663#32 true 12#13 hs1Priv hs1H hs1T
+    have hEq := stepStage3_mmode_branch_pmpAllow s1 0x00059663#32 true 12#13 hs1Priv hs1H
       (by rw [hs1Pc]; decide) (by rw [hs1Pc]; decide) (ctMModePmpReady_of_pmpOff s1 hs1Pmp).1 hw hev
       (fun _ => by rw [hs1Pc]; decide)
     rw [hEq, hs1Cyc, hs1Pc]; rfl
@@ -3426,7 +3427,7 @@ private theorem rustc_pte_call_exact (regs : BitVec 5 → BitVec 64) (pte : BitV
     have hev : evalRelocBranch s3 (decodeStage3 0x00059863#32) = some (true, 16#13) := by
       rw [show decodeStage3 0x00059863#32 = .base (.bne 11#5 0#5 16#13) from rfl]
       dsimp only [evalRelocBranch]; rw [hs3A1]; change some (pte &&& 4#64 != 0#64, 16#13) = _; rw [hPte4]
-    have hEq := stepStage3_mmode_branch_pmpAllow s3 0x00059863#32 true 16#13 hs3Priv hs3H hs3T
+    have hEq := stepStage3_mmode_branch_pmpAllow s3 0x00059863#32 true 16#13 hs3Priv hs3H
       (by rw [hs3Pc]; decide) (by rw [hs3Pc]; decide) (ctMModePmpReady_of_pmpOff s3 hs3Pmp).1 hw hev
       (fun _ => by rw [hs3Pc]; decide)
     rw [hEq, hs3Cyc, hs3Pc]; rfl
@@ -3493,7 +3494,7 @@ private theorem rustc_pte_call_exact (regs : BitVec 5 → BitVec 64) (pte : BitV
   -- Step 6 (idx 11): ret -> pc := RET_ADDR, mcycle := 7
   have h6 : stepStage3 s6 = { s6 with mcycle := 7, pc := RustcValidation.RET_ADDR } := by
     have hw : readU32 s6.mem s6.pc = 0x00008067#32 := by rw [hs6Mem, hs6Pc]; exact hAt 11 _ rfl
-    have hEq := stepStage3_mmode_ret_pmpAllow s6 0x00008067#32 RustcValidation.RET_ADDR hs6Priv hs6H hs6T
+    have hEq := stepStage3_mmode_ret_pmpAllow s6 0x00008067#32 RustcValidation.RET_ADDR hs6Priv hs6H
       (by rw [hs6Pc]; decide) (by rw [hs6Pc]; decide) (ctMModePmpReady_of_pmpOff s6 hs6Pmp).1 hw dec_ret_splice hs6Ra (by decide)
     rw [hEq, hs6Cyc]
   have hExec : execRv64Func 16 s0 = { s6 with mcycle := 7, pc := RustcValidation.RET_ADDR } := by
@@ -3759,7 +3760,7 @@ private theorem romTarget_eq (tgt : BitVec 64)
 
 private theorem stepStage3_mmode_jal_pmpAllow (st : Stage3State) (w : BitVec 32)
     (rd : BitVec 5) (off : BitVec 21)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hW : readU32 st.mem st.pc = w) (hDec : decodeStage3 w = .base (.jal rd off))
@@ -3773,12 +3774,11 @@ private theorem stepStage3_mmode_jal_pmpAllow (st : Stage3State) (w : BitVec 32)
 
 private theorem stepStage3_mmode_csrrw0_pmpAllow (st : Stage3State) (w : BitVec 32)
     (rs1 : BitVec 5) (csr : BitVec 12)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hW : readU32 st.mem st.pc = w) (hDec : decodeStage3 w = .base (.csrrw 0#5 rs1 csr))
-    (hMin : ¬ (PRIV_M < csrMinPriv csr)) (hRo : csrReadOnly csr = false)
-    (hEx : csrExists csr = true) :
+    (hRo : csrReadOnly csr = false) (hEx : csrExists csr = true) :
     stepStage3 st = { writeCsr3 { st with mcycle := st.mcycle + 1 } csr (readReg3 st rs1) with
                       pc := st.pc + 4#64 } := by
   have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpAllow st hPriv hLo hHi hPmp
@@ -3790,7 +3790,7 @@ private theorem stepStage3_mmode_csrrw0_pmpAllow (st : Stage3State) (w : BitVec 
   rfl
 
 private theorem stepStage3_mmode_wfi_pmpAllow (st : Stage3State) (w : BitVec 32)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true)
     (hW : readU32 st.mem st.pc = w) (hDec : decodeStage3 w = .base .wfi) :
@@ -4012,7 +4012,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
           rw [hBr] at hStep
           have hEvSt : evalRelocBranch st (decodeStage3 w) = some (take, off) :=
             (evalRelocBranch_congr st refSt (decodeStage3 w) hRefRegs).trans hBr
-          have hStepBr := stepStage3_mmode_branch_pmpAllow st w take off hRef.priv hStHf hRef.trap hLo hHi hRef.pmpRdy.1 hW hEvSt
+          have hStepBr := stepStage3_mmode_branch_pmpAllow st w take off hRef.priv hStHf hLo hHi hRef.pmpRdy.1 hW hEvSt
           cases take
           · simp only [Bool.not_false, ↓reduceIte, Option.some.injEq] at hStep
             subst hStep
@@ -4050,7 +4050,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                 cases hStep
                 simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hCond
                 have hTgt := romTarget_eq (MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx) + off.signExtend 64) hCond.1.1 hCond.1.2 hCond.2
-                have hEq := stepStage3_mmode_jal_pmpAllow st w rd off hRef.priv hStHf hRef.trap hLo hHi hRef.pmpRdy.1 hW hDec
+                have hEq := stepStage3_mmode_jal_pmpAllow st w rd off hRef.priv hStHf hLo hHi hRef.pmpRdy.1 hW hDec
                   (by rw [hRef.pc]; exact hTgt.2)
                 have hM' := hWrMeta rd (st.pc + 4#64) (st.pc + off.signExtend 64)
                 rw [hEq]
@@ -4075,7 +4075,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                 simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hCond
                 rcases hCond with ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hLoT⟩, hHiT⟩, hModT⟩
                 have hTgt := romTarget_eq (getRegList f.regs 1#5) hLoT hHiT hModT
-                have hEq := stepStage3_mmode_ret_pmpAllow st w (getRegList f.regs 1#5) hRef.priv hStHf hRef.trap
+                have hEq := stepStage3_mmode_ret_pmpAllow st w (getRegList f.regs 1#5) hRef.priv hStHf
                   hLo hHi hRef.pmpRdy.1 hW hDec (hRef.regs 1#5) hTgt.2
                 rw [hEq]
                 exact
@@ -4093,7 +4093,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                 simp only [Bool.and_eq_true, beq_iff_eq] at hCond
                 rcases hCond with ⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hA0⟩, hC⟩, hP0⟩, hP1⟩, hP2⟩, hP3⟩
                 have hSbEq := stepStage3_mmode_sb_uart_dec st w ((getRegList f.regs 11#5).extractLsb' 0 8)
-                  hRef.priv hStHf hRef.trap hLo hHi hRef.pmpRdy hRef.mprv
+                  hRef.priv hStHf hLo hHi hRef.pmpRdy hRef.mprv
                   (hRef.cfg.trans hC) (hRef.pa0.trans hP0) (hRef.pa1.trans hP1)
                   (hRef.pa2.trans hP2) (hRef.pa3.trans hP3) hW hDec
                   ((hRef.regs 10#5).trans hA0) (congrArg (BitVec.extractLsb' 0 8) (hRef.regs 11#5))
@@ -4117,8 +4117,8 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                 by_cases hc0 : (csr == CSR_PMPADDR0) = true
                 · simp only [hc0, ↓reduceIte, Option.some.injEq] at hStep; subst hStep
                   have hCsrEq : csr = CSR_PMPADDR0 := beq_iff_eq.mp hc0; subst hCsrEq
-                  have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR0 hRef.priv hStHf hRef.trap
-                    hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide) (by decide)
+                  have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR0 hRef.priv hStHf
+                    hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide)
                   rw [hEq, hV]
                   have hWr : writeCsr3 { st with mcycle := st.mcycle + 1 } CSR_PMPADDR0 (getRegList f.regs rs1) =
                       { st with mcycle := st.mcycle + 1, pmpaddr0 := getRegList f.regs rs1 &&& 0x003FFFFFFFFFFFFF#64 } := by
@@ -4138,8 +4138,8 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                   by_cases hc1 : (csr == CSR_PMPADDR1) = true
                   · simp only [hc1, ↓reduceIte, Option.some.injEq] at hStep; subst hStep
                     have hCsrEq : csr = CSR_PMPADDR1 := beq_iff_eq.mp hc1; subst hCsrEq
-                    have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR1 hRef.priv hStHf hRef.trap
-                      hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide) (by decide)
+                    have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR1 hRef.priv hStHf
+                      hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide)
                     rw [hEq, hV]
                     have hWr : writeCsr3 { st with mcycle := st.mcycle + 1 } CSR_PMPADDR1 (getRegList f.regs rs1) =
                         { st with mcycle := st.mcycle + 1, pmpaddr1 := getRegList f.regs rs1 &&& 0x003FFFFFFFFFFFFF#64 } := by
@@ -4160,8 +4160,8 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                     by_cases hc2 : (csr == CSR_PMPADDR2) = true
                     · simp only [hc2, ↓reduceIte, Option.some.injEq] at hStep; subst hStep
                       have hCsrEq : csr = CSR_PMPADDR2 := beq_iff_eq.mp hc2; subst hCsrEq
-                      have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR2 hRef.priv hStHf hRef.trap
-                        hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide) (by decide)
+                      have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR2 hRef.priv hStHf
+                        hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide)
                       rw [hEq, hV]
                       have hWr : writeCsr3 { st with mcycle := st.mcycle + 1 } CSR_PMPADDR2 (getRegList f.regs rs1) =
                           { st with mcycle := st.mcycle + 1, pmpaddr2 := getRegList f.regs rs1 &&& 0x003FFFFFFFFFFFFF#64 } := by
@@ -4182,8 +4182,8 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                       by_cases hc3 : (csr == CSR_PMPADDR3) = true
                       · simp only [hc3, ↓reduceIte, Option.some.injEq] at hStep; subst hStep
                         have hCsrEq : csr = CSR_PMPADDR3 := beq_iff_eq.mp hc3; subst hCsrEq
-                        have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR3 hRef.priv hStHf hRef.trap
-                          hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide) (by decide)
+                        have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPADDR3 hRef.priv hStHf
+                          hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide)
                         rw [hEq, hV]
                         have hWr : writeCsr3 { st with mcycle := st.mcycle + 1 } CSR_PMPADDR3 (getRegList f.regs rs1) =
                             { st with mcycle := st.mcycle + 1, pmpaddr3 := getRegList f.regs rs1 &&& 0x003FFFFFFFFFFFFF#64 } := by
@@ -4208,8 +4208,8 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
                           simp only [Bool.and_eq_true, beq_iff_eq] at hLock
                           rcases hLock with ⟨⟨hCsrCfg, hValCfg⟩, hPa0Eq⟩
                           subst hCsrCfg
-                          have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPCFG0 hRef.priv hStHf hRef.trap
-                            hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide) (by decide)
+                          have hEq := stepStage3_mmode_csrrw0_pmpAllow st w rs1 CSR_PMPCFG0 hRef.priv hStHf
+                            hLo hHi hRef.pmpRdy.1 hW hDec (by decide) (by decide)
                           rw [hEq, hV, hValCfg]
                           have hWr : writeCsr3 { st with mcycle := st.mcycle + 1 } CSR_PMPCFG0 STAGE1_PMPCFG0 =
                               { st with mcycle := st.mcycle + 1, pmpcfg0 := STAGE1_PMPCFG0 } := by
@@ -4230,7 +4230,7 @@ private theorem spliceFastStep_refines (rom : List (BitVec 32)) (hRomLen : 4 * r
               · cases hStep
             | wfi =>
               cases hStep
-              have hEq := stepStage3_mmode_wfi_pmpAllow st w hRef.priv hStHf hRef.trap hLo hHi hRef.pmpRdy.1 hW hDec
+              have hEq := stepStage3_mmode_wfi_pmpAllow st w hRef.priv hStHf hLo hHi hRef.pmpRdy.1 hW hDec
               rw [hEq]
               exact
                 { rLen := hRef.rLen, priv := hRef.priv, trap := hRef.trap, halted := rfl

@@ -219,9 +219,9 @@ theorem leafFuncAbiCtEquiv_of_sysCtEquiv
 
 /-! ### Section 1b: Reflective Pure-ABI Frame Preservation Soundness (Zero-Bloat Frame Proofs) -/
 
-/-- True iff `w` is a pure constant-time register-only RV64I/M/W ALU instruction
-    (`!isCalleeSavedReg rd`) that advances `pc := pc + 4` with zero memory/CSR/trap/halt
-    side effects. -/
+/-- True iff `w` is `mul`, `mulhu` or a register-only RV64I/W ALU instruction that writes no
+    callee-saved register (`!isCalleeSavedReg rd`). These advance `pc := pc + 4` in constant time and
+    with zero memory/CSR/trap/halt side effects. The other instructions of the M extension are refused. -/
 def isPureStraightLineAbiInstr (w : BitVec 32) : Bool :=
   match decodeStage3 w with
   | .mul rd _ _ | .mulhu rd _ _
@@ -237,7 +237,7 @@ def isPureStraightLineAbiInstr (w : BitVec 32) : Bool :=
     !isCalleeSavedReg rd
   | _ => false
 
-/-- True iff `w` is a pure register-only RV64I/M/W instruction, conditional branch, or `ret`
+/-- True iff `w` satisfies `isPureStraightLineAbiInstr` or is a conditional branch or `ret`
     (`0x00008067 = jalr x0, x1, 0`) that NEVER modifies memory, NEVER halts, NEVER changes
     privilege/PMP, and NEVER writes to any C-ABI callee-saved register (`ra, sp, s0..s11`). -/
 def isPureAbiFrameInstr (w : BitVec 32) : Bool :=
@@ -442,7 +442,7 @@ private theorem stepStage3_branch_abiFrame (st : Stage3State) (w : BitVec 32) (o
   · exact Or.inr rfl
 
 private theorem stepStage3_ret_abiFrame (st : Stage3State)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hPmp : st.pmpcfg0 = 0#64)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hRa : readReg3 st 1#5 = RustcValidation.RET_ADDR)
@@ -590,7 +590,7 @@ private theorem stepStage3_leaf_abiFrame_inv (words : List (BitVec 32)) (st : St
       · simp [hPure, he] at hAtICopy
     by_cases hRet : w = 0x00008067#32
     · subst hRet
-      have hStepRet := stepStage3_ret_abiFrame st hPriv hH hT hPmp hLo hHi hRa hW
+      have hStepRet := stepStage3_ret_abiFrame st hPriv hH hPmp hLo hHi hRa hW
       dsimp only; rw [hStepRet]
       exact ⟨rfl, hPriv, hPmp, hH, hT, fun _ _ => rfl, ⟨rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
     · have hNotLast : i + 1 < words.length := by
@@ -1011,7 +1011,7 @@ private theorem sv39_step_bare (st : Stage3State) (w : BitVec 32)
     unfold pmpAllow8Range; simp [hpmp]
   have htrans : translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc := by
     cases st with
-    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped =>
+    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
       simp only at hPriv hPmp hpmp4
       subst hPriv hPmp
       change (if pmpAllow8Range _ PRIV_M pc 4 PMP_X then TransResult.ok pc else TransResult.accessFault) = _
@@ -1613,7 +1613,7 @@ private theorem runStage3_eq_fastRunAlu_state (words : List (BitVec 32)) :
               exact hs
             | _ => cases hs
           | _ => cases hs
-        exact stepStage3_eq_of_stepAluWord st w r1 hP hH hT hLo (by simp at hHi; omega)
+        exact stepStage3_eq_of_stepAluWord st w r1 hP hH hLo (by simp at hHi; omega)
           (fun a _ => pmpAllow8_mmode_of_pmpcfg0_zero st hPmp a) hw0 hAluW
       have hCodeRest : codeLoadedAt st.mem (st.pc + 4#64) ws := by
         intro i wi hwi
@@ -1874,7 +1874,7 @@ private theorem p61Mul_ct_block : checkBlockCt p61MulRoutine hornerInvMask = som
   have hsp : p61MulRoutine = hornerS2 ++ hornerS3 := rfl
   rw [hsp]; exact checkBlockCt_append_step (by decide) horner_ct_2 horner_ct_3
 
-private theorem bv64_add_neg1 (rem : Nat) (_h : rem + 1 < 2 ^ 64) :
+private theorem bv64_add_neg1 (rem : Nat) :
     BitVec.ofNat 64 (rem + 1) + (-1#12 : BitVec 12).signExtend 64 = BitVec.ofNat 64 rem := by
   have h1 : (-1#12 : BitVec 12).signExtend 64 = -(1#64) := by decide
   have h0 : (1#64 : BitVec 64) + -(1#64) = 0#64 := by decide
@@ -1949,7 +1949,8 @@ private theorem horner_slice_code {mem : BitVec 64 → BitVec 8} {basePc : BitVe
     and from a loop address that is a multiple of 4 (a branch back to another address traps),
     executing 27 Stage-3 cycles computes `a0' = (((acc + m) % P61) * k1) % P61`, preserves `a1' = k1`,
     advances `a3' = ptr + 8`, decrements `a4' = rem`, and branches back to `basePc` iff `rem ≠ 0`
-    (or exits cleanly to `basePc + 108` when `rem = 0`). -/
+    (or exits cleanly to `basePc + 108` when `rem = 0`). `mstatus.MPRV` must be 0: the load of the
+    block then uses the rights of M-mode. -/
 theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 64)
     (acc k1 m : Fin P61) (rem : Nat) (hRem : rem + 1 < 2 ^ 64)
     (hPc : st.pc = basePc) (hAlign : jumpMisaligned basePc = false) (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
@@ -2130,7 +2131,7 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
     rw [hFinA3]; exact congrArg (· + 8#64) ((readReg3_eq_fastRegGet s24 13#5).symm.trans hS24A3)
   have hFinRem : fastRegGet rFin 14#5 = BitVec.ofNat 64 rem := by
     rw [hFinA4, (readReg3_eq_fastRegGet s24 14#5).symm.trans hS24A4]
-    exact bv64_add_neg1 rem hRem
+    exact bv64_add_neg1 rem
   -- Step 26: bne a4, x0, -104
   have hBase104Lt : basePc.toNat + 104 < 2 ^ 64 :=
     Nat.lt_of_le_of_lt (Nat.le_trans (Nat.add_le_add_left (by decide : 104 ≤ 4 * 27) basePc.toNat) hHi) (by decide)
@@ -2180,7 +2181,8 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
     (`0 < blocks.length < 2^64`) stored contiguously in DRAM at `ptr`, executing `blocks.length * 27`
     Stage-3 cycles of `hornerMac61LoopBody` from `(a0 = 0, a1 = k1, a3 = ptr, a4 = blocks.length)`
     computes the EXACT `PhysProofISA.ItsCrypto.wcPolyHash P61 k1 blocks` in `a0`, preserves `k1` in `a1`,
-    and exits cleanly at `basePc + 108#64`. The loop address must be a multiple of 4. -/
+    and exits cleanly at `basePc + 108#64`. The loop address must be a multiple of 4.
+    `mstatus.MPRV` must be 0: the loads of the blocks then use the rights of M-mode. -/
 theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVec 64)
     (k1 : Fin P61) (blocks : List (Fin P61))
     (hNonEmpty : 0 < blocks.length) (hLenLt : blocks.length < 2 ^ 64)
@@ -2334,7 +2336,8 @@ theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVe
     Horner `wcPolyHash` loop: for ANY two secret keys `k1_1, k1_2 : Fin P61` and ANY two same-length
     non-empty secret message block arrays `blocks1, blocks2 : List (Fin P61)` in DRAM at shared public
     pointer `ptr`, executing `blocks1.length * 27` cycles emits BIT-IDENTICAL `collectCtTrace`! The
-    loop address must be a multiple of 4. -/
+    loop address must be a multiple of 4. `mstatus.MPRV` must be 0 in both states: the loads of the
+    blocks then use the rights of M-mode. -/
 theorem horner_mac61_loop_ct_trace_equiv (st1 st2 : Stage3State) (basePc ptr : BitVec 64)
     (k1_1 : Fin P61) (blocks1 : List (Fin P61))
     (hNonEmpty : 0 < blocks1.length) (hLenLt : blocks1.length < 2 ^ 64)
@@ -2362,6 +2365,29 @@ theorem horner_mac61_loop_ct_trace_equiv (st1 st2 : Stage3State) (basePc ptr : B
     blocks1.length basePc st1 st2 hLowInit hPc hAlign hP hH hT hLo hHi hPmp1 hPmp2
     hCode1 hCode2 hMprv1 hMprv2 hFunc.2.2.2.1 hFunc.2.2.2.2
   exact hCt.1
+
+/-- The Horner loop at the reset address with one block, 5, at `0x8000_2000` and the key 7. -/
+private def hornerExample : Stage3State :=
+  { mem  := initStage3Mem hornerMac61LoopBody [5#32, 0#32] []
+    pc   := MROM_BASE
+    regs := fun r =>
+      if r == 11#5 then 7#64 else if r == 13#5 then 0x80002000#64 else if r == 14#5 then 1#64 else 0#64 }
+
+/-- The hypotheses of the three Horner theorems are satisfiable: from the state here the loop computes
+    `5 * 7 = 35`. The hypothesis `MPRV = 0` is necessary: with `MPRV = 1` and `MPP = U` the first load
+    of the same run ends in a load access fault. -/
+theorem horner_mac61_loop_nonvacuous_witness :
+    ∃ st : Stage3State, readReg3 st 11#5 = 7#64 ∧ readU64 st.mem (readReg3 st 13#5) = 5#64 ∧
+      readReg3 (runStage3 27 st) 10#5 = 35#64 ∧
+      (stepStage3 { st with mstatus := 0x20000#64 }).mcause = CAUSE_LOAD_FAULT := by
+  have hCode := codeLoadedAt_initStage3Mem hornerMac61LoopBody [5#32, 0#32] [] (by decide)
+  have h := hornerMac61LoopBody_eq_wcPolyHash hornerExample MROM_BASE 0x80002000#64 ⟨7, by decide⟩
+    [⟨5, by decide⟩] (by decide) (by decide) rfl (by decide) rfl rfl rfl rfl (by decide) (by decide)
+    (by decide) hCode rfl rfl rfl rfl
+    (fun j hj => match j, hj with
+      | 0, _ => ⟨by decide,
+        (by decide : readU64 hornerExample.mem (0x80002000#64 + BitVec.ofNat 64 (8 * 0)) = 5#64)⟩)
+  exact ⟨hornerExample, rfl, by decide, h.2.1.trans (by decide), by decide⟩
 
 private structure MacRegs where
   t0 : BitVec 64
