@@ -4140,8 +4140,8 @@ def stdWordAt (mem : BitVec 64 → BitVec 8) (pa : BitVec 64) : Bool :=
 
 /-- Decidable check of the two pages that Stage-3 PMP makes executable in U-mode
     (`0x8000_2000..0x8000_2FFF` and `0x8000_4000..0x8000_4FFF`): the SoC and `Stage3Isa` decode every
-    32-bit word inside them alike. Every byte offset is checked, not only multiples of 4, because
-    the model does not require an aligned `pc`. -/
+    32-bit word inside them alike. Every byte offset is checked. Multiples of 4 would be enough, since `pc`
+    is always one (`runStage3_pc_aligned`). -/
 def UmodeCodeStd (mem : BitVec 64 → BitVec 8) : Prop :=
   ∀ i, i < 4093 →
     stdWordAt mem (0x80002000#64 + BitVec.ofNat 64 i) = true ∧
