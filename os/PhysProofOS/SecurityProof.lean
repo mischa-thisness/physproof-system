@@ -1,5 +1,6 @@
 import PhysProofISA.Rv64Isa
 import PhysProofISA.Sv39Mmu
+import PhysProofISA.Sv39Hw
 
 /-!
 # PhysProofOS.SecurityProof — P=NP- & P=BQP-Invariant Hardware Isolation & Noninterference
@@ -1591,6 +1592,24 @@ theorem sv39_vault_unmapped_pmp_layered (st : SecureState) (sum : Bool)
     exact ⟨inUCode_not_inVault pa hAllow, inUCode_not_inMModeRom pa hAllow,
            (fun _ => hAllow), (fun h => nomatch h)⟩
 
+/-- The same theorem for the strict translation `Sv39Hw.translateSv39Hw`, which checks `A` and `D` in the entry that maps
+    the page and takes `SUM` and `MXR` from `mstatus`. It holds for every value of both bits. For `MXR = 1` it does not
+    follow from `sv39_vault_unmapped_pmp_layered`, because a load may then use a page that `translateSv39` refuses. -/
+theorem sv39_hw_vault_unmapped_pmp_layered (st : SecureState) (va pa : BitVec 64) (acc : MemAccess)
+    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M)
+    (hTrans : PhysProofISA.Sv39Hw.translateSv39Hw st va acc = some pa) :
+    inVault pa = false ∧
+    inMModeRom pa = false ∧
+    (acc = .exec → inUCode pa = true) ∧
+    (acc = .write → inUData pa = true) := by
+  -- Both theorems use only that PMP allows `pa`. Without translation (`satp = 0`) `pa` is its own address.
+  have hPa := PhysProofISA.Sv39Hw.translateSv39Hw_implies_pmpAllow hTrans
+  have hAllow : pmpAllow { st with satp := 0#64 } pa (accessToPmpMask acc) = true := hPa
+  have hBare : (st.privMode == PRIV_M || satpMode 0#64 == SATP_MODE_BARE) = true := Bool.or_true _
+  refine sv39_vault_unmapped_pmp_layered { st with satp := 0#64 } false pa pa acc hPmp hNotM ?_
+  unfold translateSv39
+  rw [hAllow, hBare]; rfl
+
 /-- Compact 3-level Sv39 page table inside `UData` (`0x8000_3000`) demonstrating non-vacuity of
     `sv39_vault_unmapped_pmp_layered` directly under exact `stage1PmpActive`. -/
 def witnessStage1Sv39Mem : BitVec 64 → BitVec 8 :=
@@ -1632,5 +1651,16 @@ theorem sv39_stage1_nonvacuous_witness :
   · decide
   · decide
   · decide
+
+/-- The strict translation accepts the same code and data pages in this state, and PMP refuses the vault. With
+    `MXR = 1` a load from the code page is still allowed, and one from the vault is still refused. -/
+theorem sv39_hw_stage1_nonvacuous_witness :
+    let mxr := { witnessStage1Sv39State with mstatus := 0x0000000A00080000#64 }
+    PhysProofISA.Sv39Hw.translateSv39Hw witnessStage1Sv39State 0x0000000000202000#64 .exec = some 0x80002000#64 ∧
+    PhysProofISA.Sv39Hw.translateSv39Hw witnessStage1Sv39State 0x0000000000203000#64 .write = some 0x80003000#64 ∧
+    PhysProofISA.Sv39Hw.translateSv39Hw witnessStage1Sv39State 0x0000000000204000#64 .read = none ∧
+    PhysProofISA.Sv39Hw.translateSv39Hw mxr 0x0000000000202000#64 .read = some 0x80002000#64 ∧
+    PhysProofISA.Sv39Hw.translateSv39Hw mxr 0x0000000000204000#64 .read = none := by
+  decide
 
 end PhysProofOS.SecurityProof
