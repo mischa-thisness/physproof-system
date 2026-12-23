@@ -1,8 +1,13 @@
-//! 13-Opcode explicit `ConvCert` linear-time conversion witness checker.
+//! Shape check for the 13 `ConvCert` opcodes, one linear pass.
 //!
-//! Eliminates unbounded heuristic `is_def_eq` WHNF search from Ring-0 and
-//! propagates `FLAG_LEAN_COMPAT` whenever Lean-specific conversion rules
-//! (`OP_PI`, struct `OP_ETA`, `OP_KLR_IOTA`) are exercised.
+//! This does not establish that `lhs` and `rhs` are convertible. `OP_REFL`, `OP_SYM` and
+//! `OP_TRANS` are checked against the steps they cite. For the congruence and reduction
+//! opcodes only the constructor of the expressions is inspected: the result of a reduction
+//! is not computed, and cited steps are not compared with the subterms. `OP_PI`, `OP_ETA`
+//! and `OP_KLR_IOTA` are accepted for any two expressions.
+//!
+//! `FLAG_LEAN_COMPAT` is set when a Lean-specific rule (`OP_PI`, structure `OP_ETA`,
+//! `OP_KLR_IOTA`) is used.
 
 use crate::wire::{BdagError, Cursor, FLAG_LEAN_COMPAT};
 
@@ -74,7 +79,7 @@ pub const EXPR_PROJ: u8 = 7;
 pub const EXPR_NAT_LIT: u8 = 8;
 pub const EXPR_STR_LIT: u8 = 9;
 
-/// Validate all `ConvCert` opcodes in a single linear pass over `ops_bytes`.
+/// Check the shape of all `ConvCert` steps in a single linear pass over `ops_bytes`.
 /// Returns accumulated compatibility flags (e.g. `FLAG_LEAN_COMPAT`).
 pub fn verify_conv_cert_stream(
     ops_bytes: &[u8],
@@ -103,16 +108,8 @@ pub fn verify_conv_cert_stream(
                 op: cop.op,
             });
         }
-        let m_lhs = if (cop.lhs as usize) < expr_meta.len() {
-            Some(expr_meta[cop.lhs as usize])
-        } else {
-            None
-        };
-        let m_rhs = if (cop.rhs as usize) < expr_meta.len() {
-            Some(expr_meta[cop.rhs as usize])
-        } else {
-            None
-        };
+        let m_lhs = expr_meta.get(cop.lhs as usize);
+        let m_rhs = expr_meta.get(cop.rhs as usize);
 
         match cop.op {
             OP_REFL => {

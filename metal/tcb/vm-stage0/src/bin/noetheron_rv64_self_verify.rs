@@ -4,9 +4,10 @@
 //! `noetheron-rv64-self-verify` — Bare-metal RV64GC (`riscv64gc-unknown-none-elf`)
 //! M-mode self-verification firmware booting directly on QEMU `virt` (`-bios none`).
 //!
-//! Runs zero-heap `#![no_std]` `#![forbid(unsafe_code)]` `noetheron-core-bdag` (`1,724` LOC)
-//! and `noetheron-ext-edag` (`328` LOC) directly on RV64GC silicon:
-//! 1. Verifies canonical pure-`CIC_0` `.bdag` v0.1 (`Dual-P61` RegVM + `stage0-lrat-check` LRAT).
+//! Runs zero-heap `#![no_std]` `#![forbid(unsafe_code)]` `noetheron-core-bdag` and
+//! `noetheron-ext-edag` on RV64GC. `.bdag` files are checked for structure and hashes, not
+//! type-checked:
+//! 1. Accepts the canonical `.bdag` v0.1 (`Dual-P61` RegVM + `stage0-lrat-check` LRAT).
 //! 2. Rejects `#94` single-component `«Quot.sound»` spoof `.bdag` mutant fail-closed.
 //! 3. Verifies canonical `CLASS A (0x0007)` `ProspectivePreCommitted` Rb-Cs `.edag` v0.1 witness.
 //! 4. Rejects `CalAncestorOverlap` `.edag` mutant fail-closed.
@@ -26,12 +27,16 @@ static SPOOF94_BDAG: &[u8] = include_bytes!("../../fixtures/spoof94_mutant.bdag"
 static VALID_EDAG: &[u8] = include_bytes!("../../fixtures/rb_cs_class_a.edag");
 static OVERLAP_EDAG: &[u8] = include_bytes!("../../fixtures/cal_overlap_mutant.edag");
 
-static mut EXPR_META: [ExprMeta; 64] = [ExprMeta { tag: 0, a: 0, b: 0 }; 64];
-static mut NAME_PARENT: [u32; 64] = [0u32; 64];
-static mut NAME_KIND: [u8; 64] = [0u8; 64];
-static mut NAME_DOTTED: [u8; 64] = [0u8; 64];
-static mut STRUCT_FIELDS: [u16; 16] = [0u16; 16];
-static mut STRUCT_NAMES: [u32; 16] = [0u32; 16];
+/// Table entries per section. The fixtures have at most two, and `.bss` shares 64 KiB of
+/// RAM with the image and the stack.
+const TABLE: usize = 8;
+static mut NAME_HASH: [[u8; 32]; TABLE] = [[0u8; 32]; TABLE];
+static mut LEVEL_HASH: [[u8; 32]; TABLE] = [[0u8; 32]; TABLE];
+static mut EXPR_HASH: [[u8; 32]; TABLE] = [[0u8; 32]; TABLE];
+static mut EXPR_META: [ExprMeta; TABLE] = [ExprMeta { tag: 0, a: 0, b: 0 }; TABLE];
+static mut NAME_PARENT: [u32; TABLE] = [0u32; TABLE];
+static mut NAME_KIND: [u8; TABLE] = [0u8; TABLE];
+static mut NAME_AUX: [u32; TABLE] = [0u32; TABLE];
 static mut LRAT_MARKS: [u16; 64] = [0u16; 64];
 static mut LRAT_DIR: [u32; 64] = [0u32; 64];
 
@@ -128,12 +133,13 @@ pub extern "C" fn noetheron_rv64_main() -> ! {
 
     let mut scratch = unsafe {
         BdagScratch {
+            name_hash: &mut *core::ptr::addr_of_mut!(NAME_HASH),
+            level_hash: &mut *core::ptr::addr_of_mut!(LEVEL_HASH),
+            expr_hash: &mut *core::ptr::addr_of_mut!(EXPR_HASH),
             expr_meta: &mut *core::ptr::addr_of_mut!(EXPR_META),
             name_parent: &mut *core::ptr::addr_of_mut!(NAME_PARENT),
             name_kind: &mut *core::ptr::addr_of_mut!(NAME_KIND),
-            name_is_dotted_root: &mut *core::ptr::addr_of_mut!(NAME_DOTTED),
-            struct_ctor0_fields: &mut *core::ptr::addr_of_mut!(STRUCT_FIELDS),
-            struct_name_idx: &mut *core::ptr::addr_of_mut!(STRUCT_NAMES),
+            name_aux: &mut *core::ptr::addr_of_mut!(NAME_AUX),
             lrat_marks: &mut *core::ptr::addr_of_mut!(LRAT_MARKS),
             lrat_dir: &mut *core::ptr::addr_of_mut!(LRAT_DIR),
         }

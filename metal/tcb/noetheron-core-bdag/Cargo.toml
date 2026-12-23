@@ -3,7 +3,7 @@ name = "noetheron-core-bdag"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Zero-allocation #![no_std] #![forbid(unsafe_code)] Noetheron Core-BDAG verifier: BLAKE3 (H_sig, H_cert), transitive LEAN_COMPAT taint, 13-op ConvCert, RegVM, and LRAT bridge."
+description = "Zero-allocation #![no_std] #![forbid(unsafe_code)] structural and hash validator for Noetheron .bdag files. Does not type-check."
 
 [features]
 default = []
