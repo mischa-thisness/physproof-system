@@ -128,6 +128,13 @@ def v01Ledger : List LedgerEntry :=
     , leanTheorem := "PhysProofSoC.CmosMutants0.soc014_cmos0_headline_bundle"
     , toolGate := "Lean 4.37 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + CmosMutants0 (6/6 killed) + CmosBridge + nanoda_lib Wasm (cmos0_vault_gate, cmos0_pmp_lock_byte, cmos0_buridan_no_go, cmos0_all_six_mutants, cmos0_soc014_bundle, cmos0_landauer_sky130)"
     , honestScope := "Covers static-discipline DC voltage bands, 4-valued switch contention/metastability, restoring standard cells, dual-phase DFF timing/non-overlap, and 1/2 C V^2 nodal switching energy; gate-level netlist equivalence stays Yosys SAT (SOC-007); analog SPICE PDEs, RC transient delay, foundry lithography, and EM/DPA side channels stay explicit Physical TCB (SOC-008)" }
+  , { id := "SOC-015"
+    , layer := "Q4.11 Neural MAC Tile (CIC_0)"
+    , claim := "Widened saturating Q4.11 -> Int64 systolic MAC tile (pp_q411_mac_tile) proves 0-ULP split-K/tree-reduction associativity (splitK_1 == splitK_8), Int64 headroom for <=4,096 terms, universal Q4.11 saturation, SOC-012 constant-time operand-independent 4-cycle schedule (early_exit_en = 0), Yosys ECP5 equiv, and 4/4 hardware mutants killed (Mutant12..15)"
+    , tier := .leanKernelProved
+    , leanTheorem := "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle"
+    , toolGate := "Lean 4.37 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + Mutant12..15 (21/21 killed) + yosys equiv (10/10) + nanoda_lib/con-ron/mm0-c (soc_q411_mac_tile_cic0)"
+    , honestScope := "Covers digital Q4.11->Int64 associative MAC arithmetic, saturation, and fixed 4-cycle control wires; gate equivalence via Yosys SAT (SOC-007); analog EM/DPA power side channels stay explicit Physical TCB (SOC-008)" }
   ]
 
 theorem ledger_has_all_three_tiers :
@@ -136,7 +143,7 @@ theorem ledger_has_all_three_tiers :
     (v01Ledger.any fun e => e.tier == .physicalTcb) = true := by
   decide
 
-theorem ledger_count_exact : v01Ledger.length = 14 := by
+theorem ledger_count_exact : v01Ledger.length = 15 := by
   decide
 
 /-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (18 Edges) -/
@@ -179,6 +186,7 @@ def validSocProofKeys : List String :=
   , "cmos0_all_six_mutants"
   , "cmos0_soc014_bundle"
   , "cmos0_landauer_sky130"
+  , "soc_q411_mac_tile_cic0"
   ]
 
 /-- Canonical 18-edge Theory <-> OS <-> Silicon chain unifying all 18 `PhysProof.*`
@@ -349,9 +357,18 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , leanosModule    := "PhysProofSoC.RefinementProof"
     , ppTag           := some "PP-0029"
     , primary         := false }
+  , { leanTheorem     := "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle"
+    , block           := "pp_q411_mac_tile"
+    , label           := "Q4.11 Deterministic MAC (SOC-015)"
+    , tier            := .leanKernelProved
+    , proofKey        := "soc_q411_mac_tile_cic0"
+    , physproofModule := "PhysProof.Foundations.NeuralControl.SimplexEnvelope0"
+    , leanosModule    := "PhysProofOS.PccWireGate0"
+    , ppTag           := some "PP-0260"
+    , primary         := false }
   ]
 
-theorem chain_count_exact : theoremToSiliconChain.length = 18 := by
+theorem chain_count_exact : theoremToSiliconChain.length = 19 := by
   decide
 
 theorem chain_primary_count_exact :

@@ -2,7 +2,7 @@
   "schema": "physproof-system-headline-signature-pins-v1",
   "council_decision": "CNL-20261209-F1FD",
   "exporter_format": "lean4export 3.1.0",
-  "proof_count": 41,
+  "proof_count": 44,
   "proofs": {
     "cmos0_vault_gate": {
       "decl": "PhysProofSoC.Cmos0.cmos0_vault_gate_blocks_non_mmode",
@@ -249,6 +249,24 @@
       "binder_count": 23,
       "target_type_sha256": "94ad5115b8db16158f60d320e045d66df55af82328f25c44b70e97e47da89a42",
       "target_type_cone_sha256": "ab5383463315c16150d7e0365af5782875c08b1c516bc07b0866a54706222028"
+    },
+    "soc_q411_mac_tile_cic0": {
+      "decl": "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle",
+      "binder_count": 9,
+      "target_type_sha256": "2c5790ab3966231e09e67ac90c54920b0b1985774c7a2201c73f1be50c06d042",
+      "target_type_cone_sha256": "9f84c10012cba4353b625227bdfd7495ee25408795057e46f36b4aa75c089948"
+    },
+    "leanos_pcc_wire_gate_cic0": {
+      "decl": "PhysProofOS.PccWireGate0.pcc_wire_gate0_headline_bundle",
+      "binder_count": 10,
+      "target_type_sha256": "9f4ad69b1fa87b6f4e38294937f353c1b9c57e34e4610ce024665027ac0c1f14",
+      "target_type_cone_sha256": "84f53f36af7a298e27a009ce24d9724c2176ed1d93c3faa5be4ee9c7b5360f2b"
+    },
+    "leanos_q411_pcbm_compiler_cic0": {
+      "decl": "PhysProofOS.Q411PcbmCompiler0.q411_pcbm_compiler0_headline_bundle",
+      "binder_count": 3,
+      "target_type_sha256": "357a7d7fafdc98e381a36bc85f57f28b366453d4472c86bc874d57b72b00bb2b",
+      "target_type_cone_sha256": "e1b9cf78db65e060341f08e90ee1c09ffc199b5f6c864cb401647ae9df0dd95c"
     }
   }
 }

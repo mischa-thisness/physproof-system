@@ -46,6 +46,8 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_custom0_mac61_decodes_clean"),
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent"),
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_fixed_latency_schedule"),
+    ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_q411_mac_tile_ct_operand_independent"),
+    ("PhysProofSoC.Q411MacTile", "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMersenne61Fold_toNat_eq_mod"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_eq_wcMac61"),
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_universal_unique_key"),
@@ -124,12 +126,37 @@ def find_bin(name: str, extra_dirs: list[pathlib.Path] | None = None) -> str | N
     return None
 
 
+_SENSITIVE_ENV_SUBSTRINGS = (
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "PASSWORD",
+    "PASSWD",
+    "AUTH",
+    "CREDENTIAL",
+    "COOKIE",
+)
+
+
+def sanitized_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of `base_env` stripped of tokens, secrets, and auth variables."""
+    src = os.environ if base_env is None else base_env
+    clean: dict[str, str] = {}
+    for k, v in src.items():
+        ku = k.upper()
+        if ku.startswith("PHYSPROOF_") or any(tok in ku for tok in _SENSITIVE_ENV_SUBSTRINGS):
+            continue
+        clean[k] = v
+    return clean
+
+
 def run_cmd(cmd: list[str], cwd: pathlib.Path = ROOT, timeout: int = 300) -> tuple[int, str, float]:
     t0 = time.monotonic()
     try:
         proc = subprocess.run(
             cmd,
             cwd=str(cwd),
+            env=sanitized_subprocess_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -293,6 +320,10 @@ REQUIRED_HW_MUTANTS = (
     "Mutant09_CustomZeroizeAllowedInUmode.lean",
     "Mutant10_RtlCtEarlyExitMul.lean",
     "Mutant11_RtlIrEarlyExitMul.lean",
+    "Mutant12_Q411TruncateToI16.lean",
+    "Mutant13_Q411SkipSaturation.lean",
+    "Mutant14_Q411EarlyExitZeroWeight.lean",
+    "Mutant15_Q411SplitKNonAssocRound.lean",
 )
 
 
@@ -621,7 +652,7 @@ def stage_linux_eda() -> dict[str, Any]:
         # 1. Real Lattice ECP5 synthesis metrics for key modules via `stat -json`
         ecp5_stats: dict[str, Any] = {}
         ecp5_ok = True
-        for mod in ("pp_vault_gate", "pp_pmp_lock_byte", "pp_custom0_dec", "pp_ct_mul_ctrl", "pp_popcount8", "pp_landauer_counter", "pp_pmp_firewall", "pp_pmp_firewall8", "pp_mac61_unit", "tt_um_physproof_guard"):
+        for mod in ("pp_vault_gate", "pp_pmp_lock_byte", "pp_custom0_dec", "pp_ct_mul_ctrl", "pp_q411_mac_tile", "pp_popcount8", "pp_landauer_counter", "pp_pmp_firewall", "pp_pmp_firewall8", "pp_mac61_unit", "tt_um_physproof_guard"):
             stat_json = ROOT / "build" / f"yosys_ecp5_{mod}.json"
             stat_json.unlink(missing_ok=True)
             ys = f"read_verilog {rtl.as_posix()}; synth_ecp5 -top {mod}; tee -q -o {stat_json.as_posix()} stat -json"
@@ -661,6 +692,8 @@ def stage_linux_eda() -> dict[str, Any]:
             ("pp_pmp_lock_byte", []),
             ("pp_custom0_dec", []),
             ("pp_ct_mul_ctrl", []),
+            ("pp_q411_mac_ctrl", []),
+            ("pp_q411_mac_tile", ["pp_q411_mul16", "pp_q411_mac_ctrl"]),
             ("pp_popcount8", []),
             ("pp_landauer_counter", ["pp_popcount8"]),
             ("pp_pmp_entry", []),

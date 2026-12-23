@@ -272,8 +272,8 @@ class MainExitStatusTests(unittest.TestCase):
     def test_no_qemu_reports_null_uart_and_blocks_publish(self) -> None:
         rc, report, _, text = self.run_main([], lambda expected: expected, qemu_status="not_run")
         self.assertEqual(rc, 0)
-        self.assertIn("4 NOT RUN", text)
-        for field in ("qemu_uart", "qemu_isolation_uart", "qemu_microkernel_uart", "qemu_stage3_uart"):
+        self.assertIn("5 NOT RUN", text)
+        for field in ("qemu_uart", "qemu_isolation_uart", "qemu_microkernel_uart", "qemu_stage3_uart", "qemu_pcc_wire_gate_uart"):
             self.assertIsNone(report[field])
             self.assertEqual(report["qemu_boots"][field]["status"], "not_run")
         for flag in ("--publish", "--require-qemu"):

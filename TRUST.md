@@ -16,10 +16,10 @@ Automation (`scripts/extract_physproof.py --stamp-trust` in `physproof-live`) **
 | `forbidden_escape_hatches` | `==` | `0` | `scripts/check_trust_surface.py --self-test` + `ci-os.yml` / `ci-silicon.yml` / `ci-proofs.yml` |
 | `native_decide_ceiling` | `==` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `bv_decide_total` | `<=` | `0` | All `8/8` legacy Stage-1 sites retired (`Rv64Isa.lean` `3` + `BootProof.lean` `5`) to pure kernel `decide`/`rw` proofs + independently co-anchored via `Ethos 0.3.0` (`8/8` strict `correct`) & `Carcara 1.2.0` (`8/8`) |
-| `silicon_scope_entries` | `>=` | `14` | `SiliconScopeLedger.ledger_count_exact` (`SOC-001..SOC-014`) |
-| `hardware_mutants_killed` | `>=` | `17` | `silicon/scripts/soc_loop.py` (`11/11` RTL) + `CmosMutants0.all_six_cmos_mutants_killed` (`6/6` CMOS) |
-| `system_closures` | `>=` | `39` | `scripts/export_proofs.py` (`6` `cmos0_*` + `33` ISA/OS/SoC/Integration) + `scripts/headline_signature_pins.json` |
-| `verified_closures` | `>=` | `85` | Merged `physproof-live/public/data/proofs.json` (`46` `PhysProof` + `39` `system`) |
+| `silicon_scope_entries` | `>=` | `15` | `SiliconScopeLedger.ledger_count_exact` (`SOC-001..SOC-015`) |
+| `hardware_mutants_killed` | `>=` | `21` | `silicon/scripts/soc_loop.py` (`15/15` RTL) + `CmosMutants0.all_six_cmos_mutants_killed` (`6/6` CMOS) |
+| `system_closures` | `>=` | `44` | `scripts/export_proofs.py` (`6` `cmos0_*` + `3` `PP-0260` pure-`CIC_0` + `35` ISA/OS/SoC/Integration) + `scripts/headline_signature_pins.json` |
+| `verified_closures` | `>=` | `85` | Merged `physproof-live/public/data/proofs.json` (`46+` `PhysProof` + `44+` `system`) |
 | `metal_tcb_verifier_sloc` | `<` | `2500` | `scripts/check_trust_surface.py --self-test` across compiled `#![no_std]` Stage-0 PCC verifier crates (`vm-pcbm-format`, `vm-pcbm-auth`, `stage0-lrat-check`, `vm-isa-rv64`, `vm-stage0`) |
 | `zero_mathlib_core` | `==` | `true` | Strict 4-package diamond (`isa/`, `os/`, `silicon/`, `integration/`) — `CNL-20261207-D1C5` |
 <!-- END TRUST-RATCHETS -->
@@ -35,21 +35,21 @@ The table is written by that script and describes the commit in `pinned_sha`, no
 | :--- | :--- | :--- |
 | `pinned_sha` | `bb0bbf47b504f2b8defd928b2c7ac508d7c89d10` | `physproof-system` `HEAD` |
 | `toolchain` | `leanprover/lean4:v4.37.0` | `lean-toolchain` (identical across root + 5 sub-packages) |
-| `lean_files` | `52` | `scripts/check_trust_surface.py` |
+| `lean_files` | `59` | `scripts/check_trust_surface.py` |
 | `forbidden_escape_hatches` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `native_decide_hits` | `0` | `scripts/check_trust_surface.py --self-test` |
 | `bv_decide_hits` | `0` | All `8/8` legacy sites in `Rv64Isa.lean` + `BootProof.lean` permanently retired (`0` `Lean.ofReduceBool` / `0` `Lean.trustCompiler`) |
-| `silicon_scope_entries` | `14` | `silicon/PhysProofSoC/SiliconScopeLedger.lean` (`SOC-001..SOC-014`) |
+| `silicon_scope_entries` | `15` | `silicon/PhysProofSoC/SiliconScopeLedger.lean` (`SOC-001..SOC-015`) |
 | `cmos0_theorems` | `111` | `silicon/PhysProofSoC/Cmos0.lean` (pure `CIC_0` `{}`) |
 | `cmos_mutants_theorems` | `16` | `silicon/PhysProofSoC/CmosMutants0.lean` (`6/6` CMOS mutants killed) |
 | `cmos_bridge_theorems` | `23` | `silicon/PhysProofSoC/CmosBridge.lean` (`4` cross-layer refinement headlines) |
-| `rtl_mutants_killed` | `11` | `silicon/PhysProofSoC/Mutants/Mutant01..Mutant11` |
+| `rtl_mutants_killed` | `15` | `silicon/PhysProofSoC/Mutants/Mutant01..Mutant15` |
 | `cmos_mutants_killed` | `6` | `silicon/PhysProofSoC/CmosMutants0.lean` |
-| `hardware_mutants_killed` | `17` | `11` RTL + `6` CMOS (`17/17` fail-closed) |
-| `system_closures` | `43` | `physproof-live/public/data/proofs.json` |
-| `wasm_roms` | `8` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` |
+| `hardware_mutants_killed` | `21` | `15` RTL + `6` CMOS (`21/21` fail-closed) |
+| `system_closures` | `46` | `scripts/export_proofs.py` (`44`: `6` `cmos0_*` + `3` `PP-0260` pure-`CIC_0` + `35` ISA/OS/SoC/Integration) + `2` `Lrat0` closures |
+| `wasm_roms` | `9` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` (incl. ROM #9 `pcc_wire_gate`) |
 | `ledger_roms` | `10` | Boot ROM entries audited in `SiliconScopeLedger.lean` (`SOC-005`) |
-| `qemu_roms` | `11` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin`) |
+| `qemu_roms` | `12` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin` & ROM #9 `boot_pcc_wire_gate.bin`) |
 <!-- END TRUST-PINS -->
 
 ---

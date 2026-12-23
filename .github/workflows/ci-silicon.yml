@@ -197,10 +197,10 @@ jobs:
           ax = doc["axiom_audit"]
           eq = (doc.get("eda") or {}).get("yosys_equiv") or {}
           eq_mods = eq.get("modules") or {}
-          assert mut["passed"] and mut["killed_count"] >= 11 and mut["killed_count"] == mut["total_count"] == mut["controls_passed"] == mut["counterexamples_proved"], f"Expected >=11/11 killed HW mutants, each with a control and a counterexample, got {mut}"
-          assert ax["passed"] and ax["theorem_count"] == 52, f"Expected 52 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
-          assert eq.get("status") == "pass" and len(eq_mods) == 9 and all(v.get("status") == "proved_equiv" for v in eq_mods.values()), f"Expected 9/9 yosys equiv proved_equiv, got {eq}"
-          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/52 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/9 yosys equiv proved_equiv")
+          assert mut["passed"] and mut["killed_count"] >= 15 and mut["killed_count"] == mut["total_count"] == mut["controls_passed"] == mut["counterexamples_proved"], f"Expected >=15/15 killed HW mutants, each with a control and a counterexample, got {mut}"
+          assert ax["passed"] and ax["theorem_count"] == 54, f"Expected 54 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
+          assert eq.get("status") == "pass" and len(eq_mods) == 11 and all(v.get("status") == "proved_equiv" for v in eq_mods.values()), f"Expected 11/11 yosys equiv proved_equiv, got {eq}"
+          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/54 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/11 yosys equiv proved_equiv")
           PY
           cat build/soc.json
 

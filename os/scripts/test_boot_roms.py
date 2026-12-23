@@ -46,7 +46,7 @@ class BootRomsTests(unittest.TestCase):
     def test_all_roms_boot(self) -> None:
         rc, out = self.boot()
         self.assertEqual(rc, 0, out)
-        self.assertIn("11/11", out)
+        self.assertIn("12/12", out)
 
     def test_other_additional_or_no_text_fails(self) -> None:
         for text in ("PMP_OK", "OK\nTRAP", ""):
@@ -55,7 +55,7 @@ class BootRomsTests(unittest.TestCase):
                 rc, out = self.boot()
                 self.assertEqual(rc, 1)
                 self.assertIn("FAIL  boot_baseline", out)
-                self.assertIn("10/11", out)
+                self.assertIn("11/12", out)
 
     def test_missing_image_fails(self) -> None:
         (self.dir / "boot_stage3.elf").unlink()
