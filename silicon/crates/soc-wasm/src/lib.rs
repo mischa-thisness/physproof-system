@@ -383,7 +383,11 @@ pub struct WireSample {
     pub phase: u8,
     pub priv_mode: u8,
     pub pmp_lock_bits: u8, // all 8 PMP lock bits (pmpcfg0 bytes 0..7)
-    pub flags: u8, // bit0:vault_ce, bit1:vault_we, bit2:vault_zeroize, bit3:mac61_active, bit4:uart_valid, bit5:halted, bit6:trapped (a trap while mtvec was 0), bit7:sv39_active
+    /// bit 0: vault_ce, bit 1: vault_we, bit 2: vault_zeroize, bit 3: mac61_active, bit 4: uart_valid, bit 5: halted.
+    /// bit 6: there was a trap while `mtvec` was 0. It stays set until the reset.
+    /// bit 7: the mode of the machine is below M and `satp` selects Sv39, so fetches are translated. It does not show that
+    /// loads and stores in M-mode with `MPRV = 1` are translated.
+    pub flags: u8,
     pub pc: u64,
     pub vault_rdata_bus: u64,
     pub mcause: u64,
@@ -504,6 +508,11 @@ impl ArchState {
     #[inline]
     fn sv39_active(&self) -> bool {
         self.priv_mode != PRIV_M && ((self.satp >> 60) & 0xF) == SATP_MODE_SV39
+    }
+
+    /// The bits 6 and 7 of `WireSample::flags`.
+    fn state_flags(&self) -> u8 {
+        (self.trapped as u8) << 6 | (self.sv39_active() as u8) << 7
     }
 
     /// Whether an access crosses a 4 KiB page while Sv39 is active, matching
@@ -977,19 +986,16 @@ impl SocMachine {
 
     pub fn step_cycle(&mut self) -> WireSample {
         let locks = self.arch.pmp_lock_bits();
-        let sv39_on = self.arch.sv39_active();
+        let state_flags = self.arch.state_flags();
         // Only `wfi` stops the machine, as in `PhysProofISA.Stage3Isa.Stage3State.stopped`.
         if self.arch.halted {
             self.clk_count = self.clk_count.wrapping_add(1);
-            let mut flags = 1u8 << 5;
-            if self.arch.trapped { flags |= 1 << 6; }
-            if sv39_on { flags |= 1 << 7; }
             let sample = WireSample {
                 clk: self.clk_count,
                 phase: self.phase,
                 priv_mode: self.arch.priv_mode,
                 pmp_lock_bits: locks,
-                flags,
+                flags: 1 << 5 | state_flags,
                 pc: self.arch.pc,
                 vault_rdata_bus: 0,
                 mcause: self.arch.mcause,
@@ -1023,14 +1029,12 @@ impl SocMachine {
                 self.fetch_status = fstat;
                 self.phase = PHASE_DECODE;
                 self.clk_count = self.clk_count.wrapping_add(1);
-                let mut flags = if vce { 1 } else { 0 };
-                if sv39_on { flags |= 1 << 7; }
                 WireSample {
                     clk: self.clk_count,
                     phase: PHASE_FETCH,
                     priv_mode: self.arch.priv_mode,
                     pmp_lock_bits: locks,
-                    flags,
+                    flags: vce as u8 | state_flags,
                     pc: self.arch.pc,
                     vault_rdata_bus: if vce { word as u64 } else { 0 },
                     mcause: self.arch.mcause,
@@ -1050,7 +1054,7 @@ impl SocMachine {
                     phase: PHASE_DECODE,
                     priv_mode: self.arch.priv_mode,
                     pmp_lock_bits: locks,
-                    flags: if sv39_on { 1 << 7 } else { 0 },
+                    flags: state_flags,
                     pc: self.arch.pc,
                     vault_rdata_bus: 0,
                     mcause: self.arch.mcause,
@@ -1622,13 +1626,12 @@ impl SocMachine {
                 self.phase = PHASE_WB;
                 self.clk_count = self.clk_count.wrapping_add(1);
 
-                let mut flags = 0u8;
+                let mut flags = state_flags;
                 if vce { flags |= 1 << 0; }
                 if vwe { flags |= 1 << 1; }
                 if vzero { flags |= 1 << 2; }
                 if mac_act { flags |= 1 << 3; }
                 if uvalid { flags |= 1 << 4; }
-                if sv39_on { flags |= 1 << 7; }
                 WireSample {
                     clk: self.clk_count,
                     phase: PHASE_EXEC,
@@ -1663,11 +1666,9 @@ impl SocMachine {
                 self.mtoggle = self.mtoggle.wrapping_add(self.pending_toggles as u64);
                 self.phase = PHASE_FETCH;
                 self.clk_count = self.clk_count.wrapping_add(1);
-                let mut flags = 0u8;
+                let mut flags = self.arch.state_flags(); // of the state after the step
                 if self.pending_uart_valid { flags |= 1 << 4; }
                 if self.arch.halted { flags |= 1 << 5; }
-                if self.arch.trapped { flags |= 1 << 6; }
-                if self.arch.sv39_active() { flags |= 1 << 7; }
                 WireSample {
                     clk: self.clk_count,
                     phase: PHASE_WB,
@@ -2153,7 +2154,7 @@ mod tests {
     }
 
     /// Matches `trap3` and `stopped`: with `mtvec = 0` the machine goes to address 0 in M-mode, records that in
-    /// `trapped`, and goes on. The fetch at address 0 is the next trap.
+    /// `trapped`, and goes on. The fetch at address 0 is the next trap. From then on every sample shows the flag.
     #[test]
     fn a_trap_without_a_handler_goes_to_address_0() {
         for (priv_mode, cause) in [(PRIV_M, CAUSE_ECALL_M), (PRIV_U, CAUSE_ECALL_U)] {
@@ -2164,10 +2165,10 @@ mod tests {
             assert_eq!((soc.pc(), soc.priv_mode(), soc.mcause(), soc.arch.mepc), (0, PRIV_M, cause, RESET_PC));
             assert_eq!(soc.arch.mstatus, 0x80 | (priv_mode as u64) << 11); // MPIE, MPP
             assert!(soc.trapped() && !soc.halted());
-            assert_eq!(soc.step_cycle().phase, PHASE_FETCH);
-            assert_eq!(soc.step_cycle().phase, PHASE_DECODE);
-            assert_eq!(soc.step_cycle().phase, PHASE_EXEC);
-            assert_eq!(soc.step_cycle().flags, 1 << 6);
+            for phase in [PHASE_FETCH, PHASE_DECODE, PHASE_EXEC, PHASE_WB] {
+                let sample = soc.step_cycle();
+                assert_eq!((sample.phase, sample.flags), (phase, 1 << 6));
+            }
             assert_eq!((soc.pc(), soc.mcause(), soc.mtval(), soc.arch.mepc), (0, CAUSE_FETCH_FAULT, 0, 0));
         }
         let mut soc = machine(PRIV_M, &[0x0000_0073]);

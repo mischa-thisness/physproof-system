@@ -52,7 +52,8 @@ def read_trace(lines: Iterator[str]) -> Iterator[tuple[str, list[str], str]]:
 
 @dataclass
 class Step:
-    """One line of a trace. `changes` has the keys pc, priv, x1.., [address], uart and CSR names."""
+    """One line of a trace. `changes` has the keys pc, priv, x1.., [address], uart and CSR names. If the machine sends several
+    bytes in one step, each of them has its own key."""
 
     pc: int
     word: int | None
@@ -71,6 +72,8 @@ def parse_step(line: str) -> Step:
             cause, tval = value.split(":")
             trap = int(cause), int(tval, 16)
         else:
+            while key.startswith("uart") and key in changes:
+                key += " again"
             changes[key] = int(value, 16)
     return Step(int(pc, 16), None if word == "-" else int(word, 16), int(priv), trap, changes)
 
@@ -112,7 +115,7 @@ class State:
             first = self.reg(insn.rs1) + insn.imm - UART & MASK64
             self.uart |= {first + i: byte for i, byte in enumerate(self.reg(insn.rs2).to_bytes(8, "little")[:width]) if 0 < first + i < 8}
         if self.reference:
-            self.uart |= {int(key[5:] or "0", 16): value for key, value in step.changes.items() if key.startswith("uart")}
+            self.uart |= {int(key.split()[0][5:] or "0", 16): value for key, value in step.changes.items() if key.startswith("uart")}
         # A translation is used also if the access is refused after it.
         if self.translated(step.priv):
             self.use(step.pc)

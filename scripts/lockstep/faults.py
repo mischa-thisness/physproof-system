@@ -23,6 +23,7 @@ class Fault:
 
 
 SOC_WASM = "silicon/crates/soc-wasm/src/lib.rs"
+EMULATOR, DECODER = "metal/synth/vm-rv64-emu/src/exec.rs", "metal/tcb/vm-isa-rv64/src/decode.rs"
 
 
 def soc(name: str, old: str, new: str) -> Fault:
@@ -37,8 +38,12 @@ def stage3(name: str, old: str, new: str) -> Fault:
     return Fault(name, "soc-wasm", SOC_WASM, old, new, ("lean-isa", "vm-rv64-emu"), "lean-isa")
 
 
-def vm(name: str, old: str, new: str) -> Fault:
-    return Fault(name, "vm-rv64-emu", "metal/synth/vm-rv64-emu/src/exec.rs", old, new, ("lean-isa", "vm-rv64-emu"), "vm-rv64-emu")
+def vm(name: str, old: str, new: str, file: str = EMULATOR) -> Fault:
+    return Fault(name, "vm-rv64-emu", file, old, new, ("lean-isa", "vm-rv64-emu"), "vm-rv64-emu")
+
+
+def decoder(name: str, old: str, new: str) -> Fault:
+    return vm(name, old, new, DECODER)
 
 
 READ_OR_SET = "if next.priv_mode < min_priv || (rs1 != 0 && ro) || !csr_exists(csr) {"
@@ -57,6 +62,24 @@ LOAD_DEVICE = f"_ => {{ // 8-byte ld\n{' ' * 48}if view.priv_mode == PRIV_M"
 LOAD_VAULT = f"vce = hw_vault_ce(next.priv_mode, pa, true);\n{' ' * 52}let raw = self.mem_u64(pa);"
 MXR_READ = "(pte & PTE_R) != 0 || (mstatus & MSTATUS_MXR != 0 && (pte & PTE_X) != 0)"
 S_WITH = "(priv_mode == PRIV_S && mstatus & MSTATUS_{} != 0)"  # `wfi`, `sfence.vma` and `sret` in S-mode
+TABLE = "arch.pmp_allow_range_priv(PRIV_S, pte_addr{}, 8, PMP_R)"
+LEAF = "!pte_allows_hw(arch.priv_mode, arch.mstatus, pte{}, acc)"
+SPP_MODE = "if ((next.mstatus >> 8) & 1) != 0 { PRIV_S } else { PRIV_U }"
+SFENCE = "if sfence_illegal(next.priv_mode, next.mstatus) {"
+ZEROIZE = f"if next.priv_mode != PRIV_M {{\n{' ' * 36}next.trap(CAUSE_ILLEGAL_INSN, w as u64);\n{' ' * 32}}} else {{\n{' ' * 36}let slot"
+SEND = f"self.uart_buf[self.uart_len] = self.pending_uart_byte;\n{' ' * 20}self.uart_len += 1;"
+SOC_SATP, VM_SATP = "self.satp = legal_satp(self.satp, v)", "self.satp = legal_satp(self.satp, val)"
+ASID = "0x0FFF_F000_0000_0000"
+CSR_PRIV = "if csr == CSR_SATP && mstatus & MSTATUS_TVM != 0 {"
+VM_CSR_PRIV = "(self.priv_mode == PrivMode::Machine || min_priv == 0)"
+LOCKED_NEXT, VM_LOCKED_NEXT = "(cfg(idx + 1) & 0x98) == 0x88", "(next_cfg & (0b11 << 3)) == PMP_A_TOR"
+OP, OP_32 = (f"let res = match (f3, f7) {{\n{' ' * 32}(0, 0x00) => Some({a}" for a in ("a.wrapping_add(b)", "(a32.wrapping_add(b32) as"))
+IN_RAM = "8, PMP_R) && in_dram_range(pte_addr{}, 8)) {{"
+RESERVED = "(pte{0} & PTE_V) == 0 || pte_reserved(pte{0})"
+CHECK_ENTRY = "return pmp_check_cfg(priv_mode, cfg, access_mask);"
+ENTRY_MATCHES, VM_ENTRY_MATCHES = "if pmp_entry_match(cfg, prev_addr, cur_addr, paddr) {", "PMP_A_TOR => {"
+ENTRY_LOCKED, VM_ENTRY_LOCKED = "(cfg(idx) & PMP_L) != 0 ||", "if (cfg & PMP_L) != 0 {\n                    return;"
+NO_RAM = "if !in_dram_range(pc_pa, 4) {"
 NO_HANDLER = "        if self.mtvec == 0 {\n            self.trapped = true;"
 # The results of the M extension, with the lines around them.
 SIGNED = "(a as i64 as i128).wrapping_mul(b as i64 as i128)"
@@ -297,5 +320,154 @@ FAULTS = [
     ),
     vm("a trap without a handler does not write mcause", "self.mcause = cause as u64;", "if self.mtvec != 0 { self.mcause = cause as u64; }"),
     vm("a trap without a handler does not stop the machine", "if self.stopped.is_some() {", "if self.stopped == Some(HaltReason::MmodeWfi) {"),
+    *(
+        fault(f"the UART sends {what}", SEND, f"for b in [{first}, self.pending_uart_byte] {{ self.uart_buf[self.uart_len] = b; self.uart_len += 1; }}")
+        for fault in (soc, core)
+        for what, first in (("each byte twice", "self.pending_uart_byte"), ("0 before each byte", "0"))
+    ),
+    vm("the UART sends each byte twice", "self.uart_tx.push(byte);", "self.uart_tx.push(byte); self.uart_tx.push(byte);"),
+    # `sret` in S-mode with SPP = 1, and SPP after an `mret`.
+    soc("sret from S-mode enters U-mode", SPP_MODE, SPP_MODE.replace("!= 0 {", "!= 0 && next.priv_mode == PRIV_M {")),
+    soc("TSR has no effect if SPP = 1", S_WITH.format("TSR"), "(priv_mode == PRIV_S && mstatus & (MSTATUS_TSR | 0x100) == MSTATUS_TSR)"),
+    soc("mret to S-mode clears SPP", "next.priv_mode = mpp;", "if mpp == PRIV_S { next.mstatus &= !0x100; } next.priv_mode = mpp;"),
+    # The rights of a page are checked at each level.
+    *(
+        fault(f"{bit} has no effect on a page of {size}", LEAF.format(level), LEAF.format(level).replace("arch.mstatus", f"arch.mstatus & !MSTATUS_{bit}"))
+        for fault in (soc, core)
+        for bit in ("MXR", "SUM")
+        for level, size in ((2, "1 GiB"), (1, "2 MiB"))
+    ),
+    # `sfence.vma` with rs2.
+    soc("sfence.vma with rs2 is illegal", SFENCE, "if sfence_illegal(next.priv_mode, next.mstatus) || rs2 != 0 {"),
+    soc("sfence.vma with rs2 ignores TVM", SFENCE, "if sfence_illegal(next.priv_mode, if rs2 == 0 { next.mstatus } else { 0 }) {"),
+    # M-mode with MPRV.
+    *(
+        soc(f"the table of level {level} is read with the rights of M-mode under MPRV", TABLE.format(level), TABLE.format(level).replace("PRIV_S", "self.arch.priv_mode.max(PRIV_S)"))
+        for level in range(3)
+    ),
+    soc("sfence.vma has the rights of the mode in MPP", SFENCE, "if sfence_illegal(effective_priv(next.priv_mode, next.mstatus), next.mstatus) {"),
+    soc("pp.zeroize has the rights of the mode in MPP", ZEROIZE, ZEROIZE.replace("next.priv_mode", "effective_priv(next.priv_mode, next.mstatus)")),
+    soc("csrrsi and csrrci write with the immediate 0", "if rs1 != 0 {", "if rs1 != 0 || f3 >= 6 {"),
+    # The ASID in `satp`.
+    soc("satp has no ASID", SOC_SATP, f"{SOC_SATP} & !{ASID}"),
+    core("satp has no ASID", SOC_SATP, f"{SOC_SATP} & !{ASID}"),
+    vm("satp has no ASID", VM_SATP, f"{VM_SATP} & !{ASID}"),
+    soc("the ASID is a part of the address of the root table", "(arch.satp & 0x0FFF_FFFF_FFFF) << 12", "(arch.satp & 0x0FFF_FFFF_FFFF_FFFF) << 12"),
     vm("a stopped machine still changes a register", "return self.stopped;\n        }\n        let pc", "self.regs[5] ^= 1;\n            return self.stopped;\n        }\n        let pc"),
+    # The fields of `mstatus` that a trap, `mret` and `sret` move, and the registers for traps to S-mode.
+    soc("sret does not clear SIE", "(next.mstatus & !0x2_0122)", "(next.mstatus & !0x2_0120)"),
+    soc("mret does not clear MIE", "(next.mstatus & !0x1888) | 0x80 | ((next", "(next.mstatus & !0x1880) | 0x80 | ((next"),
+    vm("mret does not clear MIE", "MPP = U(0)\n                self.mstatus &= !((1 << 3) | ", "MPP = U(0)\n                self.mstatus &= !("),
+    vm("mret clears SIE", "MPP = U(0)\n                self.mstatus &= !(", "MPP = U(0)\n                self.mstatus &= !((1 << 1) | "),
+    soc("a trap from U-mode goes to stvec", "self.pc = self.mtvec & !3;", "self.pc = if self.stvec != 0 && (self.mstatus >> 11) & 3 == 0 { self.stvec } else { self.mtvec } & !3;"),
+    # The rights that a CSR needs.
+    *(
+        soc(f"{who} may use the CSR {csr:#x}", CSR_PRIV, f"if csr == {csr:#x} {{ {mode} }} else {CSR_PRIV}")
+        for who, mode, csrs in (("S-mode", "PRIV_S", (0x303, 0x305, 0x306, 0x344, 0xF14)), ("U-mode", "PRIV_U", (0x104, 0x144)))
+        for csr in csrs
+    ),
+    *(vm(f"U-mode may use the CSR {csr:#x}", VM_CSR_PRIV, f"{VM_CSR_PRIV[:-1]} || addr == {csr:#x})") for csr in (0x100, 0x144, 0x305, 0x33F, 0xF14)),
+    # Words that are no instruction.
+    soc("a branch with funct3 2 is beq", "0 => Some(a == b),", "0 | 2 => Some(a == b),"),
+    soc("a load with funct3 7 is ld", "3 => Some((8, false)),", "3 | 7 => Some((8, false)),"),
+    soc("a store with funct3 6 is sd", "3 => Some(8),", "3 | 6 => Some(8),"),
+    soc("addiw also has funct3 2", "0 => Some((a32.wrapping_add(imm_i as u32)", "0 | 2 => Some((a32.wrapping_add(imm_i as u32)"),
+    soc("slliw ignores bit 25", "1 if f7 == 0x00 => Some(((a32 << sh5) as i32", "1 if f7 & 0x7E == 0x00 => Some(((a32 << sh5) as i32"),
+    soc("slli ignores bit 30", "1 if hi6 == 0 => Some(a << sh)", "1 if hi6 & 0x2F == 0 => Some(a << sh)"),
+    soc("srai ignores bit 31", "5 if hi6 == 0x10", "5 if hi6 & 0x1F == 0x10"),
+    *(
+        soc(f"{name} instructions ignore {what}", text, f"let f7 = f7 & {mask:#x};\n{' ' * 28}{text}")
+        for name, text in (("OP", OP), ("OP-32", OP_32))
+        for what, mask in (("bit 31", 0x3F), ("the bits 27 to 29", 0x63))
+    ),
+    soc("sinval.vma is sfence.vma", "f7 == 0b0001001 && rd == 0", "f7 & 0x7D == 0b0001001 && rd == 0"),
+    soc("wrs.nto is wfi", "w == 0x1050_0073 {", "w == 0x1050_0073 || w == 0x00D0_0073 {"),
+    soc("uret is sret", "w == 0x1020_0073 {", "w == 0x1020_0073 || w == 0x0020_0073 {"),
+    soc("mnret is mret", "w == 0x3020_0073 {", "w == 0x3020_0073 || w == 0x7020_0073 {"),
+    decoder("jalr also has funct3 1", "OP_JALR if funct3 == 0 =>", "OP_JALR if funct3 <= 1 =>"),
+    decoder("a branch with funct3 3 is bne", "0b001 => Ok(Instruction::Bne {", "0b001 | 0b011 => Ok(Instruction::Bne {"),
+    decoder("a load with funct3 7 is ld", "0b011 => Ok(Instruction::Ld {", "0b011 | 0b111 => Ok(Instruction::Ld {"),
+    decoder("a store with funct3 4 is sd", "0b011 => Ok(Instruction::Sd {", "0b011 | 0b100 => Ok(Instruction::Sd {"),
+    decoder("slli ignores bit 26", "0b001 if funct6 == 0b00_0000", "0b001 if funct6 & 0x3E == 0b00_0000"),
+    decoder("srai ignores bit 31", "0b101 if funct6 == 0b01_0000", "0b101 if funct6 & 0x1F == 0b01_0000"),
+    decoder("OP instructions ignore bit 29", "OP_OP => match (funct7, funct3) {", "OP_OP => match (funct7 & 0x6F, funct3) {"),
+    decoder("addw ignores bit 31", "OP_OP_32 if funct7 == 0b000_0000 &&", "OP_OP_32 if funct7 & 0x3F == 0b000_0000 &&"),
+    decoder("addiw also has funct3 6", "OP_IMM_32 if funct3 == 0b000", "OP_IMM_32 if funct3 & 1 == 0"),
+    decoder("a SYSTEM instruction with funct3 4 is csrrs", "0b010 => Ok(Instruction::Csrrs {", "0b010 | 0b100 => Ok(Instruction::Csrrs {"),
+    decoder("uret is mret", "0x3020_0073 =>", "0x3020_0073 | 0x0020_0073 =>"),
+    decoder("wrs.nto is wfi", "0x1050_0073 =>", "0x1050_0073 | 0x00D0_0073 =>"),
+    decoder("the atomic instructions do nothing", "OP_OP_32 => Err(", "0x2F => Ok(Instruction::Fence),\n        OP_OP_32 => Err("),
+    # Page tables in unusual places, and entries that end a walk.
+    *(
+        fault
+        for level in range(3)
+        for fault in (
+            soc(f"a table of level {level} outside RAM is a page fault", IN_RAM.format(level), f"8, PMP_R)) {{ TransResult::AccessFault }} else if !in_dram_range(pte_addr{level}, 8) {{ TransResult::PageFault }} else if false {{"),
+            soc(f"each byte of an entry of level {level} has its own PMP check", TABLE.format(level), f"(0..8).all(|i| arch.pmp_allow_priv(PRIV_S, pte_addr{level} + i, PMP_R))"),
+            soc(f"a table of level {level} in the vault reads 0", f"= self.mem_u64(pte_addr{level});", f"= if in_vault(pte_addr{level}) {{ 0 }} else {{ self.mem_u64(pte_addr{level}) }};"),
+        )
+    ),
+    soc("a fetch does not need A in a page of 4 KiB", LEAF.format(0), LEAF.format(0).replace("pte0", "pte0 | if acc == MemAccess::Exec { PTE_A } else { 0 }")),
+    soc("a megapage need not be aligned for a fetch", "if (ppn & 0x1FF) != 0 ||", "if (acc != MemAccess::Exec && (ppn & 0x1FF) != 0) ||"),
+    soc("only the low 9 bits of the address of a gigapage are checked", "if (ppn & 0x3_FFFF) != 0 ||", "if (ppn & 0x1FF) != 0 ||"),
+    soc("a fetch from an address that is not canonical is an access fault", "} else if !is_canonical_sv39(va) {", "} else if !is_canonical_sv39(va) && acc == MemAccess::Exec {\n TransResult::AccessFault\n } else if !is_canonical_sv39(va) {"),
+    soc("a fetch ignores the reserved bits of an entry of level 1", RESERVED.format(1), "(pte1 & PTE_V) == 0 || (acc != MemAccess::Exec && pte_reserved(pte1))"),
+    soc("U-mode ignores V in an entry of level 1 for a fetch", RESERVED.format(1), "((pte1 & PTE_V) == 0 && (arch.priv_mode != PRIV_U || acc != MemAccess::Exec)) || pte_reserved(pte1)"),
+    *(soc(f"PMP does not protect a table of level {level} from a fetch in S-mode", TABLE.format(level), f"({TABLE.format(level)} || (arch.priv_mode == PRIV_S && acc == MemAccess::Exec))") for level in (0, 1)),
+    soc("U-mode executes a page of 4 KiB without X", LEAF.format(0), LEAF.format(0).replace("pte0", "pte0 | if arch.priv_mode == PRIV_U && acc == MemAccess::Exec { PTE_X } else { 0 }")),
+    soc("S-mode executes a page of 2 MiB without A", LEAF.format(1), LEAF.format(1).replace("pte1", "pte1 | if arch.priv_mode == PRIV_S && acc == MemAccess::Exec { PTE_A } else { 0 }")),
+    # Physical addresses above 16 GiB.
+    soc("the address of the root table has 34 bits", "(arch.satp & 0x0FFF_FFFF_FFFF) << 12", "(arch.satp & 0x003F_FFFF) << 12"),
+    soc("the address of a table of level 0 has 34 bits", "((pte1 >> 10) & 0x0FFF_FFFF_FFFF) << 12", "((pte1 >> 10) & 0x003F_FFFF) << 12"),
+    soc("the address of a megapage has 34 bits", "((ppn << 12) & !0x1F_FFFF)", "((ppn << 12) & 0x3_FFE0_0000)"),
+    soc("the address of a gigapage has 34 bits", "((ppn << 12) & !0x3FFF_FFFF)", "((ppn << 12) & 0x3_C000_0000)"),
+    soc("mtval of a refused access is found with the mode of the machine", "match self.translate_stage3(arch, va, 1, acc) {", "match self.translate_stage3(&self.arch, va, 1, acc) {"),
+    soc("a crossing looks at PMP in the mode of the machine", "if arch.pmp_allow_priv(arch.priv_mode, pa, acc.pmp_mask()) {", "if arch.pmp_allow_priv(self.arch.priv_mode, pa, acc.pmp_mask()) {"),
+    # Locked PMP entries of each kind.
+    soc("the last PMP entry is not locked", ENTRY_LOCKED, "(idx < 7 && cfg(idx) & PMP_L != 0) ||"),
+    soc("a locked NA4 entry locks the address below", LOCKED_NEXT, f"{LOCKED_NEXT} || (cfg(idx + 1) & 0x98) == 0x90"),
+    soc("a locked pmpcfg byte can be written if the entry is off", "let res_b = if (old_b & PMP_L) != 0 {", "let res_b = if (old_b & PMP_L) != 0 && old_b & 0x18 != 0 {"),
+    vm("the last PMP entry is not locked", VM_ENTRY_LOCKED, "if idx < 7 && (cfg & PMP_L) != 0 {\n                    return;"),
+    vm("a locked NA4 entry locks the address below", VM_LOCKED_NEXT, "matches!(next_cfg & (0b11 << 3), PMP_A_TOR | PMP_A_NA4)"),
+    vm("a locked pmpcfg byte can be written if the entry is off", "if (old_cfg & PMP_L) != 0 {", "if (old_cfg & PMP_L) != 0 && old_cfg & 0x18 != 0 {"),
+    # Every kind of PMP entry in every mode and at every place.
+    *(
+        soc(f"{what} is ignored in {mode} for a fetch", CHECK_ENTRY, f"if priv_mode == PRIV_{mode[0]} && access_mask == PMP_X && cfg & 0x98 == {cfg:#x} {{ return true; }} {CHECK_ENTRY}")
+        for what, cfg, mode in (("an NA4 entry", 0x10, "U-mode"), ("a NAPOT entry", 0x18, "S-mode"), ("a locked NA4 entry", 0x90, "S-mode"), ("a locked NAPOT entry", 0x98, "M-mode"))
+    ),
+    *(soc(f"the last entry has no effect as {name}", ENTRY_MATCHES, f"if !(i == 7 && cfg & 0x18 == {kind}) && {ENTRY_MATCHES[3:]}") for name, kind in (("TOR", 8), ("NA4", 16))),
+    vm("the last entry has no effect as TOR", VM_ENTRY_MATCHES, "PMP_A_TOR if idx == 7 => false,\n            PMP_A_TOR => {"),
+    *(
+        fault
+        for i, name, kind in ((3, "TOR", 8), (4, "NA4", 16), (6, "NAPOT", 24))
+        for fault in (
+            soc(f"entry {i} does not lock its address as {name}", ENTRY_LOCKED, f"((cfg(idx) & PMP_L) != 0 && !(idx == {i} && cfg(idx) & 0x18 == {kind})) ||"),
+            soc(f"entry {i} does not lock its rights as {name}", "let res_b = if (old_b & PMP_L) != 0 {", f"let res_b = if (old_b & PMP_L) != 0 && !(i == {i} && old_b & 0x18 == {kind}) {{"),
+            vm(f"entry {i} does not lock its address as {name}", VM_ENTRY_LOCKED, f"if (cfg & PMP_L) != 0 && !(idx == {i} && cfg & 0x18 == {kind}) {{\n                    return;"),
+        )
+    ),
+    *(soc(f"a locked TOR entry {i} does not lock the address below", LOCKED_NEXT, f"(idx != {i - 1} && {LOCKED_NEXT})") for i in (3, 6)),
+    # Every CSR instruction with every register.
+    *(soc(f"{name} does not change {csr}", "next.write_csr(csr, nw);", f"if !(csr == {number:#x} && f3 == 5) {{ next.write_csr(csr, nw); }}") for name, csr, number in (("csrrwi", "mstatus", 0x300), ("csrrwi", "pmpaddr3", 0x3B3))),
+    *(
+        soc(f"{name} does not change {csr}", CSR_WRITE, f"if !(csr == {number:#x} && f3 == {f3}) {{ {CSR_WRITE} }}")
+        for name, f3, csr, number in (("csrrs", 2, "satp", 0x180), ("csrrs", 2, "stvec", 0x105), ("csrrc", 3, "mtvec", 0x305), ("csrrsi", 6, "pmpcfg0", 0x3A0), ("csrrci", 7, "mstatus", 0x300), ("csrrci", 7, "pmpaddr6", 0x3B6))
+    ),
+    # Fetches from places without RAM, and from the last word of RAM.
+    *(
+        soc(f"a fetch from the {name} reads 0", NO_RAM, f"if {where} {{\n (0u32, FETCH_OK, false)\n }} else {NO_RAM}")
+        for name, where in (("UART", "pc_pa >> 3 == UART0_BASE >> 3"), ("MAC unit", "pc_pa >> 12 == 0x10001"))
+    ),
+    soc("U-mode fetches 0 from the vault", "(self.mem_u32(pc_pa), FETCH_OK, ce)", "(if in_vault(pc_pa) && !ce { 0 } else { self.mem_u32(pc_pa) }, FETCH_OK, ce)"),
+    vm("a fetch from the UART reads 0", "self.check_pmp_range(pc, 4, AccessKind::Exec)?;", "self.check_pmp_range(pc, 4, AccessKind::Exec)?;\n        if pc >> 3 == UART0_MMIO_BASE >> 3 { return Ok(0); }"),
+    vm("a fetch from the last word of RAM is refused", "if off + 4 > self.ram.len() {", "if off + 4 >= self.ram.len() {"),
+    vm("a fetch uses 39 bits of the address", "let off = pc\n", "let off = (pc & 0x7F_FFFF_FFFF)\n"),
+    # The registers of the devices, and the counters.
+    *(soc(f"a store to the register {offset} of the UART sends a byte", "if pa == UART0_BASE {", f"if pa == UART0_BASE || pa == UART0_BASE + {offset} {{") for offset in (1, 4, 6)),
+    soc("the zeroizer has 256 slots", "VAULT_BASE.wrapping_add(v & 0xFF8)", "VAULT_BASE.wrapping_add(v & 0x7F8)"),
+    soc("the zeroizer keeps the low bits of the slot", "VAULT_BASE.wrapping_add(v & 0xFF8)", "VAULT_BASE.wrapping_add(v & 0xFFF)"),
+    soc("a write to the tag of the MAC unit changes the message", "MAC61_MSG_ADDR => pmac[2] = v,", "MAC61_MSG_ADDR | MAC61_TAG_ADDR => pmac[2] = v,"),
+    soc("satp has no ASID in S-mode", SOC_SATP, f"{SOC_SATP} & !(if self.priv_mode == PRIV_S {{ {ASID} }} else {{ 0 }})"),
+    soc("csrrs of a register that holds 0 writes nothing", "if rs1 != 0 {\n                                                let nv", "if rs1 != 0 && mask != 0 {\n                                                let nv"),
+    vm("csrrs of a register that holds 0 writes nothing", "if rs1 != 0 {\n                    self.write_csr_mmode(addr, old | mask);", "if mask != 0 {\n                    self.write_csr_mmode(addr, old | mask);"),
 ]
