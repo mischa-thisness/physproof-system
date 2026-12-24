@@ -1,6 +1,6 @@
 # PhysProof System — Executive Council Decisions, Deep Research & Blueprints
 
-Public archive of adversarial Executive Council deliberations, primary-source Deep Research dossiers, and hardware/OS blueprints governing **`mischa-thisness/physproof-system`** (Layers 1–4: zero-Mathlib `PhysProofISA`, `PhysProofOS`, `PhysProofSoC`, consolidated `metal/`, and `PhysProofSystem`), built collaboratively by **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity).
+Public archive of adversarial Executive Council deliberations, primary-source Deep Research dossiers, and hardware/OS blueprints governing **`mischa-thisness/physproof-system`** (Layers 1–4: zero-Mathlib `PhysProofISA`, `PhysProofOS`, `PhysProofSoC`, consolidated `metal/`, and `PhysProofSystem`), made by Mischa with AI models ([who does what](../README.md#ai-authorship-provenance-metadata--license)).
 
 What to work on next, with a check for each step: [ROADMAP.md](ROADMAP.md).
 

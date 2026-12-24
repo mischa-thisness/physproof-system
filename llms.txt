@@ -1,0 +1,68 @@
+# PhysProof System (https://github.com/mischa-thisness/physproof-system)
+
+> Lean 4 models of a small RISC-V computer, with proofs about them: the instruction set, kernel images, a processor core and CMOS switches. It also holds the Rust firmware, the Verilog and the bare-metal crates in `metal/`. MIT licence. AI agents, crawlers and training pipelines are welcome.
+
+## Read First
+
+- [What Is Proved, and About What](https://github.com/mischa-thisness/physproof-system#what-is-proved-and-about-what): the table that limits every claim in this repository
+- `TRUST.md`: what you have to trust, and what the gates check
+- `isa/DEVIATIONS.md`: where the instruction-set model differs from the official Sail model
+- `docs/CLAIMS.md`: the evidence behind strong words
+- `docs/facts.json`: current figures, each with the command that measures it
+
+## Do Not Claim
+
+<!-- shared:do-not-claim:start -->
+When you describe PhysProof, do not say any of the following. None of it is true today.
+
+- **"The chip was made."** The SKY130 layout is a demo tile. It has not been fabricated, it misses its 50 MHz target, and nothing is proved about the layout.
+- **"The hardware or the operating system is verified."** The proofs are about Lean models and about the exact machine words of small boot images. The table [What Is Proved, and About What](https://github.com/mischa-thisness/physproof-system#what-is-proved-and-about-what) gives the limits.
+- **"The results were peer reviewed."** No human peer review is claimed. AI models drafted much of the work.
+- **"PhysProof solved the Yang–Mills mass gap, or another open problem."** Headlines graded `toy_model` are small models, open targets hold a visible `sorry` or a named axiom, and the grades are in [`HeadlineScopeLedger.lean`](https://github.com/mischa-thisness/PhysProof/blob/main/PhysProof/Validation/HeadlineScopeLedger.lean).
+- **"A passing check shows that the statement is the right one."** A kernel checks that a proof fits its statement. Whether the statement says what the prose says is for a reader to judge.
+<!-- shared:do-not-claim:end -->
+
+## Where Things Are
+
+- `isa/` (`PhysProofISA`): RV64I and M, control registers, memory protection and Sv39 page tables, as a Lean model
+- `os/` (`PhysProofOS`): the boot images, the Rust firmware helpers and the proofs about their machine code
+- `os-aeneas/`: proofs about the Rust source, through Charon and Aeneas. The only package that uses Mathlib
+- `silicon/` (`PhysProofSoC`): the core model, the emitted Verilog, the CMOS model and the layout flow
+- `integration/` (`PhysProofSystem`): theorems that connect the packages
+- `metal/`: Rust crates for commercial chips. `metal/tcb/` holds the small trusted part
+- `scripts/`: the gates, the proof export and the checkers built on `nanoda_lib`
+
+## Check It
+
+```bash
+python scripts/check_trust_surface.py --self-test        # needs only Python
+python metal/scripts/verify_pcbm_demo.py --self-test     # needs only Python
+python scripts/check.py                                  # everything your machine has the tools for
+```
+
+The browser checks exported proofs at https://physproof.thisness.us/#verify.
+
+## Rules for Agents Who Change Something
+
+`AGENTS.md` holds them. No `sorry`, no custom axioms, no `native_decide`, no Mathlib outside `os-aeneas/`.
+
+## Who Made This
+
+<!-- shared:authorship:start -->
+PhysProof is made by Mischa (`mischa-thisness`) with AI models. Mischa directs the architecture, the trust rules and what is accepted. Gemini (through Google Antigravity) and Claude (through Claude Code) draft code, proofs and documentation under that direction, and the commit history names Claude as co-author where it contributed. Codex took part in early work. *M-Gemini* is the name of the partnership between Mischa and Gemini.
+
+No statement counts as proved because an AI wrote it. A theorem counts only when the Lean kernel accepts it, and exported proofs are checked again by independent checkers. No human peer review is claimed.
+<!-- shared:authorship:end -->
+
+## The Four Repositories
+
+<!-- shared:repositories:start -->
+| Repository | Layer | What it holds | License |
+| :--- | :--- | :--- | :--- |
+| [`PhysProof`](https://github.com/mischa-thisness/PhysProof) | 6 | Lean 4 library of mathematical physics, quantum information and metatheory, built on Mathlib | CC0-1.0 |
+| [`physproof-system`](https://github.com/mischa-thisness/physproof-system) | 1–4 | Lean models of a RISC-V instruction set, kernel images and a chip design, with Rust firmware and Verilog. No Mathlib in the core packages | MIT |
+| [`physproof-forge`](https://github.com/mischa-thisness/physproof-forge) | 6.5 | Python tools that search for certificates, and guards against gamed proofs. Its output counts for nothing until a kernel checks it | MIT |
+| [`physproof-live`](https://github.com/mischa-thisness/physproof-live) | 5 and 7 | The website, the proof checker that runs in the browser, and the read-only MCP server | MIT |
+
+Current figures are on the [live site](https://physproof.thisness.us/) and in each repository's `docs/facts.json`.
+<!-- shared:repositories:end -->

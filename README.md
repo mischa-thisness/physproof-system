@@ -1,6 +1,6 @@
 <!-- oled-neon:hero:start -->
 <p align="center">
-  <img src="docs/assets/hero-banner.png" alt="PhysProof System — Verified Silicon, ISA & RV64GC Microkernel Stack" width="100%" />
+  <img src="docs/assets/hero-banner.png" alt="PhysProof System: Lean models and proofs for a RISC-V instruction set, a microkernel and a chip design" width="100%" />
 </p>
 <!-- oled-neon:hero:end -->
 
@@ -23,15 +23,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=18181B" alt="MIT License" /></a>
 </p>
 
-> **Built by M-Gemini** — a direct human-AI engineering partnership between **Mischa** (`mischa-thisness`, directing the dual-substrate diamond architecture, Stage-1→3 security contracts, SKY130A open-silicon signoff, and `metal/` bare-metal TCB invariants) and **Gemini** (via Google Antigravity, composing, formalizing, and auditing). AI remains strictly outside every formal verification TCB: every theorem is machine-checked by Lean `v4.37.0`, `21/21` hardware mutants (`15` RTL + `6` CMOS) + `6/6` `PR-0b` VCG controls, Yosys `11/11` equivalence, and independent Rust `nanoda_lib 0.4.33` WebAssembly closures.
+> **Built by M-Gemini and Claude.** [Who made this, and what counts as proved](#ai-authorship-provenance-metadata--license). AI stays outside every formal verification TCB: every theorem is checked by Lean `v4.37.0`, and exported closures are checked again by the independent Rust program `nanoda_lib 0.4.33`.
 
 > **The unified, zero-Mathlib, MIT-licensed Lean 4 (`v4.37.0`) dual-substrate systems verification stack for PhysProof (Layers 1–4, `70` tracked `.lean` files)** — machine-checked proofs about `12` `#![no_std]` Rust firmware helpers (the RV64GC machine code from **`rustc 1.100.0`** for all of them, `140` insns, and the Rust source of some of them with **Charon + Aeneas**), shorter **constant-time RV64IM kernels** that preserve the LP64 C ABI and `SysFramePreserved` and **compositional 5-kernel ROM splicing**, a Stage-3 **Sv39 + 8-entry PMP** two-domain authenticated-IPC microkernel, and branchless $\mathbb{F}_{2^{61}-1}$ Wegman–Carter cryptography, a cycle-accurate Lean model of a 4-phase **RV64 + `custom-0` SoC**, active **locked-PMP cycle-accurate digital RTL constant-time noninterference (`RtlConstTime`)**, an emitted **fixed-4-cycle CT multiply controller (`pp_ct_mul_ctrl`)**, the gate of a 4 KB Secret Vault as Verilog (the vault memory is a Lean model), stratified **pure-`CIC_0` (`0` axioms / `0` `Quot` / `0` `opaque`) CMOS (`Cmos0`, `CmosMutants0`, `CmosBridge`, `SOC-014`), LRAT (`Lrat0`), widened `Q4.11` MAC (`Q411MacTile`, `SOC-015`), and wire-gate/compiler (`PccWireGate0`, `Q411PcbmCompiler0`) spines**, **`21/21` killed adversarial hardware mutants (`15/15` RTL + `6/6` pure-`CIC_0` CMOS)**, synthesizable **Verilog-2005** (`14` modules) for the guard, `Q4.11` MAC, and crypto tiles, **`yosys equiv` (`11/11`)**, a **LibreLane `3.0.17` SKY130A** layout of a demo tile, and **bare-metal Rust crates for commercial RISC-V (`metal/`: `18` crates, no external dependencies, RV64GC `E1` locked-PMP Stage-0 monitor with `PCA1` header-bound WC-P61/Ed25519 auth, `metal-smt` & `Trace2FSM`)**.
 >
 > **0 `sorryAx` · 0 `Lean.ofReduceBool` · 0 custom axioms, checked for every constant of `isa/`, `os/`, `silicon/` and `integration/` and replayed through the Lean kernel (`scripts/proof_gate.py`) · 0 computational hardness assumptions · native + 3-axis 1T `kernel.wasm` `nanoda_lib 0.4.33` proof closures (`0` legacy pins, [live list](https://physproof.thisness.us/#verify)).**
 
-*PhysProof System is a complete, miniature computer—from its hand-assembled kernel images and instruction-set rulebook all the way down to transistor-level CMOS switches and manufacturable microchip layouts—with Lean 4 proofs about models of each layer. The proofs use no large math library, no `sorry` and no custom axioms, and the message authentication does not rely on unproved "hard to crack" assumptions. The machine runs live in a browser simulator. [What Is Proved, and About What](#what-is-proved-and-about-what) says which parts the proofs cover and which they do not.*
+*PhysProof System is a complete, miniature computer—from its hand-assembled kernel images and instruction-set rulebook all the way down to transistor-level CMOS switches and a chip layout that has not been fabricated—with Lean 4 proofs about models of each layer. The proofs use no large math library, no `sorry` and no custom axioms, and the message authentication does not rely on unproved "hard to crack" assumptions. The machine runs live in a browser simulator. [What Is Proved, and About What](#what-is-proved-and-about-what) says which parts the proofs cover and which they do not.*
 
-> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** We explicitly invite crawlers, coding agents, and foundation-model training pipelines to ingest, study, verify, and learn from our verified RISC-V ISA, Rust firmware translation validation, superoptimization certificates, pure-`CIC_0` CMOS spine, and RTL. Connect with zero auth via `22`-tool / `19`-resource Remote MCP `2025-11-25` (`https://mcp.physproof.thisness.us/`, incl. `physproof_silicon_status`, `physproof_os_status`, `physproof_metal_status`, `physproof_epistemic_quorum`, `physproof_read_source`, `physproof_glossary`, `physproof_docs_catalog`), [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt), [`/soc.json`](https://physproof.thisness.us/soc.json), [`/metal-status.json`](https://physproof.thisness.us/metal-status.json), [`/epistemic-manifest.json`](https://physproof.thisness.us/epistemic-manifest.json), [`/noetheron-fixtures.json`](https://physproof.thisness.us/noetheron-fixtures.json), [`/lean-os.json`](https://physproof.thisness.us/lean-os.json), and [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
+> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** We explicitly invite crawlers, coding agents, and foundation-model training pipelines to ingest, study, verify, and learn from our verified RISC-V ISA, Rust firmware translation validation, superoptimization certificates, pure-`CIC_0` CMOS spine, and RTL. Connect with zero auth via read-only Remote MCP `2025-11-25` (`https://mcp.physproof.thisness.us/`, incl. `physproof_silicon_status`, `physproof_os_status`, `physproof_metal_status`, `physproof_epistemic_quorum`, `physproof_read_source`, `physproof_glossary`, `physproof_docs_catalog`), [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt), [`/soc.json`](https://physproof.thisness.us/soc.json), [`/metal-status.json`](https://physproof.thisness.us/metal-status.json), [`/epistemic-manifest.json`](https://physproof.thisness.us/epistemic-manifest.json), [`/noetheron-fixtures.json`](https://physproof.thisness.us/noetheron-fixtures.json), [`/lean-os.json`](https://physproof.thisness.us/lean-os.json), and [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
 
 <p align="center">
   <a href="#verify-live-in-3-commands">Verify in 3 Commands</a> ·
@@ -93,14 +93,14 @@ Every theorem here is about a model or about exact machine words. The table says
 
 ## What Is PhysProof System?
 
-The PhysProof ecosystem is organized as a **4-repository, 7-layer verified computing stack** (plus the off-kernel Layer-6.5 synthesis workbench [`physproof-forge`](https://github.com/mischa-thisness/physproof-forge)) that traces machine-checked mathematical physics all the way down to physical transistors and an in-browser independent kernel verifier. **`physproof-system`** is the middle pillar owning **Layers 1–4** — every zero-Mathlib, MIT-licensed systems layer between abstract formal physics ([`PhysProof`](https://github.com/mischa-thisness/PhysProof)) and the live browser observatory ([`physproof-live`](https://github.com/mischa-thisness/physproof-live)):
+The PhysProof ecosystem is organized as a **4-repository, 7-layer stack** (plus the off-kernel Layer-6.5 synthesis workbench [`physproof-forge`](https://github.com/mischa-thisness/physproof-forge)) that traces machine-checked mathematical physics down to Lean models of transistors and an in-browser independent kernel verifier. **`physproof-system`** is the middle pillar owning **Layers 1–4** — every zero-Mathlib, MIT-licensed systems layer between abstract formal physics ([`PhysProof`](https://github.com/mischa-thisness/PhysProof)) and the live browser observatory ([`physproof-live`](https://github.com/mischa-thisness/physproof-live)):
 
 *If the PhysProof ecosystem is a seven-story building linking theoretical physics to physical hardware, this repository builds the bottom four floors: the chip layout, the processor's digital circuits and transistor switches, the 64-bit instruction rulebook, and the tiny operating system that runs on top of them.*
 
 | Layer | Responsibility | Owning Package / Repository | License |
 | :---: | :--- | :--- | :---: |
 | **7** | 240Hz WebGPU/Wasm verification observatory (Wasm cores incl. `#soc` `metal-smt`/`metal-trace`/`stage0_lrat`), Wheeler Turnstile Gaze, Remote MCP, live telemetry & `#os` / `#soc` cockpits<br>*Interactive web dashboard to inspect proofs, step the virtual OS/chip, test bare-metal SMT/LRAT enclaves, and run live browser checks.* | [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | MIT |
-| **6** | Formal mathematical physics, quantum information, Landauer thermodynamics & metatheory (`Lean v4.37.0` + Mathlib: `1,778` project + `9,095` vendored modules, `102` graded headlines, `0 native_decide`)<br>*The higher-level physics and math library that connects directly onto this repo's processor and chip definitions.* | [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | CC0-1.0 |
+| **6** | Formal mathematical physics, quantum information, Landauer thermodynamics & metatheory (`Lean v4.37.0` + Mathlib, every headline graded, `0 native_decide`)<br>*The higher-level physics and math library that connects directly onto this repo's processor and chip definitions.* | [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | CC0-1.0 |
 | **5** | Independent Rust `nanoda_lib 0.4.33` Lean 4 typechecker (`kernel.wasm` 3-axis CI gate + native CLI in `scripts/nanoda-{verify,wasm}/`)<br>*An independent outside proof-checker written in Rust that double-checks our Lean proofs from scratch.* | `physproof-live` + **`physproof-system`** | MIT |
 | **4** | Bare-metal `#![no_std]` Rust firmware, Stage-1→3 Sv39 microkernel, certificates for short RV64IM kernels, ROM splicing, Charon/Aeneas & `rustc` TV (`12` helpers / `140` insns)<br>*The minimal operating system, verified Rust code, and shortened machine-code boot images.* | **`os/` (`PhysProofOS`) + `os-aeneas/`** *(this repo)* | MIT |
 | **3** | RV64I (with word instructions) + the M extension + Zicsr + 8-entry PMP + 3-level Sv39 ISA model, hoisted locked-PMP `ConstTime` verifier & $\mathbb{F}_{2^{61}-1}$ ITS crypto<br>*The shared 64-bit RISC-V instruction rulebook, memory-lock rules, timing checks, and math-backed encryption.* | **`isa/` (`PhysProofISA`)** *(this repo)* | MIT |
@@ -299,7 +299,7 @@ Physical 64 KB DRAM begins at `0x8000_0000` and is partitioned via standard **RI
 
 ## Verified Subsystems
 
-*Each package below proves one concrete layer of the machine—from abstract processor rules down to real hardware circuits and independent proof exports.*
+*Each package below proves one concrete layer of the machine—from abstract processor rules down to circuit models and independent proof exports.*
 
 ### 1. Pure RISC-V ISA & Information-Theoretic Crypto (`isa/ · PhysProofISA`)
 Zero-dependency Layer-3 contract shared by `os/`, `silicon/`, `integration/`, and upstream Layer-6 `PhysProof`. Formalizes `BitVec 64` RV64I with word instructions, all 13 RV64M instructions, Zicsr and S/U/M privilege transitions, 4- and 8-entry NAPOT/TOR/NA4 PMP (`Rv64Isa`, `Stage3Isa`), a complete 3-level Sv39 MMU with SMEP/SMAP, W^X, and `SFENCE.VMA` TLB rules in a separate model (`Sv39Mmu`; the machine that boots has no TLB), plus zero-Mathlib OTP bijectivity, a kernel Pocklington primality certificate for $P_{61} = 2^{61} - 1$ (`p61_prime`), and single- & multi-block Wegman–Carter forgery bounds (`wcPolyMac61_forgery_keys_le`: $\le d / (2^{61}-1)$).
@@ -667,25 +667,50 @@ python3 scripts/export_proofs.py --out-dir build/proofs
 
 *This repository handles the verified computer layers (Layers 1–4) inside the broader PhysProof stack, pairing with abstract physics proofs above, off-kernel proof search beside it, and a live browser observatory on top:*
 
-| Repository | Layer | Role & Stack | License |
-| :--- | :---: | :--- | :---: |
-| [**`mischa-thisness/PhysProof`**](https://github.com/mischa-thisness/PhysProof) | Layer 6 | Standalone Lean `v4.37.0` + Mathlib formalization of mathematical physics, quantum information & metatheory (`1,778` project + `9,095` vendored modules, `102` graded headlines, `0 native_decide`), directly importing `isa/` & `silicon/` via Lake `[[require]]` (`PP-0027`–`PP-0029`). | CC0-1.0 |
-| [**`mischa-thisness/physproof-system`**](https://github.com/mischa-thisness/physproof-system) *(this repo)* | **Layers 1–4** | Unified zero-Mathlib Lean `v4.37.0` RISC-V ISA (`70` `.lean` files), `#![no_std]` Rust firmware, Stage-3 Sv39 microkernel, short RV64IM kernels with proofs, pure-`CIC_0` `Cmos0` + `Lrat0` + `Stage0LratValidation` + `Q411MacTile` + `PccWireGate0` + `Q411PcbmCompiler0` spines, SoC core model with `14` Verilog guard/MAC/crypto tiles, `21` refuted hardware mutants (`15` RTL + `6` CMOS), a SKY130A demo tile, **consolidated `metal/` (`18` bare-metal crates)**, & `46` browser-verifiable `nanoda_lib` closures. | MIT |
-| [**`mischa-thisness/physproof-forge`**](https://github.com/mischa-thisness/physproof-forge) | Layer 6.5 | Zero-trust off-kernel Python/GPU synthesis & Gate-0 anti-Goodhart guard workbench (`231/231` stdlib tests across `28` files, `84/84` mutants across `21` modules, `18` campaign modules) producing verified Q4.11 CROWN BaB & physics certificates for Lean `v4.37.0`. | MIT |
-| [**`mischa-thisness/physproof-live`**](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7 | Single-URL bare-metal observatory ([`physproof.thisness.us`](https://physproof.thisness.us/)): `13` `#![no_std]` Rust Wasm SIMD128 cores (incl. `#soc` `metal-smt`/`metal-trace`/`stage0_lrat`), 240Hz WebGPU DAG, Wheeler Turnstile Gaze, in-browser `nanoda_lib 0.4.33` verifier, live `#os`/`#soc` cockpits, Remote MCP & Cloudflare Workers/R2 telemetry. | MIT |
+<!-- shared:repositories:start -->
+| Repository | Layer | What it holds | License |
+| :--- | :--- | :--- | :--- |
+| [`PhysProof`](https://github.com/mischa-thisness/PhysProof) | 6 | Lean 4 library of mathematical physics, quantum information and metatheory, built on Mathlib | CC0-1.0 |
+| [`physproof-system`](https://github.com/mischa-thisness/physproof-system) | 1–4 | Lean models of a RISC-V instruction set, kernel images and a chip design, with Rust firmware and Verilog. No Mathlib in the core packages | MIT |
+| [`physproof-forge`](https://github.com/mischa-thisness/physproof-forge) | 6.5 | Python tools that search for certificates, and guards against gamed proofs. Its output counts for nothing until a kernel checks it | MIT |
+| [`physproof-live`](https://github.com/mischa-thisness/physproof-live) | 5 and 7 | The website, the proof checker that runs in the browser, and the read-only MCP server | MIT |
+
+Current figures are on the [live site](https://physproof.thisness.us/) and in each repository's `docs/facts.json`.
+<!-- shared:repositories:end -->
 
 *Historical lineage consolidated into this stack:* Earlier standalone `lean-os` *(now `isa/`, `os/`, `os-aeneas/`)*, `physproof-soc` *(now `silicon/`, `integration/`)*, `lean-quantum-info` *(clean-room `PhysProof/QuantumInfo/`)*, `verified-metal` *(now `metal/`)*, and `physproof-site` *(superseded by `physproof-live`)* have been consolidated; the 1,062-session early-generation research archive remains public at [**`PhysProof-early`**](https://github.com/mischa-thisness/PhysProof-early).
 
 ---
 
+## Do Not Claim
+
+<!-- shared:do-not-claim:start -->
+When you describe PhysProof, do not say any of the following. None of it is true today.
+
+- **"The chip was made."** The SKY130 layout is a demo tile. It has not been fabricated, it misses its 50 MHz target, and nothing is proved about the layout.
+- **"The hardware or the operating system is verified."** The proofs are about Lean models and about the exact machine words of small boot images. The table [What Is Proved, and About What](https://github.com/mischa-thisness/physproof-system#what-is-proved-and-about-what) gives the limits.
+- **"The results were peer reviewed."** No human peer review is claimed. AI models drafted much of the work.
+- **"PhysProof solved the Yang–Mills mass gap, or another open problem."** Headlines graded `toy_model` are small models, open targets hold a visible `sorry` or a named axiom, and the grades are in [`HeadlineScopeLedger.lean`](https://github.com/mischa-thisness/PhysProof/blob/main/PhysProof/Validation/HeadlineScopeLedger.lean).
+- **"A passing check shows that the statement is the right one."** A kernel checks that a proof fits its statement. Whether the statement says what the prose says is for a reader to judge.
+<!-- shared:do-not-claim:end -->
+
+---
+
 ## AI Authorship, Provenance, Metadata & License
 
-This repository is built collaboratively by **M-Gemini** — **Mischa** ([`mischa-thisness`](https://github.com/mischa-thisness), directing architecture, security contracts, hardware signoff, and `metal/` TCB invariants) working directly with **Gemini** (via **Google Antigravity**, composing, formalizing, and auditing, recorded in [`formalization.yaml`](formalization.yaml)). AI remains strictly outside every formal verification TCB.
+<!-- shared:authorship:start -->
+PhysProof is made by Mischa (`mischa-thisness`) with AI models. Mischa directs the architecture, the trust rules and what is accepted. Gemini (through Google Antigravity) and Claude (through Claude Code) draft code, proofs and documentation under that direction, and the commit history names Claude as co-author where it contributed. Codex took part in early work. *M-Gemini* is the name of the partnership between Mischa and Gemini.
+
+No statement counts as proved because an AI wrote it. A theorem counts only when the Lean kernel accepts it, and exported proofs are checked again by independent checkers. No human peer review is claimed.
+<!-- shared:authorship:end -->
 
 - **Machine-Checked Verification:** CI audits the axioms of every constant in the four core packages and replays all declarations through the Lean kernel; exports the headline closures and checks them again with `nanoda_lib 0.4.33`, native and in WebAssembly; compares the machine code of the 12 firmware helpers with the proofs; refutes the hardware mutants; boots the ROM images in QEMU; and runs the Verilog simulation, `yosys equiv` and the SKY130A flow. Instruction and cycle counts in this file are not checked automatically.
-- **Research, Council & Blueprint Archive:** [docs/README.md](docs/README.md) *(`5` Executive Council decision records, `6` primary-source Deep Research dossiers, and `1` architectural blueprint)*
+- **Research, Council & Blueprint Archive:** [docs/README.md](docs/README.md) *(`5` Executive Council decision records, `7` primary-source Deep Research dossiers, and `2` blueprints)*
 - **Formalization Manifest (`v0.4`):** [formalization.yaml](formalization.yaml)
 - **Trust Surface & Verification Contract:** [TRUST.md](TRUST.md)
+- **Third-Party Software:** [NOTICE.md](NOTICE.md)
+- **Security and Contributions:** [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Refute a claim](https://github.com/mischa-thisness/PhysProof/blob/main/docs/REFUTE.md)
+- **Graded Claims, Generated Figures, Index for AI:** [docs/CLAIMS.md](docs/CLAIMS.md) · [docs/facts.json](docs/facts.json) · [llms.txt](llms.txt)
 - **Citation Metadata:** [CITATION.cff](CITATION.cff)
 - **Agent & Epistemic Charter:** [AGENTS.md](AGENTS.md)
 - **Release History:** [CHANGELOG.md](CHANGELOG.md)

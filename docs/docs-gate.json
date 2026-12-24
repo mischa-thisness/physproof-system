@@ -1,0 +1,88 @@
+{
+  "prose": [
+    "README.md",
+    "AGENTS.md",
+    "TRUST.md",
+    "llms.txt",
+    "CITATION.cff",
+    "NOTICE.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "docs/README.md",
+    "docs/ROADMAP.md"
+  ],
+  "facts": [
+    {
+      "name": "lean_files",
+      "command": "git ls-files '*.lean' | wc -l",
+      "patterns": [
+        "`(\\d+)` tracked `\\.lean` files"
+      ]
+    },
+    {
+      "name": "council_records",
+      "command": "git ls-files 'docs/council/*.md' | wc -l",
+      "patterns": [
+        "`(\\d+)` Executive Council decision records"
+      ]
+    },
+    {
+      "name": "research_dossiers",
+      "command": "git ls-files 'docs/research/*.md' | wc -l",
+      "patterns": [
+        "`(\\d+)` primary-source Deep Research dossiers"
+      ]
+    },
+    {
+      "name": "blueprints",
+      "command": "git ls-files 'docs/blueprints/*.md' | wc -l",
+      "patterns": [
+        "and `(\\d+)` blueprints"
+      ]
+    },
+    {
+      "name": "metal_crates",
+      "command": "git ls-files 'metal/*/*/Cargo.toml' | wc -l",
+      "patterns": [
+        "`metal/` `(\\d+)`-crate"
+      ]
+    }
+  ],
+  "mutants": [
+    {
+      "name": "a wrong number of Lean files",
+      "check": "facts",
+      "file": "README.md",
+      "find": "`{{lean_files}}` tracked `.lean` files",
+      "replace": "`90` tracked `.lean` files"
+    },
+    {
+      "name": "an old number of dossiers",
+      "check": "facts",
+      "file": "README.md",
+      "find": "`{{research_dossiers}}` primary-source",
+      "replace": "`3` primary-source"
+    },
+    {
+      "name": "a model that becomes a chip",
+      "check": "claims",
+      "file": "README.md",
+      "find": "a chip layout that has not been fabricated",
+      "replace": "manufacturable microchip layouts"
+    },
+    {
+      "name": "a softened warning",
+      "check": "shared",
+      "file": "llms.txt",
+      "find": "It has not been fabricated",
+      "replace": "It is ready to be fabricated"
+    },
+    {
+      "name": "a link to a missing file",
+      "check": "links",
+      "file": "README.md",
+      "find": "(NOTICE.md)",
+      "replace": "(NOTICES.md)"
+    }
+  ]
+}
