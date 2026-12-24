@@ -1,7 +1,9 @@
 use vm_pcbm_auth::{
-    ENGINE_ATTEST_PUBKEY, P61, PCA1_BASE_LEN, PCA1_DUAL_LEN, PcbmAuthError, WcP61Key,
-    encode_dual_envelope_into, encode_wc61_envelope_into, p61_add, p61_mul,
-    verify_authenticated_pcbm, verify_wc61_pcbm, wc_mac61_block,
+    AUTH_FLAG_ED25519, AUTH_FLAG_WC_P61, ENGINE_ATTEST_PUBKEY, P61, PCA1_BASE_LEN, PCA1_DUAL_LEN,
+    PCA1_ED25519_DOMAIN, PCA1_HEADER_LEN, PcbmAuthError, WcP61Key, build_pca1_header,
+    ed25519_signing_chunks, encode_dual_envelope_into, encode_ed25519_transcript_into,
+    encode_wc61_envelope_into, p61_add, p61_mul, verify_authenticated_pcbm, verify_wc61_pcbm,
+    wc_mac61_block,
 };
 use vm_pcbm_format::{
     CAP_UART_MMIO, CAP_WX_STRICT, ISA_RV64GC, PCBM_HEADER_SIZE, PcbmBundle, PcbmError, PcbmSpec,
@@ -105,14 +107,29 @@ fn dual_ed25519_envelope_pins_engine_attest_pubkey_and_fails_closed() {
         Err(PcbmAuthError::Ed25519VerifierMissing)
     );
 
-    // Hook returning true accepts when pubkey matches ENGINE_ATTEST_PUBKEY
+    let expected_hdr = build_pca1_header(AUTH_FLAG_WC_P61 | AUTH_FLAG_ED25519, key.key_id);
+    let mut expected_transcript = vec![0u8; PCA1_ED25519_DOMAIN.len() + PCA1_HEADER_LEN + pcbm.len()];
+    let tlen = encode_ed25519_transcript_into(
+        AUTH_FLAG_WC_P61 | AUTH_FLAG_ED25519,
+        key.key_id,
+        &pcbm,
+        &mut expected_transcript,
+    )
+    .unwrap();
+    assert_eq!(tlen, expected_transcript.len());
+
+    // Hook returning true accepts when pubkey matches ENGINE_ATTEST_PUBKEY and transcript binds domain || hdr || raw_pcbm
     let auth = verify_authenticated_pcbm(
         &env,
         &key,
         true,
         &ENGINE_ATTEST_PUBKEY,
-        Some(|pk: &[u8; 32], msg: &[u8], sig: &[u8; 64]| {
-            pk == &ENGINE_ATTEST_PUBKEY && msg == pcbm.as_slice() && sig == &fake_sig
+        Some(|pk: &[u8; 32], chunks: &[&[u8]], sig: &[u8; 64]| {
+            let flat: Vec<u8> = chunks.iter().flat_map(|c| c.iter().copied()).collect();
+            pk == &ENGINE_ATTEST_PUBKEY
+                && chunks == [PCA1_ED25519_DOMAIN.as_slice(), expected_hdr.as_slice(), pcbm.as_slice()]
+                && flat == expected_transcript
+                && sig == &fake_sig
         }),
     )
     .expect("dual envelope with valid hook verifies");
@@ -125,7 +142,7 @@ fn dual_ed25519_envelope_pins_engine_attest_pubkey_and_fails_closed() {
             &key,
             true,
             &ENGINE_ATTEST_PUBKEY,
-            Some(|_: &[u8; 32], _: &[u8], _: &[u8; 64]| false),
+            Some(|_: &[u8; 32], _: &[&[u8]], _: &[u8; 64]| false),
         ),
         Err(PcbmAuthError::Ed25519SignatureInvalid)
     );
@@ -141,8 +158,117 @@ fn dual_ed25519_envelope_pins_engine_attest_pubkey_and_fails_closed() {
             &key,
             true,
             &ENGINE_ATTEST_PUBKEY,
-            Some(|_: &[u8; 32], _: &[u8], _: &[u8; 64]| true),
+            Some(|_: &[u8; 32], _: &[&[u8]], _: &[u8; 64]| true),
         ),
         Err(PcbmAuthError::Ed25519PubkeyMismatch)
     );
+}
+
+/// Deterministic mock signature over domain-separated transcript bytes for header-swap negative tests.
+fn mock_sign_transcript(pk: &[u8; 32], transcript: &[u8]) -> [u8; 64] {
+    let mut sig = [0u8; 64];
+    for (i, b) in pk.iter().enumerate() {
+        sig[i] = *b;
+    }
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x1000_0000_01b3_9e37;
+    for (idx, &b) in transcript.iter().enumerate() {
+        h1 = (h1 ^ (b as u64)).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = (h2 ^ ((b as u64).wrapping_add(idx as u64))).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    sig[32..40].copy_from_slice(&h1.to_le_bytes());
+    sig[40..48].copy_from_slice(&h2.to_le_bytes());
+    sig[48..56].copy_from_slice(&(transcript.len() as u64).to_le_bytes());
+    sig
+}
+
+fn mock_verify_chunks(pk: &[u8; 32], chunks: &[&[u8]], sig: &[u8; 64]) -> bool {
+    let flat: Vec<u8> = chunks.iter().flat_map(|c| c.iter().copied()).collect();
+    &mock_sign_transcript(pk, &flat) == sig
+}
+
+#[test]
+fn header_swap_negative_mutant_rejects_tampered_version_flags_and_key_id() {
+    let pcbm = sample_pcbm();
+    let key_a = test_key();
+    let mut key_b = key_a;
+    key_b.key_id ^= 0x0000_0000_0000_0001; // different key_id (re-wrapped with attacker-known symmetric key)
+
+    let dual_flags = AUTH_FLAG_WC_P61 | AUTH_FLAG_ED25519;
+    let mut signed_transcript = vec![0u8; PCA1_ED25519_DOMAIN.len() + PCA1_HEADER_LEN + pcbm.len()];
+    encode_ed25519_transcript_into(dual_flags, key_a.key_id, &pcbm, &mut signed_transcript).unwrap();
+    let valid_sig_a = mock_sign_transcript(&ENGINE_ATTEST_PUBKEY, &signed_transcript);
+
+    // Positive control: authentic dual envelope for key_a verifies cleanly
+    let mut env_a = vec![0u8; pcbm.len() + PCA1_DUAL_LEN];
+    encode_dual_envelope_into(&pcbm, &key_a, &ENGINE_ATTEST_PUBKEY, &valid_sig_a, &mut env_a).unwrap();
+    assert!(verify_authenticated_pcbm(
+        &env_a,
+        &key_a,
+        true,
+        &ENGINE_ATTEST_PUBKEY,
+        Some(mock_verify_chunks),
+    )
+    .is_ok());
+
+    // Negative Mutant 1 (key_id header-swap): re-wrap same raw_pcbm + valid_sig_a under key_b.
+    // WC-P61 MAC passes for key_b, so ONLY Ed25519 header binding stops the attack!
+    let mut swapped_env = vec![0u8; pcbm.len() + PCA1_DUAL_LEN];
+    encode_dual_envelope_into(&pcbm, &key_b, &ENGINE_ATTEST_PUBKEY, &valid_sig_a, &mut swapped_env).unwrap();
+    assert_eq!(
+        verify_authenticated_pcbm(
+            &swapped_env,
+            &key_b,
+            true,
+            &ENGINE_ATTEST_PUBKEY,
+            Some(mock_verify_chunks),
+        ),
+        Err(PcbmAuthError::Ed25519SignatureInvalid),
+        "key_id header-swap attack escaped Ed25519 verification!"
+    );
+
+    // Negative Mutant 2 (legacy raw_pcbm-only signature without domain + PCA1 header): MUST fail!
+    let raw_only_sig = mock_sign_transcript(&ENGINE_ATTEST_PUBKEY, &pcbm);
+    let mut raw_sig_env = vec![0u8; pcbm.len() + PCA1_DUAL_LEN];
+    encode_dual_envelope_into(&pcbm, &key_a, &ENGINE_ATTEST_PUBKEY, &raw_only_sig, &mut raw_sig_env).unwrap();
+    assert_eq!(
+        verify_authenticated_pcbm(
+            &raw_sig_env,
+            &key_a,
+            true,
+            &ENGINE_ATTEST_PUBKEY,
+            Some(mock_verify_chunks),
+        ),
+        Err(PcbmAuthError::Ed25519SignatureInvalid),
+        "legacy raw_pcbm-only signature escaped domain-separated header binding!"
+    );
+
+    // Negative Mutant 3 (version / flags / key_id byte tamper):
+    // Every single bit flip in PCA1 header bytes [4..16] (version, flags, key_id) must:
+    //   (a) break Ed25519 signature verification over ed25519_signing_chunks, AND
+    //   (b) fail closed in verify_authenticated_pcbm.
+    let base_hdr = build_pca1_header(dual_flags, key_a.key_id);
+    for hdr_idx in [4usize, 5, 6, 7, 8, 12, 15] {
+        let mut tampered_hdr = base_hdr;
+        tampered_hdr[hdr_idx] ^= 0x01;
+        let tampered_chunks = ed25519_signing_chunks(&tampered_hdr, &pcbm);
+        assert!(
+            !mock_verify_chunks(&ENGINE_ATTEST_PUBKEY, &tampered_chunks, &valid_sig_a),
+            "tampering PCA1 header byte {hdr_idx} (version/flags/key_id) did not invalidate Ed25519 signature!"
+        );
+
+        let mut tampered_env = env_a.clone();
+        tampered_env[pcbm.len() + hdr_idx] ^= 0x01;
+        assert!(
+            verify_authenticated_pcbm(
+                &tampered_env,
+                &key_a,
+                true,
+                &ENGINE_ATTEST_PUBKEY,
+                Some(mock_verify_chunks),
+            )
+            .is_err(),
+            "tampered envelope header byte {hdr_idx} escaped verify_authenticated_pcbm!"
+        );
+    }
 }

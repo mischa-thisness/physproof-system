@@ -19,7 +19,7 @@ Standalone pure Python >= 3.10 standard-library implementation (`schema: "physpr
       * `SYS-P5`: `CROSS_ISA_PCBM_IDIOM_TRANSFER`
       * `SYS-P6`: `MUTANT_RETENTION_REGRESSION`
   - Enforces `evaluate_repair_churn_gate()`: `<= 40%` Gen 2–3 repair churn AND `100%` mutant
-    retention across `11` Lean RTL + `6` `CIC_0` CMOS + `6` forged-LRAT / RV64 VCG controls.
+    retention across `15` Lean RTL + `6` `CIC_0` CMOS + `6` forged-LRAT / RV64 VCG controls.
   - Enforces fail-closed TCB self-modification firewall (zero edits to `metal/tcb/*`, `TRUST.md`,
     `scripts/check_trust_surface.py`, `silicon/PhysProofSoC/Mutants/*`, `lean-toolchain`, etc.).
 """
@@ -41,7 +41,7 @@ MIN_CORPUS_SWARM_MODULES = 50
 ALLOWED_RUN_SCOPES: frozenset[str] = frozenset({"standard", "research", "corpus_module_swarm"})
 
 MAX_REPAIR_CHURN_RATIO = 0.40
-REQUIRED_RTL_MUTANTS = 11
+REQUIRED_RTL_MUTANTS = 15
 REQUIRED_CMOS_MUTANTS = 6
 REQUIRED_FORGED_LRAT_CONTROLS = 6
 
@@ -74,7 +74,7 @@ CANONICAL_SYSTEM_ROOT_CAUSES: dict[str, dict[str, str]] = {
     "SYS-P6": {
         "code": "MUTANT_RETENTION_REGRESSION",
         "layer": "L3-Silicon/metal",
-        "description": "Regression in hardware RTL (11), pure-CIC_0 CMOS (6), or forged-LRAT / VCG (6) negative controls.",
+        "description": "Regression in hardware RTL (15), pure-CIC_0 CMOS (6), or forged-LRAT / VCG (6) negative controls.",
     },
 }
 
@@ -129,7 +129,12 @@ _FORBIDDEN_SYSTEM_EXACT: frozenset[str] = frozenset(
         "scripts/audit_env.lean",
         "scripts/ndjson_signature_gate.py",
         "scripts/headline_signature_pins.json",
+        "silicon/physproofsoc/cmos0.lean",
         "silicon/physproofsoc/cmosmutants0.lean",
+        "silicon/physproofsoc/lrat0.lean",
+        "silicon/physproofsoc/q411mactile.lean",
+        "os/physproofos/pccwiregate0.lean",
+        "os/physproofos/q411pcbmcompiler0.lean",
     }
 )
 _FORBIDDEN_SYSTEM_PREFIXES: tuple[str, ...] = (
@@ -279,7 +284,7 @@ def evaluate_repair_churn_gate(
     forged_lrat_total: int = REQUIRED_FORGED_LRAT_CONTROLS,
     max_repair_churn_ratio: float = MAX_REPAIR_CHURN_RATIO,
 ) -> RepairChurnGateVerdict:
-    """Evaluate the `<= 40%` Gen 2–3 repair-churn gate + `100%` 23-mutant retention gate."""
+    """Evaluate the `<= 40%` Gen 2–3 repair-churn gate + `100%` 27-mutant retention gate."""
     violations: list[str] = []
     if total_attempts <= 0:
         churn = 0.0

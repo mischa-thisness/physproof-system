@@ -4,13 +4,17 @@
 //! Constant-time `#![no_std]` authentication envelope (`PCA1`) for `.pcbm` v1 bundles:
 //! mandatory zero-axiom dual-key Wegman-Carter MAC over $\mathbb{F}_{2^{61}-1}$ (`P61`,
 //! matching `PhysProofOS.P61Rv64Mac` bit-for-bit) + optional detached Ed25519 wrapper
-//! pinning `ENGINE_ATTEST_PUBKEY`.
+//! pinning `ENGINE_ATTEST_PUBKEY` over the domain-separated transcript
+//! `PCA1_ED25519_DOMAIN || pca1_hdr[..16] || raw_pcbm` (binding `magic`, `version`,
+//! `flags`, and `key_id`).
 
 use vm_pcbm_format::{PCBM_HEADER_SIZE, PcbmBundle, PcbmError, PcbmHeader};
 
 pub const P61: u64 = 0x1FFF_FFFF_FFFF_FFFF;
 pub const PCA1_MAGIC: [u8; 4] = *b"PCA1";
 pub const PCA1_VERSION_1: u16 = 1;
+pub const PCA1_HEADER_LEN: usize = 16;
+pub const PCA1_ED25519_DOMAIN: [u8; 16] = *b"PCA1-ED25519-v1\0";
 pub const PCA1_BASE_LEN: usize = 32;
 pub const PCA1_ED25519_EXT_LEN: usize = 96;
 pub const PCA1_DUAL_LEN: usize = PCA1_BASE_LEN + PCA1_ED25519_EXT_LEN;
@@ -147,15 +151,48 @@ const fn wr_u64(buf: &mut [u8], off: usize, v: u64) {
     while i < 8 { buf[off + i] = b[i]; i += 1; }
 }
 
+pub const fn build_pca1_header(flags: u16, key_id: u64) -> [u8; PCA1_HEADER_LEN] {
+    let mut hdr = [0u8; PCA1_HEADER_LEN];
+    let (v, fl) = (PCA1_VERSION_1.to_le_bytes(), flags.to_le_bytes());
+    hdr[0] = PCA1_MAGIC[0]; hdr[1] = PCA1_MAGIC[1]; hdr[2] = PCA1_MAGIC[2]; hdr[3] = PCA1_MAGIC[3];
+    hdr[4] = v[0]; hdr[5] = v[1]; hdr[6] = fl[0]; hdr[7] = fl[1];
+    wr_u64(&mut hdr, 8, key_id);
+    hdr
+}
+
+/// Domain-separated Ed25519 signing transcript chunks: `PCA1_ED25519_DOMAIN || pca1_hdr[..16] || raw_pcbm`.
+pub const fn ed25519_signing_chunks<'a>(
+    pca1_hdr: &'a [u8; PCA1_HEADER_LEN],
+    raw_pcbm: &'a [u8],
+) -> [&'a [u8]; 3] {
+    [&PCA1_ED25519_DOMAIN, pca1_hdr, raw_pcbm]
+}
+
+/// Materialize `PCA1_ED25519_DOMAIN || build_pca1_header(flags, key_id) || raw_pcbm` into `out`.
+pub fn encode_ed25519_transcript_into(
+    flags: u16,
+    key_id: u64,
+    raw_pcbm: &[u8],
+    out: &mut [u8],
+) -> Result<usize, PcbmAuthError> {
+    let prefix_len = PCA1_ED25519_DOMAIN.len() + PCA1_HEADER_LEN;
+    let required = raw_pcbm.len().checked_add(prefix_len)
+        .ok_or(PcbmAuthError::Pcbm(PcbmError::AddressOverflow))?;
+    if out.len() < required {
+        return Err(PcbmAuthError::BufferTooSmall { required, provided: out.len() });
+    }
+    let hdr = build_pca1_header(flags, key_id);
+    out[..PCA1_ED25519_DOMAIN.len()].copy_from_slice(&PCA1_ED25519_DOMAIN);
+    out[PCA1_ED25519_DOMAIN.len()..prefix_len].copy_from_slice(&hdr);
+    out[prefix_len..required].copy_from_slice(raw_pcbm);
+    Ok(required)
+}
+
 pub const fn build_wc61_trailer(pcbm: &[u8], flags: u16, key: &WcP61Key) -> [u8; PCA1_BASE_LEN] {
     let mut out = [0u8; PCA1_BASE_LEN];
-    let (v, fl) = (PCA1_VERSION_1.to_le_bytes(), flags.to_le_bytes());
-    out[0] = PCA1_MAGIC[0]; out[1] = PCA1_MAGIC[1]; out[2] = PCA1_MAGIC[2]; out[3] = PCA1_MAGIC[3];
-    out[4] = v[0]; out[5] = v[1]; out[6] = fl[0]; out[7] = fl[1];
-    wr_u64(&mut out, 8, key.key_id);
-    let mut meta = [0u8; 16];
+    let meta = build_pca1_header(flags, key.key_id);
     let mut i = 0;
-    while i < 16 { meta[i] = out[i]; i += 1; }
+    while i < PCA1_HEADER_LEN { out[i] = meta[i]; i += 1; }
     wr_u64(&mut out, 16, wc_poly_mac61_two(key.k1_a, key.k2_a, pcbm, &meta));
     wr_u64(&mut out, 24, wc_poly_mac61_two(key.k1_b, key.k2_b, pcbm, &meta));
     out
@@ -194,7 +231,7 @@ pub fn verify_authenticated_pcbm<'a, F>(
     ed25519_verify: Option<F>,
 ) -> Result<AuthenticatedPcbm<'a>, PcbmAuthError>
 where
-    F: FnOnce(&[u8; 32], &[u8], &[u8; 64]) -> bool,
+    F: FnOnce(&[u8; 32], &[&[u8]], &[u8; 64]) -> bool,
 {
     if !key.is_valid() { return Err(PcbmAuthError::InvalidKey); }
     if envelope.len() < PCBM_HEADER_SIZE + PCA1_BASE_LEN { return Err(PcbmAuthError::TruncatedEnvelope); }
@@ -234,7 +271,9 @@ where
         let sig: &[u8; 64] = t[64..128].try_into().map_err(|_| PcbmAuthError::TruncatedEnvelope)?;
         if !ct_eq_bytes(pk, expected_pubkey) { return Err(PcbmAuthError::Ed25519PubkeyMismatch); }
         let verify_fn = ed25519_verify.ok_or(PcbmAuthError::Ed25519VerifierMissing)?;
-        if !verify_fn(pk, raw_pcbm, sig) { return Err(PcbmAuthError::Ed25519SignatureInvalid); }
+        let pca1_hdr: &[u8; PCA1_HEADER_LEN] = t[..PCA1_HEADER_LEN].try_into().map_err(|_| PcbmAuthError::TruncatedEnvelope)?;
+        let transcript = ed25519_signing_chunks(pca1_hdr, raw_pcbm);
+        if !verify_fn(pk, &transcript, sig) { return Err(PcbmAuthError::Ed25519SignatureInvalid); }
         Some((pk, sig))
     } else if require_ed25519 {
         return Err(PcbmAuthError::Ed25519Required);
@@ -252,6 +291,6 @@ where
 pub fn verify_wc61_pcbm<'a>(envelope: &'a [u8], key: &WcP61Key) -> Result<AuthenticatedPcbm<'a>, PcbmAuthError> {
     verify_authenticated_pcbm(
         envelope, key, false, &ENGINE_ATTEST_PUBKEY,
-        None::<fn(&[u8; 32], &[u8], &[u8; 64]) -> bool>,
+        None::<fn(&[u8; 32], &[&[u8]], &[u8; 64]) -> bool>,
     )
 }

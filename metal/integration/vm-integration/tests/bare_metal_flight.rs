@@ -336,7 +336,8 @@ fn quadrotor6d_dual_isa_rv64im_and_aarch64_stage0_flight_parity_and_tamper_diver
 #[test]
 fn flight_pcbm_bundles_authenticate_under_wc_p61_and_reject_tamper() {
     use vm_pcbm_auth::{
-        ENGINE_ATTEST_PUBKEY, PCA1_BASE_LEN, PCA1_DUAL_LEN, PcbmAuthError, WcP61Key,
+        AUTH_FLAG_ED25519, AUTH_FLAG_WC_P61, ENGINE_ATTEST_PUBKEY, PCA1_BASE_LEN, PCA1_DUAL_LEN,
+        PCA1_ED25519_DOMAIN, PcbmAuthError, WcP61Key, build_pca1_header,
         encode_dual_envelope_into, encode_wc61_envelope_into, verify_authenticated_pcbm,
         verify_wc61_pcbm,
     };
@@ -361,16 +362,21 @@ fn flight_pcbm_bundles_authenticate_under_wc_p61_and_reject_tamper() {
         bad[PCBM_HEADER_SIZE + 8] ^= 0x01;
         assert_eq!(verify_wc61_pcbm(&bad, &key), Err(PcbmAuthError::MacMismatch));
 
-        // Dual WC-P61 + detached Ed25519 envelope pins ENGINE_ATTEST_PUBKEY
+        // Dual WC-P61 + detached Ed25519 envelope pins ENGINE_ATTEST_PUBKEY and binds PCA1 header
         let sig = [0xA5u8; 64];
         let mut dual = vec![0u8; raw.len() + PCA1_DUAL_LEN];
         encode_dual_envelope_into(raw, &key, &ENGINE_ATTEST_PUBKEY, &sig, &mut dual).unwrap();
+        let expected_hdr = build_pca1_header(AUTH_FLAG_WC_P61 | AUTH_FLAG_ED25519, key.key_id);
         let ok = verify_authenticated_pcbm(
             &dual,
             &key,
             true,
             &ENGINE_ATTEST_PUBKEY,
-            Some(|pk: &[u8; 32], msg: &[u8], s: &[u8; 64]| pk == &ENGINE_ATTEST_PUBKEY && msg == raw && s == &sig),
+            Some(|pk: &[u8; 32], chunks: &[&[u8]], s: &[u8; 64]| {
+                pk == &ENGINE_ATTEST_PUBKEY
+                    && chunks == [PCA1_ED25519_DOMAIN.as_slice(), expected_hdr.as_slice(), raw]
+                    && s == &sig
+            }),
         );
         assert!(ok.is_ok());
     }

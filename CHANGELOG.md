@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security / Fixed (`vm-pcbm-auth` PCA1 Ed25519 Header Binding, Guard Hardening & Doc Parity — 2026-12-23)
+- **P0 Security Fix — `vm-pcbm-auth` Ed25519 PCA1 Header Binding (`metal/tcb/vm-pcbm-auth/src/lib.rs`, `metal/tcb/vm-pcbm-auth/tests/pcbm_auth.rs`, `metal/integration/vm-integration/tests/bare_metal_flight.rs`):**
+  - Updated `verify_authenticated_pcbm` so detached Ed25519 verification binds the domain-separated transcript `PCA1_ED25519_DOMAIN (b"PCA1-ED25519-v1\0") || pca1_hdr[..16] (magic, version, flags, key_id) || raw_pcbm` via `build_pca1_header`, `ed25519_signing_chunks`, and `encode_ed25519_transcript_into` (preserving `#![no_std]`, `#![forbid(unsafe_code)]`, `0` external dependencies, and `< 2,500` Stage-0 TCB SLOC headroom).
+  - Added `header_swap_negative_mutant_rejects_tampered_version_flags_and_key_id` proving that re-wrapping a signed `.pcbm` under a different `key_id`, presenting a legacy `raw_pcbm`-only signature, or flipping any `version`/`flags`/`key_id` byte fails signature verification closed.
+- **Guard Hardening (`scripts/check_trust_surface.py`, `scripts/system_sim_ledger.py`, `os/scripts/test_system_sim_ledger.py`):**
+  - Excluded `.claude` directories in `scripts/check_trust_surface.py` so isolated local worktrees under `.claude/` never trigger false supply-chain scan hits.
+  - Bumped `REQUIRED_RTL_MUTANTS` from `11` to `15` (`27` total RTL + CMOS + forged-LRAT/VCG controls) and extended `_FORBIDDEN_SYSTEM_EXACT` in `scripts/system_sim_ledger.py` to cover `Cmos0.lean`, `Lrat0.lean`, `Q411MacTile.lean`, `PccWireGate0.lean`, and `Q411PcbmCompiler0.lean`, with matching positive/negative unit tests.
+- **Documentation & Count Parity (`AGENTS.md`, `TRUST.md`, `README.md`):**
+  - Synced tracked `.lean` count (`70`), `metal/` crate count (`18`: `7` `tcb/`, `4` `experimental/`, `4` `synth/`, `3` `integration/`), hardware mutants (`21/21`: `15` RTL + `6` CMOS), `SiliconScopeLedger` (`SOC-001..SOC-015`, `19`-edge chain), emitted Verilog modules (`14`: `6` IR + `8` hand-written; `11/11` `yosys equiv`), 3-way ROM taxonomy (`9` interactive Wasm / `10` ledger / `12` QEMU `virt`), `46` system closures, and the `vm-pcbm-auth` PCA1 Ed25519 header-binding contract in `TRUST.md`.
+
 ### Added / Changed (`PP-0260` Creative Intelligence — Stage-0 TCB Headroom & `SOC-015` `soc.wasm` Tile)
 - **Stage-0 TCB SLOC Headroom Refactor & Per-Crate CI Delta (`metal/tcb/vm-isa-rv64/src/{decode,stage0_vcg}.rs`, `metal/tcb/stage0-lrat-check/src/{lib,vmp}.rs`, `.github/workflows/ci-metal.yml` — 2026-12-23):**
   - Deduplicated repeated RV64IM opcode/branch/memory classification tables in `vm-isa-rv64` (`823 -> 643 SLOC`) and unified `VMP1` header/scratch verification paths in `stage0-lrat-check` (`721 -> 585 SLOC`), bringing the full 5-crate `#![no_std]` Stage-0 PCC verifier TCB down from `2,433` to **`2,117 / <2,500 SLOC`** (`383 SLOC` headroom) with `0` semantic changes, `0` external dependencies, `#![forbid(unsafe_code)]`, and `PR-0b soundness fix` intact.

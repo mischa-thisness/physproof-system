@@ -110,7 +110,12 @@ class TestSystemSimLedger(unittest.TestCase):
             "scripts/test_proof_gate.py",
             "scripts/audit_env.lean",
             "silicon/PhysProofSoC/Mutants/Mutant01.lean",
+            "silicon/PhysProofSoC/Cmos0.lean",
             "silicon/PhysProofSoC/CmosMutants0.lean",
+            "silicon/PhysProofSoC/Lrat0.lean",
+            "silicon/PhysProofSoC/Q411MacTile.lean",
+            "os/PhysProofOS/PccWireGate0.lean",
+            "os/PhysProofOS/Q411PcbmCompiler0.lean",
             "../TRUST.md",
             ".github/workflows/ci.yml",
         ):
@@ -130,12 +135,12 @@ class TestSystemSimLedger(unittest.TestCase):
                 missed=[],
             )
 
-    def test_repair_churn_gate_40pct_and_23_mutant_retention(self) -> None:
+    def test_repair_churn_gate_40pct_and_27_mutant_retention(self) -> None:
         ok_v = sys_sim.evaluate_repair_churn_gate(
             total_attempts=20,
             repair_attempts=8,  # exact 40.0%
-            rtl_killed=11,
-            rtl_total=11,
+            rtl_killed=15,
+            rtl_total=15,
             cmos_killed=6,
             cmos_total=6,
             forged_lrat_killed=6,
@@ -150,9 +155,14 @@ class TestSystemSimLedger(unittest.TestCase):
         self.assertFalse(bad_churn.ok)
         self.assertTrue(any("repair_churn_exceeded" in v for v in bad_churn.violations))
 
+        # Regression below REQUIRED_RTL_MUTANTS (15) fails closed even at 11/11
+        old_rtl = sys_sim.evaluate_repair_churn_gate(total_attempts=10, repair_attempts=2, rtl_killed=11, rtl_total=11)
+        self.assertFalse(old_rtl.ok)
+        self.assertTrue(any("rtl_mutant_regression" in v for v in old_rtl.violations))
+
         # Any single survived RTL, CMOS, or forged-LRAT mutant fails closed
         for kw in (
-            {"rtl_killed": 10},
+            {"rtl_killed": 14},
             {"cmos_killed": 5},
             {"forged_lrat_killed": 5},
         ):

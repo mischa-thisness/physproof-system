@@ -287,7 +287,7 @@ def scan_supply_chain(root: Path) -> tuple[int, list[str]]:
     """Fail-closed scan of manifests, submodules, Rust crates, and Lean packages."""
     findings: list[str] = []
     files_scanned = 0
-    skip_dirs = {".git", ".lake", "target", "build", "docs", "__pycache__", "node_modules"}
+    skip_dirs = {".git", ".lake", ".claude", "target", "build", "docs", "__pycache__", "node_modules"}
 
     for p in sorted(root.rglob("*")):
         if not p.is_file():
@@ -564,7 +564,7 @@ def main() -> int:
         if not pkg_dir.is_dir():
             continue
         for p in sorted(pkg_dir.rglob("*.lean")):
-            if ".lake" in p.parts:
+            if ".lake" in p.parts or ".claude" in p.parts:
                 continue
             files.append(p)
     scripts_dir = root / "scripts"
