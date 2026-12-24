@@ -20,8 +20,8 @@ most SoC proofs. A row says so when it is about another model:
 
 CI runs `stepStage3`, `SocCore`, the Rust version and the emulator on the same programs and accepts only
 differences that are listed here ([`scripts/lockstep`](../scripts/lockstep/README.md)). That finds differences
-between the models, not differences between all of them and the specification. The comparison with the Sail model
-is not part of CI. The emulator of the public site (`physproof-live`) is not part of this comparison either and can differ in more points.
+between the models, not differences between all of them and the specification. For that,
+another CI job compares `stepStage3` and `SocCore` with the Sail model (see the end of this file). The emulator of the public site (`physproof-live`) is not part of this comparison either and can differ in more points.
 
 Status:
 
@@ -113,7 +113,7 @@ built from the [official Sail model](https://github.com/riscv/sail-riscv). It co
 the traps and the next address after every step. Last run: 2026-12-23 with version 0.17.1, 328 fixed programs and 1500 random ones.
 Every difference that it found is covered by an entry of this file. After most of these differences the machines are in different states, and
 the rest of the program is not compared. So 278,654 of the 342,545 steps of `stepStage3` were compared, and 250,341 of the 340,717 of `SocCore`.
-They were equal.
+They were equal. The job `compare-with-sail` in `ci-silicon.yml` repeats this run on every change of the models or of the kernel images.
 
 - The first runs found DEV-ISA-024, DEV-ISA-025 and DEV-ISA-026, that DEV-ISA-007 and DEV-ISA-017 also apply to CSRs of `SocCore`, and that
   DEV-ISA-019 also applies to PMP.

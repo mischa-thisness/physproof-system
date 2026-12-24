@@ -10,8 +10,7 @@ Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.p
 
 - **Done so far:** jumps to addresses that are not a multiple of 4 (005b), CSRs that do not exist (part of 008), reserved bits of page-table entries and of `pmpcfg` (002 to 004), reserved `fence` words (006), illegal values in CSRs (017), the interrupt bits and `MPRV` in traps and returns (026), the memory and trap bits of `mstatus` (007), `mscratch` and `FIOM` (008), the whole M extension (013), the S-mode CSRs and `sret` (014), a trap with `mtvec = 0` (016), the counters (018), and `mtval` of misaligned accesses (024). The older walker keeps its difference on purpose; the vault theorem now also holds for a strict translation with `A`, `D` and `MXR` (023).
 - **Next:** no entry has the status `open` any more. What is left are things the model leaves out on purpose: interrupts (015), delegated traps, a TLB (step 4), and the smaller machine `stepSecure`, which is not compared with the simulator itself (020). Interrupts and delegation are worth adding when a kernel image uses them.
-- **CI:** the comparison runs only where the simulator is installed. A CI job would download a pinned binary of 3.2 MB from the releases of `riscv/sail-riscv`. That is the owner's decision.
-- **Done when:** the comparison runs in CI, so that a new difference fails a pull request.
+- **CI (done on 2026-12-24):** the job `compare-with-sail` in `ci-silicon.yml` downloads a pinned release of the simulator (3.2 MB) and runs the comparison, so a new difference fails a pull request.
 - **Cost:** local CPU, about a minute per run. A change of `stepStage3` means that the kernel proofs have to be rebuilt.
 
 ## 2. Isolation of the two domains on the machine

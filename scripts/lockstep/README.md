@@ -134,7 +134,8 @@ something. Behind the reason there can be totals of the form `<name>=<value>`; t
 ## Comparing with the official Sail model
 
 The simulator that is built from the [official Sail model](https://github.com/riscv/sail-riscv) can be a fifth machine. It is not part of
-this repository, and CI does not run it.
+this repository. The job `compare-with-sail` in `.github/workflows/ci-silicon.yml` downloads it, checks its SHA-256, and runs the first two
+commands below without network access. To do the same on your computer:
 
 1. Download `sail-riscv-Linux-x86_64.tar.gz` of release 0.17.1 (3.2 MB) and compare its SHA-256 with
    `840cc6e51834ad9ef2906bb96f948aee6d5e18ddbe6d40fc30310c58b9d8893d`.

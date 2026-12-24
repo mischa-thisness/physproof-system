@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (CI compares the machine models with the official Sail model)
+- **New job `compare-with-sail` (`.github/workflows/ci-silicon.yml`, `TRUST.md`, `isa/DEVIATIONS.md`, `docs/ROADMAP.md`, `scripts/lockstep/README.md` — 2026-12-24):**
+  - It downloads release 0.17.1 of the simulator from `riscv/sail-riscv` (3.2 MB) and stops if the SHA-256 is not the pinned one. Then it runs the 12 kernel images and the programs of the lockstep test on `stepStage3`, `SocCore` and the simulator. A difference that `isa/DEVIATIONS.md` does not list fails the job. Until now this comparison only ran by hand.
+  - The simulator is a program from another project. So the job has no secrets, is separate from the one that publishes results, and runs the simulator without network access.
+
 ### Fixed (publishing cannot take proofs of other repositories off the site)
 - **Only the entries of this repository are published (`scripts/export_proofs.py`, `scripts/publish_release.py`, `scripts/check.py`, `.github/workflows/ci-proofs.yml`, `AGENTS.md`, `README.md`, `TRUST.md` — 2026-12-23):**
   - The export copied the public list of proofs and added its own closures, and a later job uploaded the result as the complete list. A proof that a release of `physproof-live` had added in between would have vanished from the site. No case is known in which this happened.

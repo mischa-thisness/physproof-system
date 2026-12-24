@@ -244,6 +244,73 @@ jobs:
             silicon/rtl/physproof_soc.v
             silicon/crates/soc-wasm/target/wasm32-unknown-unknown/release/physproof_soc_wasm.wasm
 
+  # A separate job, because it runs a downloaded program: there are no secrets here, and the program gets no network.
+  compare-with-sail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # A new version needs a look at the rules in scripts/lockstep/compare.py. scripts/lockstep/README.md names the same file.
+      SAIL_ARCHIVE: https://github.com/riscv/sail-riscv/releases/download/0.17.1/sail-riscv-Linux-x86_64.tar.gz
+      SAIL_SHA256: 840cc6e51834ad9ef2906bb96f948aee6d5e18ddbe6d40fc30310c58b9d8893d
+    steps:
+      - name: Checkout physproof-system
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      # `verify-silicon` saves this cache.
+      - name: Restore Lean 4 toolchain & Lake build artifacts
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.elan
+            isa/.lake
+            os/.lake
+            silicon/.lake
+            integration/.lake
+          key: physproof-silicon-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
+          restore-keys: |
+            physproof-silicon-${{ runner.os }}-
+
+      - name: Install Lean 4 (elan) & bubblewrap, and check that programs can run without network
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(tr -d '\r\n' < lean-toolchain)"
+          if ! command -v bwrap >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-net --ro-bind / / -- true
+
+      - name: Download the simulator of the official Sail model and check its SHA-256
+        run: |
+          curl -fsSL --retry 3 --proto '=https' -o "$RUNNER_TEMP/sail.tar.gz" "$SAIL_ARCHIVE"
+          echo "$SAIL_SHA256  $RUNNER_TEMP/sail.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/sail"
+          tar -xzf "$RUNNER_TEMP/sail.tar.gz" -C "$RUNNER_TEMP/sail" --strip-components=1
+
+      # scripts/lockstep/README.md explains the output. isa/DEVIATIONS.md lists the differences that are accepted.
+      - name: Compare the Lean models with the simulator, on the kernel images and on the programs of the lockstep test
+        run: |
+          SAIL="$RUNNER_TEMP/sail/bin/sail_riscv_sim"
+          (cd silicon && bash ../scripts/run_bwrap_lake.sh lake build lockstep_trace)
+          bash scripts/run_bwrap_lake.sh python3 scripts/lockstep/lockstep.py roms --sail "$SAIL"
+          bash scripts/run_bwrap_lake.sh python3 scripts/lockstep/lockstep.py run --sail "$SAIL"
+
+      - name: Upload the programs on which the models differ
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lockstep-programs-sail
+          path: build/check/lockstep/*.txt
+          if-no-files-found: ignore
+
   sky130-librelane:
     name: SKY130A Physical Silicon Loop (LibreLane 3.0.17 -> GDSII + PPLS)
     needs: [verify-silicon]
