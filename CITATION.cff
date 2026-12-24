@@ -14,7 +14,8 @@ repository-artifact: "https://github.com/mischa-thisness/physproof-system/releas
 url: "https://physproof.thisness.us/#soc"
 license: MIT
 license-url: "https://github.com/mischa-thisness/physproof-system/blob/main/LICENSE"
-date-released: 2026-12-23
+version: "0.9.0"
+date-released: 2026-12-20
 identifiers:
   - type: url
     value: "https://github.com/mischa-thisness/physproof-system"
@@ -115,9 +116,10 @@ abstract: >-
   are independently verified by native and single-threaded browser nanoda_lib
   0.4.33 (3-axis kernel.wasm gate, arithmetic_gate.py primitive and overflow
   checks), con-ron, con-leche, and non-Lean co-anchors (Ethos, Carcara,
-  mm0-c, cake_lpr). Built collaboratively by M-Gemini (Mischa directing
-  architecture, security contracts, and hardware signoff, with Gemini via
-  Google Antigravity strictly outside every formal verification TCB).
+  mm0-c, cake_lpr). Made by Mischa with AI models: Gemini
+  (through Google Antigravity) and Claude (through Claude Code) draft code,
+  proofs and documentation under Mischa's direction, strictly outside every
+  formal verification TCB.
 references:
   - type: software
     title: "PhysProof: Machine-Checked Mathematical Physics, Quantum Information, Operator Theory, and Computational Metatheory in Lean 4"
