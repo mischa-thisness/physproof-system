@@ -48,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_r2:
-        description: "Publish the verified .ndjson.gz closures + merged proofs/manifest.json to R2"
+        description: "Publish the verified .ndjson.gz closures and their entries in /proofs.json to R2"
         type: boolean
         default: true
       publish_release:
@@ -121,16 +121,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Export, native + 1T kernel.wasm 3-axis gate (zero-secret elaboration)
-        env:
-          PHYSPROOF_SYNC_URL: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
         run: |
           node --version
           python3 scripts/check_trust_surface.py --self-test
           python3 scripts/ndjson_signature_gate.py --self-test
           python3 scripts/test_export_proofs_gate.py
           python3 scripts/test_publish_release.py
-          PHYSPROOF_SYNC_URL="${PHYSPROOF_SYNC_URL%/}"
-          export PHYSPROOF_SYNC_URL
           for pkg in isa os silicon integration; do
             (cd "$pkg" && bash ../scripts/run_bwrap_lake.sh lake build)
           done
@@ -144,7 +140,6 @@ jobs:
           path: |
             build/proofs/*.ndjson.gz
             build/proofs/system-proofs.json
-            build/proofs/proofs.json
             build/proofs/wasm-gate-report.json
             build/proofs/SHA256SUMS.txt
 

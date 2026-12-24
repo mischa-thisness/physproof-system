@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (publishing cannot take proofs of other repositories off the site)
+- **Only the entries of this repository are published (`scripts/export_proofs.py`, `scripts/publish_release.py`, `scripts/check.py`, `.github/workflows/ci-proofs.yml`, `AGENTS.md`, `README.md`, `TRUST.md` — 2026-12-23):**
+  - The export copied the public list of proofs and added its own closures, and a later job uploaded the result as the complete list. A proof that a release of `physproof-live` had added in between would have vanished from the site. No case is known in which this happened.
+  - Now `--publish` and `--publish-only` send `system-proofs.json` under the name `proofs/entries.json`, and the Worker of `physproof-live` merges these entries into the list. An older Worker refuses this name and leaves the list as it is, and the log then shows its answer.
+  - The export no longer reads the public list, so it also works while the site cannot be reached. The merged `proofs.json` is gone from its results and from future GitHub releases, and so are the options `--merge-manifest`, `--write-manifest` and `--no-merge`.
+  - A closure that is no longer exported stays on the site until someone removes it there by name. `AGENTS.md` of `physproof-live` says how.
+  - `--publish` checks the results once more before the upload, as `--publish-only` does. Together with a selection (`--keys`), it stops before the export and not after it.
+- **Tests (`scripts/test_export_proofs_gate.py`, `scripts/test_publish_release.py` — 2026-12-23):** an export must not contact the site, and a publication must send exactly the closures of this repository and their entries.
+
 ### Security / Fixed (`vm-pcbm-auth` PCA1 Ed25519 Header Binding, Guard Hardening & Doc Parity — 2026-12-23)
 - **P0 Security Fix — `vm-pcbm-auth` Ed25519 PCA1 Header Binding (`metal/tcb/vm-pcbm-auth/src/lib.rs`, `metal/tcb/vm-pcbm-auth/tests/pcbm_auth.rs`, `metal/integration/vm-integration/tests/bare_metal_flight.rs`):**
   - Updated `verify_authenticated_pcbm` so detached Ed25519 verification binds the domain-separated transcript `PCA1_ED25519_DOMAIN (b"PCA1-ED25519-v1\0") || pca1_hdr[..16] (magic, version, flags, key_id) || raw_pcbm` via `build_pca1_header`, `ed25519_signing_chunks`, and `encode_ed25519_transcript_into` (preserving `#![no_std]`, `#![forbid(unsafe_code)]`, `0` external dependencies, and `< 2,500` Stage-0 TCB SLOC headroom).

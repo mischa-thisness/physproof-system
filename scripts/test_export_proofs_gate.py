@@ -218,10 +218,8 @@ class WasmThreeAxisGateTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            (d / "proofs.json").write_text(
-                json.dumps({"schema": "ppl-proofs-v1", "proofs": [{"key": k} for k in keys]}),
-                encoding="utf-8",
-            )
+            entries = json.dumps({"proof_count": 2, "proofs": [{"key": k} for k in keys]})
+            (d / "system-proofs.json").write_text(entries, encoding="utf-8")
 
             uploaded: list[str] = []
 
@@ -230,10 +228,20 @@ class WasmThreeAxisGateTests(unittest.TestCase):
 
             rc = ep.publish_verified_dir(d, "https://example.invalid", "tok", put_fn=fake_put, expected_keys=keys)
             self.assertEqual(rc, 0)
-            self.assertEqual(uploaded, ["proofs/k1.ndjson.gz", "proofs/k2.ndjson.gz", "proofs/manifest.json"])
+            self.assertEqual(uploaded, ["proofs/k1.ndjson.gz", "proofs/k2.ndjson.gz", "proofs/entries.json"])
+
+            # Entries of other proofs, a wrong count or no list at all -> must fail closed before any PUT
+            uploaded.clear()
+            for wrong in (entries.replace("k2", "k3"), entries.replace('"proof_count": 2', '"proof_count": 3'), None):
+                (d / "system-proofs.json").unlink()
+                if wrong:
+                    (d / "system-proofs.json").write_text(wrong, encoding="utf-8")
+                with self.subTest(wrong), self.assertRaisesRegex(RuntimeError, "exactly the 2" if wrong else "Missing .*system-proofs.json"):
+                    ep.publish_verified_dir(d, "https://example.invalid", "tok", put_fn=fake_put, expected_keys=keys)
+            self.assertEqual(uploaded, [])
+            (d / "system-proofs.json").write_text(entries, encoding="utf-8")
 
             # Tamper artifact bytes -> SHA-256 mismatch must fail closed before any PUT
-            uploaded.clear()
             (d / "k1.ndjson.gz").write_bytes(b"TAMPERED")
             with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
                 ep.publish_verified_dir(d, "https://example.invalid", "tok", put_fn=fake_put, expected_keys=keys)
@@ -281,36 +289,15 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             nsg.resolve_entry_tier({}, "bogus_tier")
 
-    def test_cmos0_reconciliation_no_duplicates_and_metadata_preserved(self) -> None:
-        import json
-        import tempfile
-
-        fake_base = [{"key": f"pp_{i:02d}", "tier": "PhysProof"} for i in range(46)]
-        fake_manifest_proofs = (
-            fake_base
-            + [{"key": s["key"], "tier": s["tier"]} for s in ep.SYSTEM_PROOFS]
-        )
-        with tempfile.TemporaryDirectory() as td:
-            mp = pathlib.Path(td) / "proofs.json"
-            mp.write_text(json.dumps({"schema": "ppl-proofs-v1", "proofs": fake_manifest_proofs}), encoding="utf-8")
-            loaded = ep.load_base_physproof_entries(mp, "https://example.invalid")
-            self.assertEqual(len(loaded), 46)
-            self.assertFalse(any(p["key"].startswith("cmos0_") for p in loaded))
-
-            exported = [
-                ep.build_exported_entry(s, 1000, 5000, ep.resolve_entry_tier(s))
-                for s in ep.SYSTEM_PROOFS
-            ]
-            merged = ep.canonicalize_merged_proofs(loaded, exported)
-            self.assertEqual(len(merged), 90)
-            self.assertEqual(len({p["key"] for p in merged}), 90)
-            # Deterministic order: [46 PhysProof] + [6 cmos0_*] + [38 system incl. 3 PP-0260 pure-CIC_0]
-            self.assertTrue(all(p["key"].startswith("pp_") for p in merged[:46]))
-            self.assertTrue(all(p["key"].startswith("cmos0_") for p in merged[46:52]))
-            self.assertTrue(all(p["key"].startswith(("leanos_", "soc_", "system_")) for p in merged[52:]))
-            for p in merged[46:55]:
-                self.assertIs(p.get("zero_axioms"), True)
-                self.assertEqual(p.get("wasm_profile"), "mobile_instant")
+    def test_entries_of_axiom_free_closures_say_so(self) -> None:
+        entries = [ep.build_exported_entry(s, 1000, 5000, ep.resolve_entry_tier(s)) for s in ep.SYSTEM_PROOFS]
+        self.assertEqual(len({p["key"] for p in entries}), len(ep.SYSTEM_PROOFS))
+        # [6 cmos0_*] + [3 PP-0260 pure-CIC_0] + [the others]
+        self.assertTrue(all(p["key"].startswith("cmos0_") for p in entries[:6]))
+        self.assertTrue(all(p["key"].startswith(("leanos_", "soc_", "system_")) for p in entries[6:]))
+        for p in entries[:9]:
+            self.assertIs(p.get("zero_axioms"), True)
+            self.assertEqual(p.get("wasm_profile"), "mobile_instant")
 
     def test_zero_axiom_six_conjunct_report_validation(self) -> None:
         clean_rep = {
@@ -587,28 +574,22 @@ class ArithmeticGateTests(unittest.TestCase):
         with self._export(*options, "--publish"), self.assertRaisesRegex(SystemExit, "--no-pin-check"):
             ep.main()
 
-    def test_export_without_pins_or_merge_cannot_be_published_later(self) -> None:
-        def passed(tasks: list[tuple], _: object) -> dict[str, dict]:
-            return {key: {"gz_sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for key, path, *_ in tasks}
+    @staticmethod
+    def _passed(tasks: list[tuple], _: object) -> dict[str, dict]:
+        """What the arithmetic gate returns if every closure passes."""
+        return {key: {"gz_sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for key, path, *_ in tasks}
 
+    def test_export_without_pins_cannot_be_published_later(self) -> None:
         pins = self.dir / "pins.json"
         pins.write_text('{"proofs": {}}', encoding="utf-8")
-        merged = '{"schema": "ppl-proofs-v1", "proofs": []}'
-        with mock.patch.object(ag, "check_closures", side_effect=passed):
+        with mock.patch.object(ag, "check_closures", side_effect=self._passed):
             with self._export() as out:
                 self.assertEqual(ep.main(), 0)
-            (out / "proofs.json").write_text(merged, encoding="utf-8")
             ep.verify_export_dir(out, list(self.KEYS))
 
             with self._export("--signature-pins", str(pins), "--no-pin-check") as out:
                 self.assertEqual(ep.main(), 0)
-            (out / "proofs.json").write_text(merged, encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "signature pins were not checked"):
-                ep.verify_export_dir(out, list(self.KEYS))
-
-            with self._export("--no-merge") as out:
-                self.assertEqual(ep.main(), 0)
-            with self.assertRaisesRegex(RuntimeError, "Missing .*proofs.json"):  # the one of the export before
                 ep.verify_export_dir(out, list(self.KEYS))
 
     def test_time_over_the_limit_is_measured_again(self) -> None:
@@ -626,38 +607,42 @@ class ArithmeticGateTests(unittest.TestCase):
                 self.assertEqual([row["verify_ms_samples"] for row in rows], samples)
                 self.assertEqual([row["verify_ms"] for row in rows], [min(s) for s in samples])
 
-    def test_export_stops_without_the_public_list(self) -> None:
+    def test_only_own_entries_are_published(self) -> None:
+        """Other repositories add proofs to the same list, so from here it must neither be read nor uploaded as a whole."""
         ours = [spec for spec in ep.SYSTEM_PROOFS if spec["key"] in self.KEYS]
-        theirs = [{"key": "grid_exists_flip"}, {"key": "it_from_bit_gap"}]
-        useless = {
-            "unreachable": urllib.error.URLError("refused"),
-            "not JSON": io.BytesIO(b"<html>"),
-            "not a list": io.BytesIO(b"[]"),
-            "empty": io.BytesIO(b'{"proofs": []}'),
-            "only our own": io.BytesIO(json.dumps({"proofs": ours}).encode("utf-8")),
-        }
-        complete = io.BytesIO(json.dumps({"proofs": theirs + ours}).encode("utf-8"))
         with (
-            self._export("--endpoint", "https://example.invalid/") as out,
-            mock.patch.object(ep, "SYSTEM_PROOFS", ours),
-            mock.patch.object(ag, "check_closures", return_value={key: {} for key in self.KEYS}),
-            mock.patch.object(ep.urllib.request, "urlopen", side_effect=[*useless.values(), complete]),
+            mock.patch.object(ag, "check_closures", side_effect=self._passed),
+            mock.patch.object(ep.urllib.request, "urlopen") as site,
+            mock.patch.dict(os.environ, {"PHYSPROOF_SYNC_TOKEN": "tok"}),
         ):
-            out.mkdir()
-            for case in useless:
-                (out / "proofs.json").write_text("the list of an earlier export", encoding="utf-8")
-                with self.subTest(case):
-                    with self.assertRaisesRegex(SystemExit, "example.invalid/proofs.json.*--merge-manifest"):
-                        ep.main()
-                    self.assertFalse((out / "proofs.json").exists())
-            self.assertEqual(ep.main(), 0)
-        merged = json.loads((out / "proofs.json").read_text(encoding="utf-8"))["proofs"]
-        self.assertEqual([entry["key"] for entry in merged], ["grid_exists_flip", "it_from_bit_gap", *self.KEYS])
+            with self._export() as out:
+                self.assertEqual(ep.main(), 0)
+            site.assert_not_called()
+            with self._export("--publish"), self.assertRaisesRegex(SystemExit, f"all {len(ep.SYSTEM_PROOFS)} "):  # not just two
+                ep.main()
+            site.assert_not_called()
+            for option in ("--publish", "--publish-only"):  # the workflow uses the second one, on the folder of an earlier job
+                site.reset_mock()
+                with self.subTest(option), self._export(option), mock.patch.object(ep, "SYSTEM_PROOFS", ours):
+                    self.assertEqual(ep.main(), 0)
+                    self.assertEqual(ep.subprocess.run.called, option == "--publish")
+                    uploads = {request.get_header("X-physproof-file"): request for (request,), _ in site.call_args_list}
+                    self.assertEqual([*uploads], [*(f"proofs/{key}.ndjson.gz" for key in self.KEYS), "proofs/entries.json"])
+                    self.assertEqual({request.get_method() for request in uploads.values()}, {"PUT"})
+                    entries = uploads["proofs/entries.json"].data
+                    self.assertEqual(entries, (out / "system-proofs.json").read_bytes())
+                    self.assertEqual([entry["key"] for entry in json.loads(entries)["proofs"]], list(self.KEYS))
+
+    def test_refused_upload_says_why(self) -> None:
+        answer = urllib.error.HTTPError("https://example.invalid/", 400, "Bad Request", None, io.BytesIO(b'{"error":"invalid_file_param"}'))
+        with mock.patch.object(ep.urllib.request, "urlopen", side_effect=answer):
+            with self.assertRaisesRegex(RuntimeError, "refused proofs/entries.json: HTTP 400 .*invalid_file_param"):
+                ep.put_r2("https://example.invalid", "tok", "proofs/entries.json", b"{}", "application/json")
 
     def test_publish_needs_a_result_for_the_same_bytes(self) -> None:
         digest = hashlib.sha256(self._gz("k1.ndjson.gz", "closure").read_bytes()).hexdigest()
         (self.dir / "SHA256SUMS.txt").write_text(f"{digest}  k1.ndjson.gz\n", encoding="utf-8")
-        (self.dir / "proofs.json").write_text('{"schema": "ppl-proofs-v1", "proofs": []}', encoding="utf-8")
+        (self.dir / "system-proofs.json").write_text('{"proof_count": 1, "proofs": [{"key": "k1"}]}', encoding="utf-8")
         put = mock.Mock()
 
         def publish(**arithmetic: object) -> int:

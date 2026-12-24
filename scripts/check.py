@@ -244,7 +244,7 @@ CHECKS: list[Check] = [
     Check(
         "proof-export",
         "export the headline proofs and check them with nanoda, native and in Wasm",
-        (py("scripts/export_proofs.py", "--skip-build", "--no-merge", "--out-dir", str(LOG_DIR / "proofs")),),
+        (py("scripts/export_proofs.py", "--skip-build", "--out-dir", str(LOG_DIR / "proofs")),),
         needs=("lake", "cargo", "node", f"Rust target {WASM}"),
         after=("lean-integration",),
     ),

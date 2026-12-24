@@ -6,8 +6,8 @@ Lean v4.37.0's built-in `leanexport` (`lean4export 3.1.0` NDJSON format), indepe
 typechecks EVERY single closure with upstream `nanoda_lib 0.4.33` (`scripts/nanoda-verify` + 1T `kernel.wasm`),
 compresses deterministically (`mtime=0`, gzip level 9), checks that no closure redefines the arithmetic which
 the kernel computes natively (`arithmetic_gate.py`), writes `system-proofs.json` and `SHA256SUMS.txt`, and
-optionally publishes verified closures + merged `proofs/manifest.json`
-directly to `physproof.thisness.us` R2.
+optionally publishes the verified closures and their entries in the list of proofs to `physproof.thisness.us`.
+Other repositories add proofs to the same list, so the site merges the entries, and this script never sends a whole list.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -722,13 +723,13 @@ def put_r2(endpoint: str, token: str, target_file: str, data: bytes, content_typ
             "User-Agent": USER_AGENT,
         },
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        body = resp.read().decode("utf-8", errors="replace")
-        print(f"  [R2 PUT] {target_file} ({len(data)} B) -> {resp.status} {body}", flush=True)
-
-
-SYSTEM_KEY_PREFIXES = ("leanos_", "soc_", "system_", "cmos0_")
-SYSTEM_EXPORTED_KEYS = frozenset(p["key"] for p in SYSTEM_PROOFS)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            print(f"  [R2 PUT] {target_file} ({len(data)} B) -> {resp.status} {body}", flush=True)
+    except urllib.error.HTTPError as exc:
+        reason = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"The site refused {target_file}: HTTP {exc.code} {reason}") from exc
 
 
 def build_exported_entry(
@@ -756,66 +757,8 @@ def build_exported_entry(
     return entry
 
 
-def canonicalize_merged_proofs(
-    base_entries: list[dict[str, Any]],
-    exported_entries: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Deterministically order merged proofs as [PhysProof] + [cmos0_*] + [system] with 0 duplicates."""
-    seen: set[str] = set()
-    clean_base: list[dict[str, Any]] = []
-    exported_keys = {str(p.get("key", "")) for p in exported_entries} | SYSTEM_EXPORTED_KEYS
-    for p in base_entries:
-        k = str(p.get("key", ""))
-        if not k or k in exported_keys or k in seen:
-            continue
-        seen.add(k)
-        clean_base.append(p)
-    cmos_entries: list[dict[str, Any]] = []
-    other_sys: list[dict[str, Any]] = []
-    for p in exported_entries:
-        k = str(p.get("key", ""))
-        if not k or k in seen:
-            continue
-        seen.add(k)
-        if k.startswith("cmos0_"):
-            cmos_entries.append(p)
-        else:
-            other_sys.append(p)
-    return clean_base + cmos_entries + other_sys
-
-
-def load_base_physproof_entries(merge_manifest: pathlib.Path | None, endpoint: str) -> list[dict[str, Any]]:
-    """The PhysProof entries of `merge_manifest`, or else of the public list.
-
-    Raises if there are none: publishing replaces the public list, and what is missing here would vanish from it.
-    """
-    if merge_manifest and merge_manifest.is_file():
-        doc = json.loads(merge_manifest.read_text(encoding="utf-8"))
-        entries = [p for p in doc.get("proofs", []) if p.get("key") not in SYSTEM_EXPORTED_KEYS]
-        if entries:
-            return entries
-    try:
-        req = urllib.request.Request(
-            f"{endpoint.rstrip('/')}/proofs.json?nocache=1",
-            headers={"User-Agent": USER_AGENT},
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            doc = json.loads(resp.read().decode("utf-8"))
-        entries = [p for p in doc.get("proofs", []) if p.get("key") not in SYSTEM_EXPORTED_KEYS]
-        if entries:
-            return entries
-        reason = "it has no PhysProof entries"
-    except Exception as exc:
-        reason = repr(exc)
-    raise RuntimeError(
-        f"Could not load the public list of proofs from {endpoint.rstrip('/')}/proofs.json: {reason}. "
-        "Without it, publishing would take the PhysProof proofs off the site. "
-        "Export again later, or pass a copy of the list with --merge-manifest"
-    )
-
-
 def verify_export_dir(out_dir: pathlib.Path, keys: list[str]) -> dict[str, Any]:
-    """Check a directory of exported closures and return its `proofs.json`.
+    """Check a directory of exported closures and return its `system-proofs.json`.
 
     Raises unless
       1. `SHA256SUMS.txt` exists, covers every expected system proof key, and matches
@@ -823,7 +766,7 @@ def verify_export_dir(out_dir: pathlib.Path, keys: list[str]) -> dict[str, Any]:
       2. `wasm-gate-report.json` exists, has `passed == True`, `failures == []`, and
          covers every expected proof key with status in `{"PASS", "WARN"}`. Its arithmetic
          gate result must name the same SHA-256, so it was reached for these very bytes.
-      3. `proofs.json` exists and parses cleanly as a `ppl-proofs-v1` manifest.
+      3. `system-proofs.json` exists and lists exactly the expected proof keys.
     """
     sums_path = out_dir / "SHA256SUMS.txt"
     if not sums_path.is_file():
@@ -863,13 +806,14 @@ def verify_export_dir(out_dir: pathlib.Path, keys: list[str]) -> dict[str, Any]:
         if (row.get("arithmetic") or {}).get("gz_sha256") != recorded_sums[f"{key}.ndjson.gz"]:
             raise RuntimeError(f"Refusing to publish: {key} has not passed the arithmetic gate in this version")
 
-    manifest_path = out_dir / "proofs.json"
+    manifest_path = out_dir / "system-proofs.json"
     if not manifest_path.is_file():
         raise RuntimeError(f"Missing {manifest_path}")
-    manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest_doc.get("schema") != "ppl-proofs-v1" or not isinstance(manifest_doc.get("proofs"), list):
-        raise RuntimeError("Invalid proofs.json manifest schema")
-    return manifest_doc
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    listed = [entry["key"] for entry in manifest["proofs"]]
+    if listed != keys or manifest["proof_count"] != len(keys):
+        raise RuntimeError(f"system-proofs.json lists {len(listed)} closures, expected exactly the {len(keys)} of SYSTEM_PROOFS")
+    return manifest
 
 
 def publish_verified_dir(
@@ -880,23 +824,19 @@ def publish_verified_dir(
     put_fn: Any = put_r2,
     expected_keys: list[str] | None = None,
 ) -> int:
-    """Publish pre-verified `.ndjson.gz` closures + `proofs.json` without running Lean."""
+    """Publish pre-verified `.ndjson.gz` closures and their entries in the list of proofs without running Lean."""
     token = token.strip()
     if not token:
-        raise RuntimeError("--publish-only requires PHYSPROOF_SYNC_TOKEN")
+        raise RuntimeError("Publishing requires PHYSPROOF_SYNC_TOKEN")
     keys = expected_keys if expected_keys is not None else [p["key"] for p in SYSTEM_PROOFS]
-    manifest_doc = verify_export_dir(out_dir, keys)
+    verify_export_dir(out_dir, keys)
 
     for key in keys:
         gz_bytes = (out_dir / f"{key}.ndjson.gz").read_bytes()
         put_fn(endpoint, token, f"proofs/{key}.ndjson.gz", gz_bytes, "application/gzip")
-    manifest_bytes = (out_dir / "proofs.json").read_bytes()
-    put_fn(endpoint, token, "proofs/manifest.json", manifest_bytes, "application/json; charset=utf-8")
-    print(
-        f"[PUBLISH-ONLY] Verified SHA-256 + Wasm gate & synced {len(keys)} proof closures + "
-        f"{len(manifest_doc['proofs'])}-proof proofs/manifest.json to R2.",
-        flush=True,
-    )
+    entries = (out_dir / "system-proofs.json").read_bytes()
+    put_fn(endpoint, token, "proofs/entries.json", entries, "application/json; charset=utf-8")
+    print(f"[PUBLISH] Verified SHA-256 + Wasm gate & synced {len(keys)} proof closures and their entries to R2.", flush=True)
     return 0
 
 
@@ -909,11 +849,8 @@ def main() -> int:
     ap.add_argument("--wasm-path", type=pathlib.Path, default=None, help="Optional prebuilt nanoda_lib 0.4.33 kernel.wasm binary")
     ap.add_argument("--wasm-max-ms", type=float, default=WASM_TIME_MAX_MS, help="Override 1T Wasm verify ceiling in ms (default: 5000)")
     ap.add_argument("--summary-md", type=pathlib.Path, default=None, help="Optional Markdown file to append 3-axis telemetry table (also auto-appends to $GITHUB_STEP_SUMMARY)")
-    ap.add_argument("--merge-manifest", type=pathlib.Path, default=None, help="Existing proofs.json to merge with (writes merged proofs.json to --out-dir and updates --write-manifest if set)")
     ap.add_argument("--jobs", type=int, default=4, help="Closures to export and natively verify at a time (default: 4)")
-    ap.add_argument("--no-merge", action="store_true", help="Do not write the merged proofs.json, which reads the list of PhysProof closures from --endpoint")
-    ap.add_argument("--write-manifest", type=pathlib.Path, default=None, help="Optional path to write merged proofs.json (e.g. ../physproof-live/public/data/proofs.json)")
-    ap.add_argument("--publish", action="store_true", help="PUT all verified closures + merged proofs/manifest.json to R2 (blocked if 3-axis Wasm gate fails)")
+    ap.add_argument("--publish", action="store_true", help="PUT all verified closures and their entries in the list of proofs to R2 (blocked if 3-axis Wasm gate fails)")
     ap.add_argument("--publish-only", action="store_true", help="Verify SHA256SUMS.txt & wasm-gate-report.json in --out-dir and publish to R2 with zero Lean/Lake execution (isolated CI job)")
     ap.add_argument("--signature-pins", type=pathlib.Path, default=REPO_ROOT / "scripts" / "headline_signature_pins.json", help="Canonical Layer 1 NDJSON target-type SHA-256 pin file")
     ap.add_argument(
@@ -930,18 +867,19 @@ def main() -> int:
     ap.add_argument("--endpoint", default=os.environ.get("PHYSPROOF_SYNC_URL", DEFAULT_ENDPOINT))
     args = ap.parse_args()
 
-    if args.publish_only:
-        token = (os.environ.get("PHYSPROOF_SYNC_TOKEN") or os.environ.get("SYNC_TOKEN") or "").strip()
+    def publish() -> int:
+        token = os.environ.get("PHYSPROOF_SYNC_TOKEN") or os.environ.get("SYNC_TOKEN") or ""
         try:
             return publish_verified_dir(args.out_dir, args.endpoint, token)
         except Exception as exc:
             raise SystemExit(f"ERROR: {exc}") from exc
 
+    if args.publish_only:
+        return publish()
+
     if args.publish and args.skip_wasm_gate:
         raise SystemExit("ERROR: --publish cannot be combined with --skip-wasm-gate (3-axis Wasm gate is mandatory for R2 publish)")
 
-    if args.publish and args.no_merge:
-        raise SystemExit("ERROR: --publish needs the merged proofs.json; leave out --no-merge")
     if args.publish and args.no_pin_check:
         raise SystemExit("ERROR: --publish cannot be combined with --no-pin-check")
 
@@ -958,6 +896,8 @@ def main() -> int:
         if len(selected) != len(want):
             missing = sorted(want - {p["key"] for p in selected})
             raise SystemExit(f"Unknown proof key(s): {missing}")
+    if args.publish and len(selected) != len(SYSTEM_PROOFS):
+        raise SystemExit(f"ERROR: --publish requires exporting all {len(SYSTEM_PROOFS)} system proofs")
 
     if not args.skip_build:
         for pkg in ("isa", "os", "silicon", "integration"):
@@ -1181,51 +1121,10 @@ def main() -> int:
                 print(f"  - {msg}", file=sys.stderr)
             return 1
 
-    # Build merged manifest when all system closures were exported.
-    merged_manifest: dict[str, Any] | None = None
-    if len(exported_entries) == len(SYSTEM_PROOFS) and not args.no_merge:
-        try:
-            base_entries = load_base_physproof_entries(args.merge_manifest, args.endpoint)
-        except RuntimeError as exc:
-            # A list from an earlier export must not be published with the closures of this one.
-            (args.out_dir / "proofs.json").unlink(missing_ok=True)
-            raise SystemExit(f"ERROR: {exc}") from exc
-        merged_manifest = {
-            "schema": "ppl-proofs-v1",
-            "engine": "nanoda_lib 0.4.33 (wasm32)",
-            "exporter": f"lean4export 3.1.0 (Lean {toolchain})",
-            "proofs": canonicalize_merged_proofs(base_entries, exported_entries),
-        }
-        merged_txt = json.dumps(merged_manifest, indent=2) + "\n"
-        (args.out_dir / "proofs.json").write_text(merged_txt, encoding="utf-8")
-        if args.write_manifest:
-            args.write_manifest.write_text(merged_txt, encoding="utf-8")
-            print(f"[manifest] Updated {args.write_manifest} ({len(merged_manifest['proofs'])} total proofs)", flush=True)
-    elif args.no_merge:
-        # A merged manifest that is already here belongs to an earlier export.
-        (args.out_dir / "proofs.json").unlink(missing_ok=True)
-
     print(f"[DONE] Exported & verified {len(exported_entries)}/{len(selected)} closures in {round(time.monotonic() - t_all, 1)}s", flush=True)
 
     if args.publish:
-        token = (os.environ.get("PHYSPROOF_SYNC_TOKEN") or os.environ.get("SYNC_TOKEN") or "").strip()
-        if not token:
-            raise SystemExit("ERROR: --publish requires PHYSPROOF_SYNC_TOKEN")
-        if merged_manifest is None:
-            raise SystemExit(f"ERROR: --publish requires exporting all {len(SYSTEM_PROOFS)} system proofs")
-        for entry in exported_entries:
-            key = entry["key"]
-            gz_bytes = (args.out_dir / f"{key}.ndjson.gz").read_bytes()
-            put_r2(args.endpoint, token, f"proofs/{key}.ndjson.gz", gz_bytes, "application/gzip")
-        put_r2(
-            args.endpoint,
-            token,
-            "proofs/manifest.json",
-            (args.out_dir / "proofs.json").read_bytes(),
-            "application/json; charset=utf-8",
-        )
-        print(f"[PUBLISH] All {len(SYSTEM_PROOFS)} proof closures + {len(merged_manifest['proofs'])}-proof proofs/manifest.json synced to R2.", flush=True)
-
+        return publish()
     return 0
 
 

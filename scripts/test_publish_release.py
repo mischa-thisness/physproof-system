@@ -41,7 +41,6 @@ class PublishReleaseTests(unittest.TestCase):
             rows.append({"key": spec["key"], "status": "PASS", "arithmetic": {"gz_sha256": digest}})
         (self.assets / "SHA256SUMS.txt").write_text("".join(sums), encoding="utf-8")
         self.write("wasm-gate-report.json", {"passed": True, "failures": [], "proofs": rows})
-        self.write("proofs.json", {"schema": "ppl-proofs-v1", "proofs": SPECS})
         self.manifest = {"engine": "nanoda", "exporter": "lean4export 3.1.0 (Lean v9.8.7)", "proof_count": 2, "proofs": SPECS}
         self.write("system-proofs.json", self.manifest)
         for patch in (mock.patch.object(ep, "SYSTEM_PROOFS", SPECS), mock.patch.object(ep, "REPO_ROOT", root)):
