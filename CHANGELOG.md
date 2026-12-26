@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (the lockstep test finds its faults in half the time)
+- **`scripts/lockstep/lockstep.py` (2026-12-26):** `lockstep.py faults` compiles one program for each planted fault, and compiling took most of its time. These programs are now compiled without optimisation. The comparison of the unchanged models still uses optimised code.
+
 ### Added (documents that a machine can check)
 - **`llms.txt`, `NOTICE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/facts.json` (2026-12-24):** an index for AI agents, the licences of third-party software, a private route for security reports, and the evidence behind strong words.
 - **Documentation gate (`.github/workflows/docs.yml`, `docs/docs-gate.json`):** compares figures with commands, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. It also finds dead links and plants deliberate errors to test itself.

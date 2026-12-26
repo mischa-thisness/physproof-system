@@ -93,6 +93,17 @@ class Models:
         return {name: (steps, end) for name, steps, end in cmp.read_trace(iter(proc.stdout.splitlines()))}
 
 
+# For the programs with a planted fault. Each one runs until the first difference, so compiling takes far longer than
+# running, and optimised code is not worth its time. Overflow checks and assertions stay as the crate sets them.
+# A fault can leave a name unused.
+FAULT_BUILD = {
+    "RUSTFLAGS": "-Awarnings",
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL": "0",
+    "CARGO_PROFILE_RELEASE_DEBUG": "0",
+    "CARGO_INCREMENTAL": "1",
+}
+
+
 def cargo_build(twins: Path, target: Path, **extra: str) -> str:
     env = {**os.environ, "CARGO_TARGET_DIR": str(target), **extra}
     subprocess.run(["cargo", "build", "--release", "--offline", "--quiet"], cwd=twins, env=env, check=True)
@@ -426,8 +437,7 @@ def command_faults(args: argparse.Namespace) -> int:
             return False, f"LOCKSTEP ERROR: the text that the fault `{fault.name}` replaces occurs {original.count(fault.old)} times in {fault.file}"
         source.write_text(original.replace(fault.old, fault.new), encoding="utf-8")
         try:
-            # A fault can leave a name unused.
-            models = Models(twins=cargo_build(copy / CRATES[0], target, RUSTFLAGS="-Awarnings"), replaced=fault.place if fault.place != fault.model else "")
+            models = Models(twins=cargo_build(copy / CRATES[0], target, **FAULT_BUILD), replaced=fault.place if fault.place != fault.model else "")
             divergence = runner.find(fault, models)
         finally:
             source.write_text(original, encoding="utf-8")
