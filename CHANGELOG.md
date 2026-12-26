@@ -51,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`llms.txt`, `NOTICE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/facts.json` (2026-12-24):** an index for AI agents, the licences of third-party software, a private route for security reports, and the evidence behind strong words.
 - **Documentation gate (`.github/workflows/docs.yml`, `docs/docs-gate.json`):** compares figures with commands, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. It also finds dead links and plants deliberate errors to test itself.
 
+### Removed (about 6,000 lines that nothing needs)
+- **Unused and repeated code in all parts (2026-12-26).** No theorem statement changed, and the generated Verilog and kernel images are the same bytes as before.
+  - `metal/`: about 3,200 lines of Rust that no program or test reached, a second copy of the same logic, and tests that could not fail or repeated another test. The number of passing cargo tests is lower for that reason. An exported `.hcd` file no longer declares the register file, which none of its assertions used, and no longer asserts a statement that is always true.
+  - `isa/`, `os/`, `silicon/`: about 1,900 lines of proofs that nothing used or that a theorem next to them already covers.
+  - `scripts/`, `os/scripts/`: about 800 lines. `export_proofs.py` no longer has a table of exemptions from the size limits. It was empty.
+  - `scripts/epistemic_gate_core.lean` and `ndjson_signature_gate.py`: seven names of checkers that don't exist in any package, and thirteen exemptions for theorems that the check never looks at.
+- **Definitions that other packages could have used:** `sfenceVmaAsidVpn`, `SV39_PT_BASE`, `Bits.bool_toNat_and_one` (`isa/`), `DOMA_L0_ADDR`, `DOMA_L1_ADDR`, `DOMA_L2_ADDR`, `DOMA_VA_DATA`, `DOMB_VA_DATA`, `MLKEM_QINV` (`os/`), `hwVaultWe`, `hwVaultZeroizeEn`, `LockstepTrace.readDword` (`silicon/`) and `BootVerification.expectedUartSysOk` (`integration/`; the same list is in `PhysProofOS.Microkernel`).
+
 ### Changed (the lockstep test finds its faults in half the time)
 - **`scripts/lockstep/lockstep.py` (2026-12-26):** `lockstep.py faults` compiles one program for each planted fault, and compiling took most of its time. These programs are now compiled without optimisation. The comparison of the unchanged models still uses optimised code.
 
