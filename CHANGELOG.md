@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (the arithmetic gate needs a quarter less processor time)
+- **`scripts/kernel_primitives.py` (2026-12-26):** the faster version from `physproof-forge`. Over 39 exported proofs the gate gives byte for byte the same result with 340 instead of 449 processor-seconds.
+
 ### Added (documents that a machine can check)
 - **`llms.txt`, `NOTICE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/facts.json` (2026-12-24):** an index for AI agents, the licences of third-party software, a private route for security reports, and the evidence behind strong words.
 - **Documentation gate (`.github/workflows/docs.yml`, `docs/docs-gate.json`):** compares figures with commands, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. It also finds dead links and plants deliberate errors to test itself.
