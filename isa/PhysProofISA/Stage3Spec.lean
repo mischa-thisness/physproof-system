@@ -17,7 +17,7 @@ all states that satisfy their premises. `Fetches st w` is the premise that the m
 - `mcycle` and `minstret` after a write and after a trap (DEV-ISA-018)
 - `mtval` of an access that PMP refuses in part (DEV-ISA-024)
 
-No other module depends on this one.
+No other module of this package depends on this one. `PhysProofSoC.MulDiv` uses `eval_eq_spec`.
 -/
 
 namespace PhysProofISA.Stage3Spec

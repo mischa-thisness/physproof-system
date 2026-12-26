@@ -51,7 +51,7 @@ roots = [
 name = "lockstep_trace"
 root = "PhysProofSoC.LockstepTrace"
 
-# Prints rtl/pp_rv64i_core.v. scripts/core_lockstep.py uses it.
+# Prints rtl/pp_rv64im_core.v. scripts/core_lockstep.py uses it.
 [[lean_exe]]
 name = "emit_core64"
 root = "PhysProofSoC.EmitCore64"

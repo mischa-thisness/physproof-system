@@ -4,8 +4,8 @@ import fs from 'node:fs';
 
 const DRAM = 0x80000000n;
 const DRAM_BYTES = 65536;
-const [FETCH, , EXEC, , HALTED, TRAPPED, UNSUPPORTED] = Array(7).keys();
-const MAX_CYCLES = 4; // of one instruction
+const [FETCH, , EXEC, , , HALTED, TRAPPED, UNSUPPORTED] = Array(8).keys();
+const MAX_CYCLES = 68; // of one instruction; between 4 and this there is nothing
 
 const wasi = new Proxy({}, { get: (_, name) => () => { throw new Error(`The core called ${String(name)}.`); } });
 const module = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
@@ -52,6 +52,7 @@ function run({ name, steps, image }) {
       core.core_clock(1);
       if (++cycle > MAX_CYCLES) return out.push('end stuck');
     } while (core.core_phase() !== FETCH && core.core_phase() < HALTED);
+    if (cycle > 4 && cycle !== MAX_CYCLES) return out.push('end stuck');
     cycles += cycle;
     const phase = core.core_phase();
     if (phase === UNSUPPORTED) {
