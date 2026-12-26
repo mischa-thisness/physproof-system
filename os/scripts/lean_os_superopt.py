@@ -30,6 +30,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -990,10 +991,12 @@ def main(argv: list[str] | None = None) -> int:
             active=True,
         )
 
+    # Lean needs up to 2.7 GB for a candidate, so three at a time fit into the 16 GB of a CI machine. `map` keeps the order.
     trace: list[dict[str, object]] = []
-    for cand in candidates:
+    pool = ThreadPoolExecutor(3)
+    results = pool.map(lambda c: verify_candidate_lean(c.name, c.words, c.mode, c.expected, full=args.full), candidates)
+    for cand, result in zip(candidates, results, strict=True):
         insns, nbytes = len(cand.words), len(cand.words) * 4
-        result = verify_candidate_lean(cand.name, cand.words, cand.mode, cand.expected, full=args.full)
         as_expected = result.verdict == cand.expected
         if result.verdict == PROVED:
             msg = f"{cand.description} [{result.elapsed_ms}ms]"
@@ -1027,6 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
             "verify_ms": result.elapsed_ms,
             "detail": msg,
         })
+    pool.shutdown()
 
     # Live kernel #print axioms audit (hard-blocks --publish on any sorryAx or non-standard axiom)
     verified_theorems, live_axioms, live_sorrys = verify_security_theorems_live(SECURITY_THEOREMS)
