@@ -129,12 +129,12 @@ def v01Ledger : List LedgerEntry :=
     , toolGate := "Lean 4.37 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + CmosMutants0 (6/6 killed) + CmosBridge + nanoda_lib Wasm (cmos0_vault_gate, cmos0_pmp_lock_byte, cmos0_buridan_no_go, cmos0_all_six_mutants, cmos0_soc014_bundle, cmos0_landauer_sky130)"
     , honestScope := "Covers static-discipline DC voltage bands, 4-valued switch contention/metastability, restoring standard cells, dual-phase DFF timing/non-overlap, and 1/2 C V^2 nodal switching energy; gate-level netlist equivalence stays Yosys SAT (SOC-007); analog SPICE PDEs, RC transient delay, foundry lithography, and EM/DPA side channels stay explicit Physical TCB (SOC-008)" }
   , { id := "SOC-015"
-    , layer := "Q4.11 Neural MAC Tile (CIC_0)"
-    , claim := "Widened saturating Q4.11 -> Int64 systolic MAC tile (pp_q411_mac_tile) proves 0-ULP split-K/tree-reduction associativity (splitK_1 == splitK_8), Int64 headroom for <=4,096 terms, universal Q4.11 saturation, SOC-012 constant-time operand-independent 4-cycle schedule (early_exit_en = 0), Yosys ECP5 equiv, and 4/4 hardware mutants killed (Mutant12..15)"
+    , layer := "Q4.11 Neural MAC Tile"
+    , claim := "The printed signed multiplier and 64-bit accumulator of pp_q411_mac_tile compute the exact sum of up to 4,096 signed Q4.11 products (= macSplitK1), so the order and grouping of the products do not matter (macSplitK8 == macSplitK1); the control wires follow a 4-cycle schedule that does not depend on the operands (early_exit_en = 0)"
     , tier := .leanKernelProved
-    , leanTheorem := "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle"
-    , toolGate := "Lean 4.37 pure CIC_0 (0 axioms, 0 Quot, 0 opaque) + Mutant12..15 (21/21 killed) + yosys equiv (10/10) + nanoda_lib/con-ron/mm0-c (soc_q411_mac_tile_cic0)"
-    , honestScope := "Covers digital Q4.11->Int64 associative MAC arithmetic, saturation, and fixed 4-cycle control wires; gate equivalence via Yosys SAT (SOC-007); analog EM/DPA power side channels stay explicit Physical TCB (SOC-008)" }
+    , leanTheorem := "PhysProofSoC.Q411Ir.ir_q411_tile_exact"
+    , toolGate := "Lean 4.37 kernel (Q411Ir and RtlIr.ir_q411_mac_tile_ct_operand_independent over the printed IR; Q411MacTile over integers, pure CIC_0, soc_q411_mac_tile_cic0) + Mutant12..15 + testbench with negative factors"
+    , honestScope := "Proved over the IR syntax trees of pp_q411_mul16 and pp_q411_mac_ctrl; the printer and the wrapper that connects the two modules are tested, not proved. Scaling and saturation (finalizeQ411) are proved for integers only and are not in the circuit. yosys equiv covers the accumulator, not the multiplier. Until 2026-12-26 the printed multiplier was unsigned and wrong for negative factors. EM/DPA side channels stay Physical TCB (SOC-008)" }
   ]
 
 theorem ledger_has_all_three_tiers :
@@ -359,7 +359,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , primary         := false }
   , { leanTheorem     := "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle"
     , block           := "pp_q411_mac_tile"
-    , label           := "Q4.11 Deterministic MAC (SOC-015)"
+    , label           := "Q4.11 Split-K Sums (integer spec of SOC-015)"
     , tier            := .leanKernelProved
     , proofKey        := "soc_q411_mac_tile_cic0"
     , physproofModule := "PhysProof.Foundations.NeuralControl.SimplexEnvelope0"

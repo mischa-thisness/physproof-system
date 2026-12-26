@@ -611,6 +611,7 @@ def stage_linux_eda() -> dict[str, Any]:
             "pp_pmp_firewall8",
             "pp_custom0_dec",
             "pp_ct_mul_ctrl",
+            "pp_q411_mac_tile",
             "pp_landauer_counter",
         )
         v_ok = True

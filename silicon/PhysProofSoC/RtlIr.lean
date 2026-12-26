@@ -426,6 +426,40 @@ def q411MacTileModule : RtlModule :=
       ]
   }
 
+/-- Signed `16 x 16 -> 64` multiplier in front of the accumulator (`pp_q411_mul16`, `SOC-015`).
+    The operands are two's-complement `Q4.11` numbers, but `RtlExpr.mul` is unsigned. A negative
+    operand `a` arrives as `a + 2^16`, so the unsigned product is too large by `2^16` times the other
+    operand. `sign_fix` collects those two corrections, and the last wire subtracts them modulo
+    `2^64` (`sign_both` restores the `2^32` that both corrections remove when both are negative). -/
+def q411Mul16Module : RtlModule :=
+  { name := "pp_q411_mul16"
+  , comments :=
+      [ "PhysProof-SoC v0.4 — SOC-015 Signed 16x16 -> 64 Multiplier (one Lattice ECP5 MULT18X18D plus sign correction)"
+      , "Generated directly from Lean 4 verified IR (PhysProofSoC.RtlIr.q411Mul16Module)."
+      , "Kernel theorem: prod_w is the 64-bit two's-complement product of the signed operands."
+      ]
+  , ports :=
+      [ (.input,  { name := "w_q411", width := 16 })
+      , (.input,  { name := "x_q411", width := 16 })
+      , (.output, { name := "prod_w", width := 64 })
+      ]
+  , wires :=
+      [ { target := "prod_u",    width := 32
+        , rhs := .mul (.zext 16 (.wire "w_q411")) (.zext 16 (.wire "x_q411")) }
+      , { target := "fix_x",     width := 16
+        , rhs := .mux (.slice (.wire "w_q411") 15 15) (.wire "x_q411") (.const 16 0) }
+      , { target := "fix_w",     width := 16
+        , rhs := .mux (.slice (.wire "x_q411") 15 15) (.wire "w_q411") (.const 16 0) }
+      , { target := "sign_fix",  width := 17
+        , rhs := .add (.zext 1 (.wire "fix_x")) (.zext 1 (.wire "fix_w")) }
+      , { target := "sign_both", width := 1
+        , rhs := .bitAnd (.slice (.wire "w_q411") 15 15) (.slice (.wire "x_q411") 15 15) }
+      , { target := "prod_w",    width := 64
+        , rhs := .sub (.add (.zext 32 (.wire "prod_u")) (.shl (.zext 63 (.wire "sign_both")) 32))
+                      (.shl (.zext 47 (.wire "sign_fix")) 16) }
+      ]
+  }
+
 /-! ### Pure Kernel Proofs Directly Over the Emitted RTL IR Semantics -/
 
 /-- **IR Wire-Level Physical Isolation Theorem (`ir_vault_gate_blocks_non_mmode`)**:

@@ -11,6 +11,7 @@ import PhysProofSoC.CmosMutants0
 import PhysProofSoC.CmosBridge
 import PhysProofSoC.Lrat0
 import PhysProofSoC.Q411MacTile
+import PhysProofSoC.Q411Ir
 import PhysProofSoC.SiliconScopeLedger
 import PhysProofSoC.Hdl
 import PhysProofSoC.Core64Correct
