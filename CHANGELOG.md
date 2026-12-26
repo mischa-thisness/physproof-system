@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed (smaller build caches in CI)
-- **`.github/workflows/{ci-os,ci-proofs,ci-silicon}.yml` (2026-12-26):** the Lean toolchain (0.8 GB) was stored in all four Lean caches, about 4.7 GB for each new state of the sources. Old caches were deleted within an hour, and `os-aeneas/` then compiled Mathlib again for 12 to 19 minutes. The toolchain now has a cache of its own, `os-aeneas/` keeps only its packages, and `ci-proofs.yml` and `ci-silicon.yml` share one cache. The first of each two `restore-keys` could never match and is gone.
+### Fixed (the `Q4.11` multiplier was unsigned)
+- **`pp_q411_mul16` (`silicon/PhysProofSoC/RtlIr.lean`, `silicon/PhysProofSoC/Q411Ir.lean`, `integration/PhysProofSystem/EmitMain.lean`, `silicon/rtl/physproof_soc.v` — 2026-12-26):**
+  - The multiplier in front of the `SOC-015` accumulator extended its signed 16-bit operands with zeros. For `-1 * 1` it gave `65535`, and in a simulation nearly every product with a negative factor was wrong. The module was hand-written text, and no test multiplied with it.
+  - It is now printed from the Lean IR. `ir_q411_mul16_signed` proves that its output is the signed 64-bit product, and `ir_q411_tile_exact` that the tile computes the exact sum of up to 4,096 products (`macSplitK1`). A simulation of the printed Verilog agrees for all 2^32 operand pairs.
+  - `silicon/rtl/tb_physproof_soc.v` has a new Test 10 with negative factors. The old Verilog fails it.
+  - `soc.wasm` and the RV64 routine multiply signed numbers and were not affected.
+- **`SOC-015` in `SiliconScopeLedger` (2026-12-26):** the entry said that the tile was proved, but its theorem is about integers. It now cites `ir_q411_tile_exact`, and says that saturation is not in the circuit and that `yosys equiv` leaves the multiplier out.
 
 ### Added (a processor written in Lean, with a proof that it runs programs as the model does)
 - **RV64I core (`silicon/PhysProofSoC/{Hdl,Core64,Core64Mem,Core64Cycle,Core64Arith,Core64Exec,Core64Correct}.lean`, `silicon/rtl/pp_rv64i_core.v`, 2026-12-26):**
