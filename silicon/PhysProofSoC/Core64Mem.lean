@@ -203,45 +203,65 @@ theorem writeU64_eq (mem : BitVec 64 → BitVec 8) (a v : BitVec 64) : writeU64 
 
 /-! ### The model in the configuration of this processor -/
 
-/-- M-mode without PMP and with `MPRV = 0`: the mode after reset, and the one that this processor implements. A program
-    leaves it with a write to `pmpcfg0` or `mstatus`, or with `mret` or `sret` to a lower mode. -/
-structure Plain (st : Stage3State) : Prop where
-  priv  : st.privMode = PRIV_M
-  pmp   : st.pmpcfg0 = 0#64
-  mprv  : st.mstatus.getLsbD 17 = false
+/-- Addresses are physical addresses, for the program and for its data: address translation is off, or it does not
+    apply, because the program and its data are in M-mode. This processor implements these modes. A program leaves them
+    with a write to `satp` followed by `mret`, `sret` or a write to `mstatus`. -/
+def Direct (st : Stage3State) : Prop :=
+  satpMode st.satp = SATP_MODE_BARE ∨ effectivePriv st.privMode st.mstatus = PRIV_M
 
-theorem Plain.pmpAllow {st : Stage3State} (h : Plain st) (a : BitVec 64) (acc : BitVec 8) :
-    pmpAllow8 st PRIV_M a acc = true := by
-  unfold pmpAllow8 pmpAllow8Raw; simp [h.pmp, pmpEntryMatch, PRIV_M]
+theorem Direct.priv {st : Stage3State} (h : Direct st) : satpMode st.satp = SATP_MODE_BARE ∨ st.privMode = PRIV_M := by
+  refine h.imp id fun h => Classical.byContradiction fun hp => hp ?_
+  rwa [effectivePriv_of_ne_m hp] at h
 
-/-- Addresses are physical addresses, and every access is allowed. -/
-theorem Plain.translate {st : Stage3State} (h : Plain st) (va : BitVec 64) {n : Nat} (acc : MemAccess)
-    (hn : n = 0 ∨ n = 1 ∨ n = 3 ∨ n = 7) : translateStage3 st va (n + 1) acc = .ok va := by
-  have hr : pmpAllow8Range st PRIV_M va (n + 1) (accessToPmpMask acc) = true := by
-    have h8 : pmpSplitsDword8 st va = false :=
-      pmpSplitsDword8_of_napotOnly st (by rw [h.pmp]; unfold PmpNapotOnly; decide) va
-    rcases hn with rfl | rfl | rfl | rfl <;> simp only [pmpAllow8Range, h.pmpAllow, h8, Bool.and_self, Bool.not_false]
-  have hp := h.priv
-  cases st
-  dsimp only at hp
-  subst hp
-  change (if pmpAllow8Range _ PRIV_M va (n + 1) (accessToPmpMask acc) then TransResult.ok va
-    else TransResult.accessFault) = .ok va
-  rw [hr]; rfl
+/-- Without translation only the PMP entries decide. -/
+theorem translate_direct {st : Stage3State} (h : satpMode st.satp = SATP_MODE_BARE ∨ st.privMode = PRIV_M)
+    (va : BitVec 64) (n : Nat) (acc : MemAccess) : translateStage3 st va n acc =
+      if pmpAllow8Range st st.privMode va n (accessToPmpMask acc) then .ok va else .accessFault := by
+  have h1 : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = true := by
+    rw [Bool.or_eq_true, beq_iff_eq, beq_iff_eq]; exact h.symm
+  have h2 : crossesPageSv39 st va n = false := by
+    unfold crossesPageSv39
+    rcases h with h | h
+    · rw [h, show (SATP_MODE_BARE == SATP_MODE_SV39) = false from rfl, Bool.and_false, Bool.false_and]
+    · rw [h, show (PRIV_M != PRIV_M) = false from rfl, Bool.false_and, Bool.false_and]
+  unfold translateStage3
+  change (match (if (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = true then TransResult.ok va else _) with
+    | .ok pa => (if crossesPageSv39 st va n = true then _ else
+        if pmpAllow8Range st st.privMode pa n (accessToPmpMask acc) = true then TransResult.ok pa else .accessFault)
+    | .pageFault => .pageFault | .accessFault => .accessFault | .misaligned => .misaligned) = _
+  rw [h1]
+  change (if crossesPageSv39 st va n = true then _ else _) = _
+  rw [h2]; rfl
 
-theorem Plain.dataView {st : Stage3State} (h : Plain st) : st.dataView = st := by
-  have h1 := h.priv; have h2 := h.mprv
-  cases st
-  dsimp only at h1 h2
-  subst h1
-  simp only [Stage3State.dataView, effectivePriv, h2, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+theorem Direct.dataTranslate {st : Stage3State} (h : Direct st) (va : BitVec 64) (n : Nat) (acc : MemAccess) :
+    translateStage3 st.dataView va n acc =
+      if pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va n (accessToPmpMask acc) then .ok va
+      else .accessFault :=
+  translate_direct (st := st.dataView) h va n acc
 
-theorem Plain.bumpDataWalk {st : Stage3State} (h : Plain st) : bumpDataWalk st = st := by
-  simp only [PhysProofISA.Stage3Isa.bumpDataWalk, effectivePriv, h.mprv, h.priv, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
-    bne_self_eq_false, Bool.false_and]
+/-- `mtval` for data that PMP refuses. -/
+theorem Direct.faultAddr {st : Stage3State} (h : Direct st) (va : BitVec 64) (n : Nat) (acc : MemAccess) :
+    accessFaultAddr3 st.dataView va n acc =
+      accessFaultAddr (pmpAllow8 st (effectivePriv st.privMode st.mstatus) · (accessToPmpMask acc)) va va n := by
+  unfold accessFaultAddr3
+  rw [h.dataTranslate]
+  cases ha : va &&& BitVec.ofNat 64 (n - 1) == 0#64
+  · cases h1 : pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 1 (accessToPmpMask acc)
+    · exact (accessFaultAddr_first _ va va n h1).symm
+    · rfl
+  · exact (accessFaultAddr_aligned _ va va n (beq_iff_eq.mp ha)).symm
 
-theorem Plain.bumpWalk {st : Stage3State} (h : Plain st) : bumpWalk st = st := by
-  simp only [PhysProofISA.Stage3Isa.bumpWalk, h.priv, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+theorem Direct.bumpDataWalk {st : Stage3State} (h : Direct st) : bumpDataWalk st = st := by
+  unfold PhysProofISA.Stage3Isa.bumpDataWalk
+  rcases h with h | h
+  · rw [h, show (SATP_MODE_BARE == SATP_MODE_SV39) = false from rfl, Bool.and_false]; rfl
+  · rw [h]; rfl
+
+theorem Direct.bumpWalk {st : Stage3State} (h : Direct st) : bumpWalk st = st := by
+  unfold PhysProofISA.Stage3Isa.bumpWalk
+  rcases h.priv with h | h
+  · rw [h, show (SATP_MODE_BARE == SATP_MODE_SV39) = false from rfl, Bool.and_false]; rfl
+  · rw [h]; rfl
 
 /-! ### Control registers of the model -/
 

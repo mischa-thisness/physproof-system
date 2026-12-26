@@ -1,4 +1,5 @@
 import PhysProofSoC.Core64Csr
+import PhysProofSoC.Core64Pmp
 
 /-!
 # PhysProofSoC.Core64Exec — the phase `exec` agrees with the model for every word
@@ -116,34 +117,86 @@ theorem exec_branch (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b1100011#7) :
     rw [taken_eq, show val s .f3 = _ from f3_val.trans h3, ha, hb]
     first | exact noflip _ | exact flip _
 
+/-! ### Memory protection of loads and stores -/
+
+/-- The mode of the data. -/
+abbrev dataMode (st : Stage3State) : BitVec 2 := effectivePriv st.privMode st.mstatus
+
+theorem dataPriv_eq (hr : Rel s st) : wire.dataPriv.eval s (core.settle s) = dataMode st := by
+  change (if BitVec.ofBool (s.reg .priv == PRIV_M) &&& (s.reg (.csr .mstatus)).extractLsb' 17 1 = 1#1 then
+    (s.reg (.csr .mstatus)).extractLsb' 11 2 else s.reg .priv) = _
+  rw [hr.priv, hr.csr, bit_eq, BitVec.ofBool_and_ofBool, ofBool_ite]; rfl
+
+/-- PMP allows the access. -/
+abbrev dataOk (st : Stage3State) (a : BitVec 64) (n : Nat) (acc : MemAccess) : Bool :=
+  pmpAllow8Range st (dataMode st) a n (accessToPmpMask acc)
+
+/-- `mtval` if it does not. -/
+abbrev dataFault (st : Stage3State) (a : BitVec 64) (n : Nat) (acc : MemAccess) : BitVec 64 :=
+  accessFaultAddr (pmpAllow8 st (dataMode st) · (accessToPmpMask acc)) a a n
+
+theorem data_checked (h : s.reg .phase = Phase.exec) (hr : Rel s st) {k : Kind} (f : Flags s k) {acc : MemAccess}
+    (hk : k = .load ∧ acc = .read ∨ k = .store ∧ acc = .write) {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n)
+    {a : BitVec 64} (ha : val s .addr = a) :
+    val s .permitted = BitVec.ofBool (dataOk st a (n + 1) acc) ∧ val s .faultAddr = dataFault st a (n + 1) acc := by
+  have hw : Wants s (dataMode st) (accessToPmpMask acc) := by
+    constructor
+    · rw [val_eq]; change (if val s .inExec = 1#1 then wire.dataPriv.eval s (core.settle s) else _) = _
+      rw [(phase_exec h).2.1]; exact dataPriv_eq hr
+    · intro c
+      rw [(phase_exec h).2.1, f.store]
+      rcases hk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> revert c <;> decide
+  subst hn
+  rw [← size_eq h]
+  have hs := size_cases (val s .f3)
+  rw [← size_eq h] at hs
+  exact ⟨permitted_eq hr hw ha rfl hs, faultAddr_eq hr hw ha rfl hs⟩
+
+/-- An access outside the memory reports its own address. -/
+theorem dataFault_outside {a : BitVec 64} {n : Nat} {acc : MemAccess} (h : inDramRange a n = false) :
+    dataFault st a n acc = a := by
+  unfold dataFault accessFaultAddr; rw [h, Bool.not_false, Bool.or_true]; rfl
+
+theorem dataFault_byte {a : BitVec 64} {acc : MemAccess} : dataFault st a 1 acc = a :=
+  accessFaultAddr_aligned _ a a 1 (BitVec.and_zero)
+
 /-! ### Loads -/
 
-theorem doLoad3_byte (hp : Plain st) (np va : BitVec 64) (rd : BitVec 5) (sg : Bool) :
+theorem doLoad3_byte (hp : Direct st) (np va : BitVec 64) (rd : BitVec 5) (sg : Bool) :
     doLoad3 st np rd va 1 sg =
-      if inUart va then
-        { writeReg3 st rd (if va == UART0_BASE + 5#64 then 0x60#64 else 0#64) with pc := np }
-      else if inDramRange va 1 then
-        { writeReg3 st rd (if sg then (st.mem va).signExtend 64 else (st.mem va).zeroExtend 64) with pc := np }
+      if dataOk st va 1 .read then
+        if inUart va then
+          { writeReg3 st rd (if va == UART0_BASE + 5#64 then 0x60#64 else 0#64) with pc := np }
+        else if inDramRange va 1 then
+          { writeReg3 st rd (if sg then (st.mem va).signExtend 64 else (st.mem va).zeroExtend 64) with pc := np }
+        else trap3 st CAUSE_LOAD_FAULT va
       else trap3 st CAUSE_LOAD_FAULT va := by
-  simp only [doLoad3, hp.bumpDataWalk, hp.dataView, hp.translate va .read (n := 0) (.inl rfl), loadBytePhys3, inUart,
+  simp only [doLoad3, dataOk, dataFault, dataMode, hp.bumpDataWalk, hp.dataTranslate, hp.faultAddr, loadBytePhys3, inUart,
     inDramRange]
+  cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 1 (accessToPmpMask .read)
+  · exact congrArg (trap3 st CAUSE_LOAD_FAULT) (dataFault_byte (st := st) (acc := .read))
+  simp only [↓reduceIte]
   by_cases hu : (decide (UART0_BASE ≤ va) && decide (va < UART0_BASE + 8#64)) = true
   · simp only [hu, ↓reduceIte]
     cases va == UART0_BASE + 5#64 <;> cases sg <;> rfl
   · simp only [hu, Bool.false_eq_true, ↓reduceIte]
     cases inDram va <;> rfl
 
-theorem doLoad3_wide (hp : Plain st) (np va : BitVec 64) (rd : BitVec 5) (sg : Bool) :
-    (doLoad3 st np rd va 2 sg = if inDramRange va 2 then
+theorem doLoad3_wide (hp : Direct st) (np va : BitVec 64) (rd : BitVec 5) (sg : Bool) :
+    (doLoad3 st np rd va 2 sg = if dataOk st va 2 .read then if inDramRange va 2 then
         { writeReg3 st rd (if sg then (readU16 st.mem va).signExtend 64 else (readU16 st.mem va).zeroExtend 64)
-          with pc := np } else trap3 st CAUSE_LOAD_FAULT va) ∧
-    (doLoad3 st np rd va 4 sg = if inDramRange va 4 then
+          with pc := np } else trap3 st CAUSE_LOAD_FAULT va else trap3 st CAUSE_LOAD_FAULT (dataFault st va 2 .read)) ∧
+    (doLoad3 st np rd va 4 sg = if dataOk st va 4 .read then if inDramRange va 4 then
         { writeReg3 st rd (if sg then (readU32 st.mem va).signExtend 64 else (readU32 st.mem va).zeroExtend 64)
-          with pc := np } else trap3 st CAUSE_LOAD_FAULT va) ∧
-    (doLoad3 st np rd va 8 sg = if inDramRange va 8 then
-        { writeReg3 st rd (readU64 st.mem va) with pc := np } else trap3 st CAUSE_LOAD_FAULT va) := by
-  simp only [doLoad3, hp.bumpDataWalk, hp.dataView, hp.translate va .read (n := 1) (by decide),
-    hp.translate va .read (n := 3) (by decide), hp.translate va .read (n := 7) (by decide), and_self]
+          with pc := np } else trap3 st CAUSE_LOAD_FAULT va else trap3 st CAUSE_LOAD_FAULT (dataFault st va 4 .read)) ∧
+    (doLoad3 st np rd va 8 sg = if dataOk st va 8 .read then if inDramRange va 8 then
+        { writeReg3 st rd (readU64 st.mem va) with pc := np } else trap3 st CAUSE_LOAD_FAULT va
+        else trap3 st CAUSE_LOAD_FAULT (dataFault st va 8 .read)) := by
+  simp only [doLoad3, dataOk, dataFault, dataMode, hp.bumpDataWalk, hp.dataTranslate, hp.faultAddr]
+  refine ⟨?_, ?_, ?_⟩
+  · cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 2 (accessToPmpMask .read) <;> rfl
+  · cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 4 (accessToPmpMask .read) <;> rfl
+  · cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 8 (accessToPmpMask .read) <;> rfl
 
 theorem loaded_eq : val s .loaded = match val s .f3 with
     | 0#3 => (val s (.rbyte 0)).signExtend 64
@@ -165,32 +218,43 @@ theorem load_wide (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr :
     (hn : (sizeOf (val s .f3)).toNat = n) (hn0 : n ≠ 0) {a v : BitVec 64} (ha : val s .addr = a)
     (hv : ∀ s' : State R M, val s' .f3 = val s .f3 →
       (∀ k : Fin 8, k.val ≤ n → val s' (.rbyte k) = st.mem (a + BitVec.ofNat 64 k.val)) → val s' .loaded = v) :
-    Result s st (if inDramRange a (n + 1) then
+    Result s st (if dataOk st a (n + 1) .read then if inDramRange a (n + 1) then
         { writeReg3 st ((s.reg .ir).extractLsb' 7 5) v with pc := st.pc + 4#64 }
-      else trap3 st CAUSE_LOAD_FAULT a) .quick := by
+      else trap3 st CAUSE_LOAD_FAULT a else trap3 st CAUSE_LOAD_FAULT (dataFault st a (n + 1) .read)) .quick := by
   subst ha
-  cases hd : inDramRange (val s .addr) (n + 1)
-  · exact .trapped (access_trapped h hr f (.inl ⟨rfl, rfl⟩) hn (by
-      rw [allowed, hd, beq_eq_false_iff_ne.mpr hn0]; rfl)) (tx_nil h f (by decide))
-  · obtain ⟨h1, h2, h3, h4, h5⟩ := went_load h hr f hn hd rd_val hv
-    exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (runs_write hp _ _ _)
+  obtain ⟨c1, c2⟩ := data_checked h hr f (.inl ⟨rfl, rfl⟩) hn rfl
+  have hx := access_trapped h hr f (.inl ⟨rfl, rfl⟩) hn c1
+  rw [c2] at hx
+  cases ho : dataOk st (val s .addr) (n + 1) .read
+  · exact .trapped (hx (by rw [ho]; rfl)) (tx_nil h f (by decide))
+  · cases hd : inDramRange (val s .addr) (n + 1)
+    · rw [dataFault_outside hd] at hx
+      exact .trapped (hx (by rw [allowed, hd, beq_eq_false_iff_ne.mpr hn0]; simp)) (tx_nil h f (by decide))
+    · obtain ⟨h1, h2, h3, h4, h5⟩ := went_load h hr f hn (by rw [c1, ho]; rfl) hd rd_val hv
+      exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (runs_write hp _ _ _)
 
 theorem load_byte (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .load)
     (hn : (sizeOf (val s .f3)).toNat = 0) {a v : BitVec 64} (ha : val s .addr = a)
     (hv : ∀ s' : State R M, val s' .f3 = val s .f3 →
       (∀ k : Fin 8, k.val ≤ 0 → val s' (.rbyte k) = st.mem (a + BitVec.ofNat 64 k.val)) → val s' .loaded = v) :
-    Result s st (if inUart a then
+    Result s st (if dataOk st a 1 .read then if inUart a then
         { writeReg3 st ((s.reg .ir).extractLsb' 7 5) (if a == UART0_BASE + 5#64 then 0x60#64 else 0#64)
           with pc := st.pc + 4#64 }
       else if inDramRange a 1 then { writeReg3 st ((s.reg .ir).extractLsb' 7 5) v with pc := st.pc + 4#64 }
-      else trap3 st CAUSE_LOAD_FAULT a) .quick := by
+      else trap3 st CAUSE_LOAD_FAULT a else trap3 st CAUSE_LOAD_FAULT a) .quick := by
   subst ha
-  cases hu : inUart (val s .addr)
-  · cases hd : inDramRange (val s .addr) 1
-    · exact .trapped (access_trapped h hr f (.inl ⟨rfl, rfl⟩) hn (by rw [allowed, hd, hu]; rfl)) (tx_nil h f (by decide))
-    · obtain ⟨h1, h2, h3, h4, h5⟩ := went_load h hr f hn hd rd_val hv
-      exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (runs_write hp _ _ _)
-  · exact .went (went_load_uart h hr f hn hu rd_val) (runs_write hp _ _ _)
+  obtain ⟨c1, c2⟩ := data_checked h hr f (.inl ⟨rfl, rfl⟩) hn rfl
+  have hx := access_trapped h hr f (.inl ⟨rfl, rfl⟩) hn c1
+  rw [c2, dataFault_byte] at hx
+  cases ho : dataOk st (val s .addr) 1 .read
+  · exact .trapped (hx (by rw [ho]; rfl)) (tx_nil h f (by decide))
+  · have c1' : val s .permitted = 1#1 := by rw [c1, ho]; rfl
+    cases hu : inUart (val s .addr)
+    · cases hd : inDramRange (val s .addr) 1
+      · exact .trapped (hx (by rw [allowed, hd, hu]; simp)) (tx_nil h f (by decide))
+      · obtain ⟨h1, h2, h3, h4, h5⟩ := went_load h hr f hn c1' hd rd_val hv
+        exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (runs_write hp _ _ _)
+    · exact .went (went_load_uart h hr f hn c1' hu rd_val) (runs_write hp _ _ _)
 
 theorem exec_load (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0000011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
@@ -234,13 +298,18 @@ theorem exec_load (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0000011#7) : R
 
 /-! ### Stores -/
 
-theorem doStore3_byte (hp : Plain st) (np va v : BitVec 64) : doStore3 st np va v 1 =
-      if inUart va then
-        { st with uartTx := if va == UART0_BASE then st.uartTx ++ [v.extractLsb' 0 8] else st.uartTx, pc := np }
-      else if inDramRange va 1 then { st with mem := writeBytes st.mem va v 0, pc := np }
+theorem doStore3_byte (hp : Direct st) (np va v : BitVec 64) : doStore3 st np va v 1 =
+      if dataOk st va 1 .write then
+        if inUart va then
+          { st with uartTx := if va == UART0_BASE then st.uartTx ++ [v.extractLsb' 0 8] else st.uartTx, pc := np }
+        else if inDramRange va 1 then { st with mem := writeBytes st.mem va v 0, pc := np }
+        else trap3 st CAUSE_STORE_FAULT va
       else trap3 st CAUSE_STORE_FAULT va := by
-  simp only [doStore3, hp.bumpDataWalk, hp.dataView, hp.translate va .write (n := 0) (.inl rfl), storeBytePhys3,
+  simp only [doStore3, dataOk, dataFault, dataMode, hp.bumpDataWalk, hp.dataTranslate, hp.faultAddr, storeBytePhys3,
     inDramRange, writeByte_eq]
+  cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 1 (accessToPmpMask .write)
+  · exact congrArg (trap3 st CAUSE_STORE_FAULT) (dataFault_byte (st := st) (acc := .write))
+  simp only [↓reduceIte]
   by_cases h0 : va = UART0_BASE
   · subst h0; rfl
   · have h0' : (va == UART0_BASE) = false := beq_eq_false_iff_ne.mpr h0
@@ -254,53 +323,79 @@ theorem doStore3_byte (hp : Plain st) (np va v : BitVec 64) : doStore3 st np va 
     · cases inDram va <;> rfl
     · rfl
 
-theorem doStore3_wide (hp : Plain st) (np va v : BitVec 64) :
-    (doStore3 st np va v 2 = if inDramRange va 2 then { st with mem := writeBytes st.mem va v 1, pc := np }
-      else trap3 st CAUSE_STORE_FAULT va) ∧
-    (doStore3 st np va v 4 = if inDramRange va 4 then { st with mem := writeBytes st.mem va v 3, pc := np }
-      else trap3 st CAUSE_STORE_FAULT va) ∧
-    (doStore3 st np va v 8 = if inDramRange va 8 then { st with mem := writeBytes st.mem va v 7, pc := np }
-      else trap3 st CAUSE_STORE_FAULT va) := by
-  simp only [doStore3, hp.bumpDataWalk, hp.dataView, hp.translate va .write (n := 1) (by decide),
-    hp.translate va .write (n := 3) (by decide), hp.translate va .write (n := 7) (by decide), writeU16_eq, writeU32_eq,
-    writeU64_eq, and_self]
+theorem doStore3_wide (hp : Direct st) (np va v : BitVec 64) :
+    (doStore3 st np va v 2 = if dataOk st va 2 .write then
+      if inDramRange va 2 then { st with mem := writeBytes st.mem va v 1, pc := np }
+      else trap3 st CAUSE_STORE_FAULT va else trap3 st CAUSE_STORE_FAULT (dataFault st va 2 .write)) ∧
+    (doStore3 st np va v 4 = if dataOk st va 4 .write then
+      if inDramRange va 4 then { st with mem := writeBytes st.mem va v 3, pc := np }
+      else trap3 st CAUSE_STORE_FAULT va else trap3 st CAUSE_STORE_FAULT (dataFault st va 4 .write)) ∧
+    (doStore3 st np va v 8 = if dataOk st va 8 .write then
+      if inDramRange va 8 then { st with mem := writeBytes st.mem va v 7, pc := np }
+      else trap3 st CAUSE_STORE_FAULT va else trap3 st CAUSE_STORE_FAULT (dataFault st va 8 .write)) := by
+  simp only [doStore3, dataOk, dataFault, dataMode, hp.bumpDataWalk, hp.dataTranslate, hp.faultAddr, writeU16_eq,
+    writeU32_eq, writeU64_eq]
+  refine ⟨?_, ?_, ?_⟩
+  · cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 2 (accessToPmpMask .write) <;> rfl
+  · cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 4 (accessToPmpMask .write) <;> rfl
+  · cases pmpAllow8Range st (effectivePriv st.privMode st.mstatus) va 8 (accessToPmpMask .write) <;> rfl
 
 /-- A store that is not allowed sends nothing. -/
-theorem tx_refused (h : s.reg .phase = Phase.exec) {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n)
-    (ha : allowed (val s .addr) n = false) : tx s = [] := by
+theorem tx_refused (h : s.reg .phase = Phase.exec) {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) {p : Bool}
+    (hp : val s .permitted = BitVec.ofBool p) (ha : (p && allowed (val s .addr) n) = false) : tx s = [] := by
   have hu : val s .uartValid = 0#1 := by
-    rw [uartValid_eq h, storeUart_eq, isByte_eq, isUart_eq, hn]
-    rw [allowed, Bool.or_eq_false_iff] at ha
-    replace ha := ha.2
+    rw [uartValid_eq h, storeUart_eq, isByte_eq, isUart_eq, hn, hp]
+    rw [allowed] at ha
+    clear hp
     revert ha
+    generalize inDramRange _ _ = e
     generalize (n == 0) = a; generalize inUart _ = b; generalize val s .isStore = c
     generalize BitVec.ofBool (_ == 0#3) = d
-    revert a b c d; decide
+    revert p a b c d e; decide
   rw [tx, hu]; rfl
 
 theorem store_wide (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .store) {n : Nat}
     (hn : (sizeOf (val s .f3)).toNat = n) (hn0 : n ≠ 0) {a v : BitVec 64} (ha : val s .addr = a) (hv : s.reg .b = v) :
-    Result s st (if inDramRange a (n + 1) then { st with mem := writeBytes st.mem a v n, pc := st.pc + 4#64 }
-      else trap3 st CAUSE_STORE_FAULT a) .quick := by
+    Result s st (if dataOk st a (n + 1) .write then
+      if inDramRange a (n + 1) then { st with mem := writeBytes st.mem a v n, pc := st.pc + 4#64 }
+      else trap3 st CAUSE_STORE_FAULT a else trap3 st CAUSE_STORE_FAULT (dataFault st a (n + 1) .write)) .quick := by
   subst ha hv
-  cases hd : inDramRange (val s .addr) (n + 1)
-  · have ha : allowed (val s .addr) n = false := by rw [allowed, hd, beq_eq_false_iff_ne.mpr hn0]; rfl
-    exact .trapped (access_trapped h hr f (.inr ⟨rfl, rfl⟩) hn ha) (tx_refused h hn ha)
-  · exact .went (went_store h hr f hn hd) hp
+  obtain ⟨c1, c2⟩ := data_checked h hr f (.inr ⟨rfl, rfl⟩) hn rfl
+  have hx := access_trapped h hr f (.inr ⟨rfl, rfl⟩) hn c1
+  have ht := tx_refused h hn c1
+  rw [c2] at hx
+  cases ho : dataOk st (val s .addr) (n + 1) .write
+  · have ha : (dataOk st (val s .addr) (n + 1) .write && allowed (val s .addr) n) = false := by rw [ho]; rfl
+    exact .trapped (hx ha) (ht ha)
+  · cases hd : inDramRange (val s .addr) (n + 1)
+    · have ha : (dataOk st (val s .addr) (n + 1) .write && allowed (val s .addr) n) = false := by
+        rw [allowed, hd, beq_eq_false_iff_ne.mpr hn0]; simp
+      rw [dataFault_outside hd] at hx
+      exact .trapped (hx ha) (ht ha)
+    · exact .went (went_store h hr f hn (by rw [c1, ho]; rfl) hd) hp
 
 theorem store_byte (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .store)
     (hn : (sizeOf (val s .f3)).toNat = 0) {a v : BitVec 64} (ha : val s .addr = a) (hv : s.reg .b = v) :
-    Result s st (if inUart a then
+    Result s st (if dataOk st a 1 .write then if inUart a then
         { st with uartTx := if a == UART0_BASE then st.uartTx ++ [v.extractLsb' 0 8] else st.uartTx, pc := st.pc + 4#64 }
       else if inDramRange a 1 then { st with mem := writeBytes st.mem a v 0, pc := st.pc + 4#64 }
-      else trap3 st CAUSE_STORE_FAULT a) .quick := by
+      else trap3 st CAUSE_STORE_FAULT a else trap3 st CAUSE_STORE_FAULT a) .quick := by
   subst ha hv
-  cases hu : inUart (val s .addr)
-  · cases hd : inDramRange (val s .addr) 1
-    · have ha : allowed (val s .addr) 0 = false := by rw [allowed, hd, hu]; rfl
-      exact .trapped (access_trapped h hr f (.inr ⟨rfl, rfl⟩) hn ha) (tx_refused h hn ha)
-    · exact .went (went_store h hr f hn hd) hp
-  · exact .went (went_store_uart h hr f hn hu) hp
+  obtain ⟨c1, c2⟩ := data_checked h hr f (.inr ⟨rfl, rfl⟩) hn rfl
+  have hx := access_trapped h hr f (.inr ⟨rfl, rfl⟩) hn c1
+  have ht := tx_refused h hn c1
+  rw [c2, dataFault_byte] at hx
+  cases ho : dataOk st (val s .addr) 1 .write
+  · have ha : (dataOk st (val s .addr) 1 .write && allowed (val s .addr) 0) = false := by rw [ho]; rfl
+    exact .trapped (hx ha) (ht ha)
+  · have c1' : val s .permitted = 1#1 := by rw [c1, ho]; rfl
+    cases hu : inUart (val s .addr)
+    · cases hd : inDramRange (val s .addr) 1
+      · have ha : (dataOk st (val s .addr) 1 .write && allowed (val s .addr) 0) = false := by
+          rw [allowed, hd, hu]; simp
+        exact .trapped (hx ha) (ht ha)
+      · exact .went (went_store h hr f hn c1' hd) hp
+    · exact .went (went_store_uart h hr f hn c1' hu) hp
 
 theorem exec_store_op (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0100011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r

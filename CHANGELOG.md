@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the processor has user mode and memory protection)
+- **Modes and PMP in `Core64` (`silicon/PhysProofSoC/{Core64Unit,Core64Pmp}.lean` and the other `Core64*.lean`, 2026-12-26):**
+  - The core runs in machine, supervisor and user mode, and checks every fetch, load and store against the eight PMP entries, with locks and `mstatus.MPRV`, as `stepStage3` does. `mtval` has the address of the first refused byte.
+  - `core64_correct` covers all of it, for every program and every content of the PMP registers. The model asks the entries about each byte of an access. The circuit asks about three aligned words, which the proof shows to be enough (`permitted_eq`, `faultAddr_eq`).
+  - The core still has no address translation. If a program turns it on for itself or for its data, the core stops before the next instruction (`supported`). There are no interrupts, as in the model.
+  - An instruction takes as many cycles as before. With Yosys 0.33 the core grows from about 10,500 to 16,500 LUT4 of an ECP5, and the number of flip-flops stays at 1,700. It has not run on an FPGA.
+- **`silicon/scripts/core_lockstep.py` (2026-12-26):** the random programs use PMP entries, `MPRV` and all three modes. 90 new programs load and store in every size at every offset around the borders of protected ranges. `--faults` plants 16 more mistakes, 39 in all, and the test finds each one.
+
 ### Added (the processor has control registers and handles exceptions)
 - **CSRs, exceptions, `mret` and `sret` in `Core64` (`silicon/PhysProofSoC/Core64Csr.lean` and the other `Core64*.lean`, 2026-12-26):**
   - The core has every CSR of the ISA model, with the same rules for access, locked bits and reserved values. An exception goes to the handler at `mtvec`, with cause, value and address in `mcause`, `mtval` and `mepc`.

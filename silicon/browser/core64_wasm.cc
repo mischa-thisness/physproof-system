@@ -7,7 +7,7 @@
 #include "core64_cxxrtl.h"
 
 namespace {
-constexpr uint32_t MAX_SIGNALS = 256;
+constexpr uint32_t MAX_SIGNALS = 512;
 constexpr uint8_t HALTED = 5, UNSUPPORTED = 7;  // the phases in which the core has stopped
 
 cxxrtl_design::p_pp__rv64im__core core;

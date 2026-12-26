@@ -284,7 +284,7 @@ theorem exec_cause (h : s.reg .phase = Phase.exec) :
 theorem exec_tval (h : s.reg .phase = Phase.exec) :
     (core.step s).reg .tval = (if val s .isEcall ||| val s .isEbreak = 1#1 then 0#64 else
       if val s .illegal = 1#1 then (s.reg .ir).zeroExtend 64 else if val s .jump = 1#1 then val s .target else
-      val s .addr) := by
+      val s .faultAddr) := by
   obtain ⟨h0, h1, _⟩ := phase_exec h
   change (next .tval).eval s (core.settle s) = _
   simp only [next, Expr.eval, Ref.val, h0, h1]; rfl
@@ -340,22 +340,26 @@ theorem jump_eq : val s .jump = val s .isJal ||| val s .isJalr ||| (val s .isBra
 theorem misaligned_eq :
     val s .misaligned = val s .jump &&& ~~~BitVec.ofBool ((val s .target).extractLsb' 0 2 == 0#2) := val_eq s _
 theorem memFault_eq : val s .memFault =
-    (val s .isLoad ||| val s .isStore) &&& ~~~(val s .inRam ||| (val s .isByte &&& val s .isUart)) := val_eq s _
+    (val s .isLoad ||| val s .isStore) &&&
+      ~~~(val s .permitted &&& (val s .inRam ||| (val s .isByte &&& val s .isUart))) := val_eq s _
 theorem npc_eq {k : Kind} (f : Flags s k) (hk : k ≠ .csr ∧ k ≠ .mret ∧ k ≠ .sret) :
     val s .npc = if val s .jump = 1#1 then val s .target else s.reg .pc + 4#64 := by
   rw [val_eq, show s.reg .pc + 4#64 = val s .pc4 from (val_eq s .pc4).symm]
   change (if val s .returns = 1#1 then _ else _) = _
   rw [returns_eq, f.mret, f.sret, ite_eq_right hk.2.1, ite_eq_right hk.2.2]; rfl
-theorem startLoad_eq (h : s.reg .phase = Phase.exec) : val s .startLoad = val s .isLoad &&& val s .inRam := by
+theorem startLoad_eq (h : s.reg .phase = Phase.exec) : val s .startLoad =
+    val s .isLoad &&& (val s .permitted &&& val s .inRam) := by
   rw [val_eq]; change val s .inExec &&& _ &&& _ = _; rw [(phase_exec h).2.1]
-  change 1#1 &&& val s .isLoad &&& val s .inRam = _
-  generalize val s .isLoad = x; generalize val s .inRam = y; revert x y; decide
-theorem store_eq (h : s.reg .phase = Phase.exec) : val s .store = val s .isStore &&& val s .inRam := by
+  change 1#1 &&& val s .isLoad &&& (val s .permitted &&& val s .inRam) = _
+  generalize val s .isLoad = x; generalize val s .permitted &&& val s .inRam = y; revert x y; decide
+theorem store_eq (h : s.reg .phase = Phase.exec) : val s .store =
+    val s .isStore &&& (val s .permitted &&& val s .inRam) := by
   rw [val_eq]; change val s .inExec &&& _ &&& _ = _; rw [(phase_exec h).2.1]
-  change 1#1 &&& val s .isStore &&& val s .inRam = _
-  generalize val s .isStore = x; generalize val s .inRam = y; revert x y; decide
+  change 1#1 &&& val s .isStore &&& (val s .permitted &&& val s .inRam) = _
+  generalize val s .isStore = x; generalize val s .permitted &&& val s .inRam = y; revert x y; decide
 theorem loadUart_eq : val s .loadUart = val s .isLoad &&& val s .isByte &&& val s .isUart := val_eq s _
-theorem storeUart_eq : val s .storeUart = val s .isStore &&& val s .isByte &&& val s .isUart := val_eq s _
+theorem storeUart_eq : val s .storeUart =
+    val s .isStore &&& val s .isByte &&& (val s .permitted &&& val s .isUart) := val_eq s _
 theorem uartValid_eq (h : s.reg .phase = Phase.exec) : val s .uartValid =
     val s .storeUart &&& BitVec.ofBool ((val s .addr).extractLsb' 0 3 == 0#3) := by
   rw [val_eq]; change val s .inExec &&& val s .storeUart &&& _ = _; rw [(phase_exec h).2.1]
@@ -647,7 +651,7 @@ theorem uart_offset {a k : BitVec 64} (h : inUart a = true) (hk : k.toNat < 8) :
     BitVec.toNat_add, hU]
   omega
 
-/-- The access is allowed: in the memory, or one byte of the UART. -/
+/-- There is something at the address of the access: the memory, or a register of the UART for one byte. -/
 def allowed (a : BitVec 64) (n : Nat) : Bool := inDramRange a (n + 1) || (n == 0 && inUart a)
 
 theorem size_cases (f3 : BitVec 3) :
@@ -665,24 +669,29 @@ theorem isByte_eq : val s .isByte = BitVec.ofBool ((sizeOf (val s .f3)).toNat ==
   change BitVec.ofBool ((val s .f3).extractLsb' 0 2 == 0#2) = _
   generalize val s .f3 = x; revert x; decide
 
-theorem memFault_allowed (h : s.reg .phase = Phase.exec) (hk : val s .isLoad ||| val s .isStore = 1#1) :
-    val s .memFault = BitVec.ofBool (!allowed (val s .addr) (sizeOf (val s .f3)).toNat) := by
-  rw [memFault_eq, hk, inRam_range h, isByte_eq, isUart_eq, allowed]
+theorem memFault_allowed (h : s.reg .phase = Phase.exec) (hk : val s .isLoad ||| val s .isStore = 1#1) {p : Bool}
+    (hp : val s .permitted = BitVec.ofBool p) :
+    val s .memFault = BitVec.ofBool (!(p && allowed (val s .addr) (sizeOf (val s .f3)).toNat)) := by
+  rw [memFault_eq, hk, hp, inRam_range h, isByte_eq, isUart_eq, allowed]
   generalize inDramRange _ _ = a; generalize ((sizeOf _).toNat == 0) = b; generalize inUart _ = c
-  revert a b c; decide
+  clear hp; revert p a b c; decide
 
-/-- An access that is not allowed is an exception in both. -/
+/-- An access that is refused, or that has nothing at its address, is an exception in both. -/
 theorem access_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) {k : Kind}
     (f : Flags s k) {cause : BitVec 64} (hk : k = .load ∧ cause = CAUSE_LOAD_FAULT ∨ k = .store ∧ cause = CAUSE_STORE_FAULT)
-    {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) (ha : allowed (val s .addr) n = false) :
-    Trapped (core.step s) st (trap3 st cause (val s .addr)) := by
+    {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) {p : Bool} (hp : val s .permitted = BitVec.ofBool p)
+    (ha : (p && allowed (val s .addr) n) = false) :
+    Trapped (core.step s) st (trap3 st cause (val s .faultAddr)) := by
   subst hn
-  have hr0 : val s .inRam = 0#1 := by
-    rw [inRam_range h]; rw [allowed, Bool.or_eq_false_iff] at ha; rw [ha.1]; rfl
+  have hr0 : val s .permitted &&& val s .inRam = 0#1 := by
+    rw [inRam_range h, hp]
+    cases p
+    · exact BitVec.zero_and
+    · rw [Bool.true_and, allowed, Bool.or_eq_false_iff] at ha; rw [ha.1]; rfl
   have hj : val s .jump = 0#1 := by
     rw [jump_eq, f.jal, f.jalr, f.branch]; rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp
   have hf : val s .memFault = 1#1 := by
-    rw [memFault_allowed h (by rw [f.load, f.store]; rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> rfl), ha]; rfl
+    rw [memFault_allowed h (by rw [f.load, f.store]; rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> rfl) hp, ha]; rfl
   refine trapped_of h hr f (by rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide) (by
       rw [trap_eq, hf]
       generalize val s .illegal = a; generalize val s .isEcall = b; generalize val s .isEbreak = c
@@ -694,25 +703,26 @@ theorem access_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : 
   · rw [exec_tval h, f.ecall, f.ebreak, f.illegal, hj]; rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> rfl
 
 theorem no_trap (h : s.reg .phase = Phase.exec) {k : Kind} (f : Flags s k) (hk : k = .load ∨ k = .store)
-    (ha : allowed (val s .addr) (sizeOf (val s .f3)).toNat = true) : val s .jump = 0#1 ∧ val s .trap = 0#1 := by
+    (hp : val s .permitted = 1#1) (ha : allowed (val s .addr) (sizeOf (val s .f3)).toNat = true) : val s .jump = 0#1 ∧ val s .trap = 0#1 := by
   have hj : val s .jump = 0#1 := by
     rw [jump_eq, f.jal, f.jalr, f.branch]; rcases hk with rfl | rfl <;> simp
   refine ⟨hj, ?_⟩
-  rw [trap_eq, memFault_allowed h (by rw [f.load, f.store]; rcases hk with rfl | rfl <;> rfl), ha, misaligned_eq, hj,
+  rw [trap_eq, memFault_allowed h (by rw [f.load, f.store]; rcases hk with rfl | rfl <;> rfl) (p := true) hp, ha, misaligned_eq, hj,
     f.illegal, f.ecall, f.ebreak]
   rcases hk with rfl | rfl <;> simp
 
 /-- A store to the memory. -/
 theorem went_store (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (f : Flags s .store)
-    {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) (ha : inDramRange (val s .addr) (n + 1) = true) :
+    {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) (hp : val s .permitted = 1#1)
+    (ha : inDramRange (val s .addr) (n + 1) = true) :
     Went s (core.step s) st { st with mem := writeBytes st.mem (val s .addr) (s.reg .b) n, pc := st.pc + 4#64 } := by
   subst hn
-  obtain ⟨hj, ht⟩ := no_trap h f (.inr rfl) (by rw [allowed, ha]; rfl)
+  obtain ⟨hj, ht⟩ := no_trap h f (.inr rfl) hp (by rw [allowed, ha]; rfl)
   have hl : val s .isLoad = 0#1 := f.load
   have hram := ha
   rw [inDramRange_eq (size_cases _), Bool.and_eq_true] at ha
   obtain ⟨h1, h2⟩ := exec_store h hr (f.quiet h (by decide)) ht f.wfi (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide))
-    (by rw [store_eq h, f.store, inRam_range h, hram]; rfl)
+    (by rw [store_eq h, f.store, hp, inRam_range h, hram]; rfl)
     (by rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]; simp)
     (size_eq h) ha.1 (by rw [← ofNat_size]; exact ha.2) (p := st.pc + 4#64) (by rw [npc_eq f (by decide), hj, hr.pc]; rfl)
   refine ⟨h1, h2, ?_⟩
@@ -722,11 +732,11 @@ theorem went_store (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel 
 
 /-- A store to the UART. Only offset 0 sends the byte. -/
 theorem went_store_uart (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (f : Flags s .store)
-    (hn : (sizeOf (val s .f3)).toNat = 0) (ha : inUart (val s .addr) = true) :
+    (hn : (sizeOf (val s .f3)).toNat = 0) (hp : val s .permitted = 1#1) (ha : inUart (val s .addr) = true) :
     Went s (core.step s) st { st with
       uartTx := if val s .addr == UART0_BASE then st.uartTx ++ [(s.reg .b).extractLsb' 0 8] else st.uartTx
       pc := st.pc + 4#64 } := by
-  obtain ⟨hj, ht⟩ := no_trap h f (.inr rfl) (by rw [allowed, ha, hn]; simp)
+  obtain ⟨hj, ht⟩ := no_trap h f (.inr rfl) hp (by rw [allowed, ha, hn]; simp)
   have hl : val s .isLoad = 0#1 := f.load
   have hr0 : val s .inRam = 0#1 := by
     rw [inRam_eq]
@@ -734,31 +744,31 @@ theorem went_store_uart (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr :
     · rfl
     · rw [not_both hd] at ha; cases ha
   obtain ⟨h1, h2⟩ := exec_go h hr (f.quiet h (by decide)) ht f.wfi (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide))
-    (by rw [store_eq h, hr0, BitVec.and_zero])
+    (by rw [store_eq h, hr0, BitVec.and_zero, BitVec.and_zero])
     (by rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]; simp)
     (p := st.pc + 4#64) (by rw [npc_eq f (by decide), hj, hr.pc]; rfl)
   refine ⟨h1, ⟨h2.pc, h2.regs, h2.ram, h2.csr, h2.priv⟩, ?_⟩
   have hoff := uart_offset ha (k := 0#64) (by decide)
   rw [BitVec.add_zero] at hoff
   have hu : val s .uartValid = BitVec.ofBool (val s .addr == UART0_BASE) := by
-    rw [uartValid_eq h, storeUart_eq, isUart_eq, ha, isByte_eq, hn, f.store, hoff]
+    rw [uartValid_eq h, storeUart_eq, hp, isUart_eq, ha, isByte_eq, hn, f.store, hoff]
     generalize (val s .addr).extractLsb' 0 3 = x; revert x; decide
   rw [tx, hu, show val s .uartByte = (s.reg .b).extractLsb' 0 8 from val_eq s _]
   cases val s .addr == UART0_BASE <;> simp
 
 /-- A load from the UART: offset 5 says that it is ready to send, and all others give 0. -/
 theorem went_load_uart (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (f : Flags s .load)
-    (hn : (sizeOf (val s .f3)).toNat = 0) (ha : inUart (val s .addr) = true) {rd : BitVec 5} (hrd : val s .rd = rd) :
+    (hn : (sizeOf (val s .f3)).toNat = 0) (hp : val s .permitted = 1#1) (ha : inUart (val s .addr) = true) {rd : BitVec 5} (hrd : val s .rd = rd) :
     Went s (core.step s) st { writeReg3 st rd
       (if val s .addr == UART0_BASE + 5#64 then 0x60#64 else 0#64) with pc := st.pc + 4#64 } := by
-  obtain ⟨hj, ht⟩ := no_trap h f (.inl rfl) (by rw [allowed, ha, hn]; simp)
+  obtain ⟨hj, ht⟩ := no_trap h f (.inl rfl) hp (by rw [allowed, ha, hn]; simp)
   have hr0 : val s .inRam = 0#1 := by
     rw [inRam_eq]
     cases hd : inDram (val s .addr)
     · rfl
     · rw [not_both hd] at ha; cases ha
-  obtain ⟨h1, h2⟩ := exec_write h hr (f.quiet h (by decide)) ht f.wfi (by rw [startLoad_eq h, hr0, BitVec.and_zero]) (start0 h f (by decide))
-    (by rw [store_eq h, hr0, BitVec.and_zero])
+  obtain ⟨h1, h2⟩ := exec_write h hr (f.quiet h (by decide)) ht f.wfi (by rw [startLoad_eq h, hr0, BitVec.and_zero, BitVec.and_zero]) (start0 h f (by decide))
+    (by rw [store_eq h, hr0, BitVec.and_zero, BitVec.and_zero])
     (by
       rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, f.load, isByte_eq,
         hn, isUart_eq, ha]
@@ -786,7 +796,7 @@ theorem trap3_view (st : Stage3State) (cause tval : BitVec 64) : ∃ t : Bool, t
 theorem idle (h1 : val s .inExec = 0#1) (h2 : val s .late = 0#1) (h3 : val s .inTrap = 0#1) :
     val s .store = 0#1 ∧ val s .writeRd = 0#1 ∧ tx s = [] ∧ (core.step s).reg .pc = s.reg .pc := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · rw [val_eq]; change val s .inExec &&& val s .isStore &&& val s .inRam = _; rw [h1]; simp
+  · rw [val_eq]; change val s .inExec &&& val s .isStore &&& (val s .permitted &&& val s .inRam) = _; rw [h1]; simp
   · rw [val_eq]
     change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .trap &&& _)) = _
     rw [h1, h2]
@@ -833,7 +843,7 @@ theorem trap_cycle {st st' : Stage3State} (t : Trapped s st st') :
   have pl : val s .late = 0#1 := by rw [late_eq, p2, p3, BitVec.zero_and]; rfl
   have pb : val s .begins = 0#1 := by rw [begins_eq, p0, BitVec.zero_and]
   have hs : val s .store = 0#1 := by
-    rw [val_eq]; change val s .inExec &&& val s .isStore &&& val s .inRam = _; rw [p1]; simp
+    rw [val_eq]; change val s .inExec &&& val s .isStore &&& (val s .permitted &&& val s .inRam) = _; rw [p1]; simp
   have hw : val s .writeRd = 0#1 := by
     rw [val_eq]
     change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .trap &&& _)) = _
@@ -911,7 +921,7 @@ theorem last_cycle {st : Stage3State} (h0 : val s .inFetch = 0#1) (h1 : val s .i
       tx s = [] := by
   have hst : val s .store = 0#1 := by
     rw [val_eq]; change val s .inExec &&& _ &&& _ = _; rw [h1]
-    change 0#1 &&& val s .isStore &&& val s .inRam = _
+    change 0#1 &&& val s .isStore &&& (val s .permitted &&& val s .inRam) = _
     simp
   have hu : val s .uartValid = 0#1 := by
     rw [val_eq]; change val s .inExec &&& val s .storeUart &&& _ = _; rw [h1]; simp
@@ -943,7 +953,8 @@ theorem last_cycle {st : Stage3State} (h0 : val s .inFetch = 0#1) (h1 : val s .i
 
 /-- The two cycles of a load from the memory. -/
 theorem went_load (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (f : Flags s .load)
-    {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) (ha : inDramRange (val s .addr) (n + 1) = true)
+    {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) (hp : val s .permitted = 1#1)
+    (ha : inDramRange (val s .addr) (n + 1) = true)
     {rd : BitVec 5} (hrd : val s .rd = rd) {v : BitVec 64}
     (hv : ∀ s' : State R M, val s' .f3 = val s .f3 →
       (∀ k : Fin 8, k.val ≤ n → val s' (.rbyte k) = st.mem (val s .addr + BitVec.ofNat 64 k.val)) → val s' .loaded = v) :
@@ -951,10 +962,10 @@ theorem went_load (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s
       (core.step (core.step s)).reg .phase = Phase.fetch ∧
       Rel (core.step (core.step s)) { writeReg3 st rd v with pc := st.pc + 4#64 } := by
   subst hn
-  obtain ⟨hj, ht⟩ := no_trap h f (.inl rfl) (by rw [allowed, ha]; rfl)
+  obtain ⟨hj, ht⟩ := no_trap h f (.inl rfl) hp (by rw [allowed, ha]; rfl)
   have hram := ha
   rw [inDramRange_eq (size_cases _), Bool.and_eq_true] at ha
-  have hsl : val s .startLoad = 1#1 := by rw [startLoad_eq h, f.load, inRam_range h, hram]; rfl
+  have hsl : val s .startLoad = 1#1 := by rw [startLoad_eq h, f.load, hp, inRam_range h, hram]; rfl
   have hst : val s .store = 0#1 := by rw [store_eq h, f.store]; simp
   have hen : val s .writeRd = 0#1 := by
     rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, isUart_eq,
