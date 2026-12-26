@@ -4,9 +4,9 @@ import fs from 'node:fs';
 
 const DRAM = 0x80000000n;
 const DRAM_BYTES = 65536;
-const [FETCH, , EXEC, , , HALTED, TRAP, UNSUPPORTED] = Array(8).keys();
-const stopped = (phase) => phase === HALTED || phase === UNSUPPORTED;
-const MAX_CYCLES = 68; // of one instruction; between 4 and this there is nothing
+const [, , EXEC, , , HALTED, TRAP, WALK, ENTRY] = Array(9).keys();
+const MAX_CYCLES = 68; // of one instruction without address translation; between 4 and this there is nothing
+const MAX_WALK = 7; // of the translation of one address
 
 const wasi = new Proxy({}, { get: (_, name) => () => { throw new Error(`The core called ${String(name)}.`); } });
 const module = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
@@ -48,7 +48,9 @@ function run({ name, steps, image }) {
     let sent = '';
     let trap = '';
     let cycle = 0;
+    let walk = 0;
     do {
+      if (core.core_phase() === WALK || core.core_phase() === ENTRY || wire('start_walk')) walk++;
       if (core.core_phase() === EXEC) word = hex(wire('ir')).padStart(8, '0');
       if (core.core_phase() === TRAP) trap = ` trap=${wire('cause_o')}:${hex(wire('tval_o'))}`;
       if (core.core_uart() >= 0) sent += ` uart=${hex(core.core_uart())}`;
@@ -57,17 +59,14 @@ function run({ name, steps, image }) {
         stored = [...rows].map((row) => [row, dword(row)]);
       }
       core.core_clock(1);
-      if (++cycle > MAX_CYCLES) return out.push('end stuck');
-    } while (core.core_phase() !== FETCH && !stopped(core.core_phase()));
+      if (++cycle > MAX_CYCLES + MAX_WALK) return out.push('end stuck');
+    } while (!wire('begins_o') && core.core_phase() !== HALTED);
     cycles += cycle;
     const phase = core.core_phase();
-    const usual = phase === UNSUPPORTED ? 1 : word === '-' ? 2 : trap ? 4 : 3;
-    if (cycle !== usual && (trap || cycle !== 4) && cycle !== MAX_CYCLES) return out.push('end stuck');
-    if (phase === UNSUPPORTED) {
-      out.push(`unsupported ${hex(pc)}`);
-      result = 'unsupported';
-      break;
-    }
+    // An exception during a translation comes in place of the access.
+    const rest = cycle - walk;
+    const usual = word === '-' ? 2 : trap ? 4 : 3;
+    if (walk > 2 * MAX_WALK || (rest !== usual && !(trap && walk && rest === usual - 1) && (trap || (rest !== 4 && rest !== MAX_CYCLES)))) return out.push('end stuck');
     let line = `${hex(pc)} ${word} ${priv}${trap}`;
     if (wire('pc_o') !== pc + 4n) line += ` pc=${hex(wire('pc_o'))}`;
     registers().forEach((value, i) => { if (value !== before[i]) line += ` x${i}=${hex(value)}`; });

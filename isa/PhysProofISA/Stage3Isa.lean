@@ -524,7 +524,7 @@ def pteAllowsHw (priv : BitVec 2) (mstatus pte : BitVec 64) (acc : MemAccess) : 
     first byte only, and the access is refused either way. Page and access faults on the first byte
     thus come before address-misaligned; the specification leaves that priority to the
     implementation. -/
-private def pmpGate (st : Stage3State) (va pa : BitVec 64) (width : Nat) (acc : MemAccess) : TransResult :=
+def pmpGate (st : Stage3State) (va pa : BitVec 64) (width : Nat) (acc : MemAccess) : TransResult :=
   if crossesPageSv39 st va width then
     if pmpAllow8 st st.privMode pa (accessToPmpMask acc) then .misaligned else .accessFault
   else if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then .ok pa
@@ -543,7 +543,7 @@ private theorem pmpGate_eq_ok_implies (st : Stage3State) (va pa pa' : BitVec 64)
     cases hb : pmpAllow8 st st.privMode pa (accessToPmpMask acc) <;> (rw [hb] at h; cases h)
 
 /-- Pure 3-level Sv39 walk returning raw physical address before final PMP defense-in-depth gate. -/
-private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) : TransResult :=
+def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) : TransResult :=
   if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
     .ok va
   else if satpMode st.satp != SATP_MODE_SV39 then

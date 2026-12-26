@@ -8,7 +8,7 @@
 
 namespace {
 constexpr uint32_t MAX_SIGNALS = 512;
-constexpr uint8_t HALTED = 5, UNSUPPORTED = 7;  // the phases in which the core has stopped
+constexpr uint8_t HALTED = 5;  // the phase in which the core has stopped
 
 cxxrtl_design::p_pp__rv64im__core core;
 cxxrtl::debug_items items;
@@ -28,10 +28,7 @@ void clock(bool level) {
   core.p_clk.set<bool>(level);
   core.step();
 }
-bool stopped() {
-  const uint8_t phase = core.p_phase__o.get<uint8_t>();
-  return phase == HALTED || phase == UNSUPPORTED;
-}
+bool stopped() { return core.p_phase__o.get<uint8_t>() == HALTED; }
 bool sends() { return core.p_uart__valid.get<bool>(); }
 
 /** 64 bits of a wire, from the 32-bit word `first` on. */
@@ -71,7 +68,7 @@ EXPORT(core_clock) uint32_t core_clock(uint32_t n) {
 }
 
 /**
- * Runs the core until it has finished an instruction or stopped. Returns the number of cycles, which is at most 68 for a core
+ * Runs the core until it has finished an instruction or stopped. Returns the number of cycles, which is at most 75 for a core
  * that works, or 0 after 80 cycles without an end.
  */
 EXPORT(core_instruction) uint32_t core_instruction() {
@@ -80,7 +77,7 @@ EXPORT(core_instruction) uint32_t core_instruction() {
     if (sends()) last_sent = core.p_uart__byte.get<uint8_t>();
     clock(true);
     clock(false);
-    if (core.p_phase__o.get<uint8_t>() == 0 || stopped()) return i;
+    if (core.p_begins__o.get<bool>() || stopped()) return i;
   }
   return 0;
 }

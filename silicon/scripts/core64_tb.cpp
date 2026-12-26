@@ -15,9 +15,9 @@
 namespace {
 constexpr uint64_t DRAM = 0x80000000;
 constexpr int DWORDS = 8192;
-enum Phase { FETCH, DECODE, EXEC, MEM, MULDIV, HALTED, TRAP, UNSUPPORTED };
-constexpr int MAX_CYCLES = 68;  // of one instruction; between 4 and this there is nothing
-bool stopped(int phase) { return phase == HALTED || phase == UNSUPPORTED; }
+enum Phase { FETCH, DECODE, EXEC, MEM, MULDIV, HALTED, TRAP, WALK, ENTRY };
+constexpr int MAX_CYCLES = 68;  // of one instruction without address translation; between 4 and this there is nothing
+constexpr int MAX_WALK = 7;     // of the translation of one address
 
 constexpr const char* CSRS[] = {"mstatus",  "mtvec",    "mepc",     "mcause",   "mtval",    "satp",     "pmpcfg0", "pmpaddr0",
                                 "pmpaddr1", "pmpaddr2", "pmpaddr3", "pmpaddr4", "pmpaddr5", "pmpaddr6", "pmpaddr7", "stvec",
@@ -89,8 +89,9 @@ void run(Core& core, const std::string& name, long steps, const uint8_t* image) 
     uint64_t old[2];
     bool stored = false, fetched = false, trapped = false;
     uint32_t word = 0;
-    int cycle = 0;
+    int cycle = 0, walk = 0;
     do {
+      if (core.top->phase_o == WALK || core.top->phase_o == ENTRY || r->pp_rv64im_core__DOT__start_walk) walk++;
       if (core.top->phase_o == EXEC) {
         fetched = true;
         word = r->pp_rv64im_core__DOT__ir;
@@ -113,25 +114,23 @@ void run(Core& core, const std::string& name, long steps, const uint8_t* image) 
       }
       core.clock();
       core.settle();
-      if (++cycle > MAX_CYCLES) {
+      if (++cycle > MAX_CYCLES + MAX_WALK) {
         std::printf("end stuck\n");
         return;
       }
-    } while (core.top->phase_o != FETCH && !stopped(core.top->phase_o));
+    } while (!core.top->begins_o && core.top->phase_o != HALTED);
     const int phase = core.top->phase_o;
-    if (cycle != (phase == UNSUPPORTED ? 1 : !fetched ? 2 : trapped ? 4 : 3) && (trapped || cycle != 4) && cycle != MAX_CYCLES) {
+    // An exception during a translation comes in place of the access.
+    const int rest = cycle - walk, usual = !fetched ? 2 : trapped ? 4 : 3;
+    if (walk > 2 * MAX_WALK || (rest != usual && !(trapped && walk && rest == usual - 1) && (trapped || (rest != 4 && rest != MAX_CYCLES)))) {
       std::printf("end stuck\n");
       return;
     }
-    if (phase == UNSUPPORTED) {
-      std::printf("unsupported %llx\n", (unsigned long long)pc);
-      result = "unsupported";
-    } else if (fetched) {
+    if (fetched) {
       std::printf("%llx %08x %d", (unsigned long long)pc, word, priv);
     } else {
       std::printf("%llx - %d", (unsigned long long)pc, priv);
     }
-    if (phase == UNSUPPORTED) break;
     if (core.top->pc_o != pc + 4) std::printf(" pc=%llx", (unsigned long long)core.top->pc_o);
     for (int i = 0; i < 32; i++)
       if (core.regs()[i] != before[i]) std::printf(" x%d=%llx", i, (unsigned long long)core.regs()[i]);
