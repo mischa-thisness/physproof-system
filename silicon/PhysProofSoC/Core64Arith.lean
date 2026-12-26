@@ -18,55 +18,42 @@ inductive Support where
   | quick
   /-- An instruction of the M extension: 66 cycles after fetch and decode. -/
   | mulDiv
-  /-- It stops before the instruction. -/
-  | missing
   deriving DecidableEq
 
 def support : Stage3Instr → Support
   | .mul .. | .mulhu .. | .divu .. | .remu .. | .mulDiv .. => .mulDiv
-  | .sfenceVma .. | .sret => .missing
-  | .base (.csrrw ..) | .base (.csrrs ..) | .base (.csrrc ..) => .missing
-  | .base (.csrrwi ..) | .base (.csrrsi ..) | .base (.csrrci ..) | .base .mret => .missing
   | _ => .quick
 
 /-- What the processor does while the model goes from `st` to `st'`. In `s` it is in the phase `exec`. -/
 inductive Outcome (s : State R M) (st st' : Stage3State) : Prop where
   /-- It is ready for the next instruction after one cycle … -/
-  | went (h : Went s (core.step s) st st') (hp : Plain st')
+  | went (h : Went s (core.step s) st st') (hp : st'.halted = false)
   /-- … or, for a load from the memory, after two. -/
   | loaded (h1 : (core.step s).reg .phase = Phase.mem) (t1 : tx s = []) (t2 : tx (core.step s) = [])
       (h2 : (core.step (core.step s)).reg .phase = Phase.fetch) (hr : Rel (core.step (core.step s)) st')
-      (hu : st'.uartTx = st.uartTx) (hp : Plain st')
+      (hu : st'.uartTx = st.uartTx) (hp : st'.halted = false)
   /-- Both stop, after `wfi`. -/
   | halted (h : (core.step s).reg .phase = Phase.halted) (hr : Rel (core.step s) st') (hh : st'.halted = true)
       (hu : st'.uartTx = st.uartTx) (t : tx s = [])
-  /-- The processor stops at an exception. -/
+  /-- An exception. The next cycle leads to the handler (`trap_cycle`). -/
   | trapped (h : Trapped (core.step s) st st') (t : tx s = [])
 
 /-- The result of the phase `exec`. -/
 def Result (s : State R M) (st st' : Stage3State) : Support → Prop
   | .quick   => Outcome s st st'
   | .mulDiv  => (core.run 66 s).reg .phase = Phase.fetch ∧ Rel (core.run 66 s) st' ∧ sent 66 s = [] ∧
-      st'.uartTx = st.uartTx ∧ Plain st'
-  | .missing => (core.step s).reg .phase = Phase.unsupported ∧ Rel (core.step s) st ∧ tx s = []
+      st'.uartTx = st.uartTx ∧ st'.halted = false
 
 variable {s : State R M}
 
-theorem Plain.write {st : Stage3State} (h : Plain st) (rd : BitVec 5) (v p : BitVec 64) :
-    Plain { writeReg3 st rd v with pc := p } := by
-  unfold writeReg3
-  split <;> exact ⟨h.priv, h.pmp, h.mprv, h.mtvec, h.runs⟩
-
-theorem Plain.go {st : Stage3State} (h : Plain st) (p : BitVec 64) : Plain { st with pc := p } :=
-  ⟨h.priv, h.pmp, h.mprv, h.mtvec, h.runs⟩
+theorem runs_write {st : Stage3State} (h : st.halted = false) (rd : BitVec 5) (v p : BitVec 64) :
+    ({ writeReg3 st rd v with pc := p } : Stage3State).halted = false := (halted_writeReg st rd v).trans h
 
 theorem op_val : core.settle s .op = (s.reg .ir).extractLsb' 0 7 := val_eq s _
 theorem f3_val : core.settle s .f3 = (s.reg .ir).extractLsb' 12 3 := val_eq s _
 theorem f7_val : core.settle s .f7 = (s.reg .ir).extractLsb' 25 7 := val_eq s _
 theorem rd_val : core.settle s .rd = (s.reg .ir).extractLsb' 7 5 := val_eq s _
 
-theorem csr_val : core.settle s .isCsr = (wire .isCsr).eval s (core.settle s) := val_eq s _
-theorem priv_val : core.settle s .isPriv = (wire .isPriv).eval s (core.settle s) := val_eq s _
 theorem or_one (x : BitVec 1) : x ||| 1#1 = 1#1 := by revert x; decide
 
 /-- The words that are compared as a whole have the opcode SYSTEM. -/
@@ -78,26 +65,13 @@ theorem not_system {w : BitVec 32} {c : BitVec 7} (h : w.extractLsb' 0 7 = c) (h
 
 /-- Computes the decoder signals from facts about the fields of the word. -/
 macro "flags" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| (constructor <;> (rw [val_eq]; simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val,
-      csr_val, priv_val, $ls,*])))
+  `(tactic| (constructor <;> (rw [val_eq]; simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val, $ls,*])))
 
-theorem unsupported_result (h : s.reg .phase = Phase.exec) {st st' : Stage3State} (hr : Rel s st)
-    (hu : val s .unsupported = 1#1) (hs : val s .isStore = 0#1) : Result s st st' .missing := by
-  have hen : val s .writeRd = 0#1 := by
-    rw [val_eq]
-    change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .unsupported &&& ~~~val s .trap &&& _)) = _
-    rw [(phase_exec h).2.1, (exec_not_late h).2, hu]
-    generalize (_ : BitVec 1) = x
-    simp
-  have hd := data_same hr.data (by rw [store_eq h, hs, BitVec.zero_and]) hen
-  refine ⟨by rw [exec_phase h, hu]; rfl, ⟨(exec_pc_stay h (.inl hu)).trans hr.pc, hd.regs, hd.ram⟩, ?_⟩
-  rw [tx, uartValid_eq h, storeUart_eq, hs]; simp
-
-theorem compute_result (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : Plain st) (hr : Rel s st) {k : Kind}
+theorem compute_result (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : st.halted = false) (hr : Rel s st) {k : Kind}
     (f : Flags s k) (hk : k = .lui ∨ k = .auipc ∨ k = .imm ∨ k = .reg ∨ k = .immW ∨ k = .regW) {rd : BitVec 5}
     {v : BitVec 64} (hrd : (s.reg .ir).extractLsb' 7 5 = rd) (hv : val s .result = v) :
     Result s st { writeReg3 st rd v with pc := st.pc + 4#64 } .quick :=
-  .went (went_compute h hr f hk (rd_val.trans hrd) hv) (hp.write _ _ _)
+  .went (went_compute h hr f hk (rd_val.trans hrd) hv) (runs_write hp _ _ _)
 
 /-! ### Arithmetic -/
 
@@ -141,11 +115,12 @@ theorem shamt_eq : val s .shamt =
 /-- The program counter, the word and the operands that the phase `decode` leaves behind. -/
 structure Ready (s : State R M) (st : Stage3State) (w : BitVec 32) : Prop where
   phase : s.reg .phase = Phase.exec
-  plain : Plain st
+  runs  : st.halted = false
   rel   : Rel s st
   ir    : s.reg .ir = w
   a     : s.reg .a = readReg3 st (w.extractLsb' 15 5)
   b     : s.reg .b = readReg3 st (w.extractLsb' 20 5)
+  plain : Plain st
 
 variable {st : Stage3State} {w : BitVec 32}
 
@@ -170,28 +145,28 @@ theorem bit30_f7 {c : BitVec 7} (h : w.extractLsb' 25 7 = c) : w.extractLsb' 30 
 theorem bit30_hi {c : BitVec 6} (h : w.extractLsb' 26 6 = c) : w.extractLsb' 30 1 = c.extractLsb' 4 1 := by
   rw [← h, part_part w (by decide)]
 
-theorem alu_result (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) {k : Kind} (f : Flags s k)
+theorem alu_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) {k : Kind} (f : Flags s k)
     (hk : k = .reg ∨ k = .imm) {v : BitVec 64} (hv : val s .alu = v) :
     Result s st { writeReg3 st ((s.reg .ir).extractLsb' 7 5) v with pc := st.pc + 4#64 } .quick :=
   compute_result h hp hr f (by rcases hk with rfl | rfl <;> decide) rfl (by
-    rw [result_eq h, f.lui, f.auipc, f.jal, f.jalr, f.immW, f.regW, f.load, hv]; rcases hk with rfl | rfl <;> rfl)
+    rw [result_eq h f (by rcases hk with rfl | rfl <;> decide), f.lui, f.auipc, f.jal, f.jalr, f.immW, f.regW, f.load, hv]; rcases hk with rfl | rfl <;> rfl)
 
 /-- Closes `Flags` or `unsupported` goals. -/
 macro "wire_simp" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| (rw [val_eq]; simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val, csr_val, priv_val,
+  `(tactic| (rw [val_eq]; simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val,
       or_one, one_or, $ls,*]))
 
 theorem runs_illegal (r : Ready s st w) (f : Flags s .illegal) : Runs s st (.base (.illegal w)) := by
   obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
-  exact .trapped (trapped_system h hp hr f (.inr (.inr ⟨rfl, rfl, rfl⟩))) (tx_nil h f (by decide))
+  exact .trapped (trapped_system h hr f (.inr (.inr ⟨rfl, rfl, rfl⟩))) (tx_nil h f (by decide))
 
-theorem muldiv_result (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .mulDiv)
+theorem muldiv_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .mulDiv)
     {f3 : BitVec 3} {w : Bool} (g : Fields s f3 w) (hw : w = true → f3 ≠ 1#3 ∧ f3 ≠ 2#3 ∧ f3 ≠ 3#3) {v : BitVec 64}
     (hv : MulDiv.model f3 w (s.reg .a) (s.reg .b) = v) :
     Result s st { writeReg3 st ((s.reg .ir).extractLsb' 7 5) v with pc := st.pc + 4#64 } .mulDiv := by
   obtain ⟨_, h1, h2, h3⟩ := muldiv_run h hr f g hw rfl
   rw [hv] at h2
-  exact ⟨h1, h2, h3, writeReg3_uart _ _ _, hp.write _ _ _⟩
+  exact ⟨h1, h2, h3, writeReg3_uart _ _ _, runs_write hp _ _ _⟩
 
 theorem exec_reg (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0110011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
@@ -284,11 +259,11 @@ theorem aluw_eq : val s .aluw =
     else (s.reg .a).extractLsb' 0 32 >>> (val s .shamtw).toNat := by
   rw [val_eq, ← f3_val, show (s.reg .a).extractLsb' 0 32 = val s .aw from (val_eq s .aw).symm]; rfl
 
-theorem aluw_result (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) {k : Kind} (f : Flags s k)
+theorem aluw_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) {k : Kind} (f : Flags s k)
     (hk : k = .regW ∨ k = .immW) {v : BitVec 32} (hv : val s .aluw = v) :
     Result s st { writeReg3 st ((s.reg .ir).extractLsb' 7 5) (v.signExtend 64) with pc := st.pc + 4#64 } .quick :=
   compute_result h hp hr f (by rcases hk with rfl | rfl <;> decide) rfl (by
-    rw [result_eq h, f.lui, f.auipc, f.jal, f.jalr, f.immW, f.regW, aluwx_eq, hv]; rcases hk with rfl | rfl <;> rfl)
+    rw [result_eq h f (by rcases hk with rfl | rfl <;> decide), f.lui, f.auipc, f.jal, f.jalr, f.immW, f.regW, aluwx_eq, hv]; rcases hk with rfl | rfl <;> rfl)
 
 theorem exec_immW (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0011011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r

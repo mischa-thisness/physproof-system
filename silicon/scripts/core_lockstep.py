@@ -35,7 +35,9 @@ BIN = SILICON / ".lake" / "build" / "bin"
 OUT = REPO / "build" / "check" / "core64"
 DRAM, DRAM_END, UART = 0x80000000, 0x80010000, 0x10000000
 
+HANDLER = DRAM + 0x3000
 BASE = [n for n in rv64.TABLE if not n.startswith(("pp.", "csr"))]
+CSR_OPS = [n for n in rv64.TABLE if n.startswith("csr")]
 MULDIV = [n for n in BASE if n.startswith(("mul", "div", "rem"))]
 ALU = [n for n in BASE if n not in rv64.LOADS and n not in rv64.STORES and n not in rv64.BRANCHES and n not in ("jal", "jalr")]
 # (name, text in the Verilog, wrong text). Each is a mistake that a printer or a synthesis tool could make.
@@ -51,58 +53,95 @@ FAULTS = [
     ("product without the bit above 64", "assign md_sum = ({1'd0, hi} + (a[0] ? {1'd0, b} : 65'h00000000000000000));",
      "assign md_sum = {1'b0, hi + (a[0] ? b : 64'd0)};"),
     ("one round too few", "(cnt - 7'h01) : 7'h40)", "(cnt - 7'h01) : 7'h3f)"),
+    ("handler address with its lowest bits", "(in_trap ? (mtvec & 64'hfffffffffffffffc)", "(in_trap ? mtvec"),
+    ("address after the exception", "(in_trap ? pc : (csr_we ? ((csr_no == 12'h341)", "(in_trap ? pc4 : (csr_we ? ((csr_no == 12'h341)"),
+    ("cause of an ecall from another mode", "4'h9 : 4'hb))", "4'h9 : 4'h8))"),
+    ("mode before the exception is lost", "(mstatus & 64'hffffffffffffe777) | ({62'd0, priv} << 4'hb)", "(mstatus & 64'hffffffffffffe777) | 64'd0"),
+    ("mret leaves the previous mode", "(is_mret ? ((mstatus[12:11] == 2'h3) ? (((mstatus & 64'hffffffffffffe777)",
+     "(is_mret ? ((mstatus[12:11] == 2'h3) ? (((mstatus & 64'hffffffffffffff77)"),
+    ("CSR write without rs1", "assign csr_writes = ((f3[1:0] == 2'h1) | (~(rs1 == 5'h00)));", "assign csr_writes = 1'b1;"),
+    ("write to a read-only CSR", "(csr_no[11:10] == 2'h3)", "1'b0"),
+    ("bits cleared instead of set", "(csr_rd & (~csr_src)) : (csr_rd | csr_src)", "(csr_rd | csr_src) : (csr_rd & (~csr_src))"),
+    ("reserved bits of a PMP address", "((csr_no == 12'h3b2) & (~pmp_locked2)) ? (csr_new & 64'h003fffffffffffff)",
+     "((csr_no == 12'h3b2) & (~pmp_locked2)) ? csr_new"),
+    ("previous mode 2", "((mstatus_new[12:11] == 2'h2) ? (mstatus_new & 64'hffffffffffffe7ff) : mstatus_new)", "mstatus_new"),
+    ("instruction with an exception is counted", "(in_trap ? (minstret - 64'h0000000000000001)", "(in_trap ? minstret"),
+    ("goes on in a mode it lacks", "assign unsupported = (((~(priv == 2'h3)) |", "assign unsupported = ((1'b0 |"),
+    ("sstatus shows all of mstatus", "(csr_no == 12'h100) ? (mstatus & 64'h00000002000de122)", "(csr_no == 12'h100) ? mstatus"),
 ]
-UNSUPPORTED = {n for n in rv64.TABLE if n.startswith("csr")} | {"mret", "sret", "sfence.vma"}
-CORNERS = [0, 1, 2, 7, 8, 31, 32, 63, 64, 0x7FF, 0x800, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 1 << 63, (1 << 64) - 1]
+CORNERS = [0, 1, 2, 7, 8, 31, 32, 63, 64, 0x800, 0x1000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 1 << 63, (1 << 64) - 1]
+
+
+def set_handler(words: dict[int, int], reg: int, link: int) -> list[int]:
+    """Puts a handler into the memory and returns the code that sets `mtvec`. The handler goes on behind the instruction that
+    trapped. After a failed fetch it halts. It changes `link`. `reg` holds its address."""
+    csr = {name: rv64.encode("csrrs", rd=link, csr=rv64.CSRS[name]) for name in ("mcause", "mepc")}
+    handler = [csr["mcause"], rv64.encode("addi", rd=link, rs1=link, imm=-1), rv64.encode("beq", rs1=link, imm=20), csr["mepc"],
+               rv64.encode("addi", rd=link, rs1=link, imm=4), rv64.encode("csrrw", rs1=link, csr=rv64.CSRS["mepc"]),
+               rv64.encode("mret"), rv64.encode("wfi")]  # fmt: skip
+    words |= {HANDLER + 4 * i: word for i, word in enumerate(handler)}
+    return [rv64.encode("lui", rd=reg, imm=HANDLER - DRAM), rv64.encode("auipc", rd=link, imm=0), rv64.encode("add", rd=reg, rs1=reg, rs2=link)]
+
+
+def csr_access(rng: random.Random, rd: int, rs1: int, vector: int) -> list[int]:
+    """An access to a CSR that mostly keeps the machine in the mode that the core has."""
+    name = rng.choice(CSR_OPS)
+    csr = rng.choice([rng.choice(list(rv64.CSRS)), rng.choice(list(rv64.CSRS)), rng.choice(["mstatus", "sstatus", "mepc", "mcause", "mscratch"])])
+    number = rv64.CSRS[csr] if rng.random() < 0.95 else rng.getrandbits(12)
+    if csr in ("pmpcfg0", "mstatus") and rng.random() < 0.9:
+        # An immediate operand has five bits: it reaches entry 0 of the PMP, but neither MPRV nor MPP.
+        name = rng.choice(["csrrsi", "csrrci"]) if csr == "mstatus" else "csrrs"
+        rs1 = 0 if csr == "pmpcfg0" else rs1
+    access = [rv64.encode(name, rd=rd, rs1=rs1, csr=number)]
+    return access + [rv64.encode("csrrw", rs1=vector, csr=rv64.CSRS["mtvec"])] if number == rv64.CSRS["mtvec"] else access
 
 
 def random_program(seed: int, number: int) -> generate.Program:
-    """Constants in the registers, then instructions that rarely trap, because the core stops at a trap."""
+    """Constants in the registers, a trap handler in nine of ten programs, then random instructions."""
     rng = random.Random(f"core64 {seed} {number}")
     words: dict[int, int] = {}
     pc = DRAM
     pool = DRAM + 0x4000
 
-    def put(word: int) -> None:
+    def put(*code: int) -> None:
         nonlocal pc
-        words[pc] = word
-        pc += 4
+        for word in code:
+            words[pc] = word
+            pc += 4
 
-    # x31 points to the data, x30 and x29 near the ends of RAM or to the UART.
+    # x31 points to the data, x30 and x29 near the ends of RAM or to the UART. x28 is for the handler, x27 has its address.
     pointers = {31: pool + 0x400, 30: rng.choice([DRAM_END - 8, DRAM_END - 16, pool]), 29: rng.choice([UART, UART, DRAM, pool + 4])}
     values = [rng.choice(CORNERS) if rng.random() < 0.4 else rng.getrandbits(rng.choice([8, 32, 64])) for _ in range(29)]
-    for i, value in pointers.items():
+    for i, value in [*enumerate(values), *pointers.items()]:
         words[pool + 8 * i], words[pool + 8 * i + 4] = value & 0xFFFFFFFF, value >> 32
-    for i, value in enumerate(values):
-        words[pool + 8 * i], words[pool + 8 * i + 4] = value & 0xFFFFFFFF, value >> 32
-    put(rv64.encode("lui", rd=31, imm=0x4000))
-    put(rv64.encode("auipc", rd=30, imm=0))
-    put(rv64.encode("add", rd=31, rs1=31, rs2=30))
-    put(rv64.encode("addi", rd=31, rs1=31, imm=-4))
-    for i in list(range(1, 31)) + [31]:
-        put(rv64.encode("ld", rd=i, rs1=31, imm=8 * i))
+    put(rv64.encode("lui", rd=31, imm=0x4000), rv64.encode("auipc", rd=30, imm=0), rv64.encode("add", rd=31, rs1=31, rs2=30),
+        rv64.encode("addi", rd=31, rs1=31, imm=-4))  # fmt: skip
+    put(*(rv64.encode("ld", rd=i, rs1=31, imm=8 * i) for i in range(1, 32)))
+    if rng.random() < 0.9:
+        start = pc + 4
+        put(*set_handler(words, 27, 28), rv64.encode("addi", rd=27, rs1=27, imm=DRAM - start), rv64.encode("csrrw", rs1=27, csr=rv64.CSRS["mtvec"]))
     for i in range(0x3F0, 0x480, 4):
         words[pool + i] = rng.getrandbits(32)
     length = rng.randrange(10, 60)
     end = pc + 4 * length
     while pc < end:
         kind = rng.random()
-        rd, rs1, rs2 = rng.randrange(29), rng.randrange(32), rng.randrange(32)
-        if kind < 0.5:
+        rd, rs1, rs2 = rng.randrange(27), rng.randrange(32), rng.randrange(32)
+        if kind < 0.42:
             name = rng.choice(ALU)
             fmt = rv64.TABLE[name][0]
             imm = {"U": lambda: rng.randrange(-(1 << 19), 1 << 19) << 12, "SH6": lambda: rng.randrange(64),
-                   "SH5": lambda: rng.randrange(32)}.get(fmt, lambda: rng.choice([-2048, -1, 0, 1, 2047, rng.randrange(-2048, 2048)]))()
+                   "SH5": lambda: rng.randrange(32)}.get(fmt, lambda: rng.choice([-2048, -1, 0, 1, 2047, rng.randrange(-2048, 2048)]))()  # fmt: skip
             put(rv64.encode(name, rd=rd, rs1=rs1, rs2=rs2, **({} if fmt == "R" else {"imm": imm})))
-        elif kind < 0.78:
-            pointer = rng.choice([31, 31, 31, 31, 30, 29])
+        elif kind < 0.7:
+            pointer = rng.choice([31, 31, 31, 31, 30, 29, rs1])
             imm = rng.randrange(-16, 40) if pointer == 31 else rng.randrange(0, 9)
             if rng.random() < 0.5:
                 put(rv64.encode(rng.choice(list(rv64.LOADS)), rd=rd, rs1=pointer, imm=imm))
             else:
                 put(rv64.encode(rng.choice(list(rv64.STORES)), rs1=pointer, rs2=rs2, imm=imm))
-        elif kind < 0.93:
-            skip = 4 * rng.randrange(1, 5)
+        elif kind < 0.82:
+            skip = 4 * rng.randrange(1, 5) + rng.choice([0] * 9 + [2])
             if rng.random() < 0.8:
                 put(rv64.encode(rng.choice(sorted(rv64.BRANCHES)), rs1=rs1, rs2=rs2, imm=skip))
             elif rng.random() < 0.5:
@@ -110,10 +149,12 @@ def random_program(seed: int, number: int) -> generate.Program:
             else:
                 put(rv64.encode("auipc", rd=28, imm=0))
                 put(rv64.encode("jalr", rd=rd, rs1=28, imm=skip + 4 + rng.randrange(2)))
-        elif kind < 0.97:
-            put(rv64.encode(rng.choice(["fence", "fence.i"])))
+        elif kind < 0.94:
+            put(*csr_access(rng, rd, rs1, 27))
         elif kind < 0.985:
-            put(rv64.encode(rng.choice(["ecall", "ebreak", "wfi", "mret", "csrrw"]), **{}))
+            put(rv64.encode(rng.choice(["fence", "fence.i", "sfence.vma", "ecall", "ebreak", "ecall", "ebreak"])))
+        elif kind < 0.99:
+            put(rv64.encode(rng.choice(["wfi", "mret", "sret"])))
         else:
             # A word that is close to an instruction, or any jump.
             word = rv64.encode(rng.choice(BASE), rd=rd, rs1=rs1, rs2=rs2) ^ (1 << rng.randrange(32))
@@ -136,6 +177,34 @@ def corner_program() -> generate.Program:
     for i, value in zip(regs, CORNERS, strict=True):
         words[pool + 8 * i], words[pool + 8 * i + 4] = value & 0xFFFFFFFF, value >> 32
     return generate.Program("mul-div-corners", len(code) + 1, words)
+
+
+def csr_programs() -> list[generate.Program]:
+    """Reads of all 4096 numbers of CSRs, and writes of the corner values to the ones that exist."""
+
+    def program(name: str, body: list[int]) -> generate.Program:
+        words: dict[int, int] = {}
+        code = [rv64.encode("auipc", rd=30, imm=0), *set_handler(words, 27, 28)]
+        code += [rv64.encode("addi", rd=27, rs1=27, imm=-8), rv64.encode("csrrw", rs1=27, csr=rv64.CSRS["mtvec"]),
+                 rv64.encode("lui", rd=31, imm=0x4000), rv64.encode("add", rd=31, rs1=31, rs2=30)]  # fmt: skip
+        code += [rv64.encode("ld", rd=i + 1, rs1=31, imm=8 * i) for i in range(len(CORNERS))]
+        words |= {DRAM + 4 * n: word for n, word in enumerate([*code, *body, rv64.encode("wfi")])}
+        assert len(code) + len(body) < (HANDLER - DRAM) // 4
+        for i, value in enumerate(CORNERS):
+            words[DRAM + 0x4000 + 8 * i], words[DRAM + 0x4000 + 8 * i + 4] = value & 0xFFFFFFFF, value >> 32
+        return generate.Program(name, 8 * len(body) + 100, words)
+
+    programs = [program(f"csr-read-{first:x}", [rv64.encode("csrrs", rd=20, csr=n) for n in range(first, first + 1024)]) for first in range(0, 4096, 1024)]
+    for name, number in rv64.CSRS.items():
+        body = []
+        for i in range(1, len(CORNERS) + 1):
+            for op in CSR_OPS:
+                body.append(rv64.encode(op, rd=20 + i % 6, rs1=i, csr=number))
+                body.append(rv64.encode("csrrs", rd=20 + i % 6, csr=number))
+        if name == "mtvec":  # `set_handler` again after each instruction, because the next one may trap
+            body = [word for access in body for word in (access, rv64.encode("csrrw", rs1=27, csr=number))]
+        programs.append(program(f"csr-write-{name}", body))
+    return programs
 
 
 def lean_programs() -> bool:
@@ -167,39 +236,37 @@ def traces(text: str):
             lines.append(line)
 
 
-CSRS = ("priv=", "mstatus=", "mepc=", "mcause=", "mtval=")
-
-
-def fields(line: str) -> tuple[list[str], set[str]]:
-    head, rest = line.split()[:3], line.split()[3:]
-    trapped = any(f.startswith("trap=") for f in rest)
-    # After a trap the model goes to `mtvec`, which is 0, and sets CSRs. The core has none and stops.
-    return head, {f for f in rest if not (trapped and f.startswith((*CSRS, "pc=")))}
+def fields(line: str) -> tuple[list[str], list[str]]:
+    return line.split()[:3], sorted(line.split()[3:])
 
 
 def compare(core: str, isa: str, seen: collections.Counter) -> tuple[int, list[str]]:
     steps, errors = 0, []
     for (name, mine, end), (other, theirs, _) in zip(traces(core), traces(isa), strict=True):
         assert name == other
+        # What decides whether the core has the mode: the values at reset, then those of the model.
+        mode = {"priv": 3, "pmpcfg0": 0, "mstatus": 0xA00001800}
         for i, line in enumerate(mine):
-            if line.startswith("unsupported "):
-                insn = rv64.decode(int(line.split()[2], 16))
-                if insn is None or insn.name not in UNSUPPORTED:
-                    errors.append(f"{name}: the core refuses {line}")
-                if i >= len(theirs) or theirs[i].split()[:2] != line.split()[1:]:
+            supported = mode["priv"] == 3 and mode["pmpcfg0"] == 0 and not mode["mstatus"] >> 17 & 1
+            if line.startswith("unsupported "):  # locks of PMP entries are never seen, because any entry in use has this effect
+                if supported or i >= len(theirs) or theirs[i].split()[0] != line.split()[1]:
                     errors.append(f"{name}: {line} | {theirs[i : i + 1]}")
                 seen["unsupported"] += 1
                 break
             steps += 1
-            if i >= len(theirs) or fields(line) != fields(theirs[i]):
+            if not supported or i >= len(theirs) or fields(line) != fields(theirs[i]):
                 errors.append(f"{name}, step {i}:\n  core  {line}\n  model {theirs[i] if i < len(theirs) else '-'}")
                 break
+            for field in line.split()[3:]:
+                key, _, value = field.partition("=")
+                if key in mode:
+                    mode[key] = int(value, 16)
             word = line.split()[1]
             insn = rv64.decode(int(word, 16)) if word != "-" else None
             trap = next((f.split(":")[0] for f in line.split() if f.startswith("trap=")), "")
             seen[trap or (insn.name if insn else "?")] += 1
         else:
-            if end in ("stuck", "not-stopped") or end == "halt" and len(theirs) != len(mine):
+            if end in ("stuck", "not-stopped") or len(theirs) != len(mine):
                 errors.append(f"{name}: end {end}, {len(mine)} and {len(theirs)} steps")
     return steps, errors
 
@@ -215,7 +282,7 @@ def core_trace(core: Path, path: Path) -> str:
 
 def write_programs(seed: int, count: int) -> Path:
     path = OUT / f"programs-{seed}-{count}.txt"
-    programs = [random_program(seed, n) for n in range(count)] + [corner_program()] + generate.directed_programs()
+    programs = [random_program(seed, n) for n in range(count)] + [corner_program(), *csr_programs()] + generate.directed_programs()
     path.write_text("".join(p.text() for p in programs))
     return path
 
@@ -261,7 +328,7 @@ def main() -> int:
     for error in errors[:10]:
         print(error)
     if not args.file:
-        wanted = set(BASE) | {"fence", "wfi", "unsupported"} | {f"trap={c}" for c in (0, 1, 2, 3, 5, 7, 11)}
+        wanted = set(BASE) | set(CSR_OPS) | {"unsupported"} | {f"trap={c}" for c in (0, 1, 2, 3, 5, 7, 11)}
         missing = wanted - set(seen)
         if missing:
             errors.append(f"never happened: {sorted(missing)}")

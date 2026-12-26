@@ -8,7 +8,7 @@
 
 namespace {
 constexpr uint32_t MAX_SIGNALS = 256;
-constexpr uint8_t HALTED = 5;  // the first of the phases in which the core has stopped
+constexpr uint8_t HALTED = 5, UNSUPPORTED = 7;  // the phases in which the core has stopped
 
 cxxrtl_design::p_pp__rv64im__core core;
 cxxrtl::debug_items items;
@@ -27,6 +27,10 @@ cxxrtl::memory<8>* const banks[8] = {&core.memory_p_bank0, &core.memory_p_bank1,
 void clock(bool level) {
   core.p_clk.set<bool>(level);
   core.step();
+}
+bool stopped() {
+  const uint8_t phase = core.p_phase__o.get<uint8_t>();
+  return phase == HALTED || phase == UNSUPPORTED;
 }
 bool sends() { return core.p_uart__valid.get<bool>(); }
 
@@ -61,7 +65,7 @@ EXPORT(core_clock) uint32_t core_clock(uint32_t n) {
   for (uint32_t i = 1; i <= n; i++) {
     clock(true);
     clock(false);
-    if (core.p_phase__o.get<uint8_t>() >= HALTED || sends()) return i;
+    if (stopped() || sends()) return i;
   }
   return n;
 }
@@ -76,8 +80,7 @@ EXPORT(core_instruction) uint32_t core_instruction() {
     if (sends()) last_sent = core.p_uart__byte.get<uint8_t>();
     clock(true);
     clock(false);
-    const uint8_t phase = core.p_phase__o.get<uint8_t>();
-    if (phase == 0 || phase >= HALTED) return i;
+    if (core.p_phase__o.get<uint8_t>() == 0 || stopped()) return i;
   }
   return 0;
 }

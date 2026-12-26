@@ -4,7 +4,8 @@ import fs from 'node:fs';
 
 const DRAM = 0x80000000n;
 const DRAM_BYTES = 65536;
-const [FETCH, , EXEC, , , HALTED, TRAPPED, UNSUPPORTED] = Array(8).keys();
+const [FETCH, , EXEC, , , HALTED, TRAP, UNSUPPORTED] = Array(8).keys();
+const stopped = (phase) => phase === HALTED || phase === UNSUPPORTED;
 const MAX_CYCLES = 68; // of one instruction; between 4 and this there is nothing
 
 const wasi = new Proxy({}, { get: (_, name) => () => { throw new Error(`The core called ${String(name)}.`); } });
@@ -18,6 +19,8 @@ for (let i = core.core_signals() - 1; i >= 0; i--) {
   wires.set(Buffer.from(bytes.subarray(0, bytes.indexOf(0))).toString(), i);
 }
 const wire = (name) => BigInt.asUintN(64, core.core_signal(wires.get(name)));
+const CSRS = ['mstatus', 'mtvec', 'mepc', 'mcause', 'mtval', 'satp', 'pmpcfg0', ...Array.from({ length: 8 }, (_, i) => `pmpaddr${i}`),
+  'stvec', 'sscratch', 'sepc', 'scause', 'stval', 'mscratch', 'menvcfg', 'senvcfg'];
 const registers = () => Array.from({ length: 32 }, (_, i) => BigInt.asUintN(64, core.core_reg(i)));
 const dword = (row) => {
   let value = 0n;
@@ -37,13 +40,17 @@ function run({ name, steps, image }) {
   let cycles = 0;
   for (let n = 0; n < steps; n++) {
     const pc = wire('pc_o');
+    const priv = wire('priv');
     const before = registers();
+    const csrs = CSRS.map(wire);
     let word = '-';
     let stored = [];
     let sent = '';
+    let trap = '';
     let cycle = 0;
     do {
       if (core.core_phase() === EXEC) word = hex(wire('ir')).padStart(8, '0');
+      if (core.core_phase() === TRAP) trap = ` trap=${wire('cause_o')}:${hex(wire('tval_o'))}`;
       if (core.core_uart() >= 0) sent += ` uart=${hex(core.core_uart())}`;
       if (wire('store')) {
         const rows = new Set([Number((wire('addr') - DRAM) / 8n), Number((wire('last') - DRAM) / 8n)]);
@@ -51,23 +58,25 @@ function run({ name, steps, image }) {
       }
       core.core_clock(1);
       if (++cycle > MAX_CYCLES) return out.push('end stuck');
-    } while (core.core_phase() !== FETCH && core.core_phase() < HALTED);
-    if (cycle > 4 && cycle !== MAX_CYCLES) return out.push('end stuck');
+    } while (core.core_phase() !== FETCH && !stopped(core.core_phase()));
     cycles += cycle;
     const phase = core.core_phase();
+    const usual = phase === UNSUPPORTED ? 1 : word === '-' ? 2 : trap ? 4 : 3;
+    if (cycle !== usual && (trap || cycle !== 4) && cycle !== MAX_CYCLES) return out.push('end stuck');
     if (phase === UNSUPPORTED) {
-      out.push(`unsupported ${hex(pc)} ${word}`);
+      out.push(`unsupported ${hex(pc)}`);
       result = 'unsupported';
       break;
     }
-    let line = `${hex(pc)} ${word} 3`;
-    if (phase === TRAPPED) line += ` trap=${wire('cause_o')}:${hex(wire('tval_o'))}`;
-    else if (wire('pc_o') !== pc + 4n) line += ` pc=${hex(wire('pc_o'))}`;
+    let line = `${hex(pc)} ${word} ${priv}${trap}`;
+    if (wire('pc_o') !== pc + 4n) line += ` pc=${hex(wire('pc_o'))}`;
     registers().forEach((value, i) => { if (value !== before[i]) line += ` x${i}=${hex(value)}`; });
     for (const [row, old] of stored) if (dword(row) !== old) line += ` [${hex(DRAM + 8n * BigInt(row))}]=${hex(dword(row))}`;
+    if (wire('priv') !== priv) line += ` priv=${wire('priv')}`;
+    CSRS.forEach((name, i) => { if (wire(name) !== csrs[i]) line += ` ${name}=${hex(wire(name))}`; });
     out.push(line + sent);
-    if (phase >= HALTED) {
-      result = phase === HALTED ? 'halt' : 'trap';
+    if (phase === HALTED) {
+      result = 'halt';
       // A stopped processor must stay as it is.
       const at = wire('pc_o');
       for (let i = 0; i < 3; i++) core.core_clock(1);
