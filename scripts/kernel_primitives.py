@@ -109,6 +109,10 @@ _LEVEL_KEYS = ("us", "sort", "succ", "max", "imax")
 
 Name = Tuple[Union[str, int], ...]
 
+# Made once: `json.dumps` with options makes a new encoder for each record, and there are millions of records.
+_key = json.JSONEncoder(sort_keys=True).encode
+_line = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode
+
 
 class KernelPrimitivesError(ValueError):
     """The export cannot be read, or refers to something it does not declare."""
@@ -158,25 +162,39 @@ def _parse(text: str) -> Iterator[Dict[str, Any]]:
             raise KernelPrimitivesError(f"repeated key in {str(pairs)[:80]}")
         return dict(pairs)
 
+    decode = json.JSONDecoder(object_pairs_hook=unique).decode
     for line in text.split("\n"):  # splitlines() would also cut at characters that may occur in strings
         if line.strip():
-            yield json.loads(line, object_pairs_hook=unique)
+            yield decode(line)
 
 
-def _references(v: Any, key: str = "") -> Iterator[Tuple[str, Any]]:
+# Which table the number under a key refers to: names (``in``), levels (``il``) or terms (``ie``).
+_TABLE_OF = {
+    **dict.fromkeys((*_NAME_KEYS, *_NAME_LIST_KEYS), "in"), **dict.fromkeys(_LEVEL_KEYS, "il"), **dict.fromkeys(_EXPR_KEYS, "ie"),
+}
+_LIST_KEYS = frozenset((*_NAME_LIST_KEYS, *_LEVEL_KEYS))
+
+
+def _references(v: Any, key: str = "") -> List[Tuple[str, Any]]:
     """Every reference to a name (``in``), level (``il``) or term (``ie``) in a record."""
+    found: List[Tuple[str, Any]] = []
+    _collect_references(v, key, found)
+    return found
+
+
+def _collect_references(v: Any, key: str, found: List[Tuple[str, Any]]) -> None:
     if isinstance(v, dict):
         for k, x in v.items():
-            yield from _references(x, k)
+            if type(x) is not int:
+                _collect_references(x, k, found)
+            elif k in _TABLE_OF:  # most values are numbers, so this saves most of the calls
+                found.append((_TABLE_OF[k], x))
     elif isinstance(v, list):
+        key = key if key in _LIST_KEYS else ""
         for x in v:
-            yield from _references(x, key if key in (*_NAME_LIST_KEYS, *_LEVEL_KEYS) else "")
-    elif key in _NAME_KEYS or key in _NAME_LIST_KEYS:
-        yield "in", v
-    elif key in _LEVEL_KEYS:
-        yield "il", v
-    elif key in _EXPR_KEYS:
-        yield "ie", v
+            _collect_references(x, key, found)
+    elif key in _TABLE_OF:
+        found.append((_TABLE_OF[key], v))
 
 
 class _Closure:
@@ -193,11 +211,11 @@ class _Closure:
         for rec in records:
             self.read(rec)
 
-    def read(self, rec: Dict[str, Any]) -> None:
+    def read(self, rec: Dict[str, Any], key: str = "") -> None:
         tables = {"in": self.names, "il": self.levels, "ie": self.exprs}
         tag = next((t for t in tables if t in rec), "")
         body = {k: v for k, v in rec.items() if k != tag}
-        key = json.dumps(body, sort_keys=True) if tag else ""
+        key = key or (_key(body) if tag else "")  # `_intern` knows it already
         declared = [] if tag else self._declared(rec)
         numbered = not tag or rec[tag] == len(tables[tag])
         if len(body) != 1 or not numbered or key in self._ids or any(n in self.decls for n in declared):
@@ -231,9 +249,9 @@ class _Closure:
         return self.name_ids[name]
 
     def _intern(self, tag: str, table: List[Dict[str, Any]], body: Dict[str, Any]) -> int:
-        key = json.dumps(body, sort_keys=True)
+        key = _key(body)
         if key not in self._ids:
-            self.read({tag: len(table), **body})
+            self.read({tag: len(table), **body}, key)
         return self._ids[key]
 
     def level(self, body: Dict[str, Any]) -> int:
@@ -280,7 +298,7 @@ class _Closure:
         return dotted
 
     def text(self) -> str:
-        out = "".join(json.dumps(r, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n" for r in self.records)
+        out = "".join(_line(r) + "\n" for r in self.records)
         try:
             out.encode("utf-8")
         except UnicodeEncodeError as exc:
