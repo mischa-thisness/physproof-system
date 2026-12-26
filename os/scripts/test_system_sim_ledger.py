@@ -161,14 +161,22 @@ class TestSystemSimLedger(unittest.TestCase):
         self.assertTrue(any("rtl_mutant_regression" in v for v in old_rtl.violations))
 
         # Any single survived RTL, CMOS, or forged-LRAT mutant fails closed
+        everything = {"rtl_killed": 15, "cmos_killed": 6, "forged_lrat_killed": 6}
         for kw in (
             {"rtl_killed": 14},
             {"cmos_killed": 5},
             {"forged_lrat_killed": 5},
         ):
-            bad_m = sys_sim.evaluate_repair_churn_gate(total_attempts=10, repair_attempts=2, **kw)
+            bad_m = sys_sim.evaluate_repair_churn_gate(total_attempts=10, repair_attempts=2, **(everything | kw))
             self.assertFalse(bad_m.ok)
             self.assertLess(bad_m.mutant_retention_rate, 1.0)
+            self.assertFalse(sys_sim.evaluate_repair_churn_gate(total_attempts=10, repair_attempts=2, **kw).ok)
+
+        # Mutants that nobody ran are not reported as killed
+        churn_only = sys_sim.evaluate_repair_churn_gate(total_attempts=10, repair_attempts=2)
+        self.assertTrue(churn_only.ok)
+        self.assertIsNone(churn_only.mutant_retention_rate)
+        self.assertIsNone(churn_only.rtl_killed)
 
     def test_cegis_sim_ledger_hook_is_deterministic_zero_pii_and_zero_wasm_delta(self) -> None:
         results = cegis.run_all_cegis_targets(backend="python")
@@ -184,6 +192,7 @@ class TestSystemSimLedger(unittest.TestCase):
             self.assertEqual(loaded.ledger_sha256(), info1["sim_ledger_sha256"])
             self.assertTrue(loaded.repair_churn_gate["ok"])
             self.assertLessEqual(loaded.repair_churn_gate["repair_churn_ratio"], 0.40)
+            self.assertIsNone(loaded.repair_churn_gate["mutant_retention_rate"])
 
             all_attempts = [a for prob in loaded.problems for a in prob["attempts"]]
             covered_targets = {a["target"] for a in all_attempts}

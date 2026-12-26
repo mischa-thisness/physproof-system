@@ -19,7 +19,8 @@ Standalone pure Python >= 3.10 standard-library implementation (`schema: "physpr
       * `SYS-P5`: `CROSS_ISA_PCBM_IDIOM_TRANSFER`
       * `SYS-P6`: `MUTANT_RETENTION_REGRESSION`
   - Enforces `evaluate_repair_churn_gate()`: `<= 40%` Gen 2–3 repair churn AND `100%` mutant
-    retention across `15` Lean RTL + `6` `CIC_0` CMOS + `6` forged-LRAT / RV64 VCG controls.
+    retention across `15` Lean RTL + `6` `CIC_0` CMOS + `6` forged-LRAT / RV64 VCG controls,
+    where these were run. The CEGIS hook does not run them, so its verdict has no retention rate.
   - Enforces fail-closed TCB self-modification firewall (zero edits to `metal/tcb/*`, `TRUST.md`,
     `scripts/check_trust_surface.py`, `silicon/PhysProofSoC/Mutants/*`, `lean-toolchain`, etc.).
 """
@@ -157,12 +158,12 @@ class RepairChurnGateVerdict:
     ok: bool
     repair_churn_ratio: float
     max_repair_churn_ratio: float
-    mutant_retention_rate: float
-    rtl_killed: int
+    mutant_retention_rate: float | None
+    rtl_killed: int | None
     rtl_total: int
-    cmos_killed: int
+    cmos_killed: int | None
     cmos_total: int
-    forged_lrat_killed: int
+    forged_lrat_killed: int | None
     forged_lrat_total: int
     violations: tuple[str, ...]
 
@@ -276,15 +277,19 @@ def evaluate_repair_churn_gate(
     *,
     total_attempts: int,
     repair_attempts: int,
-    rtl_killed: int = REQUIRED_RTL_MUTANTS,
+    rtl_killed: int | None = None,
     rtl_total: int = REQUIRED_RTL_MUTANTS,
-    cmos_killed: int = REQUIRED_CMOS_MUTANTS,
+    cmos_killed: int | None = None,
     cmos_total: int = REQUIRED_CMOS_MUTANTS,
-    forged_lrat_killed: int = REQUIRED_FORGED_LRAT_CONTROLS,
+    forged_lrat_killed: int | None = None,
     forged_lrat_total: int = REQUIRED_FORGED_LRAT_CONTROLS,
     max_repair_churn_ratio: float = MAX_REPAIR_CHURN_RATIO,
 ) -> RepairChurnGateVerdict:
-    """Evaluate the `<= 40%` Gen 2–3 repair-churn gate + `100%` 27-mutant retention gate."""
+    """Evaluate the `<= 40%` Gen 2–3 repair-churn gate + `100%` 27-mutant retention gate.
+
+    A kill count of `None` means that nobody ran those mutants. The gate then judges the churn
+    alone and reports no retention rate.
+    """
     violations: list[str] = []
     if total_attempts <= 0:
         churn = 0.0
@@ -296,22 +301,25 @@ def evaluate_repair_churn_gate(
         violations.append(
             f"repair_churn_exceeded: {churn:.4f} > {max_repair_churn_ratio:.2f} ceiling"
         )
-    if rtl_total < REQUIRED_RTL_MUTANTS or rtl_killed < rtl_total:
+    if rtl_total < REQUIRED_RTL_MUTANTS or (rtl_killed is not None and rtl_killed < rtl_total):
         violations.append(
             f"rtl_mutant_regression: {rtl_killed}/{rtl_total} killed (required {REQUIRED_RTL_MUTANTS}/{REQUIRED_RTL_MUTANTS})"
         )
-    if cmos_total < REQUIRED_CMOS_MUTANTS or cmos_killed < cmos_total:
+    if cmos_total < REQUIRED_CMOS_MUTANTS or (cmos_killed is not None and cmos_killed < cmos_total):
         violations.append(
             f"cmos_mutant_regression: {cmos_killed}/{cmos_total} killed (required {REQUIRED_CMOS_MUTANTS}/{REQUIRED_CMOS_MUTANTS})"
         )
-    if forged_lrat_total < REQUIRED_FORGED_LRAT_CONTROLS or forged_lrat_killed < forged_lrat_total:
+    if forged_lrat_total < REQUIRED_FORGED_LRAT_CONTROLS or (
+        forged_lrat_killed is not None and forged_lrat_killed < forged_lrat_total
+    ):
         violations.append(
             f"forged_lrat_control_regression: {forged_lrat_killed}/{forged_lrat_total} killed "
             f"(required {REQUIRED_FORGED_LRAT_CONTROLS}/{REQUIRED_FORGED_LRAT_CONTROLS})"
         )
     tot_m = max(1, rtl_total + cmos_total + forged_lrat_total)
-    tot_k = rtl_killed + cmos_killed + forged_lrat_killed
-    retention = round(float(tot_k) / float(tot_m), 4)
+    counts = (rtl_killed, cmos_killed, forged_lrat_killed)
+    measured = [c for c in counts if c is not None]
+    retention = round(sum(measured) / tot_m, 4) if len(measured) == len(counts) else None
     return RepairChurnGateVerdict(
         ok=len(violations) == 0,
         repair_churn_ratio=churn,
