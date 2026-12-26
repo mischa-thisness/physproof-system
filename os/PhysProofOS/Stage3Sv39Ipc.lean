@@ -82,9 +82,6 @@ def SATP_DOMA : BitVec 64 := (8#64 <<< 60) ||| (1#64 <<< 44) ||| 0x80008#64
 def SATP_DOMB : BitVec 64 := (8#64 <<< 60) ||| (2#64 <<< 44) ||| 0x8000B#64
 
 /-- Physical addresses of the 3-level Sv39 page tables inside `pmp6` (`0x8000_8000..0x8000_FFFF`). -/
-def DOMA_L2_ADDR : BitVec 64 := 0x80008000#64
-def DOMA_L1_ADDR : BitVec 64 := 0x80009000#64
-def DOMA_L0_ADDR : BitVec 64 := 0x8000A000#64
 def DOMB_L2_ADDR : BitVec 64 := 0x8000B000#64
 def DOMB_L1_ADDR : BitVec 64 := 0x8000C000#64
 def DOMB_L0_ADDR : BitVec 64 := 0x8000D000#64
@@ -102,9 +99,7 @@ def PTE_DOMB_DATA      : BitVec 64 := (0x80005#64 <<< 10) ||| 0xD7#64  -- 0x2000
 
 /-- Stage-3 Domain A & Domain B virtual addresses. -/
 def DOMA_VA_CODE      : BitVec 64 := 0x2000#64
-def DOMA_VA_DATA      : BitVec 64 := 0x3000#64
 def DOMB_VA_CODE      : BitVec 64 := 0x4000#64
-def DOMB_VA_DATA      : BitVec 64 := 0x5000#64
 def DOMB_VA_ADV_VAULT : BitVec 64 := 0x1000#64
 
 -- RISC-V ABI register indices
@@ -320,6 +315,29 @@ def stage3DomBPtValid (st : Stage3State) : Prop :=
   readU64 st.mem (DOMB_L0_ADDR + 8#64) = PTE_DOMB_ADV_VAULT ∧
   readU64 st.mem (DOMB_L0_ADDR + 24#64) = 0#64
 
+/-- An address below `0x4000` is canonical, and its two upper page indexes are zero. -/
+private theorem low_va_walk (va : BitVec 64) (h : va.toNat < 0x4000) :
+    isCanonicalSv39 va = true ∧ va.extractLsb' 30 9 = 0#9 ∧ va.extractLsb' 21 9 = 0#9 := by
+  have hCan : isCanonicalSv39 va = true := by
+    unfold isCanonicalSv39
+    have hb38 : va.getLsbD 38 = false := by
+      rw [BitVec.getLsbD_eq_getElem (by decide), BitVec.getElem_eq_testBit_toNat]
+      exact Nat.testBit_lt_two_pow (Nat.lt_trans h (by decide))
+    have htop : va.extractLsb' 39 25 = 0#25 := by
+      apply BitVec.eq_of_toNat_eq
+      change (va.toNat >>> 39) % 2 ^ 25 = 0
+      rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans h (by decide))]
+    simpa [hb38, htop]
+  have hvpn2 : va.extractLsb' 30 9 = 0#9 := by
+    apply BitVec.eq_of_toNat_eq
+    change (va.toNat >>> 30) % 2 ^ 9 = 0
+    rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans h (by decide))]
+  have hvpn1 : va.extractLsb' 21 9 = 0#9 := by
+    apply BitVec.eq_of_toNat_eq
+    change (va.toNat >>> 21) % 2 ^ 9 = 0
+    rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans h (by decide))]
+  exact ⟨hCan, hvpn2, hvpn1⟩
+
 /-- Universal Theorem (`stage3_sv39_cross_domain_page_fault`):
     In Domain B (`privMode = PRIV_U`, `satp = SATP_DOMB`) under active Stage-3 PMP and Domain B's
     Sv39 page table, EVERY byte address `va ∈ [0x3000, 0x3FFF]` (Domain A's virtual data page)
@@ -337,24 +355,7 @@ theorem stage3_sv39_cross_domain_page_fault (st : Stage3State) (va : BitVec 64)
     have hL : (0x3000#64).toNat = 0x3000 := rfl
     have hH : (0x3FFF#64).toNat = 0x3FFF := rfl
     simp only [BitVec.le_def, hL, hH] at hLo hHi; exact ⟨hLo, hHi⟩
-  have hCan : isCanonicalSv39 va = true := by
-    unfold isCanonicalSv39
-    have hb38 : va.getLsbD 38 = false := by
-      rw [BitVec.getLsbD_eq_getElem (by decide), BitVec.getElem_eq_testBit_toNat]
-      exact Nat.testBit_lt_two_pow (Nat.lt_trans (by omega : va.toNat < 0x4000) (by decide))
-    have htop : va.extractLsb' 39 25 = 0#25 := by
-      apply BitVec.eq_of_toNat_eq
-      change (va.toNat >>> 39) % 2 ^ 25 = 0
-      rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans (by omega : va.toNat < 0x4000) (by decide))]
-    simpa [hb38, htop]
-  have hvpn2 : va.extractLsb' 30 9 = 0#9 := by
-    apply BitVec.eq_of_toNat_eq
-    change (va.toNat >>> 30) % 2 ^ 9 = 0
-    rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans (by omega : va.toNat < 0x4000) (by decide))]
-  have hvpn1 : va.extractLsb' 21 9 = 0#9 := by
-    apply BitVec.eq_of_toNat_eq
-    change (va.toNat >>> 21) % 2 ^ 9 = 0
-    rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans (by omega : va.toNat < 0x4000) (by decide))]
+  have ⟨hCan, hvpn2, hvpn1⟩ := low_va_walk va (by omega)
   have hvpn0 : va.extractLsb' 12 9 = 3#9 := by
     apply BitVec.eq_of_toNat_eq
     change (va.toNat >>> 12) % 2 ^ 9 = 3
@@ -469,24 +470,7 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
     have hL : (0x1000#64).toNat = 0x1000 := rfl
     have hH : (0x1FFF#64).toNat = 0x1FFF := rfl
     simp only [BitVec.le_def, hL, hH] at hLo hHi; exact ⟨hLo, hHi⟩
-  have hCan : isCanonicalSv39 va = true := by
-    unfold isCanonicalSv39
-    have hb38 : va.getLsbD 38 = false := by
-      rw [BitVec.getLsbD_eq_getElem (by decide), BitVec.getElem_eq_testBit_toNat]
-      exact Nat.testBit_lt_two_pow (Nat.lt_trans (by omega : va.toNat < 0x2000) (by decide))
-    have htop : va.extractLsb' 39 25 = 0#25 := by
-      apply BitVec.eq_of_toNat_eq
-      change (va.toNat >>> 39) % 2 ^ 25 = 0
-      rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans (by omega : va.toNat < 0x2000) (by decide))]
-    simpa [hb38, htop]
-  have hvpn2 : va.extractLsb' 30 9 = 0#9 := by
-    apply BitVec.eq_of_toNat_eq
-    change (va.toNat >>> 30) % 2 ^ 9 = 0
-    rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans (by omega : va.toNat < 0x2000) (by decide))]
-  have hvpn1 : va.extractLsb' 21 9 = 0#9 := by
-    apply BitVec.eq_of_toNat_eq
-    change (va.toNat >>> 21) % 2 ^ 9 = 0
-    rw [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt (Nat.lt_trans (by omega : va.toNat < 0x2000) (by decide))]
+  have ⟨hCan, hvpn2, hvpn1⟩ := low_va_walk va (by omega)
   have hvpn0 : va.extractLsb' 12 9 = 1#9 := by
     apply BitVec.eq_of_toNat_eq
     change (va.toNat >>> 12) % 2 ^ 9 = 1
@@ -2137,20 +2121,23 @@ private theorem s3ProbeBTree_get (idx : Nat) : s3ProbeBTree.get idx = probeDomBP
   have h : s3ProbeBTree.toList = probeDomBPayload := by decide
   rw [h]
 
-/-- Memory at reset: the superoptimised ROM, one payload in each code page, zero elsewhere. -/
-private def s3Pages0 (tA tB : WordTree) : Stage3Pages :=
+/-- Memory at reset for any contents of the two code pages and of Domain B's level-0 page-table page. -/
+private def s3PagesReset (p2 p4 pD : Nat → BitVec 8) : Stage3Pages :=
   { p0 := fastRomPage s3RomTree
     p1 := zeroPage
-    p2 := fastRomPage tA
+    p2 := p2
     p3 := zeroPage
-    p4 := fastRomPage tB
+    p4 := p4
     p5 := zeroPage
     p8 := zeroPage
     p9 := zeroPage
     pA := zeroPage
     pB := zeroPage
     pC := zeroPage
-    pD := zeroPage }
+    pD := pD }
+
+/-- Memory at reset: the superoptimised ROM, one payload in each code page, zero elsewhere. -/
+private def s3Pages0 (tA tB : WordTree) : Stage3Pages := s3PagesReset (fastRomPage tA) (fastRomPage tB) zeroPage
 
 private theorem Stage3Pages.get_0 (ps : Stage3Pages) : ps.get 0 = ps.p0 := rfl
 private theorem Stage3Pages.get_2 (ps : Stage3Pages) : ps.get 2 = ps.p2 := rfl
@@ -2185,7 +2172,7 @@ private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : W
       have hOff : addr.toNat - MROM_BASE.toNat = (addr.toNat - 0x80000000) % 4096 := by
         conv => lhs; rw [hM0, hAddr0, Nat.add_sub_cancel_left]
       rw [loadWordListByte_none_of_lt _ _ _ hLtA, loadWordListByte_none_of_lt _ _ _ hLtB]
-      dsimp only [s3Pages0]
+      dsimp only [s3Pages0, s3PagesReset]
       have hM := loadWordListByte_eq_fastRomPage MROM_BASE addr bootStage3SuperoptRom s3RomTree s3RomTree_get (hM0 ▸ hIn.1)
       rwa [hOff] at hM
     · by_cases hP2 : (addr.toNat - 0x80000000) / 4096 = 2
@@ -2198,7 +2185,7 @@ private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : W
         have hLtB : addr.toNat < DOMB_CODE_BASE.toNat := by
           rw [hB0, hAddr2]; exact Nat.lt_trans (Nat.add_lt_add_left hR 0x80002000) (by decide)
         rw [hM, loadWordListByte_none_of_lt _ _ _ hLtB]
-        dsimp only [s3Pages0]
+        dsimp only [s3Pages0, s3PagesReset]
         have hGeA : DOMA_CODE_BASE.toNat ≤ addr.toNat := by rw [hA0, hAddr2]; exact Nat.le_add_right _ _
         have hOff : addr.toNat - DOMA_CODE_BASE.toNat = (addr.toNat - 0x80000000) % 4096 := by
           conv => lhs; rw [hA0, hAddr2, Nat.add_sub_cancel_left]
@@ -2216,7 +2203,7 @@ private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : W
           have hA := loadWordListByte_none_of_ge DOMA_CODE_BASE addr pA hGeA
             (s3_ge_div4_of_le addr.toNat DOMA_CODE_BASE.toNat _ (Nat.le_trans hEndA (by rw [hAddr4]; exact Nat.le_trans (by decide) (Nat.le_add_right _ _))))
           rw [hM, hA]
-          dsimp only [s3Pages0]
+          dsimp only [s3Pages0, s3PagesReset]
           have hGeB : DOMB_CODE_BASE.toNat ≤ addr.toNat := by rw [hB0, hAddr4]; exact Nat.le_add_right _ _
           have hOff : addr.toNat - DOMB_CODE_BASE.toNat = (addr.toNat - 0x80000000) % 4096 := by
             conv => lhs; rw [hB0, hAddr4, Nat.add_sub_cancel_left]
@@ -2258,7 +2245,7 @@ private theorem initStage3Mem_eq_mkPageMem (pA pB : List (BitVec 32)) (tA tB : W
                 (s3_ge_div4_of_le addr.toNat DOMB_CODE_BASE.toNat _ (Nat.le_trans hEndB hGe5))
           rw [hM, hA, hB]
           have hPgZero : (s3Pages0 tA tB).get ((addr.toNat - 0x80000000) / 4096) ((addr.toNat - 0x80000000) % 4096) = 0#8 := by
-            unfold Stage3Pages.get s3RestPage s3Pages0 zeroPage
+            unfold Stage3Pages.get s3RestPage s3Pages0 s3PagesReset zeroPage
             simp only [beq_false_of_ne hP0, beq_false_of_ne hP2, beq_false_of_ne hP4, Bool.false_eq_true, ↓reduceIte, ite_self]
           exact hPgZero.symm
   · have hInB : ((0x80000000#64).ule addr && addr.ult 0x80010000#64) = false := by
@@ -2367,33 +2354,6 @@ private theorem stage3State_eq_of_check (a b : Stage3State)
   dsimp only at hMem
   exact (Stage3State.mk.injEq ..).mpr
     ⟨h1, s3_bv5_funext _ _ hRegs, hMem, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23⟩
-
-private def checkStage3TraceRes (r : Bool × Nat × Stage3State) (ok : Bool) (c : Nat) (s : Stage3State) : Bool :=
-  r.1 == ok && r.2.1 == c && checkStage3StateCore r.2.2 s
-
-private theorem s3TraceChunk_eq (r : Bool × Nat × Stage3State) (ok : Bool) (c : Nat) (s : Stage3State)
-    (hCheck : checkStage3TraceRes r ok c s = true) (hMem : r.2.2.mem = s.mem) :
-    r = (ok, c, s) := by
-  rcases r with ⟨ok', c', st'⟩
-  simp only [checkStage3TraceRes, Bool.and_eq_true, beq_iff_eq] at hCheck
-  rcases hCheck with ⟨⟨hOk, hC⟩, hCore⟩
-  dsimp only at hMem
-  rw [hOk, hC, stage3State_eq_of_check st' s hCore hMem]
-
-/-- Memory at reset for any contents of the two code pages and of Domain B's level-0 page-table page. -/
-private def s3PagesReset (p2 p4 pD : Nat → BitVec 8) : Stage3Pages :=
-  { p0 := fastRomPage s3RomTree
-    p1 := zeroPage
-    p2 := p2
-    p3 := zeroPage
-    p4 := p4
-    p5 := zeroPage
-    p8 := zeroPage
-    p9 := zeroPage
-    pA := zeroPage
-    pB := zeroPage
-    pC := zeroPage
-    pD := pD }
 
 /-- Memory after the boot code (cycle 81), for any payload pages `p2`, `p4` and any former contents
     `pD` of Domain B's level-0 page-table page. -/
@@ -3218,27 +3178,28 @@ private theorem readReg3_toStage3State (f : S3FastState) (r : BitVec 5) :
   unfold readReg3 S3FastState.toStage3State RegFile32.get
   by_cases h0 : (r == 0#5) = true <;> simp [h0]
 
+private theorem RegFile32.get_set (rf : RegFile32) (rd r : BitVec 5) (v : BitVec 64) :
+    (rf.set rd v).get r = if (r == rd && rd != 0#5) = true then v else rf.get r := by
+  unfold RegFile32.set
+  by_cases h0 : rd = 0#5
+  · subst h0; simp
+  · have hb : (rd == 0#5) = false := beq_false_of_ne h0
+    have hn : (rd != 0#5) = true := by simp [h0]
+    rw [hb, hn, Bool.and_true]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    unfold RegFile32.get
+    by_cases hr : r = rd
+    · subst hr
+      simp only [hb, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, RegFile32.getRaw_setRaw_self]
+    · have hrb : (r == rd) = false := beq_false_of_ne hr
+      simp only [hrb, Bool.false_eq_true, ↓reduceIte, RegFile32.getRaw_setRaw_ne rf rd r v hr]
+
 private theorem writeReg3_toStage3State (f : S3FastState) (rd : BitVec 5) (v : BitVec 64) :
     writeReg3 f.toStage3State rd v = { f with regs := f.regs.set rd v }.toStage3State := by
   unfold writeReg3 S3FastState.toStage3State
-  by_cases hrd0 : rd = 0#5
-  · subst hrd0; simp [RegFile32.set]
-  · have hrd0b : (rd == 0#5) = false := beq_false_of_ne hrd0
-    simp only [hrd0b, Bool.false_eq_true, ↓reduceIte, RegFile32.set]
-    congr 1
-    funext k
-    unfold RegFile32.get
-    by_cases hk0 : k = 0#5
-    · subst hk0
-      have hne : (0#5 == rd) = false := beq_false_of_ne (Ne.symm hrd0)
-      simp [hne]
-    · have hk0b : (k == 0#5) = false := beq_false_of_ne hk0
-      simp only [hk0b, Bool.false_eq_true, ↓reduceIte]
-      by_cases hkr : k = rd
-      · subst hkr; simp [RegFile32.getRaw_setRaw_self]
-      · have hkrb : (k == rd) = false := beq_false_of_ne hkr
-        simp only [hkrb, Bool.false_eq_true, ↓reduceIte]
-        exact (RegFile32.getRaw_setRaw_ne f.regs rd k v hkr).symm
+  dsimp only
+  rw [show (f.regs.set rd v).get = _ from funext fun k => RegFile32.get_set f.regs rd k v]
+  by_cases h0 : rd = 0#5 <;> simp [h0]
 
 private theorem pmpAllow8_mmode_of_cfg0 (st : Stage3State) (hCfg : st.pmpcfg0 = 0#64)
     (a : BitVec 64) (acc : BitVec 8) :
@@ -3351,11 +3312,6 @@ private theorem inVault_of_bounds (a : BitVec 64) (hLo : 0x80001000 ≤ a.toNat)
   simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, h0, h1]
   exact ⟨hLo, Nat.le_of_lt_succ hHi⟩
 
-private theorem add_bv64_toNat_small (a : BitVec 64) (k : Nat)
-    (ha : a.toNat < 0x100000000) (hk : k < 0x100000000) :
-    (a + BitVec.ofNat 64 k).toNat = a.toNat + k :=
-  bv64_add_toNat_small a k ha hk
-
 /-- Two neighbouring byte fields of `v` are one field of `v`. -/
 private theorem mod_mul_pow (x M : Nat) (hM : 0 < M) : x % (256 * M) = 256 * (x / 256 % M) + x % 256 := by
   have h1 : x = 256 * M * (x / 256 / M) + (256 * (x / 256 % M) + x % 256) := by
@@ -3390,67 +3346,40 @@ private theorem bv64_bytes_reassemble (v : BitVec 64) :
       show v.extractLsb' 16 48 ++ v.extractLsb' 8 8 = v.extractLsb' 8 56 from bv_byte_append v 8 48]
   exact (bv_byte_append v 0 56).trans BitVec.extractLsb'_eq_self
 
-private theorem mkPageMem_p0_byte (ps : Stage3Pages) (idx k : Nat) (w : BitVec 32)
-    (hp0 : ps.p0 = fastRomPage s3RomTree) (hIdx : idx < 214) (hk : k < 4)
-    (hw : s3RomTree.get idx = some w) :
-    mkPageMem ps (MROM_BASE + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k) = w.extractLsb' (k * 8) 8 := by
-  have hM : MROM_BASE.toNat = 0x80000000 := rfl
-  have hIdx1k : idx < 1024 := Nat.lt_trans hIdx (by decide)
-  have hOff : 4 * idx + k < 4096 := s3_fetch_byte_lt idx k hIdx1k hk
-  have h4iLt : 4 * idx < 4096 := Nat.lt_of_le_of_lt (Nat.le_add_right _ k) hOff
-  have hPc : (MROM_BASE + BitVec.ofNat 64 (4 * idx)).toNat = 0x80000000 + 4 * idx := by
-    rw [bv64_add_toNat_small MROM_BASE (4 * idx) (hM ▸ by decide) (Nat.lt_trans h4iLt (by decide)), hM]
-  have hPcLt : (MROM_BASE + BitVec.ofNat 64 (4 * idx)).toNat < 0x100000000 :=
-    s3_inDram_lt_u32 _ (hPc ▸ Nat.lt_trans (Nat.add_lt_add_left h4iLt 0x80000000) (by decide))
-  have hA : (MROM_BASE + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat = 0x80000000 + 4096 * 0 + (4 * idx + k) := by
-    rw [bv64_add_toNat_small _ k hPcLt (Nat.lt_trans hk (by decide)), hPc, Nat.mul_zero, Nat.add_zero, Nat.add_assoc]
-  have hIn : ((0x80000000#64).ule (MROM_BASE + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k) &&
-              (MROM_BASE + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).ult 0x80010000#64) = true :=
-    s3_inPageRange_of_bounds _ (hA ▸ s3_pg_lo 0 _) (hA ▸ s3_pg_hi 0 _ (by decide) hOff)
-  have hDiv : ((MROM_BASE + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat - 0x80000000) / 4096 = 0 :=
-    hA ▸ s3_pg_div 0 _ hOff
-  have hMod : ((MROM_BASE + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat - 0x80000000) % 4096 = 4 * idx + k :=
-    hA ▸ s3_pg_mod 0 _ hOff
-  unfold mkPageMem
-  simp only [hIn, ↓reduceIte, hDiv, hMod, Stage3Pages.get_0, hp0, fastRomPage]
-  rw [s3_word_div idx k hk, s3_word_mod idx k hk, hw]
-
 private theorem append2_congr {m n : Nat} {a1 b1 : BitVec m} {a2 b2 : BitVec n}
     (h1 : a1 = b1) (h2 : a2 = b2) : a1 ++ a2 = b1 ++ b2 := by
   subst h1; subst h2; rfl
 
-private theorem readU32_mkPageMem_p0 (ps : Stage3Pages) (idx : Nat) (w : BitVec 32)
-    (hp0 : ps.p0 = fastRomPage s3RomTree) (hIdx : idx < 214)
-    (hw : s3RomTree.get idx = some w) :
-    readU32 (mkPageMem ps) (MROM_BASE + BitVec.ofNat 64 (4 * idx)) = w := by
+private theorem readU32_mkPageMem_rom (ps : Stage3Pages) (pg : Nat) (base : BitVec 64)
+    (t : WordTree) (idx : Nat) (w : BitVec 32)
+    (hPg : pg < 16) (hBase : base.toNat = 0x80000000 + 4096 * pg)
+    (hPage : ps.get pg = fastRomPage t) (hIdx : idx < 1024) (hw : t.get idx = some w) :
+    readU32 (mkPageMem ps) (base + BitVec.ofNat 64 (4 * idx)) = w := by
+  have hBaseLt : base.toNat < 0x100000000 :=
+    s3_inDram_lt_u32 _ (hBase ▸ s3_pg_base_hi pg hPg)
+  have h4iLt : 4 * idx < 4096 := Nat.mul_lt_mul_of_pos_left hIdx (by decide)
+  have hPc : (base + BitVec.ofNat 64 (4 * idx)).toNat = 0x80000000 + 4096 * pg + 4 * idx := by
+    rw [bv64_add_toNat_small base (4 * idx) hBaseLt (Nat.lt_trans h4iLt (by decide)), hBase]
+  have hPcLt : (base + BitVec.ofNat 64 (4 * idx)).toNat < 0x100000000 :=
+    s3_inDram_lt_u32 _ (hPc ▸ s3_pg_hi pg (4 * idx) hPg h4iLt)
+  have hByte : ∀ k : Nat, k < 4 →
+      mkPageMem ps (base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k) = w.extractLsb' (k * 8) 8 := by
+    intro k hk
+    have hOff : 4 * idx + k < 4096 := s3_fetch_byte_lt idx k hIdx hk
+    have hA : (base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat = 0x80000000 + 4096 * pg + (4 * idx + k) := by
+      rw [bv64_add_toNat_small _ k hPcLt (Nat.lt_trans hk (by decide)), hPc, Nat.add_assoc]
+    have hIn := s3_inPageRange_of_bounds (base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k)
+      (hA ▸ s3_pg_lo pg _) (hA ▸ s3_pg_hi pg _ hPg hOff)
+    have hDiv : ((base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat - 0x80000000) / 4096 = pg :=
+      hA ▸ s3_pg_div pg _ hOff
+    have hMod : ((base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat - 0x80000000) % 4096 = 4 * idx + k :=
+      hA ▸ s3_pg_mod pg _ hOff
+    unfold mkPageMem
+    simp only [hIn, ↓reduceIte, hDiv, hMod, hPage, fastRomPage]
+    rw [s3_word_div idx k hk, s3_word_mod idx k hk, hw]
   unfold readU32
-  have h0 := mkPageMem_p0_byte ps idx 0 w hp0 hIdx (by decide) hw
-  have h1 := mkPageMem_p0_byte ps idx 1 w hp0 hIdx (by decide) hw
-  have h2 := mkPageMem_p0_byte ps idx 2 w hp0 hIdx (by decide) hw
-  have h3 := mkPageMem_p0_byte ps idx 3 w hp0 hIdx (by decide) hw
-  simp only [BitVec.add_zero] at h0
-  exact (append2_congr (append2_congr (append2_congr h3 h2) h1) h0).trans (bv32_bytes_reassemble w)
-
-private theorem mkPageMem_p1_byte (ps : Stage3Pages) (pa : BitVec 64) (k : Nat)
-    (hLo : 0x80001000 ≤ pa.toNat) (hHi : pa.toNat + k < 0x80002000) :
-    mkPageMem ps (pa + BitVec.ofNat 64 k) = ps.p1 (pa.toNat - 0x80001000 + k) := by
-  have hPaLt : pa.toNat < 0x80002000 := Nat.lt_of_le_of_lt (Nat.le_add_right _ k) hHi
-  have hkLt : k < 0x80002000 := Nat.lt_of_le_of_lt (Nat.le_add_left k _) hHi
-  have hOff : pa.toNat - 0x80001000 + k < 4096 := by
-    have h1 : 0x80001000 + (pa.toNat - 0x80001000 + k) < 0x80001000 + 4096 := by
-      rw [← Nat.add_assoc, Nat.add_sub_of_le hLo]; exact hHi
-    exact Nat.lt_of_add_lt_add_left h1
-  have hA : (pa + BitVec.ofNat 64 k).toNat = 0x80000000 + 4096 * 1 + (pa.toNat - 0x80001000 + k) := by
-    rw [bv64_add_toNat_small pa k (Nat.lt_trans hPaLt (by decide)) (Nat.lt_trans hkLt (by decide)),
-        show 0x80000000 + 4096 * 1 = 0x80001000 by decide, ← Nat.add_assoc, Nat.add_sub_of_le hLo]
-  have hIn : ((0x80000000#64).ule (pa + BitVec.ofNat 64 k) &&
-              (pa + BitVec.ofNat 64 k).ult 0x80010000#64) = true :=
-    s3_inPageRange_of_bounds _ (by rw [hA]; exact s3_pg_lo 1 _) (by rw [hA]; exact s3_pg_hi 1 _ (by decide) hOff)
-  have hDiv : ((pa + BitVec.ofNat 64 k).toNat - 0x80000000) / 4096 = 1 := by rw [hA]; exact s3_pg_div 1 _ hOff
-  have hMod : ((pa + BitVec.ofNat 64 k).toNat - 0x80000000) % 4096 = pa.toNat - 0x80001000 + k := by rw [hA]; exact s3_pg_mod 1 _ hOff
-  unfold mkPageMem
-  simp only [hIn, ↓reduceIte, hDiv, hMod]
-  rfl
+  have h0 := hByte 0 (by decide); simp only [BitVec.add_zero] at h0
+  exact (append2_congr (append2_congr (append2_congr (hByte 3 (by decide)) (hByte 2 (by decide))) (hByte 1 (by decide))) h0).trans (bv32_bytes_reassemble w)
 
 private theorem readU64_eq_readPageU64 (m : BitVec 64 → BitVec 8) (p : Nat → BitVec 8)
     (pa : BitVec 64) (off : Nat)
@@ -3466,24 +3395,30 @@ private theorem readU64_eq_readPageU64 (m : BitVec 64 → BitVec 8) (p : Nat →
   unfold readU64 readPageU64
   rw [h0, h1, h2, h3, h4, h5, h6, h7]
 
+private theorem readU64_mkPageMem_aligned (ps : Stage3Pages) (pg off : Nat) (pa : BitVec 64)
+    (hPg : pg < 16) (hOff : off + 8 ≤ 4096) (hPa : pa.toNat = 0x80000000 + 4096 * pg + off) :
+    readU64 (mkPageMem ps) pa = readPageU64 (ps.get pg) off := by
+  have hOffLt : off < 4096 := Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right (by decide)) hOff
+  have hPaLt : pa.toNat < 0x100000000 := s3_inDram_lt_u32 _ (hPa ▸ s3_pg_hi pg off hPg hOffLt)
+  have hByte : ∀ k : Nat, k < 8 → mkPageMem ps (pa + BitVec.ofNat 64 k) = ps.get pg (off + k) := by
+    intro k hk
+    have hOffK : off + k < 4096 := Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk off) hOff
+    have hA : (pa + BitVec.ofNat 64 k).toNat = 0x80000000 + 4096 * pg + (off + k) := by
+      rw [bv64_add_toNat_small pa k hPaLt (Nat.lt_trans hk (by decide)), hPa, Nat.add_assoc]
+    have hIn := s3_inPageRange_of_bounds (pa + BitVec.ofNat 64 k) (hA ▸ s3_pg_lo pg (off + k)) (hA ▸ s3_pg_hi pg (off + k) hPg hOffK)
+    have hDiv : ((pa + BitVec.ofNat 64 k).toNat - 0x80000000) / 4096 = pg := hA ▸ s3_pg_div pg (off + k) hOffK
+    have hMod : ((pa + BitVec.ofNat 64 k).toNat - 0x80000000) % 4096 = off + k := hA ▸ s3_pg_mod pg (off + k) hOffK
+    unfold mkPageMem; simp only [hIn, ↓reduceIte, hDiv, hMod]
+  have h0 : mkPageMem ps pa = ps.get pg off := by
+    have h := hByte 0 (by decide); rw [show BitVec.ofNat 64 0 = 0#64 from rfl, BitVec.add_zero, Nat.add_zero] at h; exact h
+  exact readU64_eq_readPageU64 (mkPageMem ps) (ps.get pg) pa off h0
+    (hByte 1 (by decide)) (hByte 2 (by decide)) (hByte 3 (by decide))
+    (hByte 4 (by decide)) (hByte 5 (by decide)) (hByte 6 (by decide)) (hByte 7 (by decide))
+
 private theorem readU64_mkPageMem_p1 (ps : Stage3Pages) (pa : BitVec 64)
     (hLo : 0x80001000 ≤ pa.toNat) (hHi : pa.toNat + 8 ≤ 0x80002000) :
-    readU64 (mkPageMem ps) pa = readPageU64 ps.p1 (pa.toNat - 0x80001000) := by
-  have hk : ∀ k : Nat, k < 8 → pa.toNat + k < 0x80002000 := fun k h =>
-    Nat.lt_of_lt_of_le (Nat.add_lt_add_left h pa.toNat) hHi
-  have h0 : mkPageMem ps pa = ps.p1 (pa.toNat - 0x80001000) := by
-    have h := mkPageMem_p1_byte ps pa 0 hLo (hk 0 (by decide))
-    rw [show BitVec.ofNat 64 0 = 0#64 from rfl, BitVec.add_zero, Nat.add_zero] at h
-    exact h
-  exact readU64_eq_readPageU64 (mkPageMem ps) ps.p1 pa (pa.toNat - 0x80001000)
-    h0
-    (mkPageMem_p1_byte ps pa 1 hLo (hk 1 (by decide)))
-    (mkPageMem_p1_byte ps pa 2 hLo (hk 2 (by decide)))
-    (mkPageMem_p1_byte ps pa 3 hLo (hk 3 (by decide)))
-    (mkPageMem_p1_byte ps pa 4 hLo (hk 4 (by decide)))
-    (mkPageMem_p1_byte ps pa 5 hLo (hk 5 (by decide)))
-    (mkPageMem_p1_byte ps pa 6 hLo (hk 6 (by decide)))
-    (mkPageMem_p1_byte ps pa 7 hLo (hk 7 (by decide)))
+    readU64 (mkPageMem ps) pa = readPageU64 ps.p1 (pa.toNat - 0x80001000) :=
+  readU64_mkPageMem_aligned ps 1 _ pa (by decide) (by omega) (by omega)
 
 private theorem s3RomTree_get_some_lt (idx : Nat) (w : BitVec 32)
     (hw : s3RomTree.get idx = some w) : idx < 214 := by
@@ -3573,7 +3508,7 @@ private theorem s3Fast_fetch_ready (f : S3FastState) (w : BitVec 32)
     have hd0 := hD 0 (by decide); simp only [BitVec.add_zero] at hd0
     simp only [hd0, hD 1 (by decide), hD 2 (by decide), hD 3 (by decide), Bool.and_true]
   have hW : readU32 (mkPageMem f.pages) (MROM_BASE + BitVec.ofNat 64 (4 * f.pcIdx)) = w :=
-    readU32_mkPageMem_p0 f.pages f.pcIdx w hInv.1 hIdx hw
+    readU32_mkPageMem_rom f.pages 0 MROM_BASE s3RomTree f.pcIdx w (by decide) rfl hInv.1 (Nat.lt_trans hIdx (by decide)) hw
   exact ⟨hb, ht, hd, hW⟩
 
 private theorem ite_true_s3 {α : Sort u} {a b : α} : (if true = true then a else b) = a := rfl
@@ -3587,8 +3522,6 @@ private theorem writeCsr3_satp (st : Stage3State) (v : BitVec 64) :
     writeCsr3 st CSR_SATP v = { st with satp := legalSatp st.satp v } := rfl
 private theorem writeCsr3_mstatus (st : Stage3State) (v : BitVec 64) :
     writeCsr3 st CSR_MSTATUS v = { st with mstatus := legalMstatus st.mstatus v } := rfl
-private theorem readCsr3_mcause (st : Stage3State) : readCsr3 st CSR_MCAUSE = st.mcause := rfl
-private theorem readCsr3_mepc (st : Stage3State) : readCsr3 st CSR_MEPC = st.mepc := rfl
 private theorem readCsr3_mstatus (st : Stage3State) : readCsr3 st CSR_MSTATUS = st.mstatus := rfl
 
 private theorem writeCsr3_pmp0 (st : Stage3State) (h : st.pmpcfg0 = 0#64) (v : BitVec 64) :
@@ -3702,7 +3635,7 @@ private theorem pmpAllow8Range8_mmode_of_ok (st : Stage3State) (hOk : S3FastPmpO
     · exact pmpAllow8_mmode_of_cfg0 st hCfg _ acc
     · have hPaLt : pa.toNat < 0x100000000 :=
         Nat.lt_trans (Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right (by decide)) hHi) (by decide)
-      have hAdd := add_bv64_toNat_small pa k hPaLt (Nat.lt_trans hk (by decide))
+      have hAdd := bv64_add_toNat_small pa k hPaLt (Nat.lt_trans hk (by decide))
       exact pmpAllow8_mmode_vault_of_ok st hOk _
         (inVault_of_bounds _
           (hAdd ▸ Nat.le_trans hLo (Nat.le_add_right _ k))
@@ -3724,7 +3657,7 @@ private theorem inDramRange8_of_bounds (pa : BitVec 64)
     s3_inDram_lt_u32 _ (Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right (by decide)) hHi)
   have hByte : ∀ k : Nat, k < 8 → inDram (pa + BitVec.ofNat 64 k) = true := by
     intro k hk
-    have hAdd := add_bv64_toNat_small pa k hPaLt (Nat.lt_trans hk (by decide))
+    have hAdd := bv64_add_toNat_small pa k hPaLt (Nat.lt_trans hk (by decide))
     exact inDram_of_bounds _
       (hAdd ▸ Nat.le_trans hLo (Nat.le_add_right _ k))
       (hAdd ▸ Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk pa.toNat) hHi)
@@ -4332,16 +4265,6 @@ private theorem s3Fast_mret_general (f : S3FastState) (hH : f.halted = false) (h
   rw [hMs, show mstatusMret 0x0000000A00000000#64 = 0x0000000A00000080#64 by decide,
       show (0x0000000A00000000#64).extractLsb' 11 2 = PRIV_U by decide]
 
-private theorem s3Fast_mret_step (f : S3FastState) (u : S3UState)
-    (hH : f.halted = false) (hInv : S3FastInv f)
-    (hw : s3RomTree.get f.pcIdx = some encMret)
-    (hMs : f.mstatus = 0x0000000A00000000#64)
-    (hU : { f.toStage3State with
-              pc := legalEpc f.mepc, privMode := PRIV_U, mstatus := 0x0000000A00000080#64, mcycle := f.mcycle + 1 } =
-            u.toStage3State) :
-    stepStage3 f.toStage3State = u.toStage3State :=
-  (s3Fast_mret_general f hH hInv hw hMs).trans hU
-
 private theorem s3Fast_mret_verifyTrace (f : S3FastState) (u : S3UState) (c : Nat)
     (hH : f.halted = false) (hInv : S3FastInv f)
     (hw : s3RomTree.get f.pcIdx = some encMret)
@@ -4352,7 +4275,7 @@ private theorem s3Fast_mret_verifyTrace (f : S3FastState) (u : S3UState) (c : Na
     (hScrub : (if u.toStage3State.pc == DOMA_VA_CODE || u.toStage3State.pc == DOMB_VA_CODE then
                  allRegsZero3 u.toStage3State else scratchRegsZero3 u.toStage3State) = true) :
     verifyStage3Trace 1 f.toStage3State true c = (true, c + 1, u.toStage3State) := by
-  unfold verifyStage3Trace; dsimp only; rw [s3Fast_mret_step f u hH hInv hw hMs hU]
+  unfold verifyStage3Trace; dsimp only; rw [(s3Fast_mret_general f hH hInv hw hMs).trans hU]
   have hM2U : (f.toStage3State.privMode == PRIV_M && u.toStage3State.privMode == PRIV_U) = true := rfl
   rw [hM2U, ite_true_s3, hScrub]; rfl
 
@@ -4483,26 +4406,6 @@ private theorem translateStage3_sv39_leaf0 (st : Stage3State) (va : BitVec 64) (
   rw [translateStage3_sv39_l0_step st va width acc pte2 pte1 pte0 hPriv hSatpMode hCan
         hPtw2 hRead2 h2v h2l hPtw1 hRead1 h1v h1l hPtw0 hRead0]
   rw [h0v, ite_false_s3, h0all, Bool.not_true, ite_false_s3, hPa]; dsimp only; rw [hX, ite_false_s3, hPmp, ite_true_s3]
-
-private theorem readU64_mkPageMem_aligned (ps : Stage3Pages) (pg off : Nat) (pa : BitVec 64)
-    (hPg : pg < 16) (hOff : off + 8 ≤ 4096) (hPa : pa.toNat = 0x80000000 + 4096 * pg + off) :
-    readU64 (mkPageMem ps) pa = readPageU64 (ps.get pg) off := by
-  have hOffLt : off < 4096 := Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right (by decide)) hOff
-  have hPaLt : pa.toNat < 0x100000000 := s3_inDram_lt_u32 _ (hPa ▸ s3_pg_hi pg off hPg hOffLt)
-  have hByte : ∀ k : Nat, k < 8 → mkPageMem ps (pa + BitVec.ofNat 64 k) = ps.get pg (off + k) := by
-    intro k hk
-    have hOffK : off + k < 4096 := Nat.lt_of_lt_of_le (Nat.add_lt_add_left hk off) hOff
-    have hA : (pa + BitVec.ofNat 64 k).toNat = 0x80000000 + 4096 * pg + (off + k) := by
-      rw [bv64_add_toNat_small pa k hPaLt (Nat.lt_trans hk (by decide)), hPa, Nat.add_assoc]
-    have hIn := s3_inPageRange_of_bounds (pa + BitVec.ofNat 64 k) (hA ▸ s3_pg_lo pg (off + k)) (hA ▸ s3_pg_hi pg (off + k) hPg hOffK)
-    have hDiv : ((pa + BitVec.ofNat 64 k).toNat - 0x80000000) / 4096 = pg := hA ▸ s3_pg_div pg (off + k) hOffK
-    have hMod : ((pa + BitVec.ofNat 64 k).toNat - 0x80000000) % 4096 = off + k := hA ▸ s3_pg_mod pg (off + k) hOffK
-    unfold mkPageMem; simp only [hIn, ↓reduceIte, hDiv, hMod]
-  have h0 : mkPageMem ps pa = ps.get pg off := by
-    have h := hByte 0 (by decide); rw [show BitVec.ofNat 64 0 = 0#64 from rfl, BitVec.add_zero, Nat.add_zero] at h; exact h
-  exact readU64_eq_readPageU64 (mkPageMem ps) (ps.get pg) pa off h0
-    (hByte 1 (by decide)) (hByte 2 (by decide)) (hByte 3 (by decide))
-    (hByte 4 (by decide)) (hByte 5 (by decide)) (hByte 6 (by decide)) (hByte 7 (by decide))
 
 private theorem pmpAllow8Range_of_stage3PmpActive (st : Stage3State) (hPmp : stage3PmpActive st)
     (priv : BitVec 2) (pa : BitVec 64) (w : Nat) (acc : BitVec 8)
@@ -4638,38 +4541,6 @@ private theorem trap3_s3u (u : S3UState) (cause tval : BitVec 64) (walks : Nat) 
       show mstatusTrap 0x0000000A00000080#64 PRIV_U = 0x0000000A00000000#64 by decide,
       show (0x80000148#64 &&& ~~~3#64) = MROM_BASE + BitVec.ofNat 64 (4 * 82) by decide]
 
-private theorem readU32_mkPageMem_rom (ps : Stage3Pages) (pg : Nat) (base : BitVec 64)
-    (t : WordTree) (idx : Nat) (w : BitVec 32)
-    (hPg : pg < 16) (hBase : base.toNat = 0x80000000 + 4096 * pg)
-    (hPage : ps.get pg = fastRomPage t) (hIdx : idx < 48) (hw : t.get idx = some w) :
-    readU32 (mkPageMem ps) (base + BitVec.ofNat 64 (4 * idx)) = w := by
-  have hBaseLt : base.toNat < 0x100000000 :=
-    s3_inDram_lt_u32 _ (hBase ▸ s3_pg_base_hi pg hPg)
-  have hIdx1k : idx < 1024 := Nat.lt_trans hIdx (by decide)
-  have h4iLt : 4 * idx < 4096 := Nat.lt_trans (Nat.mul_lt_mul_of_pos_left hIdx (by decide)) (by decide)
-  have hPc : (base + BitVec.ofNat 64 (4 * idx)).toNat = 0x80000000 + 4096 * pg + 4 * idx := by
-    rw [bv64_add_toNat_small base (4 * idx) hBaseLt (Nat.lt_trans h4iLt (by decide)), hBase]
-  have hPcLt : (base + BitVec.ofNat 64 (4 * idx)).toNat < 0x100000000 :=
-    s3_inDram_lt_u32 _ (hPc ▸ s3_pg_hi pg (4 * idx) hPg h4iLt)
-  have hByte : ∀ k : Nat, k < 4 →
-      mkPageMem ps (base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k) = w.extractLsb' (k * 8) 8 := by
-    intro k hk
-    have hOff : 4 * idx + k < 4096 := s3_fetch_byte_lt idx k hIdx1k hk
-    have hA : (base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat = 0x80000000 + 4096 * pg + (4 * idx + k) := by
-      rw [bv64_add_toNat_small _ k hPcLt (Nat.lt_trans hk (by decide)), hPc, Nat.add_assoc]
-    have hIn := s3_inPageRange_of_bounds (base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k)
-      (hA ▸ s3_pg_lo pg _) (hA ▸ s3_pg_hi pg _ hPg hOff)
-    have hDiv : ((base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat - 0x80000000) / 4096 = pg :=
-      hA ▸ s3_pg_div pg _ hOff
-    have hMod : ((base + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k).toNat - 0x80000000) % 4096 = 4 * idx + k :=
-      hA ▸ s3_pg_mod pg _ hOff
-    unfold mkPageMem
-    simp only [hIn, ↓reduceIte, hDiv, hMod, hPage, fastRomPage]
-    rw [s3_word_div idx k hk, s3_word_mod idx k hk, hw]
-  unfold readU32
-  have h0 := hByte 0 (by decide); simp only [BitVec.add_zero] at h0
-  exact (append2_congr (append2_congr (append2_congr (hByte 3 (by decide)) (hByte 2 (by decide))) (hByte 1 (by decide))) h0).trans (bv32_bytes_reassemble w)
-
 private theorem s3u_pc_inPage2 : ∀ idx : Fin 48, (0x2000#64 + BitVec.ofNat 64 (4 * idx.val)).toNat % 4096 + 4 ≤ 4096 := by
   decide +kernel
 
@@ -4721,7 +4592,7 @@ private theorem s3u_domA_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitV
     have hPmp4 : pmpAllow8Range stf PRIV_U (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) 4 PMP_X = true := by
       have hB : ∀ k : Nat, k < 4 → pmpAllow8 stf PRIV_U (0x80002000#64 + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k) PMP_X = true := by
         intro k hk
-        have hAdd := add_bv64_toNat_small (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) k hPaLt (Nat.lt_trans hk (by decide))
+        have hAdd := bv64_add_toNat_small (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) k hPaLt (Nat.lt_trans hk (by decide))
         rw [hPaNat, Nat.add_assoc] at hAdd
         exact pmpAllow8_s3_domACode stf hPmpAct _ (hAdd ▸ Nat.le_add_right _ _)
           (hAdd ▸ Nat.add_lt_add_left (s3_fetch_byte_lt idx k hIdx1k hk) 0x80002000)
@@ -4752,7 +4623,7 @@ private theorem s3u_domA_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitV
         rw [hVaF.2.2.2.1, ha0]; exact s3u_readU64_pA10 pages hInv.pt.codeA
     have hDr : inDramRange (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true := hVaF.2.2.2.2.2
     have hW : readU32 (mkPageMem pages) (0x80002000#64 + BitVec.ofNat 64 (4 * idx)) = w :=
-      readU32_mkPageMem_rom pages 2 0x80002000#64 tA idx w (by decide) rfl hInv.p2 hIdx hw
+      readU32_mkPageMem_rom pages 2 0x80002000#64 tA idx w (by decide) rfl hInv.p2 (Nat.lt_trans hIdx (by decide)) hw
     exact ⟨hBump, by rw [hBump]; exact hTr, hDr, by rw [hBump]; exact hW⟩
 
 private theorem s3u_domB_pc_facts : ∀ idx : Fin 48,
@@ -4800,7 +4671,7 @@ private theorem s3u_domB_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitV
     have hPmp4 : pmpAllow8Range stf PRIV_U (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) 4 PMP_X = true := by
       have hB : ∀ k : Nat, k < 4 → pmpAllow8 stf PRIV_U (0x80004000#64 + BitVec.ofNat 64 (4 * idx) + BitVec.ofNat 64 k) PMP_X = true := by
         intro k hk
-        have hAdd := add_bv64_toNat_small (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) k hPaLt (Nat.lt_trans hk (by decide))
+        have hAdd := bv64_add_toNat_small (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) k hPaLt (Nat.lt_trans hk (by decide))
         rw [hPaNat, Nat.add_assoc] at hAdd
         exact pmpAllow8_s3_domBCode stf hPmpAct _ (hAdd ▸ Nat.le_add_right _ _)
           (hAdd ▸ Nat.add_lt_add_left (s3_fetch_byte_lt idx k hIdx1k hk) 0x80004000)
@@ -4831,7 +4702,7 @@ private theorem s3u_domB_fetch_ready (tA tB : WordTree) (u : S3UState) (w : BitV
         rw [hVaF.2.2.2.1, ha0]; exact s3u_readU64_pD20 pages hInv.pt.codeB
     have hDr : inDramRange (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) 4 = true := hVaF.2.2.2.2.2
     have hW : readU32 (mkPageMem pages) (0x80004000#64 + BitVec.ofNat 64 (4 * idx)) = w :=
-      readU32_mkPageMem_rom pages 4 0x80004000#64 tB idx w (by decide) rfl hInv.p4 hIdx hw
+      readU32_mkPageMem_rom pages 4 0x80004000#64 tB idx w (by decide) rfl hInv.p4 (Nat.lt_trans hIdx (by decide)) hw
     exact ⟨hBump, by rw [hBump]; exact hTr, hDr, by rw [hBump]; exact hW⟩
 
 private theorem s3u_translate_domA_data (u : S3UState) (hB : u.isDomB = false) (tA tB : WordTree) (hInv : S3UInv tA tB u)
@@ -5040,19 +4911,8 @@ private theorem s3u_writeReg_eq (u : S3UState) (rd : BitVec 5) (v : BitVec 64) (
   have hWr : writeReg3 { u.toStage3State with mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 } rd v =
       { u.toStage3State with regs := (u.regs.set rd v).get, mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1 } := by
     unfold writeReg3 S3UState.toStage3State
-    by_cases hrd0 : rd = 0#5
-    · subst hrd0; simp [RegFile32.set]
-    · have hrd0b : (rd == 0#5) = false := beq_false_of_ne hrd0
-      simp only [hrd0b, Bool.false_eq_true, ↓reduceIte, RegFile32.set]
-      congr 1; funext k; unfold RegFile32.get
-      by_cases hk0 : k = 0#5
-      · subst hk0; simp [beq_false_of_ne (Ne.symm hrd0)]
-      · have hk0b : (k == 0#5) = false := beq_false_of_ne hk0
-        simp only [hk0b, Bool.false_eq_true, ↓reduceIte]
-        by_cases hkr : k = rd
-        · subst hkr; simp [RegFile32.getRaw_setRaw_self]
-        · simp only [beq_false_of_ne hkr, Bool.false_eq_true, ↓reduceIte]
-          exact (RegFile32.getRaw_setRaw_ne u.regs rd k v hkr).symm
+    rw [show (u.regs.set rd v).get = _ from funext fun k => RegFile32.get_set u.regs rd k v]
+    by_cases h0 : rd = 0#5 <;> simp [h0]
   rw [hWr]; change { u.toStage3State with regs := (u.regs.set rd v).get, mcycle := u.mcycle + 1, mmuWalks := u.mmuWalks + 1, pc := u.pc64 + 4#64 } = _
   rw [hPc]; rfl
 
@@ -5442,7 +5302,7 @@ private theorem s3_block_m1 :
 private theorem s3_enterA_step (p2 p4 pD : Nat → BitVec 8) :
     stepStage3 (s3BootState (s3PagesBoot p2 p4 pD)).toStage3State =
       (s3EnterA (s3PagesBoot p2 p4 pD)).toStage3State :=
-  s3Fast_mret_step _ _ rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, (by change (0x0000000A00000000#64).getLsbD 17 = false; decide)⟩ rfl rfl
+  (s3Fast_mret_general _ rfl ⟨rfl, Or.inr ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, (by change (0x0000000A00000000#64).getLsbD 17 = false; decide)⟩ rfl rfl).trans
     (congrArg (fun p => { (s3EnterA (s3PagesBoot p2 p4 pD)).toStage3State with pc := p })
       (show legalEpc 0x2000#64 = 0x2000#64 + BitVec.ofNat 64 (4 * 0) by decide))
 
@@ -5648,7 +5508,7 @@ private theorem s3Enter_refines (f : S3FastState) (u : S3UState) (hInv : S3FastI
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hC
   rcases hC with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hH, hw⟩, hMs⟩, hTv⟩, hPc⟩, hSatp⟩, h0⟩, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩
   cases hEq
-  refine ⟨s3Fast_mret_step f _ hH hInv (eq_of_beq hw) (eq_of_beq hMs) ?_, rfl⟩
+  refine ⟨(s3Fast_mret_general f hH hInv (eq_of_beq hw) (eq_of_beq hMs)).trans ?_, rfl⟩
   exact (Stage3State.mk.injEq ..).mpr
     ⟨eq_of_beq hPc, rfl, rfl, eq_of_beq h0, eq_of_beq h1, eq_of_beq h2, eq_of_beq h3, eq_of_beq h4,
       eq_of_beq h5, eq_of_beq h6, eq_of_beq h7, eq_of_beq h8, rfl, eq_of_beq hTv, rfl, rfl, rfl,
@@ -6394,22 +6254,6 @@ private theorem mkPageMem_s3PagesOf (m : BitVec 64 → BitVec 8) (h : stage3RomL
       | n + 16, h => exact absurd h (by omega)
     rw [key _ _ hP hR, ← hA]
   · rfl
-
-private theorem RegFile32.get_set (rf : RegFile32) (rd r : BitVec 5) (v : BitVec 64) :
-    (rf.set rd v).get r = if (r == rd && rd != 0#5) = true then v else rf.get r := by
-  unfold RegFile32.set
-  by_cases h0 : rd = 0#5
-  · subst h0; simp
-  · have hb : (rd == 0#5) = false := beq_false_of_ne h0
-    have hn : (rd != 0#5) = true := by simp [h0]
-    rw [hb, hn, Bool.and_true]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    unfold RegFile32.get
-    by_cases hr : r = rd
-    · subst hr
-      simp only [hb, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, RegFile32.getRaw_setRaw_self]
-    · have hrb : (r == rd) = false := beq_false_of_ne hr
-      simp only [hrb, Bool.false_eq_true, ↓reduceIte, RegFile32.getRaw_setRaw_ne rf rd r v hr]
 
 /-! #### What the handler does, for every value of the registers
 

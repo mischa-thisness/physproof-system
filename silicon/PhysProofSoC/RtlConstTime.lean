@@ -380,7 +380,6 @@ private theorem rtl_4cycles_mmode_rom_unfold (s : SocState) (w : BitVec 32)
     simp only [s3, se, mkExecStateMmodeRom, hHT, Bool.false_eq_true, ↓reduceIte, s4, sv39Next]
   have hBusS : rtlBusMemAddr s = none := by unfold rtlBusMemAddr; simp [hPhase]
   have hBusS1 : rtlBusMemAddr s1 = none := by unfold rtlBusMemAddr; simp [s1]
-  have hBusS3 : rtlBusMemAddr s3 = none := by unfold rtlBusMemAddr; simp [s3]
   refine ⟨?_, ?_, ?_⟩
   · change [rtlStepCtObs s, rtlStepCtObs (rtlStep s), rtlStepCtObs (rtlStep (rtlStep s)),
             rtlStepCtObs (rtlStep (rtlStep (rtlStep s)))] = _
@@ -637,7 +636,6 @@ private theorem rtl_step_ctStep_sound (m m' : TaintMask) (w : BitVec 32) (s1 s2 
   rcases hLow with ⟨hPh1, hPh2, hReg, hPmpEq, hPmp1, hPmp2⟩
   have hPriv2 : s2.arch.privMode = PRIV_M := hReg.2.2.1.symm.trans hPriv
   have hH2 : s2.arch.halted = false := hReg.2.2.2.1.symm.trans hH
-  have hT2 : s2.arch.trapped = false := hReg.2.2.2.2.1.symm.trans hT
   have hLo2 : 0x80000000 ≤ s2.arch.pc.toNat := by rw [← hReg.1]; exact hLo
   have hHi2 : s2.arch.pc.toNat + 4 ≤ 0x80001000 := by rw [← hReg.1]; exact hHi
   have hU1 := rtl_4cycles_mmode_rom_unfold s1 w hPh1 hPriv hH hLo hHi hPmp1 hW1
@@ -928,7 +926,6 @@ theorem rtl_checkLeafCt_trace_sound_pmp (pre : List (BitVec 32)) (retWord : BitV
   have hT1 := hPre.2.2.2.2.2.2.2.2.2.2.2
   have hPriv2 : e2.arch.privMode = PRIV_M := hRegMid.2.2.1.symm.trans hPriv1
   have hH2 : e2.arch.halted = false := hRegMid.2.2.2.1.symm.trans hH1
-  have hT2 : e2.arch.trapped = false := hRegMid.2.2.2.2.1.symm.trans hT1
   have hLoE : 0x80000000 ≤ e1.arch.pc.toNat := by omega
   have hHiE : e1.arch.pc.toNat + 4 ≤ 0x80001000 := by omega
   have hStd1 := checkInstrCt_isStandardStage3Step e1 mMid m' retWord hPriv1 hLoE hHiE hPmp1 hRetW1 hRetCt
@@ -1144,7 +1141,6 @@ theorem rtl_checkLoopCt_trace_sound_pmp (mInit mInv : TaintMask) (preBody : List
         have hBt1 := hPre.2.2.2.2.2.2.2.2.2.2.2
         have hBp2 : b2.arch.privMode = PRIV_M := hRegB.2.2.1.symm.trans hBp1
         have hBh2 : b2.arch.halted = false := hRegB.2.2.2.1.symm.trans hBh1
-        have hBt2 : b2.arch.trapped = false := hRegB.2.2.2.2.1.symm.trans hBt1
         have hLoB : 0x80000000 ≤ b1.arch.pc.toNat := by omega
         have hHiB : b1.arch.pc.toNat + 4 ≤ 0x80001000 := by omega
         have hBrNotLd : ∀ rd rs1 imm, decodeStage3 backBranch = .base (.ld rd rs1 imm) → False :=
@@ -1377,8 +1373,6 @@ theorem rtl_custom0_mac61_ct_trace_sound_pmp (m : TaintMask) (rd rs1 rs2 rs3 : B
   have hHi2 : s2.arch.pc.toNat + 4 ≤ 0x80001000 := by rw [← hReg.1]; exact hHi
   have ⟨hTr1, hDr1⟩ := translateStage3_fetch_mmode_pmpReady_direct s1.arch hPriv hLo hHi hPmp1
   have ⟨hTr2, hDr2⟩ := translateStage3_fetch_mmode_pmpReady_direct s2.arch hPriv2 hLo2 hHi2 hPmp2
-  have hHT1 : s1.arch.stopped = false := hH
-  have hHT2 : s2.arch.stopped = false := hH2
   have hMac1 := rtl_custom0_mac61_eq_wcMac61 s1 s1.arch.pc rd rs1 rs2 rs3 k1a k2a msga
     hPh1 (by rw [hH, hT]; rfl) hTr1 hDr1 hW1 hRd hA1 hA2 hA3
   have hMac2 := rtl_custom0_mac61_eq_wcMac61 s2 s2.arch.pc rd rs1 rs2 rs3 k1b k2b msgb

@@ -942,66 +942,19 @@ fn verify_bundle_internal(
                 }
             }
             Instruction::Load8 { base, disp, .. } => {
-                if config.enforce_lfence && st.spec_fence_required {
-                    return Err(VerifyError::MissingSpeculationBarrier { pc });
-                }
-                mem_obligations.push(verify_mem_op(
-                    pc,
-                    &st,
-                    base,
-                    disp,
-                    1,
-                    MemAccessKind::Load,
-                    &layout,
-                )?);
+                mem_obligations.push(checked_mem_op(pc, &st, base, disp, 1, MemAccessKind::Load, &layout, config)?);
             }
             Instruction::Load32 { base, disp, .. } => {
-                if config.enforce_lfence && st.spec_fence_required {
-                    return Err(VerifyError::MissingSpeculationBarrier { pc });
-                }
-                mem_obligations.push(verify_mem_op(
-                    pc,
-                    &st,
-                    base,
-                    disp,
-                    4,
-                    MemAccessKind::Load,
-                    &layout,
-                )?);
+                mem_obligations.push(checked_mem_op(pc, &st, base, disp, 4, MemAccessKind::Load, &layout, config)?);
             }
             Instruction::Load64 { base, disp, .. } => {
-                if config.enforce_lfence && st.spec_fence_required {
-                    return Err(VerifyError::MissingSpeculationBarrier { pc });
-                }
-                mem_obligations.push(verify_mem_op(
-                    pc,
-                    &st,
-                    base,
-                    disp,
-                    8,
-                    MemAccessKind::Load,
-                    &layout,
-                )?);
+                mem_obligations.push(checked_mem_op(pc, &st, base, disp, 8, MemAccessKind::Load, &layout, config)?);
             }
             Instruction::Store8 { base, disp, .. } => {
-                if config.enforce_lfence && st.spec_fence_required {
-                    return Err(VerifyError::MissingSpeculationBarrier { pc });
-                }
-                mem_obligations.push(verify_mem_op(
-                    pc,
-                    &st,
-                    base,
-                    disp,
-                    1,
-                    MemAccessKind::Store,
-                    &layout,
-                )?);
+                mem_obligations.push(checked_mem_op(pc, &st, base, disp, 1, MemAccessKind::Store, &layout, config)?);
             }
             Instruction::Store32 { base, disp, .. } => {
-                if config.enforce_lfence && st.spec_fence_required {
-                    return Err(VerifyError::MissingSpeculationBarrier { pc });
-                }
-                let ob = verify_mem_op(pc, &st, base, disp, 4, MemAccessKind::Store, &layout)?;
+                let ob = checked_mem_op(pc, &st, base, disp, 4, MemAccessKind::Store, &layout, config)?;
                 if ob.region == AuthorizedRegion::Mmio
                     && ob.addr_min == layout.mmio_base + DMA_DOORBELL_OFFSET
                 {
@@ -1053,18 +1006,7 @@ fn verify_bundle_internal(
                 mem_obligations.push(ob);
             }
             Instruction::Store64 { base, disp, .. } => {
-                if config.enforce_lfence && st.spec_fence_required {
-                    return Err(VerifyError::MissingSpeculationBarrier { pc });
-                }
-                mem_obligations.push(verify_mem_op(
-                    pc,
-                    &st,
-                    base,
-                    disp,
-                    8,
-                    MemAccessKind::Store,
-                    &layout,
-                )?);
+                mem_obligations.push(checked_mem_op(pc, &st, base, disp, 8, MemAccessKind::Store, &layout, config)?);
             }
             Instruction::Vmcall => {
                 let Some(allowed_id) = config.exit_syscall_id else {
@@ -1642,102 +1584,49 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
     next
 }
 
+/// States after a taken and after a fallen-through `jb` or `jae`; `None` if that side cannot happen.
 #[cfg(any(feature = "std", test))]
 fn refine_jcc(st: &AbsState, cond: Cond) -> (Option<AbsState>, Option<AbsState>) {
-    match st.last_cmp {
-        CmpTrack::RegImm { lhs, imm, .. } => {
-            let a = st.regs[lhs as usize];
-            match cond {
-                Cond::Ae => {
-                    // Taken: a >= imm; Fallthrough: a < imm
-                    let taken = if a.max < imm {
-                        None
-                    } else {
-                        let mut ts = *st;
-                        ts.regs[lhs as usize] =
-                            AbsVal::range(a.min.max(imm), a.max, a.prov, a.secret);
-                        Some(ts)
-                    };
-                    let fall = if imm == 0 || a.min >= imm {
-                        None
-                    } else {
-                        let mut fs = *st;
-                        fs.regs[lhs as usize] =
-                            AbsVal::range(a.min, a.max.min(imm - 1), a.prov, a.secret);
-                        Some(fs)
-                    };
-                    (taken, fall)
-                }
-                Cond::B => {
-                    // Taken: a < imm; Fallthrough: a >= imm
-                    let taken = if imm == 0 || a.min >= imm {
-                        None
-                    } else {
-                        let mut ts = *st;
-                        ts.regs[lhs as usize] =
-                            AbsVal::range(a.min, a.max.min(imm - 1), a.prov, a.secret);
-                        Some(ts)
-                    };
-                    let fall = if a.max < imm {
-                        None
-                    } else {
-                        let mut fs = *st;
-                        fs.regs[lhs as usize] =
-                            AbsVal::range(a.min.max(imm), a.max, a.prov, a.secret);
-                        Some(fs)
-                    };
-                    (taken, fall)
-                }
-                _ => (Some(*st), Some(*st)),
-            }
-        }
+    let (lhs, lo, hi) = match st.last_cmp {
+        CmpTrack::RegImm { lhs, imm, .. } => (lhs, imm, imm),
         CmpTrack::RegReg { lhs, rhs, .. } => {
-            let a = st.regs[lhs as usize];
             let b = st.regs[rhs as usize];
-            match cond {
-                Cond::B => {
-                    let taken = if b.max == 0 || a.min >= b.max {
-                        None
-                    } else {
-                        let mut ts = *st;
-                        ts.regs[lhs as usize] =
-                            AbsVal::range(a.min, a.max.min(b.max - 1), a.prov, a.secret);
-                        Some(ts)
-                    };
-                    let fall = if a.max < b.min {
-                        None
-                    } else {
-                        let mut fs = *st;
-                        fs.regs[lhs as usize] =
-                            AbsVal::range(a.min.max(b.min), a.max, a.prov, a.secret);
-                        Some(fs)
-                    };
-                    (taken, fall)
-                }
-                Cond::Ae => {
-                    let taken = if a.max < b.min {
-                        None
-                    } else {
-                        let mut ts = *st;
-                        ts.regs[lhs as usize] =
-                            AbsVal::range(a.min.max(b.min), a.max, a.prov, a.secret);
-                        Some(ts)
-                    };
-                    let fall = if b.max == 0 || a.min >= b.max {
-                        None
-                    } else {
-                        let mut fs = *st;
-                        fs.regs[lhs as usize] =
-                            AbsVal::range(a.min, a.max.min(b.max - 1), a.prov, a.secret);
-                        Some(fs)
-                    };
-                    (taken, fall)
-                }
-                _ => (Some(*st), Some(*st)),
-            }
+            (lhs, b.min, b.max)
         }
-        CmpTrack::None => (Some(*st), Some(*st)),
+        CmpTrack::None => return (Some(*st), Some(*st)),
+    };
+    let a = st.regs[lhs as usize];
+    let narrowed = |min: u64, max: u64| {
+        let mut s = *st;
+        s.regs[lhs as usize] = AbsVal::range(min, max, a.prov, a.secret);
+        s
+    };
+    let below = (hi != 0 && a.min < hi).then(|| narrowed(a.min, a.max.min(hi - 1)));
+    let not_below = (a.max >= lo).then(|| narrowed(a.min.max(lo), a.max));
+    match cond {
+        Cond::B => (below, not_below),
+        Cond::Ae => (not_below, below),
+        _ => (Some(*st), Some(*st)),
     }
+}
+
+/// [`verify_mem_op`], after the check that no speculation window is open.
+#[cfg(any(feature = "std", test))]
+#[allow(clippy::too_many_arguments)]
+fn checked_mem_op(
+    pc: u64,
+    st: &AbsState,
+    base: u8,
+    disp: i32,
+    width: u64,
+    kind: MemAccessKind,
+    layout: &RegionLayout,
+    config: &VerifyConfig,
+) -> Result<MemoryObligation, VerifyError> {
+    if config.enforce_lfence && st.spec_fence_required {
+        return Err(VerifyError::MissingSpeculationBarrier { pc });
+    }
+    verify_mem_op(pc, st, base, disp, width, kind, layout)
 }
 
 #[cfg(any(feature = "std", test))]

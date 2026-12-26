@@ -64,12 +64,8 @@ private theorem step_shape (st : Stage3State) : stepStage3 st =
         else s3ExecBody st (advance st) (readU32 (advance st).mem pa) (decodeStage3 (readU32 (advance st).mem pa)) :=
   rfl
 
-private theorem advance_priv (st : Stage3State) : (advance st).privMode = st.privMode := by rw [advance_eq]
-private theorem advance_mstatus (st : Stage3State) : (advance st).mstatus = st.mstatus := by rw [advance_eq]
 private theorem advance_aux (st : Stage3State) : (advance st).aux = st.aux := by rw [advance_eq]
-private theorem advance_pc (st : Stage3State) : (advance st).pc = st.pc := by rw [advance_eq]
 private theorem advance_mcycle (st : Stage3State) : (advance st).mcycle = st.mcycle + 1 := by rw [advance_eq]
-private theorem advance_satp (st : Stage3State) : (advance st).satp = st.satp := by rw [advance_eq]
 private theorem advance_reg (st : Stage3State) (r : BitVec 5) : readReg3 (advance st) r = readReg3 st r := by
   rw [advance_eq]; rfl
 
@@ -795,8 +791,7 @@ theorem load_mprv_user {st : Stage3State} {w : BitVec 32} {i : Instr} {rd rs1 : 
     (hPmp : pmpAllow8 st PRIV_U (readReg3 st rs1 + imm.signExtend 64) PMP_R = false) :
     TrappedWith st (stepStage3 st) CAUSE_LOAD_FAULT (readReg3 st rs1 + imm.signExtend 64) := by
   have hV : st.dataView = { st with privMode := PRIV_U } := by rw [dataView_mprv st hM hMprv, hMpp]
-  have hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 := by
-    cases i <;> first | (cases hL; decide) | cases hL
+  have hn := load_width hL
   have h := (load_faults hF hD hL).2.1
   have hR := bare_refused (st := { st with privMode := PRIV_U }) (acc := .read) hBare hPmp hn
   rw [hV, hR.2] at h
@@ -810,8 +805,7 @@ theorem store_mprv_user {st : Stage3State} {w : BitVec 32} {i : Instr} {rs1 rs2 
     (hPmp : pmpAllow8 st PRIV_U (readReg3 st rs1 + imm.signExtend 64) PMP_W = false) :
     TrappedWith st (stepStage3 st) CAUSE_STORE_FAULT (readReg3 st rs1 + imm.signExtend 64) := by
   have hV : st.dataView = { st with privMode := PRIV_U } := by rw [dataView_mprv st hM hMprv, hMpp]
-  have hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 := by
-    cases i <;> first | (cases hS; decide) | cases hS
+  have hn := store_width hS
   have h := (store_faults hF hD hS).2.1
   have hR := bare_refused (st := { st with privMode := PRIV_U }) (acc := .write) hBare hPmp hn
   rw [hV, hR.2] at h
@@ -1969,8 +1963,7 @@ theorem load_fault_addr {st : Stage3State} {w : BitVec 32} {i : Instr} {rd rs1 :
     ∃ k < n, TrappedWith st (stepStage3 st) CAUSE_LOAD_FAULT (va + BitVec.ofNat 64 k) ∧
       pmpAllow8 st st.dataView.privMode (va + BitVec.ofNat 64 k) PMP_R = false ∧
       ∀ j < k, pmpAllow8 st st.dataView.privMode (va + BitVec.ofNat 64 j) PMP_R = true := by
-  have hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 := by
-    cases i <;> first | (cases hL; decide) | cases hL
+  have hn := load_width hL
   obtain ⟨hT, k, hk, hA, hP⟩ := bare_refused_part (st := st.dataView) (acc := .read) hBare hn hMis hDram hRef
   have h := (load_faults hF hD hL).2.1
   rw [← hVa] at h
@@ -1985,8 +1978,7 @@ theorem store_fault_addr {st : Stage3State} {w : BitVec 32} {i : Instr} {rs1 rs2
     ∃ k < n, TrappedWith st (stepStage3 st) CAUSE_STORE_FAULT (va + BitVec.ofNat 64 k) ∧
       pmpAllow8 st st.dataView.privMode (va + BitVec.ofNat 64 k) PMP_W = false ∧
       ∀ j < k, pmpAllow8 st st.dataView.privMode (va + BitVec.ofNat 64 j) PMP_W = true := by
-  have hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 := by
-    cases i <;> first | (cases hS; decide) | cases hS
+  have hn := store_width hS
   obtain ⟨hT, k, hk, hA, hP⟩ := bare_refused_part (st := st.dataView) (acc := .write) hBare hn hMis hDram hRef
   have h := (store_faults hF hD hS).2.1
   rw [← hVa] at h

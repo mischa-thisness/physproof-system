@@ -11,7 +11,7 @@ Arena 2 stack without coupling `silicon/` to `os/` or bloating `leanos_superopt_
   - L3 ISA (`isa/PhysProofISA/ItsCrypto.lean`):
       `P61 = 2^61 - 1`, `wcMac61`
   - L4 OS PQC (`os/PhysProofOS/SuperoptPQC.lean`):
-      ML-KEM-768 constants `MLKEM_Q = 3329`, `MLKEM_QINV = 3327`, `MLKEM_BARRETT_V_BV = 20159`
+      ML-KEM-768 constants `MLKEM_Q = 3329`, `MLKEM_QINV_BV = 3327`, `MLKEM_BARRETT_V_BV = 20159`
   - L2 Silicon RTL (`silicon/PhysProofSoC/{RtlIr,Mac61Tile,CtMulMutantArena}.lean`):
       `pp_ct_mul_ctrl` 4-cycle fixed latency, `P61_BV64 = 0x1FFFFFFFFFFFFFFF`, and
       3/3 constructive RTL timing-leakage mutant refutations (`M1` rs1==0 early exit,
@@ -110,7 +110,7 @@ def verify_arena2_spec_digest(
             system_root / "os" / "PhysProofOS" / "SuperoptPQC.lean",
             [
                 ("MLKEM_Q = 3329", r"def\s+MLKEM_Q\s*:\s*Int\s*:=\s*3329\b"),
-                ("MLKEM_QINV = 3327", r"def\s+MLKEM_QINV\s*:\s*Int\s*:=\s*3327\b"),
+                ("MLKEM_QINV_BV = 3327#64", r"def\s+MLKEM_QINV_BV\s*:\s*BitVec\s+64\s*:=\s*3327#64"),
                 ("MLKEM_BARRETT_V_BV = 20159#64", r"def\s+MLKEM_BARRETT_V_BV\s*:\s*BitVec\s+64\s*:=\s*20159#64"),
                 ("ML-KEM NTT butterfly theorem", r"theorem\s+mlkem_ntt_butterfly_rv64_equiv\b"),
                 ("ML-KEM wrong QINV mutant rejected", r"theorem\s+mutant_mlkem_wrong_qinv_3328_rejected\b"),

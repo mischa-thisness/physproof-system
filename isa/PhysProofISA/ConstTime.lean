@@ -613,12 +613,6 @@ def evalCtAluStep (st : Stage3State) (ins : Stage3Instr) : Option (BitVec 5 × B
   | .base (.and rd rs1 rs2) => some (rd, readReg3 st rs1 &&& readReg3 st rs2)
   | _ => none
 
-private theorem ite_false_eq {α : Sort u} {b : Bool} {a c : α} (h : b = false) :
-    (if b = true then a else c) = c := by rw [h]; rfl
-
-private theorem ite_not_true_eq {α : Sort u} {b : Bool} {a c : α} (h : b = true) :
-    (if (!b) = true then a else c) = c := by rw [h]; rfl
-
 /-- One instruction at a time: the goal of each case names only this predicate. -/
 private def AluOk (st stf : Stage3State) (w : BitVec 32) (ins : Stage3Instr) : Prop :=
   ∀ rd v, evalCtAluStep stf ins = some (rd, v) →

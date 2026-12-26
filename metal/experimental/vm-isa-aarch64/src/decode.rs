@@ -151,14 +151,6 @@ impl Cond {
     pub const fn bits(self) -> u8 {
         self as u8
     }
-
-    /// Return the logical inverse of this condition code (`Al`/`Nv` stay `Al`).
-    pub const fn invert(self) -> Self {
-        match self {
-            Self::Al | Self::Nv => Self::Al,
-            _ => Self::from_bits((self as u8) ^ 1),
-        }
-    }
 }
 
 /// Exact canonical barrier/system encodings.
@@ -601,6 +593,16 @@ pub const fn decode(word: u32) -> Result<Instruction, DecodeError> {
     }
 }
 
+/// `?` for the const encoders, where the operator is not available.
+macro_rules! tri {
+    ($result:expr) => {
+        match $result {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        }
+    };
+}
+
 #[inline]
 const fn chk_reg(r: u8) -> Result<u32, EncodeError> {
     if r < 32 {
@@ -612,10 +614,7 @@ const fn chk_reg(r: u8) -> Result<u32, EncodeError> {
 
 #[inline]
 const fn enc_mov_wide(base: u32, rd: u8, imm16: u16, hw: u8) -> Result<u32, EncodeError> {
-    let rd = match chk_reg(rd) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    let rd = tri!(chk_reg(rd));
     if hw > 3 {
         return Err(EncodeError::InvalidHalfwordShift(hw));
     }
@@ -630,14 +629,8 @@ const fn enc_addsub_imm(
     imm12: u16,
     shift12: bool,
 ) -> Result<u32, EncodeError> {
-    let rd = match chk_reg(rd) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let rn = match chk_reg(rn) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    let rd = tri!(chk_reg(rd));
+    let rn = tri!(chk_reg(rn));
     if imm12 > 0xFFF {
         return Err(EncodeError::ImmediateOutOfRange(imm12 as i64));
     }
@@ -647,14 +640,8 @@ const fn enc_addsub_imm(
 
 #[inline]
 const fn enc_logical_imm(base: u32, rd: u8, rn: u8, imm: u64) -> Result<u32, EncodeError> {
-    let rd = match chk_reg(rd) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let rn = match chk_reg(rn) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    let rd = tri!(chk_reg(rd));
+    let rn = tri!(chk_reg(rn));
     let (n, immr, imms) = match encode_bitmask_imm64(imm) {
         Some(parts) => parts,
         None => return Err(EncodeError::InvalidBitmaskImmediate(imm)),
@@ -664,18 +651,9 @@ const fn enc_logical_imm(base: u32, rd: u8, rn: u8, imm: u64) -> Result<u32, Enc
 
 #[inline]
 const fn enc_dp_reg(base: u32, rd: u8, rn: u8, rm: u8) -> Result<u32, EncodeError> {
-    let rd = match chk_reg(rd) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let rn = match chk_reg(rn) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let rm = match chk_reg(rm) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    let rd = tri!(chk_reg(rd));
+    let rn = tri!(chk_reg(rn));
+    let rm = tri!(chk_reg(rm));
     Ok(base | (rm << 16) | (rn << 5) | rd)
 }
 
@@ -687,14 +665,8 @@ const fn enc_ldst_uoff(
     rn: u8,
     offset: u16,
 ) -> Result<u32, EncodeError> {
-    let rt = match chk_reg(rt) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let rn = match chk_reg(rn) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    let rt = tri!(chk_reg(rt));
+    let rn = tri!(chk_reg(rn));
     let align_mask = (1u16 << scale_shift) - 1;
     if (offset & align_mask) != 0 {
         return Err(EncodeError::UnalignedImmediate(offset as i64));
@@ -736,10 +708,7 @@ pub const fn encode(inst: Instruction) -> Result<u32, EncodeError> {
         Instruction::Movn { rd, imm16, hw } => enc_mov_wide(0x9280_0000, rd, imm16, hw),
 
         Instruction::Adr { rd, imm } => {
-            let rd = match chk_reg(rd) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rd = tri!(chk_reg(rd));
             if imm < -(1 << 20) || imm > ((1 << 20) - 1) {
                 return Err(EncodeError::ImmediateOutOfRange(imm as i64));
             }
@@ -749,10 +718,7 @@ pub const fn encode(inst: Instruction) -> Result<u32, EncodeError> {
             Ok(0x1000_0000 | (immlo << 29) | (immhi << 5) | rd)
         }
         Instruction::Adrp { rd, imm } => {
-            let rd = match chk_reg(rd) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rd = tri!(chk_reg(rd));
             if (imm & 0xFFF) != 0 {
                 return Err(EncodeError::UnalignedImmediate(imm));
             }
@@ -787,14 +753,8 @@ pub const fn encode(inst: Instruction) -> Result<u32, EncodeError> {
         Instruction::AndImm { rd, rn, imm } => enc_logical_imm(0x9200_0000, rd, rn, imm),
         Instruction::OrrImm { rd, rn, imm } => enc_logical_imm(0xB200_0000, rd, rn, imm),
         Instruction::LslImm { rd, rn, shift } => {
-            let rd = match chk_reg(rd) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let rn = match chk_reg(rn) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rd = tri!(chk_reg(rd));
+            let rn = tri!(chk_reg(rn));
             if shift == 0 || shift >= 64 {
                 return Err(EncodeError::ShiftOutOfRange(shift));
             }
@@ -803,14 +763,8 @@ pub const fn encode(inst: Instruction) -> Result<u32, EncodeError> {
             Ok(0xD340_0000 | (immr << 16) | (imms << 10) | (rn << 5) | rd)
         }
         Instruction::LsrImm { rd, rn, shift } => {
-            let rd = match chk_reg(rd) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let rn = match chk_reg(rn) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rd = tri!(chk_reg(rd));
+            let rn = tri!(chk_reg(rn));
             if shift >= 64 {
                 return Err(EncodeError::ShiftOutOfRange(shift));
             }
@@ -829,18 +783,9 @@ pub const fn encode(inst: Instruction) -> Result<u32, EncodeError> {
         Instruction::LsrReg { rd, rn, rm } => enc_dp_reg(0x9AC0_2400, rd, rn, rm),
         Instruction::Mul { rd, rn, rm } => enc_dp_reg(0x9B00_7C00, rd, rn, rm),
         Instruction::Csel { rd, rn, rm, cond } => {
-            let rd = match chk_reg(rd) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let rn = match chk_reg(rn) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let rm = match chk_reg(rm) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rd = tri!(chk_reg(rd));
+            let rn = tri!(chk_reg(rn));
+            let rm = tri!(chk_reg(rm));
             Ok(0x9A80_0000 | (rm << 16) | ((cond.bits() as u32) << 12) | (rn << 5) | rd)
         }
 
@@ -854,60 +799,33 @@ pub const fn encode(inst: Instruction) -> Result<u32, EncodeError> {
         Instruction::Strx { rt, rn, offset } => enc_ldst_uoff(0xF900_0000, 3, rt, rn, offset),
 
         Instruction::B { imm26 } => {
-            let field = match chk_imm26_branch(imm26) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let field = tri!(chk_imm26_branch(imm26));
             Ok(0x1400_0000 | field)
         }
         Instruction::Bl { imm26 } => {
-            let field = match chk_imm26_branch(imm26) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let field = tri!(chk_imm26_branch(imm26));
             Ok(0x9400_0000 | field)
         }
         Instruction::BCond { cond, imm19 } => {
-            let field = match chk_imm19_branch(imm19) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let field = tri!(chk_imm19_branch(imm19));
             Ok(0x5400_0000 | (field << 5) | (cond.bits() as u32))
         }
         Instruction::Cbz { rt, imm19 } => {
-            let rt = match chk_reg(rt) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let field = match chk_imm19_branch(imm19) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rt = tri!(chk_reg(rt));
+            let field = tri!(chk_imm19_branch(imm19));
             Ok(0xB400_0000 | (field << 5) | rt)
         }
         Instruction::Cbnz { rt, imm19 } => {
-            let rt = match chk_reg(rt) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
-            let field = match chk_imm19_branch(imm19) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rt = tri!(chk_reg(rt));
+            let field = tri!(chk_imm19_branch(imm19));
             Ok(0xB500_0000 | (field << 5) | rt)
         }
         Instruction::Ret { rn } => {
-            let rn = match chk_reg(rn) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rn = tri!(chk_reg(rn));
             Ok(0xD65F_0000 | (rn << 5))
         }
         Instruction::Br { rn } => {
-            let rn = match chk_reg(rn) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rn = tri!(chk_reg(rn));
             Ok(0xD61F_0000 | (rn << 5))
         }
 
@@ -922,20 +840,14 @@ pub const fn encode(inst: Instruction) -> Result<u32, EncodeError> {
         Instruction::Smc { imm16 } => Ok(0xD400_0003 | ((imm16 as u32) << 5)),
         Instruction::Hlt { imm16 } => Ok(0xD440_0000 | ((imm16 as u32) << 5)),
         Instruction::Mrs { rt, sysreg } => {
-            let rt = match chk_reg(rt) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rt = tri!(chk_reg(rt));
             if (sysreg & 0x8000) == 0 {
                 return Err(EncodeError::InvalidSysreg(sysreg));
             }
             Ok(0xD520_0000 | ((sysreg as u32) << 5) | rt)
         }
         Instruction::Msr { sysreg, rt } => {
-            let rt = match chk_reg(rt) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
-            };
+            let rt = tri!(chk_reg(rt));
             if (sysreg & 0x8000) == 0 {
                 return Err(EncodeError::InvalidSysreg(sysreg));
             }

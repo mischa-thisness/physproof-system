@@ -138,29 +138,44 @@ theorem stage1_pmp_umode_write_iff (a : BitVec 64) :
   · rw [inUData_not_inMModeRom a hd, inUData_not_inVault a hd, inUData_not_inUCode a hd]
     rfl
 
-theorem pmpAllow_stage1_umode_exec (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+theorem pmpAllow_stage1_nonm_exec (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
     pmpAllow st a PMP_X = inUCode a := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
   unfold pmpAllow
-  rw [hU, hcfg, ha0, ha1, ha2, ha3]
+  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
   exact stage1_pmp_umode_exec_iff a
 
-theorem pmpAllow_stage1_umode_read (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+theorem pmpAllow_stage1_nonm_read (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
     pmpAllow st a PMP_R = (inUCode a || inUData a) := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
   unfold pmpAllow
-  rw [hU, hcfg, ha0, ha1, ha2, ha3]
+  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
   exact stage1_pmp_umode_read_iff a
 
-theorem pmpAllow_stage1_umode_write (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+theorem pmpAllow_stage1_nonm_write (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
     pmpAllow st a PMP_W = inUData a := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
   unfold pmpAllow
-  rw [hU, hcfg, ha0, ha1, ha2, ha3]
+  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
   exact stage1_pmp_umode_write_iff a
+
+theorem pmpAllow_stage1_umode_exec (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+    pmpAllow st a PMP_X = inUCode a :=
+  pmpAllow_stage1_nonm_exec st a hPmp (by rw [hU]; decide)
+
+theorem pmpAllow_stage1_umode_read (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+    pmpAllow st a PMP_R = (inUCode a || inUData a) :=
+  pmpAllow_stage1_nonm_read st a hPmp (by rw [hU]; decide)
+
+theorem pmpAllow_stage1_umode_write (st : SecureState) (a : BitVec 64)
+    (hPmp : stage1PmpActive st) (hU : st.privMode = PRIV_U) :
+    pmpAllow st a PMP_W = inUData a :=
+  pmpAllow_stage1_nonm_write st a hPmp (by rw [hU]; decide)
 
 /-! ### Section 2: Clean Projection Lemmas -/
 
@@ -188,22 +203,15 @@ theorem pmpAllow_stage1_umode_write (st : SecureState) (a : BitVec 64)
     pmpAddrAt (writeRegSecure st r v) idx = pmpAddrAt st idx := by
   match idx with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => simp [pmpAddrAt]
 
-@[simp] private theorem noRetire_pc (st : SecureState) : (noRetire st).pc = st.pc := rfl
-@[simp] private theorem noRetire_regs (st : SecureState) : (noRetire st).regs = st.regs := rfl
 @[simp] private theorem noRetire_mem (st : SecureState) : (noRetire st).mem = st.mem := rfl
 @[simp] private theorem noRetire_pmpcfg0 (st : SecureState) : (noRetire st).pmpcfg0 = st.pmpcfg0 := rfl
 @[simp] private theorem noRetire_pmpaddr0 (st : SecureState) : (noRetire st).pmpaddr0 = st.pmpaddr0 := rfl
 @[simp] private theorem noRetire_pmpaddr1 (st : SecureState) : (noRetire st).pmpaddr1 = st.pmpaddr1 := rfl
 @[simp] private theorem noRetire_pmpaddr2 (st : SecureState) : (noRetire st).pmpaddr2 = st.pmpaddr2 := rfl
 @[simp] private theorem noRetire_pmpaddr3 (st : SecureState) : (noRetire st).pmpaddr3 = st.pmpaddr3 := rfl
-@[simp] private theorem noRetire_mstatus (st : SecureState) : (noRetire st).mstatus = st.mstatus := rfl
 @[simp] private theorem noRetire_mtvec (st : SecureState) : (noRetire st).mtvec = st.mtvec := rfl
-@[simp] private theorem noRetire_mepc (st : SecureState) : (noRetire st).mepc = st.mepc := rfl
 @[simp] private theorem noRetire_satp (st : SecureState) : (noRetire st).satp = st.satp := rfl
-@[simp] private theorem noRetire_mcycle (st : SecureState) : (noRetire st).mcycle = st.mcycle := rfl
-@[simp] private theorem noRetire_privMode (st : SecureState) : (noRetire st).privMode = st.privMode := rfl
 @[simp] private theorem noRetire_uartTx (st : SecureState) : (noRetire st).uartTx = st.uartTx := rfl
-@[simp] private theorem noRetire_pmpAddrAt (st : SecureState) (idx : Fin 4) : pmpAddrAt (noRetire st) idx = pmpAddrAt st idx := rfl
 @[simp] private theorem trapSecure_pmpcfg0 (st : SecureState) (c t : BitVec 64) :
     (trapSecure st c t).pmpcfg0 = st.pmpcfg0 := by unfold trapSecure; split <;> rfl
 @[simp] private theorem trapSecure_pmpaddr0 (st : SecureState) (c t : BitVec 64) :
@@ -1640,30 +1648,6 @@ theorem umode_trap_without_handler_enters_mmode :
     ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, rfl, by decide⟩
 
 /-! ### Stage-1 OS PMP + Sv39 Defense-in-Depth Theorems (Moved from Pure ISA `Sv39Mmu`) -/
-
-theorem pmpAllow_stage1_nonm_exec (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
-    pmpAllow st a PMP_X = inUCode a := by
-  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
-  unfold pmpAllow
-  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
-  exact stage1_pmp_umode_exec_iff a
-
-theorem pmpAllow_stage1_nonm_read (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
-    pmpAllow st a PMP_R = (inUCode a || inUData a) := by
-  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
-  unfold pmpAllow
-  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
-  exact stage1_pmp_umode_read_iff a
-
-theorem pmpAllow_stage1_nonm_write (st : SecureState) (a : BitVec 64)
-    (hPmp : stage1PmpActive st) (hNotM : st.privMode ≠ PRIV_M) :
-    pmpAllow st a PMP_W = inUData a := by
-  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3⟩
-  unfold pmpAllow
-  rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
-  exact stage1_pmp_umode_write_iff a
 
 /-- Hardware PMP Defense-in-Depth W^X: under `stage1PmpActive` (and even with adversarial `W=1, X=1`
     page-table entries or in Bare mode!), no `va` can translate for BOTH `.write` and `.exec`. -/

@@ -101,9 +101,6 @@ private theorem bumpWalk_privMode (st : Stage3State) : (bumpWalk st).privMode = 
 private theorem bumpDataWalk_privMode (st : Stage3State) : (bumpDataWalk st).privMode = st.privMode := by
   unfold bumpDataWalk; split <;> rfl
 
-private theorem bumpDataWalk_mstatus (st : Stage3State) : (bumpDataWalk st).mstatus = st.mstatus := by
-  unfold bumpDataWalk; split <;> rfl
-
 private theorem dataView_of_ne_m {st : Stage3State} (h : st.privMode ≠ PRIV_M) : st.dataView = st := by
   unfold Stage3State.dataView; rw [effectivePriv_of_ne_m h]
 
@@ -350,11 +347,6 @@ private theorem translateStage3_mcycle_indep (st : Stage3State) (va : BitVec 64)
     translateStage3 st va w acc := by
   unfold bumpWalk; split <;> rfl
 
-private theorem translateStage3_bump_indep (st : Stage3State) (va : BitVec 64)
-    (w : Nat) (acc : MemAccess) :
-    translateStage3 (bumpWalk st) va w acc = translateStage3 st va w acc := by
-  unfold bumpWalk; split <;> rfl
-
 private theorem translateStage3_dataBump_indep (st : Stage3State) (va : BitVec 64)
     (w : Nat) (acc : MemAccess) :
     translateStage3 (bumpDataWalk st) va w acc = translateStage3 st va w acc := by
@@ -473,41 +465,28 @@ private theorem rtlRun_4_fetch (s : SocState) (hPhase : s.phase = .fetch)
   have h1 : ∀ st : SocState, (rtlStep (rtlStep (rtlStep (rtlStep st)))).arch = (rtlRun 4 st).arch ∧
       (rtlStep (rtlStep (rtlStep (rtlStep st)))).phase = (rtlRun 4 st).phase := fun _ => ⟨rfl, rfl⟩
   dsimp only
+  let failed (fs : FetchStatus) : SocState :=
+    { s with
+        phase := .decode, clkCount := s.clkCount + 1
+        ir := 0#32, fetchStatus := fs
+        lastSignals :=
+          { phase := .fetch, pc := s.arch.pc, privMode := s.arch.privMode
+          , pmpLockBits := pmpLockWireVec s.arch.pmpcfg0
+          , sv39Active := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39 } }
   cases hTr : translateStage3 s.arch s.arch.pc 4 .exec with
   | pageFault =>
-    have hf : rtlStep s =
-        { s with
-            phase := .decode, clkCount := s.clkCount + 1
-            ir := 0#32, fetchStatus := .pageFault
-            lastSignals :=
-              { phase := .fetch, pc := s.arch.pc, privMode := s.arch.privMode
-              , pmpLockBits := pmpLockWireVec s.arch.pmpcfg0
-              , sv39Active := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39 } } := by
-      unfold rtlStep; simp only [hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
+    have hf : rtlStep s = failed .pageFault := by
+      unfold rtlStep; simp only [failed, hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
     show (rtlStep (rtlStep (rtlStep (rtlStep s)))).arch = _ ∧ (rtlStep (rtlStep (rtlStep (rtlStep s)))).phase = .fetch
     rw [hf]; exact h2 _ hH rfl
   | accessFault =>
-    have hf : rtlStep s =
-        { s with
-            phase := .decode, clkCount := s.clkCount + 1
-            ir := 0#32, fetchStatus := .accessFault
-            lastSignals :=
-              { phase := .fetch, pc := s.arch.pc, privMode := s.arch.privMode
-              , pmpLockBits := pmpLockWireVec s.arch.pmpcfg0
-              , sv39Active := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39 } } := by
-      unfold rtlStep; simp only [hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
+    have hf : rtlStep s = failed .accessFault := by
+      unfold rtlStep; simp only [failed, hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
     show (rtlStep (rtlStep (rtlStep (rtlStep s)))).arch = _ ∧ (rtlStep (rtlStep (rtlStep (rtlStep s)))).phase = .fetch
     rw [hf]; exact h2 _ hH rfl
   | misaligned =>
-    have hf : rtlStep s =
-        { s with
-            phase := .decode, clkCount := s.clkCount + 1
-            ir := 0#32, fetchStatus := .misaligned
-            lastSignals :=
-              { phase := .fetch, pc := s.arch.pc, privMode := s.arch.privMode
-              , pmpLockBits := pmpLockWireVec s.arch.pmpcfg0
-              , sv39Active := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39 } } := by
-      unfold rtlStep; simp only [hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
+    have hf : rtlStep s = failed .misaligned := by
+      unfold rtlStep; simp only [failed, hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr]
     show (rtlStep (rtlStep (rtlStep (rtlStep s)))).arch = _ ∧ (rtlStep (rtlStep (rtlStep (rtlStep s)))).phase = .fetch
     rw [hf]; exact h2 _ hH rfl
   | ok pcPa =>
@@ -529,15 +508,8 @@ private theorem rtlRun_4_fetch (s : SocState) (hPhase : s.phase = .fetch)
       show (rtlStep (rtlStep (rtlStep (rtlStep s)))).arch = _ ∧ (rtlStep (rtlStep (rtlStep (rtlStep s)))).phase = .fetch
       rw [hf]; exact h2 _ hH rfl
     · have hDf : inDramRange pcPa 4 = false := Bool.eq_false_iff.mpr hD
-      have hf : rtlStep s =
-          { s with
-              phase := .decode, clkCount := s.clkCount + 1
-              ir := 0#32, fetchStatus := .accessFault
-              lastSignals :=
-                { phase := .fetch, pc := s.arch.pc, privMode := s.arch.privMode
-                , pmpLockBits := pmpLockWireVec s.arch.pmpcfg0
-                , sv39Active := s.arch.privMode != PRIV_M && satpMode s.arch.satp == SATP_MODE_SV39 } } := by
-        unfold rtlStep; simp only [hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr, hDf, Bool.not_false]
+      have hf : rtlStep s = failed .accessFault := by
+        unfold rtlStep; simp only [failed, hH, Bool.false_eq_true, ↓reduceIte, hPhase, hTr, hDf, Bool.not_false]
       simp only [hDf, Bool.not_false, ↓reduceIte]
       show (rtlStep (rtlStep (rtlStep (rtlStep s)))).arch = _ ∧ (rtlStep (rtlStep (rtlStep (rtlStep s)))).phase = .fetch
       rw [hf]; exact h2 _ hH rfl
@@ -575,11 +547,6 @@ private theorem hwVaultGate_noop_of_ok (st : Stage3State) (pa : BitVec 64) (widt
     cases hV : inVault pa
     · rfl
     · exfalso; have hF := hDeny pa hV; rw [hF] at hP0; cases hP0
-
-private theorem hwVaultCe_true_of_mmode_inVault (priv : BitVec 2) (pa : BitVec 64)
-    (hM : priv = PRIV_M) (hV : inVault pa = true) :
-    hwVaultCe priv pa true = true := by
-  unfold hwVaultCe; simp [hM, hV]
 
 private theorem hwVaultGate_noop_of_ok_eff (st : Stage3State) (pa : BitVec 64) (width : Nat)
     (hWidth : width = 1 ∨ width = 2 ∨ width = 4 ∨ width = 8)
@@ -657,8 +624,8 @@ private def stage3StoreSpec (st1 : Stage3State) (nextPc : BitVec 64)
       else trap3 stw CAUSE_STORE_FAULT va
     | _ => trap3 stw CAUSE_STORE_FAULT va
 
-private theorem translateStage3_mmode_eq (st : Stage3State) (va : BitVec 64) (w : Nat) (acc : MemAccess)
-    (hM : st.privMode = PRIV_M) :
+private theorem translateStage3_untranslated_eq (st : Stage3State) (va : BitVec 64) (w : Nat) (acc : MemAccess)
+    (h : st.privMode = PRIV_M ∨ satpMode st.satp = SATP_MODE_BARE) :
     translateStage3 st va w acc =
       if pmpAllow8Range st st.privMode va w (accessToPmpMask acc) then TransResult.ok va else TransResult.accessFault := by
   unfold translateStage3
@@ -671,7 +638,9 @@ private theorem translateStage3_mmode_eq (st : Stage3State) (va : BitVec 64) (w 
           | TransResult.pageFault => TransResult.pageFault
           | TransResult.accessFault => TransResult.accessFault
           | TransResult.misaligned => TransResult.misaligned) = _
-  simp [hM, crossesPageSv39]
+  rcases h with h | h
+  · simp [h, crossesPageSv39]
+  · simp [h, crossesPageSv39, show (SATP_MODE_BARE == SATP_MODE_SV39) = false by decide]
 
 private theorem hwDoLoad_nextArch_eq_spec (s : SocState) (stf : Stage3State) (nextPc : BitVec 64)
     (rd : BitVec 5) (va : BitVec 64) (width : Nat) (signed : Bool)
@@ -707,7 +676,7 @@ private theorem hwDoLoad_nextArch_eq_spec (s : SocState) (stf : Stage3State) (ne
         · rfl
         · have hM : effectivePriv (bumpDataWalk stf).privMode (bumpDataWalk stf).mstatus = PRIV_M := beq_iff_eq.mp hPM
           have hPaEq : pa = va := by
-            rw [translateStage3_mmode_eq (bumpDataWalk stf).dataView _ _ _ hM] at hT
+            rw [translateStage3_untranslated_eq (bumpDataWalk stf).dataView _ _ _ (.inl hM)] at hT
             by_cases hP : pmpAllow8Range (bumpDataWalk stf).dataView (bumpDataWalk stf).dataView.privMode va 8 (accessToPmpMask .read) = true
             · simp [hP] at hT; exact hT.symm
             · simp [hP] at hT
@@ -753,7 +722,7 @@ private theorem hwDoStore_nextArch_eq_spec (s : SocState) (stf : Stage3State) (n
         · rfl
         · have hM : effectivePriv (bumpDataWalk stf).privMode (bumpDataWalk stf).mstatus = PRIV_M := beq_iff_eq.mp hPM
           have hPaEq : pa = va := by
-            rw [translateStage3_mmode_eq (bumpDataWalk stf).dataView _ _ _ hM] at hT
+            rw [translateStage3_untranslated_eq (bumpDataWalk stf).dataView _ _ _ (.inl hM)] at hT
             by_cases hP : pmpAllow8Range (bumpDataWalk stf).dataView (bumpDataWalk stf).dataView.privMode va 8 (accessToPmpMask .write) = true
             · simp [hP] at hT; exact hT.symm
             · simp [hP] at hT
@@ -876,54 +845,20 @@ theorem rtl_inst_refines_stepStage3 (s : SocState)
           | beq _ _ off | bne _ _ off | blt _ _ off | bge _ _ off | bltu _ _ off | bgeu _ _ off =>
             dsimp only
             split <;> rfl
-          | csrrw _ _ csr =>
+          | csrrw _ _ csr | csrrwi _ _ csr =>
             dsimp only
             rw [socCsrExists_std _ hNoCsr]
             by_cases hTr : (stf.privMode < csrPriv stf.mstatus csr || csrReadOnly csr || !csrExists csr) = true <;> dsimp only [stf] at hTr
             · simp only [hTr, ↓reduceIte, mkOutcome]
             · simp only [hTr, Bool.false_eq_true, ↓reduceIte, mkOutcome,
                          readSocCsr_std _ _ csr hNoCsr]
-          | csrrwi _ _ csr =>
-            dsimp only
-            rw [socCsrExists_std _ hNoCsr]
-            by_cases hTr : (stf.privMode < csrPriv stf.mstatus csr || csrReadOnly csr || !csrExists csr) = true <;> dsimp only [stf] at hTr
-            · simp only [hTr, ↓reduceIte, mkOutcome]
-            · simp only [hTr, Bool.false_eq_true, ↓reduceIte, mkOutcome,
-                         readSocCsr_std _ _ csr hNoCsr]
-          | csrrs _ rs1 csr =>
+          | csrrs _ rs1 csr | csrrc _ rs1 csr | csrrsi _ rs1 csr | csrrci _ rs1 csr =>
             dsimp only
             rw [socCsrExists_std _ hNoCsr]
             by_cases hTr : (stf.privMode < csrPriv stf.mstatus csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr) = true <;> dsimp only [stf] at hTr
             · simp only [hTr, ↓reduceIte, mkOutcome]
             · simp only [hTr, Bool.false_eq_true, ↓reduceIte]
               by_cases hZ : (rs1 != 0#5) = true <;>
-                simp only [hZ, Bool.false_eq_true, ↓reduceIte, mkOutcome,
-                           readSocCsr_std _ _ csr hNoCsr]
-          | csrrc _ rs1 csr =>
-            dsimp only
-            rw [socCsrExists_std _ hNoCsr]
-            by_cases hTr : (stf.privMode < csrPriv stf.mstatus csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr) = true <;> dsimp only [stf] at hTr
-            · simp only [hTr, ↓reduceIte, mkOutcome]
-            · simp only [hTr, Bool.false_eq_true, ↓reduceIte]
-              by_cases hZ : (rs1 != 0#5) = true <;>
-                simp only [hZ, Bool.false_eq_true, ↓reduceIte, mkOutcome,
-                           readSocCsr_std _ _ csr hNoCsr]
-          | csrrsi _ zimm csr =>
-            dsimp only
-            rw [socCsrExists_std _ hNoCsr]
-            by_cases hTr : (stf.privMode < csrPriv stf.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr) = true <;> dsimp only [stf] at hTr
-            · simp only [hTr, ↓reduceIte, mkOutcome]
-            · simp only [hTr, Bool.false_eq_true, ↓reduceIte]
-              by_cases hZ : (zimm != 0#5) = true <;>
-                simp only [hZ, Bool.false_eq_true, ↓reduceIte, mkOutcome,
-                           readSocCsr_std _ _ csr hNoCsr]
-          | csrrci _ zimm csr =>
-            dsimp only
-            rw [socCsrExists_std _ hNoCsr]
-            by_cases hTr : (stf.privMode < csrPriv stf.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr) = true <;> dsimp only [stf] at hTr
-            · simp only [hTr, ↓reduceIte, mkOutcome]
-            · simp only [hTr, Bool.false_eq_true, ↓reduceIte]
-              by_cases hZ : (zimm != 0#5) = true <;>
                 simp only [hZ, Bool.false_eq_true, ↓reduceIte, mkOutcome,
                            readSocCsr_std _ _ csr hNoCsr]
           | wfi =>
@@ -1007,23 +942,6 @@ private theorem pmpAllow8Range_eq_compat (st : Stage3State) (p : BitVec 64) (w :
                   | zero => simp [pmpAllow8Range, pmpAllowRange, pmpAllow8_eq_pmpAllow_compat st _ m h4 h5 h6 h7,
                       pmpSplitsDword8_eq_compat st p h4 h5 h6 h7]
                   | succ _ => rfl
-
-private theorem translateStage3_bare_eq (st : Stage3State) (va : BitVec 64) (w : Nat) (acc : MemAccess)
-    (hBare : satpMode st.satp = SATP_MODE_BARE) :
-    translateStage3 st va w acc =
-      if pmpAllow8Range st st.privMode va w (accessToPmpMask acc) then TransResult.ok va else TransResult.accessFault := by
-  unfold translateStage3
-  change (match (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE
-          then TransResult.ok va else _) with
-          | TransResult.ok p =>
-              if crossesPageSv39 st va w then
-                if pmpAllow8 st st.privMode p (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
-              else if pmpAllow8Range st st.privMode p w (accessToPmpMask acc) then TransResult.ok p else TransResult.accessFault
-          | TransResult.pageFault => TransResult.pageFault
-          | TransResult.accessFault => TransResult.accessFault
-          | TransResult.misaligned => TransResult.misaligned) = _
-  have hNotSv39 : (SATP_MODE_BARE == SATP_MODE_SV39) = false := by decide
-  simp [hBare, crossesPageSv39, hNotSv39]
 
 private theorem bumpWalk_bare (st : Stage3State) (hBare : satpMode st.satp = SATP_MODE_BARE) :
     bumpWalk st = st := by
@@ -1127,7 +1045,7 @@ private theorem accessFaultAddr3_bare (st : Stage3State) (va : BitVec 64) (w : N
   have hByte : ∀ p m, pmpAllow8 st st.privMode p m = pmpAllow (toSecureState st) p m := fun p m => hPmpEq p 1 m
   by_cases hAl : va &&& BitVec.ofNat 64 (w - 1) = 0#64
   · rw [accessFaultAddr3_aligned _ _ _ _ hAl, accessFaultAddr_aligned _ _ _ _ hAl]
-  · have hTr := translateStage3_bare_eq st va 1 acc hBare
+  · have hTr := translateStage3_untranslated_eq st va 1 acc (.inr hBare)
     change _ = if pmpAllow8 st st.privMode va (accessToPmpMask acc) then _ else _ at hTr
     cases hA : pmpAllow8 st st.privMode va (accessToPmpMask acc) <;>
       rw [hA] at hTr <;> simp only [Bool.false_eq_true, ↓reduceIte] at hTr
@@ -1147,7 +1065,7 @@ private theorem stage3LoadSpec_compat_1 (st : Stage3State) (nextPc : BitVec 64)
       | none => trapSecure (noRetire (toSecureState st)) CAUSE_LOAD_FAULT va := by
   unfold stage3LoadSpec loadByteSecure
   rw [bumpDataWalk_bare st hBare]; dsimp only
-  rw [translateStage3_bare_eq st.dataView va 1 .read hBare]
+  rw [translateStage3_untranslated_eq st.dataView va 1 .read (.inr hBare)]
   simp only [accessToPmpMask, hPmpEq]
   by_cases hA : pmpAllowRange (toSecureState st).dataView va 1 PMP_R = true
   · simp only [hA, ↓reduceIte, Bool.not_true, Bool.false_eq_true]
@@ -1179,7 +1097,7 @@ private theorem stage3LoadSpec_compat_dram (st : Stage3State) (nextPc : BitVec 6
         (accessFaultAddr (pmpAllow (toSecureState st).dataView · PMP_R) va va w) := by
   unfold stage3LoadSpec
   rw [bumpDataWalk_bare st hBare]; dsimp only
-  rw [translateStage3_bare_eq st.dataView va w .read hBare]
+  rw [translateStage3_untranslated_eq st.dataView va w .read (.inr hBare)]
   simp only [accessToPmpMask, hPmpEq]
   by_cases hA : pmpAllowRange (toSecureState st).dataView va w PMP_R = true
   · simp only [hA, ↓reduceIte, Bool.true_and]
@@ -1207,7 +1125,7 @@ private theorem stage3StoreSpec_compat_1 (st : Stage3State) (nextPc : BitVec 64)
       | none => trapSecure (noRetire (toSecureState st)) CAUSE_STORE_FAULT va := by
   unfold stage3StoreSpec storeByteSecure
   rw [bumpDataWalk_bare st hBare]; dsimp only
-  rw [translateStage3_bare_eq st.dataView va 1 .write hBare]
+  rw [translateStage3_untranslated_eq st.dataView va 1 .write (.inr hBare)]
   simp only [accessToPmpMask, hPmpEq]
   by_cases hA : pmpAllowRange (toSecureState st).dataView va 1 PMP_W = true
   · simp only [hA, ↓reduceIte, Bool.not_true, Bool.false_eq_true]
@@ -1242,7 +1160,7 @@ private theorem stage3StoreSpec_compat_dram (st : Stage3State) (nextPc : BitVec 
         (accessFaultAddr (pmpAllow (toSecureState st).dataView · PMP_W) va va w) := by
   unfold stage3StoreSpec
   rw [bumpDataWalk_bare st hBare]; dsimp only
-  rw [translateStage3_bare_eq st.dataView va w .write hBare]
+  rw [translateStage3_untranslated_eq st.dataView va w .write (.inr hBare)]
   simp only [accessToPmpMask, hPmpEq]
   by_cases hA : pmpAllowRange (toSecureState st).dataView va w PMP_W = true
   · simp only [hA, ↓reduceIte, Bool.true_and]
@@ -1289,7 +1207,7 @@ theorem rtl_inst_refines_stepSecure (s : SocState)
     simp only [hHf, hSecH, Bool.false_eq_true, ↓reduceIte, hSecFetch, Bool.not_true]
     rw [bumpWalk_bare { s.arch with mcycle := s.arch.mcycle + 1 } hBare]
     have hTrF : translateStage3 { s.arch with mcycle := s.arch.mcycle + 1 } s.arch.pc 4 .exec = .ok s.arch.pc := by
-      rw [translateStage3_bare_eq { s.arch with mcycle := s.arch.mcycle + 1 } s.arch.pc 4 .exec hBare]
+      rw [translateStage3_untranslated_eq { s.arch with mcycle := s.arch.mcycle + 1 } s.arch.pc 4 .exec (.inr hBare)]
       change (if pmpAllow8Range s.arch s.arch.privMode s.arch.pc 4 PMP_X = true then _ else _) = _
       simp [hAllow8Fetch]
     rw [hTrF]
@@ -1334,7 +1252,7 @@ theorem rtl_inst_refines_stepSecure (s : SocState)
       exact stage3StoreSpec_compat_dram st1 _ _ _ 4 (Or.inr (Or.inl rfl)) hSt1Bare hPmpEq
     | sd rs1 rs2 imm12 =>
       exact stage3StoreSpec_compat_dram st1 _ _ _ 8 (Or.inr (Or.inr rfl)) hSt1Bare hPmpEq
-    | csrrw rd rs1 csr =>
+    | csrrw rd rs1 csr | csrrwi rd rs1 csr =>
       dsimp only; rcases hNoHiCsr with ⟨hc4, hc5, hc6, hc7⟩
       have hSecP : (toSecureState s.arch).privMode = s.arch.privMode := rfl
       have hSecS : (toSecureState s.arch).mstatus = s.arch.mstatus := rfl
@@ -1342,21 +1260,10 @@ theorem rtl_inst_refines_stepSecure (s : SocState)
       · simp only [hSecP, hSecS, hTr, ↓reduceIte]; exact toSecureState_trap3 st1 _ _
       · simp only [hSecP, hSecS, hTr, Bool.false_eq_true, ↓reduceIte]
         rw [readCsr3_eq_compat st1 csr hc4 hc5 hc6 hc7]
-        have hW := writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr (readReg3 st1 rs1) hc4 hc5 hc6 hc7
+        have hW := fun v => writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr v hc4 hc5 hc6 hc7
         rw [toSecureState_writeReg3] at hW
         rw [toSecureState_setPc, hW]; rfl
-    | csrrwi rd zimm csr =>
-      dsimp only; rcases hNoHiCsr with ⟨hc4, hc5, hc6, hc7⟩
-      have hSecP : (toSecureState s.arch).privMode = s.arch.privMode := rfl
-      have hSecS : (toSecureState s.arch).mstatus = s.arch.mstatus := rfl
-      by_cases hTr : (st1.privMode < csrPriv st1.mstatus csr || csrReadOnly csr || !csrExists csr) = true <;> dsimp only [st1] at hTr
-      · simp only [hSecP, hSecS, hTr, ↓reduceIte]; exact toSecureState_trap3 st1 _ _
-      · simp only [hSecP, hSecS, hTr, Bool.false_eq_true, ↓reduceIte]
-        rw [readCsr3_eq_compat st1 csr hc4 hc5 hc6 hc7]
-        have hW := writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr (zimm.zeroExtend 64) hc4 hc5 hc6 hc7
-        rw [toSecureState_writeReg3] at hW
-        rw [toSecureState_setPc, hW]; rfl
-    | csrrs rd rs1 csr =>
+    | csrrs rd rs1 csr | csrrc rd rs1 csr | csrrsi rd rs1 csr | csrrci rd rs1 csr =>
       dsimp only; rcases hNoHiCsr with ⟨hc4, hc5, hc6, hc7⟩
       have hSecP : (toSecureState s.arch).privMode = s.arch.privMode := rfl
       have hSecS : (toSecureState s.arch).mstatus = s.arch.mstatus := rfl
@@ -1366,52 +1273,7 @@ theorem rtl_inst_refines_stepSecure (s : SocState)
         rw [readCsr3_eq_compat st1 csr hc4 hc5 hc6 hc7]
         by_cases hZ : (rs1 != 0#5) = true
         · simp only [hZ, ↓reduceIte]
-          have hW := writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr (readCsrSecure (toSecureState st1) csr ||| readReg3 st1 rs1) hc4 hc5 hc6 hc7
-          rw [toSecureState_writeReg3] at hW
-          rw [toSecureState_setPc, hW]; rfl
-        · simp only [hZ, Bool.false_eq_true, ↓reduceIte]
-          exact toSecureState_writeReg3_pc st1 rd _ _
-    | csrrc rd rs1 csr =>
-      dsimp only; rcases hNoHiCsr with ⟨hc4, hc5, hc6, hc7⟩
-      have hSecP : (toSecureState s.arch).privMode = s.arch.privMode := rfl
-      have hSecS : (toSecureState s.arch).mstatus = s.arch.mstatus := rfl
-      by_cases hTr : (st1.privMode < csrPriv st1.mstatus csr || (rs1 != 0#5 && csrReadOnly csr) || !csrExists csr) = true <;> dsimp only [st1] at hTr
-      · simp only [hSecP, hSecS, hTr, ↓reduceIte]; exact toSecureState_trap3 st1 _ _
-      · simp only [hSecP, hSecS, hTr, Bool.false_eq_true, ↓reduceIte]
-        rw [readCsr3_eq_compat st1 csr hc4 hc5 hc6 hc7]
-        by_cases hZ : (rs1 != 0#5) = true
-        · simp only [hZ, ↓reduceIte]
-          have hW := writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr (readCsrSecure (toSecureState st1) csr &&& ~~~readReg3 st1 rs1) hc4 hc5 hc6 hc7
-          rw [toSecureState_writeReg3] at hW
-          rw [toSecureState_setPc, hW]; rfl
-        · simp only [hZ, Bool.false_eq_true, ↓reduceIte]
-          exact toSecureState_writeReg3_pc st1 rd _ _
-    | csrrsi rd zimm csr =>
-      dsimp only; rcases hNoHiCsr with ⟨hc4, hc5, hc6, hc7⟩
-      have hSecP : (toSecureState s.arch).privMode = s.arch.privMode := rfl
-      have hSecS : (toSecureState s.arch).mstatus = s.arch.mstatus := rfl
-      by_cases hTr : (st1.privMode < csrPriv st1.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr) = true <;> dsimp only [st1] at hTr
-      · simp only [hSecP, hSecS, hTr, ↓reduceIte]; exact toSecureState_trap3 st1 _ _
-      · simp only [hSecP, hSecS, hTr, Bool.false_eq_true, ↓reduceIte]
-        rw [readCsr3_eq_compat st1 csr hc4 hc5 hc6 hc7]
-        by_cases hZ : (zimm != 0#5) = true
-        · simp only [hZ, ↓reduceIte]
-          have hW := writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr (readCsrSecure (toSecureState st1) csr ||| zimm.zeroExtend 64) hc4 hc5 hc6 hc7
-          rw [toSecureState_writeReg3] at hW
-          rw [toSecureState_setPc, hW]; rfl
-        · simp only [hZ, Bool.false_eq_true, ↓reduceIte]
-          exact toSecureState_writeReg3_pc st1 rd _ _
-    | csrrci rd zimm csr =>
-      dsimp only; rcases hNoHiCsr with ⟨hc4, hc5, hc6, hc7⟩
-      have hSecP : (toSecureState s.arch).privMode = s.arch.privMode := rfl
-      have hSecS : (toSecureState s.arch).mstatus = s.arch.mstatus := rfl
-      by_cases hTr : (st1.privMode < csrPriv st1.mstatus csr || (zimm != 0#5 && csrReadOnly csr) || !csrExists csr) = true <;> dsimp only [st1] at hTr
-      · simp only [hSecP, hSecS, hTr, ↓reduceIte]; exact toSecureState_trap3 st1 _ _
-      · simp only [hSecP, hSecS, hTr, Bool.false_eq_true, ↓reduceIte]
-        rw [readCsr3_eq_compat st1 csr hc4 hc5 hc6 hc7]
-        by_cases hZ : (zimm != 0#5) = true
-        · simp only [hZ, ↓reduceIte]
-          have hW := writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr (readCsrSecure (toSecureState st1) csr &&& ~~~(zimm.zeroExtend 64)) hc4 hc5 hc6 hc7
+          have hW := fun v => writeCsr3_eq_compat (writeReg3 st1 rd (readCsrSecure (toSecureState st1) csr)) csr v hc4 hc5 hc6 hc7
           rw [toSecureState_writeReg3] at hW
           rw [toSecureState_setPc, hW]; rfl
         · simp only [hZ, Bool.false_eq_true, ↓reduceIte]
@@ -1463,10 +1325,6 @@ private theorem rtlStep_phase_fetch (st : SocState) (hH : st.arch.stopped = fals
 
 private theorem rtlStep_phase_decode (st : SocState) (hH : st.arch.stopped = false)
     (hp : st.phase = .decode) : (rtlStep st).phase = .exec := by
-  unfold rtlStep; simp [hH, hp]
-
-private theorem rtlStep_phase_exec (st : SocState) (hH : st.arch.stopped = false)
-    (hp : st.phase = .exec) : (rtlStep st).phase = .wb := by
   unfold rtlStep; simp [hH, hp]
 
 /-- Helper: on ANY 4-cycle instruction retirement starting in `.fetch` with `privMode ≠ PRIV_M`,
@@ -1582,6 +1440,11 @@ private theorem pt_page_slot_ptw_ok (st : Stage3State) (hPmp : stage3PmpActive s
            hPmpByte 4 (by omega)⟩, hPmpByte 5 (by omega)⟩, hPmpByte 6 (by omega)⟩, hPmpByte 7 (by omega)⟩,
     by rw [pmpSplitsDword8_of_napotOnly st (stage3Pmp_napotOnly st hPmp)]; rfl⟩
 
+private theorem pt_page_base_ptw_ok (st : Stage3State) (hPmp : stage3PmpActive st)
+    (ppn : BitVec 44) (hPt : inStage3Pt (ppn.zeroExtend 64 <<< 12) = true) :
+    (pmpAllow8Range st PRIV_S (ppn.zeroExtend 64 <<< 12) 8 PMP_R && inDramRange (ppn.zeroExtend 64 <<< 12) 8) = true := by
+  simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp ppn hPt 0#64 (by decide)
+
 private theorem nonleaf_pte_props (ppn : BitVec 44) :
     pteValid (mkSv39Pte ppn PTE_V) = true ∧
     pteReserved (mkSv39Pte ppn PTE_V) = false ∧
@@ -1600,40 +1463,22 @@ private theorem nonleaf_pte_props (ppn : BitVec 44) :
     have h := congrArg (fun x => x.getLsbD 0) h0
     simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero, hBit 0 (by omega)] at h
     revert h; decide
-  have hMaskZero : ∀ (mask : BitVec 64), (∀ j, j < 64 → j < 10 → (PTE_V.getLsbD j && mask.getLsbD j) = false) →
-      (∀ j, j < 64 → 10 ≤ j → mask.getLsbD j = false) →
-      ((mkSv39Pte ppn PTE_V &&& mask) != 0#64) = false := by
-    intro mask hLo hHi
+  have hMaskZero : ∀ mask : BitVec 64, (∀ j, j < 10 → (PTE_V.getLsbD j && mask.getLsbD j) = false) →
+      mask.toNat < 1024 → ((mkSv39Pte ppn PTE_V &&& mask) != 0#64) = false := by
+    intro mask hLo hLt
     suffices hEq : (mkSv39Pte ppn PTE_V &&& mask) = 0#64 by simp [hEq]
     apply BitVec.eq_of_getLsbD_eq
     intro j hj
     simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero]
     by_cases hlt : j < 10
-    · rw [hBit j hlt]; exact hLo j hj hlt
-    · rw [hHi j hj (by omega), Bool.and_false]
-  have hLt10 : ∀ j, j < 10 → j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 ∨ j = 5 ∨ j = 6 ∨ j = 7 ∨ j = 8 ∨ j = 9 := by
-    intro j hj; omega
-  have hR : pteR (mkSv39Pte ppn PTE_V) = false := by
-    apply hMaskZero PTE_R
-    · intro j _ hlt; rcases hLt10 j hlt with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-    · intro j hj hge
-      rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
-      have hpow : 1024 ≤ 2 ^ j := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge)
-      exact Nat.testBit_lt_two_pow (by change 2 < 2 ^ j; omega)
-  have hW : pteW (mkSv39Pte ppn PTE_V) = false := by
-    apply hMaskZero PTE_W
-    · intro j _ hlt; rcases hLt10 j hlt with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-    · intro j hj hge
-      rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
-      have hpow : 1024 ≤ 2 ^ j := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge)
-      exact Nat.testBit_lt_two_pow (by change 4 < 2 ^ j; omega)
-  have hX : pteX (mkSv39Pte ppn PTE_V) = false := by
-    apply hMaskZero PTE_X
-    · intro j _ hlt; rcases hLt10 j hlt with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-    · intro j hj hge
-      rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
-      have hpow : 1024 ≤ 2 ^ j := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge)
-      exact Nat.testBit_lt_two_pow (by change 8 < 2 ^ j; omega)
+    · rw [hBit j hlt]; exact hLo j hlt
+    · have hHi : mask.getLsbD j = false := by
+        rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
+        exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hLt (Nat.pow_le_pow_right (by decide : 0 < 2) (by omega : 10 ≤ j)))
+      rw [hHi, Bool.and_false]
+  have hR : pteR (mkSv39Pte ppn PTE_V) = false := hMaskZero PTE_R (by decide) (by decide)
+  have hW : pteW (mkSv39Pte ppn PTE_V) = false := hMaskZero PTE_W (by decide) (by decide)
+  have hX : pteX (mkSv39Pte ppn PTE_V) = false := hMaskZero PTE_X (by decide) (by decide)
   have hPpn : ptePpn (mkSv39Pte ppn PTE_V) = ppn := by
     unfold ptePpn mkSv39Pte
     apply BitVec.eq_of_getLsbD_eq
@@ -1651,13 +1496,7 @@ private theorem nonleaf_pte_props (ppn : BitVec 44) :
       exact Nat.testBit_lt_two_pow (by change 1 < 2 ^ (10 + i); omega)
     rw [hpv0]
     simp [hlt64, hnotlt, hsub, hi64, hi]
-  have hAdu : ((mkSv39Pte ppn PTE_V &&& 0xD0#64) != 0#64) = false := by
-    apply hMaskZero 0xD0#64
-    · intro j _ hlt; rcases hLt10 j hlt with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-    · intro j hj hge
-      rw [BitVec.getLsbD_eq_getElem hj, BitVec.getElem_eq_testBit_toNat]
-      have hpow : 1024 ≤ 2 ^ j := Nat.le_trans (by decide : 1024 ≤ 2 ^ 10) (Nat.pow_le_pow_right (by omega) hge)
-      exact Nat.testBit_lt_two_pow (by change 208 < 2 ^ j; omega)
+  have hAdu : ((mkSv39Pte ppn PTE_V &&& 0xD0#64) != 0#64) = false := hMaskZero 0xD0#64 (by decide) (by decide)
   have hHigh : (mkSv39Pte ppn PTE_V >>> 54) = 0#64 := by
     apply BitVec.eq_of_toNat_eq
     have hPpnLt := ppn.isLt
@@ -1671,15 +1510,9 @@ private theorem nonleaf_pte_props (ppn : BitVec 44) :
   · unfold pteReserved pteReservedRW; simp [hR, hW, hAdu, hHigh]
   · unfold pteIsLeaf pteReservedRW; simp [hR, hW, hX]
 
-private theorem hwSv39_unmapped_page_fault (st : Stage3State) (l2Ppn l1Ppn l0Ppn : BitVec 44)
-    (va : BitVec 64) (width : Nat) (acc : MemAccess)
-    (hPmp : stage3PmpActive st)
-    (hPt : hwSv39VaultTestPt st l2Ppn l1Ppn l0Ppn)
-    (hU : st.privMode = PRIV_U)
-    (hLo : 0x3000#64 ≤ va) (hHi : va ≤ 0x3FFF#64) :
-    translateStage3 st va width acc = .pageFault := by
-  have hvaNat : 0x3000 ≤ va.toNat ∧ va.toNat ≤ 0x3FFF := by
-    simp only [BitVec.le_def, BitVec.toNat_ofNat] at hLo hHi; omega
+/-- An address below `0x4000` is canonical, and its two upper page indexes are zero. -/
+private theorem low_va_walk (va : BitVec 64) (h : va.toNat < 0x4000) :
+    isCanonicalSv39 va = true ∧ va.extractLsb' 30 9 = 0#9 ∧ va.extractLsb' 21 9 = 0#9 := by
   have hCan : isCanonicalSv39 va = true := by
     unfold isCanonicalSv39
     have hb38 : va.getLsbD 38 = false := by
@@ -1695,16 +1528,24 @@ private theorem hwSv39_unmapped_page_fault (st : Stage3State) (l2Ppn l1Ppn l0Ppn
   have hvpn1 : va.extractLsb' 21 9 = 0#9 := by
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  exact ⟨hCan, hvpn2, hvpn1⟩
+
+private theorem hwSv39_unmapped_page_fault (st : Stage3State) (l2Ppn l1Ppn l0Ppn : BitVec 44)
+    (va : BitVec 64) (width : Nat) (acc : MemAccess)
+    (hPmp : stage3PmpActive st)
+    (hPt : hwSv39VaultTestPt st l2Ppn l1Ppn l0Ppn)
+    (hU : st.privMode = PRIV_U)
+    (hLo : 0x3000#64 ≤ va) (hHi : va ≤ 0x3FFF#64) :
+    translateStage3 st va width acc = .pageFault := by
+  have hvaNat : 0x3000 ≤ va.toNat ∧ va.toNat ≤ 0x3FFF := by
+    simp only [BitVec.le_def, BitVec.toNat_ofNat] at hLo hHi; omega
+  have ⟨hCan, hvpn2, hvpn1⟩ := low_va_walk va (by omega)
   have hvpn0 : va.extractLsb' 12 9 = 3#9 := by
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
   rcases hPt with ⟨hMode, hRoot, hL2In, hL1In, hL0In, hL2Read, hL1Read, _, hL0Unmapped⟩
-  have hptw2 : (pmpAllow8Range st PRIV_S (l2Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
-      inDramRange (l2Ppn.zeroExtend 64 <<< 12) 8) = true := by
-    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l2Ppn hL2In 0#64 (by decide)
-  have hptw1 : (pmpAllow8Range st PRIV_S (l1Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
-      inDramRange (l1Ppn.zeroExtend 64 <<< 12) 8) = true := by
-    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l1Ppn hL1In 0#64 (by decide)
+  have hptw2 := pt_page_base_ptw_ok st hPmp l2Ppn hL2In
+  have hptw1 := pt_page_base_ptw_ok st hPmp l1Ppn hL1In
   have hptw0 := pt_page_slot_ptw_ok st hPmp l0Ppn hL0In 24#64 (by decide)
   have hP2 := nonleaf_pte_props l1Ppn
   have hP1 := nonleaf_pte_props l0Ppn
@@ -1790,31 +1631,13 @@ private theorem hwSv39_adversarial_vault_pte_pmp_fault (st : Stage3State) (l2Ppn
       (match acc with | .exec => .pageFault | _ => .accessFault) := by
   have hvaNat : 0x1000 ≤ va.toNat ∧ va.toNat ≤ 0x1FFF := by
     simp only [BitVec.le_def, BitVec.toNat_ofNat] at hLo hHi; omega
-  have hCan : isCanonicalSv39 va = true := by
-    unfold isCanonicalSv39
-    have hb38 : va.getLsbD 38 = false := by
-      rw [BitVec.getLsbD_eq_getElem (by omega), BitVec.getElem_eq_testBit_toNat]
-      exact Nat.testBit_lt_two_pow (by omega)
-    have htop : va.extractLsb' 39 25 = 0#25 := by
-      apply BitVec.eq_of_toNat_eq
-      simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
-    simpa [hb38, htop]
-  have hvpn2 : va.extractLsb' 30 9 = 0#9 := by
-    apply BitVec.eq_of_toNat_eq
-    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
-  have hvpn1 : va.extractLsb' 21 9 = 0#9 := by
-    apply BitVec.eq_of_toNat_eq
-    simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
+  have ⟨hCan, hvpn2, hvpn1⟩ := low_va_walk va (by omega)
   have hvpn0 : va.extractLsb' 12 9 = 1#9 := by
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.extractLsb', BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]; omega
   rcases hPt with ⟨hMode, hRoot, hL2In, hL1In, hL0In, hL2Read, hL1Read, hL0Vault, _⟩
-  have hptw2 : (pmpAllow8Range st PRIV_S (l2Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
-      inDramRange (l2Ppn.zeroExtend 64 <<< 12) 8) = true := by
-    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l2Ppn hL2In 0#64 (by decide)
-  have hptw1 : (pmpAllow8Range st PRIV_S (l1Ppn.zeroExtend 64 <<< 12) 8 PMP_R &&
-      inDramRange (l1Ppn.zeroExtend 64 <<< 12) 8) = true := by
-    simpa [BitVec.add_zero] using pt_page_slot_ptw_ok st hPmp l1Ppn hL1In 0#64 (by decide)
+  have hptw2 := pt_page_base_ptw_ok st hPmp l2Ppn hL2In
+  have hptw1 := pt_page_base_ptw_ok st hPmp l1Ppn hL1In
   have hptw0 := pt_page_slot_ptw_ok st hPmp l0Ppn hL0In 8#64 (by decide)
   have hP2 := nonleaf_pte_props l1Ppn
   have hP1 := nonleaf_pte_props l0Ppn
@@ -2271,8 +2094,6 @@ private theorem hwDoStore_preserves_pmp8 (s : SocState) (stf : Stage3State) (nex
                pmpAddrAt8 (hwDoStore s stf nextPc va val width).nextArch idx =
                pmpAddrAt8 (bumpDataWalk stf) idx from ⟨h.1.trans hB.1, h.2.trans hB.2⟩
   unfold hwDoStore; dsimp only
-  have hTriv : ∀ (st : Stage3State), pmpCfgByte8 st.pmpcfg0 idx = pmpCfgByte8 st.pmpcfg0 idx ∧
-      pmpAddrAt8 st idx = pmpAddrAt8 st idx := fun _ => ⟨rfl, rfl⟩
   cases translateStage3 (bumpDataWalk stf).dataView va width .write with
   | pageFault => exact trap3_preserves_pmp8 _ _ _ idx
   | accessFault => exact trap3_preserves_pmp8 _ _ _ idx
@@ -3026,33 +2847,30 @@ private theorem lowEquiv3_writeU16 {a b : Stage3State} (h : LowEquiv3 a b) (p : 
   · simp [h1]
   · by_cases h0 : (x == p) = true <;> simp [h1, h0, h.memNonVault x hx]
 
+private theorem writeByte_eq_nonVault {m1 m2 : BitVec 64 → BitVec 8} (q : BitVec 64) (byte : BitVec 8)
+    (hm : ∀ y, inVault y = false → m1 y = m2 y) :
+    ∀ y, inVault y = false → writeByte m1 q byte y = writeByte m2 q byte y := by
+  intro y hy; unfold writeByte; by_cases he : (y == q) = true <;> simp [he, hm y hy]
+
 private theorem lowEquiv3_writeU32 {a b : Stage3State} (h : LowEquiv3 a b) (p : BitVec 64) (v : BitVec 32) :
     ∀ x, inVault x = false → writeU32 a.mem p v x = writeU32 b.mem p v x := by
   intro x hx
-  have hStep : ∀ (m1 m2 : BitVec 64 → BitVec 8) (q : BitVec 64) (byte : BitVec 8),
-      (∀ y, inVault y = false → m1 y = m2 y) →
-      ∀ y, inVault y = false → writeByte m1 q byte y = writeByte m2 q byte y := by
-    intro m1 m2 q byte hm y hy; unfold writeByte; by_cases he : (y == q) = true <;> simp [he, hm y hy]
-  have h0 := hStep _ _ p (v.extractLsb' 0 8) h.memNonVault
-  have h1 := hStep _ _ (p + 1#64) (v.extractLsb' 8 8) h0
-  have h2 := hStep _ _ (p + 2#64) (v.extractLsb' 16 8) h1
-  exact hStep _ _ (p + 3#64) (v.extractLsb' 24 8) h2 x hx
+  have h0 := writeByte_eq_nonVault p (v.extractLsb' 0 8) h.memNonVault
+  have h1 := writeByte_eq_nonVault (p + 1#64) (v.extractLsb' 8 8) h0
+  have h2 := writeByte_eq_nonVault (p + 2#64) (v.extractLsb' 16 8) h1
+  exact writeByte_eq_nonVault (p + 3#64) (v.extractLsb' 24 8) h2 x hx
 
 private theorem lowEquiv3_writeU64 {a b : Stage3State} (h : LowEquiv3 a b) (p : BitVec 64) (v : BitVec 64) :
     ∀ x, inVault x = false → writeU64 a.mem p v x = writeU64 b.mem p v x := by
   intro x hx
-  have hStep : ∀ (m1 m2 : BitVec 64 → BitVec 8) (q : BitVec 64) (byte : BitVec 8),
-      (∀ y, inVault y = false → m1 y = m2 y) →
-      ∀ y, inVault y = false → writeByte m1 q byte y = writeByte m2 q byte y := by
-    intro m1 m2 q byte hm y hy; unfold writeByte; by_cases he : (y == q) = true <;> simp [he, hm y hy]
-  have h0 := hStep _ _ p (v.extractLsb' 0 8) h.memNonVault
-  have h1 := hStep _ _ (p + 1#64) (v.extractLsb' 8 8) h0
-  have h2 := hStep _ _ (p + 2#64) (v.extractLsb' 16 8) h1
-  have h3 := hStep _ _ (p + 3#64) (v.extractLsb' 24 8) h2
-  have h4 := hStep _ _ (p + 4#64) (v.extractLsb' 32 8) h3
-  have h5 := hStep _ _ (p + 5#64) (v.extractLsb' 40 8) h4
-  have h6 := hStep _ _ (p + 6#64) (v.extractLsb' 48 8) h5
-  exact hStep _ _ (p + 7#64) (v.extractLsb' 56 8) h6 x hx
+  have h0 := writeByte_eq_nonVault p (v.extractLsb' 0 8) h.memNonVault
+  have h1 := writeByte_eq_nonVault (p + 1#64) (v.extractLsb' 8 8) h0
+  have h2 := writeByte_eq_nonVault (p + 2#64) (v.extractLsb' 16 8) h1
+  have h3 := writeByte_eq_nonVault (p + 3#64) (v.extractLsb' 24 8) h2
+  have h4 := writeByte_eq_nonVault (p + 4#64) (v.extractLsb' 32 8) h3
+  have h5 := writeByte_eq_nonVault (p + 5#64) (v.extractLsb' 40 8) h4
+  have h6 := writeByte_eq_nonVault (p + 6#64) (v.extractLsb' 48 8) h5
+  exact writeByte_eq_nonVault (p + 7#64) (v.extractLsb' 56 8) h6 x hx
 
 private theorem lowEquiv3_trap3 {a b : Stage3State} (h : LowEquiv3 a b) (c tv : BitVec 64) :
     LowEquiv3 (trap3 a c tv) (trap3 b c tv) := by
@@ -3069,6 +2887,13 @@ private theorem lowEquiv3_bumpWalk {a b : Stage3State} (h : LowEquiv3 a b) :
 private theorem lowEquiv3_bumpDataWalk {a b : Stage3State} (h : LowEquiv3 a b) :
     LowEquiv3 (bumpDataWalk a) (bumpDataWalk b) := by
   rw [h.eq_with_mem]; unfold bumpDataWalk; split <;> exact lowEquiv3_withMem _ _ h.memNonVault
+
+private theorem writeReg3_withMem (a : Stage3State) (m : BitVec 64 → BitVec 8) (rd : BitVec 5) (v : BitVec 64) :
+    writeReg3 { a with mem := m } rd v = { writeReg3 a rd v with mem := m } := by
+  unfold writeReg3; split <;> rfl
+
+private theorem writeReg3_mem (a : Stage3State) (rd : BitVec 5) (v : BitVec 64) : (writeReg3 a rd v).mem = a.mem := by
+  unfold writeReg3; split <;> rfl
 
 private theorem writeCsr3_withMem (a : Stage3State) (m : BitVec 64 → BitVec 8)
     (csr : BitVec 12) (v : BitVec 64) :
@@ -3092,24 +2917,8 @@ private theorem writeCsr3_withMem (a : Stage3State) (m : BitVec 64 → BitVec 8)
   cases (csr == CSR_SSTATUS) <;> rfl
 
 private theorem writeCsr3_mem (a : Stage3State) (csr : BitVec 12) (v : BitVec 64) :
-    (writeCsr3 a csr v).mem = a.mem := by
-  unfold writeCsr3; dsimp only
-  cases (csr == CSR_MSTATUS); rotate_left; rfl
-  cases (csr == CSR_MTVEC); rotate_left; rfl
-  cases (csr == CSR_MEPC); rotate_left; rfl
-  cases (csr == CSR_MCAUSE); rotate_left; rfl
-  cases (csr == CSR_MTVAL); rotate_left; rfl
-  cases (csr == CSR_PMPCFG0); rotate_left; rfl
-  cases (csr == CSR_PMPADDR0); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨0, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR1); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨1, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR2); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨2, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR3); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨3, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR4); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨4, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR5); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨5, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR6); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨6, by decide⟩ <;> rfl)
-  cases (csr == CSR_PMPADDR7); rotate_left; (cases pmpAddrLocked8 a.pmpcfg0 ⟨7, by decide⟩ <;> rfl)
-  cases (csr == CSR_SATP); rotate_left; rfl
-  cases (csr == CSR_SSTATUS) <;> rfl
+    (writeCsr3 a csr v).mem = a.mem :=
+  congrArg (·.mem) (writeCsr3_withMem a a.mem csr v)
 
 private theorem lowEquiv3_writeCsr3 {a b : Stage3State} (h : LowEquiv3 a b) (csr : BitVec 12) (v : BitVec 64) :
     LowEquiv3 (writeCsr3 a csr v) (writeCsr3 b csr v) := by
@@ -3147,18 +2956,6 @@ private theorem mkOutcome_lowEquiv3_gen {s1 s2 : SocState} {n1 n2 : Stage3State}
 private theorem mkOutcome_lowEquiv3_simple {s1 s2 : SocState} {n1 n2 : Stage3State} {rd : BitVec 5}
     (hEq : SocLowEquiv s1 s2) (hNext : LowEquiv3 n1 n2) :
     OutcomesLowEquiv3 (mkOutcome s1 n1 rd) (mkOutcome s2 n2 rd) :=
-  mkOutcome_lowEquiv3_gen hEq.arch hNext rfl rfl rfl
-    hEq.macK1 hEq.macK2 hEq.macMsg hEq.macExp
-
-private theorem mkOutcome_lowEquiv3_std {s1 s2 : SocState} {n1 n2 : Stage3State} {rd : BitVec 5}
-    {vce vwe : Bool} {vr : BitVec 64} {vz ma c0 uv : Bool} {ub : BitVec 8}
-    {eE eT : Nat}
-    (hEq : SocLowEquiv s1 s2) (hNext : LowEquiv3 n1 n2) :
-    OutcomesLowEquiv3
-      (mkOutcome s1 n1 rd vce vwe vr vz ma c0 uv ub
-        s1.macK1 s1.macK2 s1.macMsg s1.macExp eE eT)
-      (mkOutcome s2 n2 rd vce vwe vr vz ma c0 uv ub
-        s2.macK1 s2.macK2 s2.macMsg s2.macExp eE eT) :=
   mkOutcome_lowEquiv3_gen hEq.arch hNext rfl rfl rfl
     hEq.macK1 hEq.macK2 hEq.macMsg hEq.macExp
 
@@ -3332,7 +3129,7 @@ private theorem hwDoLoad_lowEquiv3 (s1 s2 : SocState) (stf1 stf2 : Stage3State)
           | mk vrdata macAct =>
             cases optVal with
             | none => exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
-            | some v => exact mkOutcome_lowEquiv3_std hEq (lowEquiv3_setPc (lowEquiv3_writeReg3 hStw rd v) nextPc)
+            | some v => exact mkOutcome_lowEquiv3_std_v hEq (lowEquiv3_setPc (lowEquiv3_writeReg3 hStw rd v) nextPc) rfl rfl rfl
     · dsimp only
       split <;> first | contradiction | exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_trap3 hStw _ _)
 
@@ -3373,7 +3170,7 @@ private theorem hwDoStore_lowEquiv3 (s1 s2 : SocState) (stf1 stf2 : Stage3State)
           · apply mkOutcome_lowEquiv3_std_v hEq _ (hVceEq pa) (hVceEq pa) rfl
             rw [hStw.eq_with_mem]; exact lowEquiv3_withMem _ _ (lowEquiv3_writeByte hStw pa _)
         · exact mkOutcome_lowEquiv3_simple hEq (lowEquiv3_setPc hStw nextPc)
-      · apply mkOutcome_lowEquiv3_std hEq
+      · refine mkOutcome_lowEquiv3_std_v hEq ?_ rfl rfl rfl
         rw [hStw.eq_with_mem]; exact lowEquiv3_withMem _ _ hStw.memNonVault
     by_cases hw2 : width = 2
     · subst hw2
@@ -3634,15 +3431,12 @@ private theorem csrRW_lowEquiv3 {s1 s2 : SocState} {stf1 : Stage3State} {m2 : Bi
         mkOutcome s2 { st2 with pc := nextPc } rd) := by
   have hStf := lowEquiv3_withMem stf1 m2 hm
   split
-  · exact mkOutcome_lowEquiv3_std hEq (lowEquiv3_trap3 hStf _ _)
+  · exact mkOutcome_lowEquiv3_std_v hEq (lowEquiv3_trap3 hStf _ _) rfl rfl rfl
   · dsimp only
     rw [← readSocCsr_lowEquiv3 (m2 := m2) hEq csr]
-    have hWr : writeReg3 { stf1 with mem := m2 } rd (readSocCsr s1 stf1 csr) =
-               { writeReg3 stf1 rd (readSocCsr s1 stf1 csr) with mem := m2 } := by
-      unfold writeReg3; split <;> rfl
     have hMemWr : ∀ x, inVault x = false → (writeReg3 stf1 rd (readSocCsr s1 stf1 csr)).mem x = m2 x := by
-      unfold writeReg3; split <;> exact hm
-    rw [hWr]
+      rw [writeReg3_mem]; exact hm
+    rw [writeReg3_withMem stf1 m2 rd (readSocCsr s1 stf1 csr)]
     exact writeSocCsr_mkOutcome_lowEquiv3 hEq hMemWr rd csr nv nextPc
 
 private theorem csrMod_lowEquiv3 {s1 s2 : SocState} {stf1 : Stage3State} {m2 : BitVec 64 → BitVec 8}
@@ -3671,18 +3465,15 @@ private theorem csrMod_lowEquiv3 {s1 s2 : SocState} {stf1 : Stage3State} {m2 : B
           mkOutcome s2 { st2 with pc := nextPc } rd) := by
   have hStf := lowEquiv3_withMem stf1 m2 hm
   split
-  · exact mkOutcome_lowEquiv3_std hEq (lowEquiv3_trap3 hStf _ _)
+  · exact mkOutcome_lowEquiv3_std_v hEq (lowEquiv3_trap3 hStf _ _) rfl rfl rfl
   · dsimp only
     rw [← readSocCsr_lowEquiv3 (m2 := m2) hEq csr]
     split
-    · have hWr : writeReg3 { stf1 with mem := m2 } rd (readSocCsr s1 stf1 csr) =
-                 { writeReg3 stf1 rd (readSocCsr s1 stf1 csr) with mem := m2 } := by
-        unfold writeReg3; split <;> rfl
-      have hMemWr : ∀ x, inVault x = false → (writeReg3 stf1 rd (readSocCsr s1 stf1 csr)).mem x = m2 x := by
-        unfold writeReg3; split <;> exact hm
-      rw [hWr]
+    · have hMemWr : ∀ x, inVault x = false → (writeReg3 stf1 rd (readSocCsr s1 stf1 csr)).mem x = m2 x := by
+        rw [writeReg3_mem]; exact hm
+      rw [writeReg3_withMem stf1 m2 rd (readSocCsr s1 stf1 csr)]
       exact writeSocCsr_mkOutcome_lowEquiv3 hEq hMemWr rd csr (f (readSocCsr s1 stf1 csr)) nextPc
-    · exact mkOutcome_lowEquiv3_std hEq (lowEquiv3_setPc (lowEquiv3_writeReg3 hStf rd _) nextPc)
+    · exact mkOutcome_lowEquiv3_std_v hEq (lowEquiv3_setPc (lowEquiv3_writeReg3 hStf rd _) nextPc) rfl rfl rfl
 
 private theorem execBaseInsn_lowEquiv3 (s1 s2 : SocState) (stf1 : Stage3State) (m2 : BitVec 64 → BitVec 8)
     (nextPc : BitVec 64) (word : BitVec 32) (b : Instr)
@@ -3779,9 +3570,9 @@ private theorem execDatapath_preserves_lowEquiv3_umode (s1 s2 : SocState)
       have hNe1 : (stf1.privMode != PRIV_M) = true := by rw [hUF1]; decide
       have hNe2 : ((bumpWalk { s1.arch with mcycle := s1.arch.mcycle + 1 }).privMode != PRIV_M) = true := hNe1
       dsimp only; simp only [hNe1, hNe2, ↓reduceIte]
-      exact mkOutcome_lowEquiv3_std hEq (lowEquiv3_trap3 hStf' _ _)
+      exact mkOutcome_lowEquiv3_std_v hEq (lowEquiv3_trap3 hStf' _ _) rfl rfl rfl
     | ppMac61 _ _ _ _ =>
-      exact mkOutcome_lowEquiv3_std hEq (lowEquiv3_setPc (lowEquiv3_writeReg3 hStf' _ _) _)
+      exact mkOutcome_lowEquiv3_std_v hEq (lowEquiv3_setPc (lowEquiv3_writeReg3 hStf' _ _) _) rfl rfl rfl
 
 def Stage3PmpSocInv (s : SocState) : Prop :=
   stage3PmpActive s.arch ∧ (s.phase = .wb → stage3PmpActive s.pendingArch)
@@ -4453,10 +4244,6 @@ theorem stage3_umode_code_pages_not_writable (st : Stage3State) (hPmp : stage3Pm
   generalize inUCode a = b2 at hCode ⊢
   generalize inDomBCode a = b4 at hCode ⊢
   revert hCode; revert b0 b1 b2 b4 b5 b6 b7; decide
-
-private theorem writeReg3_mem (st : Stage3State) (rd : BitVec 5) (v : BitVec 64) :
-    (writeReg3 st rd v).mem = st.mem := by
-  unfold writeReg3; split <;> rfl
 
 private theorem trap3_mem (st : Stage3State) (c tv : BitVec 64) : (trap3 st c tv).mem = st.mem := by
   unfold trap3; dsimp only; split <;> rfl

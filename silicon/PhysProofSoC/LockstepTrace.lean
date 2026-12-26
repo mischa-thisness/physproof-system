@@ -35,8 +35,6 @@ structure Model where
   setArch : State → Stage3State → State
   /-- The instruction word of a step, given the states before and after it. -/
   word    : State → State → BitVec 32
-  /-- CSRs that are not part of `Stage3State`. -/
-  csrs    : State → List (String × BitVec 64)
   /-- Counters for the last line of a program. -/
   totals  : State → List (String × Nat)
 
@@ -50,7 +48,6 @@ def leanIsa : Model where
     match translateStage3 st st.pc 4 .exec with
     | .ok pa => readU32 st.mem pa
     | _ => 0#32
-  csrs _ := []
   totals st := [("walks", st.mmuWalks), ("trapped", st.trapped.toNat)]
 
 def leanSoc : Model where
@@ -60,7 +57,6 @@ def leanSoc : Model where
   arch s := s.arch
   setArch s st := { s with arch := st, pendingArch := st }
   word _ s' := s'.ir
-  csrs _ := []
   totals s := [("walks", s.arch.mmuWalks), ("merasure", s.merasure), ("mtoggle", s.mtoggle), ("trapped", s.arch.trapped.toNat)]
 
 /-! ### Text -/
@@ -86,8 +82,6 @@ def imageOffset (a : BitVec 64) : Nat := a.toNat - DRAM_BASE.toNat
 
 def imageByte (image : ByteArray) (a : BitVec 64) : BitVec 8 :=
   if inDram a then BitVec.ofNat 8 (image.get! (imageOffset a)).toNat else 0#8
-
-def readDword (mem : BitVec 64 → BitVec 8) (a : BitVec 64) : BitVec 64 := readU64 mem a
 
 def writeBytes (image : ByteArray) (a : BitVec 64) (value count : Nat) : ByteArray :=
   (List.range count).foldl (init := image) fun img i =>
@@ -159,12 +153,12 @@ def runProgram (m : Model) (p : Program) (checkAll : Bool) : IO String := do
         if b.mem addr != imageByte image addr && !written.contains (addr &&& ~~~7#64) then
           throw <| IO.userError s!"{p.name}: unexpected write to {hex addr.toNat} at pc {hex a.pc.toNat}"
     for addr in written.mergeSort (fun x y => x.toNat ≤ y.toNat) do
-      let v := readDword b.mem addr
-      if v != readDword a.mem addr then
+      let v := readU64 b.mem addr
+      if v != readU64 a.mem addr then
         out := out ++ s!" [{hex addr.toNat}]={hex v.toNat}"
         image := writeBytes image addr v.toNat 8
     for byte in b.uartTx.drop a.uartTx.length do out := out ++ s!" uart={hex byte.toNat}"
-    for ((name, old), (_, new)) in (archCsrs a ++ m.csrs s).zip (archCsrs b ++ m.csrs s') do
+    for ((name, old), (_, new)) in (archCsrs a).zip (archCsrs b) do
       if new != old then out := out ++ s!" {name}={hex new.toNat}"
     out := out ++ "\n"
     s := m.setArch s' { b with regs := (fun r => regs.getD r.toNat 0#64), mem := (let img := image; imageByte img) }

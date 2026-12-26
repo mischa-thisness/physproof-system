@@ -90,17 +90,6 @@ impl TargetArch {
             Self::Rv64gc => "RV64GC",
         }
     }
-
-    /// Parses a canonical ISA name (`"x86_64"`, `"AArch64"`, `"RV64GC"`).
-    #[inline]
-    pub fn from_str_name(raw: &str) -> Option<Self> {
-        match raw {
-            "x86_64" => Some(Self::X86_64),
-            "AArch64" => Some(Self::AArch64),
-            "RV64GC" => Some(Self::Rv64gc),
-            _ => None,
-        }
-    }
 }
 
 /// Canonical 32-byte `.vmt` v1 file header.
@@ -219,19 +208,6 @@ const _: () = {
 };
 
 impl VmtEvent {
-    /// Returns a zero-initialized `VmtEvent`.
-    #[inline]
-    pub const fn zero() -> Self {
-        Self {
-            timestamp_ns: 0,
-            phys_addr: 0,
-            value: 0,
-            pc_hash: 0,
-            flags: 0,
-            irq_vec: 0,
-        }
-    }
-
     /// Converts an access width in bytes (`1`, `2`, `4`, or `8`) into its `FL_WIDTH_*` bitmask.
     #[inline]
     pub const fn width_flag_from_bytes(width_bytes: u8) -> u16 {
@@ -272,12 +248,6 @@ impl VmtEvent {
     #[inline]
     pub const fn has_barrier_pre(&self) -> bool {
         (self.flags & FL_BARRIER_PRE) != 0
-    }
-
-    /// Returns `true` if `FL_BARRIER_POST` is set.
-    #[inline]
-    pub const fn has_barrier_post(&self) -> bool {
-        (self.flags & FL_BARRIER_POST) != 0
     }
 
     /// Serializes the event into its canonical 32-byte little-endian wire layout.
@@ -382,15 +352,6 @@ pub const fn encoded_vmt_len(event_count: usize) -> Option<usize> {
         Some(payload_len) => VMT_HEADER_SIZE.checked_add(payload_len),
         None => None,
     }
-}
-
-/// Computes the canonical IEEE 802.3 CRC-32 checksum over a slice of `VmtEvent` records.
-pub fn crc32_events(events: &[VmtEvent]) -> u32 {
-    let mut hasher = Crc32Hasher::new();
-    for ev in events {
-        hasher.update(&ev.to_le_bytes());
-    }
-    hasher.finalize()
 }
 
 /// Zero-allocation encoder that writes a canonical `.vmt` v1 header + payload + CRC-32 into `out`.
@@ -570,60 +531,4 @@ pub fn decode_vmt(bytes: &[u8]) -> Result<(VmtFileHeader, Vec<VmtEvent>), VmtErr
         events.push(ev);
     }
     Ok((view.header(), events))
-}
-
-/// Combined I/O + codec error for file-based `.vmt` helpers.
-#[cfg(feature = "std")]
-#[derive(Debug)]
-pub enum VmtFileError {
-    Codec(VmtError),
-    Io(std::io::Error),
-}
-
-#[cfg(feature = "std")]
-impl fmt::Display for VmtFileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Codec(e) => write!(f, "{}", e),
-            Self::Io(e) => write!(f, "I/O error: {}", e),
-        }
-    }
-}
-
-#[cfg(feature = "std")]
-impl core::error::Error for VmtFileError {}
-
-#[cfg(feature = "std")]
-impl From<VmtError> for VmtFileError {
-    fn from(e: VmtError) -> Self {
-        Self::Codec(e)
-    }
-}
-
-#[cfg(feature = "std")]
-impl From<std::io::Error> for VmtFileError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-
-/// Encodes and writes a `.vmt` v1 file to disk.
-#[cfg(feature = "std")]
-pub fn write_vmt_file(
-    path: impl AsRef<std::path::Path>,
-    header: VmtFileHeader,
-    events: &[VmtEvent],
-) -> Result<(), VmtFileError> {
-    let bytes = encode_vmt(header, events)?;
-    std::fs::write(path, bytes)?;
-    Ok(())
-}
-
-/// Reads and CRC32-verifies a `.vmt` v1 file from disk.
-#[cfg(feature = "std")]
-pub fn read_vmt_file(
-    path: impl AsRef<std::path::Path>,
-) -> Result<(VmtFileHeader, Vec<VmtEvent>), VmtFileError> {
-    let bytes = std::fs::read(path)?;
-    Ok(decode_vmt(&bytes)?)
 }

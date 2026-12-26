@@ -509,12 +509,7 @@ impl RegionLayout {
         let ea_end_excl = ea_last_max.saturating_add(1);
 
         // 1. Explicit Stage-0 EL2 Monitor Vault exclusion check.
-        if self.monitor_base < self.monitor_end
-            && ea_min < self.monitor_end
-            && ea_last_max >= self.monitor_base
-            && ea_min >= self.monitor_base
-            && ea_min < self.monitor_end
-        {
+        if ea_min >= self.monitor_base && ea_min < self.monitor_end {
             return Err(VerifyError::MonitorVaultViolation {
                 pc,
                 addr_min: ea_min,
@@ -701,19 +696,12 @@ fn verify_bundle_internal(
                     return Err(VerifyError::UnprovedIndirectJump { pc, rn });
                 }
             }
-            Instruction::B { imm26 } | Instruction::Bl { imm26 } => {
-                let target = (pc as i128) + (imm26 as i128);
-                if (target & 3) != 0 {
-                    return Err(VerifyError::UnalignedControlFlow { pc, target });
-                }
-                if target < (config.code_base as i128) || target >= (code_end as i128) {
-                    return Err(VerifyError::OutOfBoundsControlFlow { pc, target });
-                }
-            }
-            Instruction::BCond { imm19, .. }
-            | Instruction::Cbz { imm19, .. }
-            | Instruction::Cbnz { imm19, .. } => {
-                let target = (pc as i128) + (imm19 as i128);
+            Instruction::B { imm26: disp }
+            | Instruction::Bl { imm26: disp }
+            | Instruction::BCond { imm19: disp, .. }
+            | Instruction::Cbz { imm19: disp, .. }
+            | Instruction::Cbnz { imm19: disp, .. } => {
+                let target = (pc as i128) + (disp as i128);
                 if (target & 3) != 0 {
                     return Err(VerifyError::UnalignedControlFlow { pc, target });
                 }
@@ -733,9 +721,11 @@ fn verify_bundle_internal(
     for i in 0..n {
         let pc = config.code_base + (i as u64) * 4;
         match insns[i] {
-            Instruction::B { imm26 } | Instruction::Bl { imm26 } => {
+            Instruction::B { imm26: disp }
+            | Instruction::Bl { imm26: disp }
+            | Instruction::BCond { cond: Cond::Al | Cond::Nv, imm19: disp } => {
                 let tgt =
-                    (((pc as i128) + (imm26 as i128) - (config.code_base as i128)) / 4) as usize;
+                    (((pc as i128) + (disp as i128) - (config.code_base as i128)) / 4) as usize;
                 succs[i][0] = Some(tgt);
             }
             Instruction::Ret { .. }
@@ -743,11 +733,6 @@ fn verify_bundle_internal(
             | Instruction::Svc { .. }
             | Instruction::Hvc { .. }
             | Instruction::Hlt { .. } => {}
-            Instruction::BCond { cond: Cond::Al | Cond::Nv, imm19 } => {
-                let tgt =
-                    (((pc as i128) + (imm19 as i128) - (config.code_base as i128)) / 4) as usize;
-                succs[i][0] = Some(tgt);
-            }
             Instruction::BCond { imm19, .. }
             | Instruction::Cbz { imm19, .. }
             | Instruction::Cbnz { imm19, .. } => {
@@ -1337,6 +1322,15 @@ fn sub_u64_abs(v: AbsVal, k: u64, layout: &RegionLayout) -> AbsVal {
     }
 }
 
+/// `op` of two constants, otherwise any value.
+#[cfg(any(feature = "std", test))]
+fn fold_const(a: AbsVal, b: AbsVal, op: impl Fn(u64, u64) -> u64) -> AbsVal {
+    match (a.is_const(), b.is_const()) {
+        (Some(a), Some(b)) => AbsVal::const_u64(op(a, b), Provenance::Scalar),
+        _ => AbsVal::top(),
+    }
+}
+
 #[cfg(any(feature = "std", test))]
 fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayout) -> AbsState {
     let mut next = *st;
@@ -1549,34 +1543,13 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
             next.set_reg(rd, res);
         }
         Instruction::OrrReg { rd, rn, rm } => {
-            let a = st.reg(rn);
-            let b = st.reg(rm);
-            let res = if let (Some(ca), Some(cb)) = (a.is_const(), b.is_const()) {
-                AbsVal::const_u64(ca | cb, Provenance::Scalar)
-            } else {
-                AbsVal::top()
-            };
-            next.set_reg(rd, res);
+            next.set_reg(rd, fold_const(st.reg(rn), st.reg(rm), |a, b| a | b));
         }
         Instruction::EorReg { rd, rn, rm } => {
-            let a = st.reg(rn);
-            let b = st.reg(rm);
-            let res = if let (Some(ca), Some(cb)) = (a.is_const(), b.is_const()) {
-                AbsVal::const_u64(ca ^ cb, Provenance::Scalar)
-            } else {
-                AbsVal::top()
-            };
-            next.set_reg(rd, res);
+            next.set_reg(rd, fold_const(st.reg(rn), st.reg(rm), |a, b| a ^ b));
         }
         Instruction::LslReg { rd, rn, rm } => {
-            let a = st.reg(rn);
-            let b = st.reg(rm);
-            let res = if let (Some(ca), Some(cb)) = (a.is_const(), b.is_const()) {
-                AbsVal::const_u64(ca << (cb & 63), Provenance::Scalar)
-            } else {
-                AbsVal::top()
-            };
-            next.set_reg(rd, res);
+            next.set_reg(rd, fold_const(st.reg(rn), st.reg(rm), |a, b| a << (b & 63)));
         }
         Instruction::LsrReg { rd, rn, rm } => {
             let a = st.reg(rn);
@@ -1623,15 +1596,6 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
         Instruction::Ldrx { rt, .. } => {
             next.set_reg(rt, AbsVal::top());
         }
-        Instruction::Strb { .. }
-        | Instruction::Strh { .. }
-        | Instruction::Strw { .. }
-        | Instruction::Strx { .. }
-        | Instruction::Nop
-        | Instruction::Csdb
-        | Instruction::DsbSy
-        | Instruction::Isb
-        | Instruction::B { .. } => {}
         _ => {}
     }
     next

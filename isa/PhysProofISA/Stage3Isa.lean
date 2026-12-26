@@ -1185,13 +1185,10 @@ theorem stage3_pmp_denies_rom_and_vault (st : Stage3State) (priv : BitVec 2)
       unfold pmpCheckCfg; rw [hPrivNe]
       rcases hAcc with rfl | rfl | rfl <;> decide
 
-/-- Stage-3 Hardware Page-Table Immutability: under `stage3PmpActive`, NO privilege mode
-    (not even M-mode, because `pmp6` has `L = 1` and `W = 0`!) can EVER write to or execute
-    any byte in the 32 KB Sv39 Page-Table Arena (`0x8000_8000..0x8000_FFFF`). -/
-theorem stage3_pt_arena_locked_read_only (st : Stage3State) (priv : BitVec 2)
-    (hPmp : stage3PmpActive st) (a : BitVec 64) (hPt : inStage3Pt a = true)
-    (acc : BitVec 8) (hAcc : acc = PMP_W ∨ acc = PMP_X) :
-    pmpAllow8 st priv a acc = false := by
+/-- An address in the page-table arena misses PMP entries 0 to 5, so entry 6 decides. -/
+private theorem pmpAllow8_pt_arena (st : Stage3State) (priv : BitVec 2)
+    (hPmp : stage3PmpActive st) (a : BitVec 64) (hPt : inStage3Pt a = true) (acc : BitVec 8) :
+    pmpAllow8 st priv a acc = pmpCheckCfg priv (STAGE3_PMPCFG0.extractLsb' 48 8) acc := by
   rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
   unfold pmpAllow8 pmpAllow8Raw
   rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]
@@ -1229,6 +1226,15 @@ theorem stage3_pt_arena_locked_read_only (st : Stage3State) (priv : BitVec 2)
     rw [stage3_napot6_iff]; exact hPt
   rw [hm0, hm1, hm2, hm3, hm4, hm5, hm6]
   simp only [Bool.false_eq_true, ite_false, ite_true]
+
+/-- Stage-3 Hardware Page-Table Immutability: under `stage3PmpActive`, NO privilege mode
+    (not even M-mode, because `pmp6` has `L = 1` and `W = 0`!) can EVER write to or execute
+    any byte in the 32 KB Sv39 Page-Table Arena (`0x8000_8000..0x8000_FFFF`). -/
+theorem stage3_pt_arena_locked_read_only (st : Stage3State) (priv : BitVec 2)
+    (hPmp : stage3PmpActive st) (a : BitVec 64) (hPt : inStage3Pt a = true)
+    (acc : BitVec 8) (hAcc : acc = PMP_W ∨ acc = PMP_X) :
+    pmpAllow8 st priv a acc = false := by
+  rw [pmpAllow8_pt_arena st priv hPmp a hPt acc]
   unfold pmpCheckCfg
   have hLock : (((STAGE3_PMPCFG0.extractLsb' 48 8) &&& PMP_L) == 0#8) = false := by decide
   rw [hLock, Bool.and_false]
@@ -1277,6 +1283,13 @@ private theorem ite_proj {α : Type} (f : Stage3State → α) {c : Prop} [Decida
   · exact ha ‹_›
   · exact hb ‹_›
 
+local macro "keep_locked " h:ident f:term:max : tactic => `(tactic| (
+  refine ite_proj $f ?_ ?_
+  repeat' first
+    | exact fun hn => absurd $h hn
+    | (intro _; refine ite_proj $f ?_ ?_)
+    | exact fun _ => rfl))
+
 /-- No CSR write changes `pmpaddr_i` while entry `i` is locked or entry `i + 1` is a locked TOR entry.
     So both bounds of a locked TOR region stay fixed. -/
 theorem writeCsr3_pmpaddr_locked (st : Stage3State) (csr : BitVec 12) (v : BitVec 64) :
@@ -1289,46 +1302,14 @@ theorem writeCsr3_pmpaddr_locked (st : Stage3State) (csr : BitVec 12) (v : BitVe
     (pmpAddrLocked8 st.pmpcfg0 ⟨6, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr6 = st.pmpaddr6) ∧
     (pmpAddrLocked8 st.pmpcfg0 ⟨7, by decide⟩ = true → (writeCsr3 st csr v).pmpaddr7 = st.pmpaddr7) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro h <;> unfold writeCsr3 <;> dsimp only
-  · refine ite_proj (·.pmpaddr0) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr0) ?_ ?_)
-      | exact fun _ => rfl
-  · refine ite_proj (·.pmpaddr1) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr1) ?_ ?_)
-      | exact fun _ => rfl
-  · refine ite_proj (·.pmpaddr2) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr2) ?_ ?_)
-      | exact fun _ => rfl
-  · refine ite_proj (·.pmpaddr3) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr3) ?_ ?_)
-      | exact fun _ => rfl
-  · refine ite_proj (·.pmpaddr4) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr4) ?_ ?_)
-      | exact fun _ => rfl
-  · refine ite_proj (·.pmpaddr5) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr5) ?_ ?_)
-      | exact fun _ => rfl
-  · refine ite_proj (·.pmpaddr6) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr6) ?_ ?_)
-      | exact fun _ => rfl
-  · refine ite_proj (·.pmpaddr7) ?_ ?_
-    repeat' first
-      | exact fun hn => absurd h hn
-      | (intro _; refine ite_proj (·.pmpaddr7) ?_ ?_)
-      | exact fun _ => rfl
+  · keep_locked h (·.pmpaddr0)
+  · keep_locked h (·.pmpaddr1)
+  · keep_locked h (·.pmpaddr2)
+  · keep_locked h (·.pmpaddr3)
+  · keep_locked h (·.pmpaddr4)
+  · keep_locked h (·.pmpaddr5)
+  · keep_locked h (·.pmpaddr6)
+  · keep_locked h (·.pmpaddr7)
 
 /-- A locked TOR entry `i + 1` locks `pmpaddr_i`. Shown for entry 1: `pmpaddr0` is its lower bound. -/
 example (st : Stage3State) (csr : BitVec 12) (v : BitVec 64)
@@ -1524,43 +1505,7 @@ theorem translateStage3_denies_rom_and_vault (st : Stage3State)
 theorem stage3_pt_arena_read_ok (st : Stage3State) (priv : BitVec 2)
     (hPmp : stage3PmpActive st) (a : BitVec 64) (hPt : inStage3Pt a = true) :
     pmpAllow8 st priv a PMP_R = true := by
-  rcases hPmp with ⟨hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7⟩
-  unfold pmpAllow8 pmpAllow8Raw
-  rw [hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]
-  dsimp only
-  have hPtNat : 0x80008000 ≤ a.toNat ∧ a.toNat ≤ 0x8000FFFF := by
-    unfold inStage3Pt at hPt
-    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at hPt
-    omega
-  have hm0 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 0 8) 0#64 STAGE3_PMPADDR0 a = false := by
-    change napotMatch STAGE1_PMPADDR0 a = false
-    rw [stage1_napot0_iff]; unfold inMModeRom
-    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
-  have hm1 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 8 8) STAGE3_PMPADDR0 STAGE3_PMPADDR1 a = false := by
-    change napotMatch STAGE1_PMPADDR1 a = false
-    rw [stage1_napot1_iff]; unfold inVault
-    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
-  have hm2 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 16 8) STAGE3_PMPADDR1 STAGE3_PMPADDR2 a = false := by
-    change napotMatch STAGE1_PMPADDR2 a = false
-    rw [stage1_napot2_iff]; unfold inUCode
-    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
-  have hm3 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 24 8) STAGE3_PMPADDR2 STAGE3_PMPADDR3 a = false := by
-    change napotMatch STAGE1_PMPADDR3 a = false
-    rw [stage1_napot3_iff]; unfold inUData
-    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
-  have hm4 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 32 8) STAGE3_PMPADDR3 STAGE3_PMPADDR4 a = false := by
-    change napotMatch STAGE3_PMPADDR4 a = false
-    rw [stage3_napot4_iff]; unfold inDomBCode
-    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
-  have hm5 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 40 8) STAGE3_PMPADDR4 STAGE3_PMPADDR5 a = false := by
-    change napotMatch STAGE3_PMPADDR5 a = false
-    rw [stage3_napot5_iff]; unfold inDomBData
-    simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.toNat_ofNat]; omega
-  have hm6 : pmpEntryMatch (STAGE3_PMPCFG0.extractLsb' 48 8) STAGE3_PMPADDR5 STAGE3_PMPADDR6 a = true := by
-    change napotMatch STAGE3_PMPADDR6 a = true
-    rw [stage3_napot6_iff]; exact hPt
-  rw [hm0, hm1, hm2, hm3, hm4, hm5, hm6]
-  simp only [Bool.false_eq_true, ite_false, ite_true]
+  rw [pmpAllow8_pt_arena st priv hPmp a hPt PMP_R]
   unfold pmpCheckCfg
   have hLock : (((STAGE3_PMPCFG0.extractLsb' 48 8) &&& PMP_L) == 0#8) = false := by decide
   rw [hLock, Bool.and_false]

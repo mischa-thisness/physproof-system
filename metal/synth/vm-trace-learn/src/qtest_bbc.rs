@@ -73,8 +73,6 @@ pub struct QtestTransportStats {
     pub dma_mem_writes: u64,
     pub dma_mem_reads: u64,
     pub clock_steps: u64,
-    pub irq_raises: u64,
-    pub irq_lowers: u64,
 }
 
 /// Parse a single non-empty response line emitted by QEMU `qtest`.
@@ -158,33 +156,9 @@ pub trait QtestTransport {
     fn take_irq_events(&mut self) -> Vec<QtestIrqEvent>;
     fn stats(&self) -> QtestTransportStats;
 
-    fn outb(&mut self, addr: u16, val: u8) -> Result<(), QtestError> {
-        self.send_raw(&format!("outb 0x{addr:x} 0x{val:x}"))?;
-        Ok(())
-    }
-
-    fn outw(&mut self, addr: u16, val: u16) -> Result<(), QtestError> {
-        self.send_raw(&format!("outw 0x{addr:x} 0x{val:x}"))?;
-        Ok(())
-    }
-
     fn outl(&mut self, addr: u16, val: u32) -> Result<(), QtestError> {
         self.send_raw(&format!("outl 0x{addr:x} 0x{val:x}"))?;
         Ok(())
-    }
-
-    fn inb(&mut self, addr: u16) -> Result<u8, QtestError> {
-        match self.send_raw(&format!("inb 0x{addr:x}"))? {
-            QtestReply::Value(v) => Ok(v as u8),
-            other => Err(QtestError::ProtocolFailure(format!("inb unexpected reply: {other:?}"))),
-        }
-    }
-
-    fn inw(&mut self, addr: u16) -> Result<u16, QtestError> {
-        match self.send_raw(&format!("inw 0x{addr:x}"))? {
-            QtestReply::Value(v) => Ok(v as u16),
-            other => Err(QtestError::ProtocolFailure(format!("inw unexpected reply: {other:?}"))),
-        }
     }
 
     fn inl(&mut self, addr: u16) -> Result<u32, QtestError> {
@@ -299,11 +273,6 @@ pub trait QtestTransport {
             other => Err(QtestError::ProtocolFailure(format!("endianness unexpected reply: {other:?}"))),
         }
     }
-
-    fn irq_intercept_in(&mut self, qom_path: &str) -> Result<(), QtestError> {
-        self.send_raw(&format!("irq_intercept_in {qom_path}"))?;
-        Ok(())
-    }
 }
 
 /// Real headless QEMU child process communicating over `-qtest stdio` via pure Rust stdlib.
@@ -409,16 +378,8 @@ impl QtestTransport for QemuQtestProcess {
             if n == 0 {
                 return Err(QtestError::UnexpectedEof);
             }
-            let prev_irqs = self.pending_irqs.len();
             if let Some(reply) = parse_qtest_line(&line, &mut self.pending_irqs)? {
                 return Ok(reply);
-            }
-            for ev in &self.pending_irqs[prev_irqs..] {
-                if ev.raised {
-                    self.stats.irq_raises += 1;
-                } else {
-                    self.stats.irq_lowers += 1;
-                }
             }
         }
     }
@@ -548,9 +509,6 @@ pub struct DiscoveredQtestDevice {
     pub notify_addr: u64,
     pub notify_off_multiplier: u32,
     pub isr_addr: u64,
-    pub device_cfg_addr: u64,
-    pub nvme_version: u32,
-    pub nvme_cap: u64,
     pub iommu_aperture_base: u64,
     pub iommu_aperture_size: u64,
     pub observed_quirks: Vec<String>,
@@ -596,7 +554,6 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
             let mut notify_mult = 4u32;
             let mut isr_bar = 4u8;
             let mut isr_off = 0x1000u32;
-            let mut dev_off = 0x2000u32;
             let mut guard = 0usize;
             while cap_ptr != 0 && guard < 48 {
                 guard += 1;
@@ -620,9 +577,6 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
                         3 => {
                             isr_bar = bar;
                             isr_off = offset;
-                        }
-                        4 => {
-                            dev_off = offset;
                         }
                         _ => {}
                     }
@@ -662,9 +616,6 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
                 notify_addr: bar_base + notify_off as u64,
                 notify_off_multiplier: notify_mult,
                 isr_addr: bar_base + isr_off as u64,
-                device_cfg_addr: bar_base + dev_off as u64,
-                nvme_version: 0,
-                nvme_cap: 0,
                 iommu_aperture_base: 0x0100_0000,
                 iommu_aperture_size: 0x0010_0000,
                 observed_quirks: quirks,
@@ -717,9 +668,6 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
                 notify_addr: bar0 + 0x1000,
                 notify_off_multiplier: dstrd as u32,
                 isr_addr: bar0 + 0x1004,
-                device_cfg_addr: bar0,
-                nvme_version: vs,
-                nvme_cap: cap,
                 iommu_aperture_base: 0x0100_0000,
                 iommu_aperture_size: 0x0010_0000,
                 observed_quirks: quirks,
@@ -764,9 +712,6 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
                 notify_addr: base + 0x50,
                 notify_off_multiplier: 0,
                 isr_addr: base + 0x60,
-                device_cfg_addr: base + 0x100,
-                nvme_version: found_ver,
-                nvme_cap: 0,
                 iommu_aperture_base: 0x8020_0000,
                 iommu_aperture_size: 0x0010_0000,
                 observed_quirks: quirks,
@@ -795,8 +740,7 @@ pub struct QtestHardwareOracle<T: QtestTransport> {
     guard_mode: Stage0GuardMode,
     iommu_locked: bool,
     queue_armed: bool,
-    nvme_poll_seen: bool,
-    blk_features_polled: bool,
+    status_polled: bool,
     irq_pending: bool,
     fault: FaultLatch,
     sq_tail: u16,
@@ -823,8 +767,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
             guard_mode,
             iommu_locked: false,
             queue_armed: false,
-            nvme_poll_seen: false,
-            blk_features_polled: false,
+            status_polled: false,
             irq_pending: false,
             fault: FaultLatch::None,
             sq_tail: 0,
@@ -884,8 +827,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
     fn hw_reset(&mut self) {
         self.iommu_locked = false;
         self.queue_armed = false;
-        self.nvme_poll_seen = false;
-        self.blk_features_polled = false;
+        self.status_polled = false;
         self.irq_pending = false;
         self.fault = FaultLatch::None;
         self.sq_tail = 0;
@@ -1442,13 +1384,7 @@ impl<T: QtestTransport> MealyOracle<HwAction, HwResponse> for QtestHardwareOracl
         }
 
         let acked = self.hw_is_driver_acked();
-        let polled = match self.device.kind {
-            QtestDeviceKind::NvmePci => self.nvme_poll_seen,
-            QtestDeviceKind::VirtioBlkPci | QtestDeviceKind::VirtioBlkMmioRv64 => {
-                self.blk_features_polled
-            }
-            _ => true,
-        };
+        let polled = self.status_polled || !self.needs_status_poll_step();
 
         match input {
             SetAckDriver => {
@@ -1462,14 +1398,8 @@ impl<T: QtestTransport> MealyOracle<HwAction, HwResponse> for QtestHardwareOracl
                 let _live_reg = self.hw_read_driver_status_bits();
                 if !acked {
                     StatusReset
-                } else if self.needs_status_poll_step() && !polled {
-                    match self.device.kind {
-                        QtestDeviceKind::NvmePci => self.nvme_poll_seen = true,
-                        QtestDeviceKind::VirtioBlkPci | QtestDeviceKind::VirtioBlkMmioRv64 => {
-                            self.blk_features_polled = true;
-                        }
-                        _ => {}
-                    }
+                } else if !polled {
+                    self.status_polled = true;
                     StatusPollBusy
                 } else if !self.iommu_locked {
                     StatusInit
@@ -1664,7 +1594,6 @@ impl MockQtestTransport {
                         self.guest_ram.insert(0x0100_5400, 0); // VIRTIO_BLK_S_OK
                     }
                     self.pending_irqs.push(QtestIrqEvent { raised: true, irq_line: 11 });
-                    self.stats.irq_raises += 1;
                 } else {
                     self.mmio_regs.insert(addr, val as u32);
                 }
@@ -1698,10 +1627,8 @@ impl MockQtestTransport {
                         self.cq_phase ^= 1;
                     }
                     self.pending_irqs.push(QtestIrqEvent { raised: true, irq_line: 10 });
-                    self.stats.irq_raises += 1;
                 } else if addr == base + 0x1004 {
                     self.pending_irqs.push(QtestIrqEvent { raised: false, irq_line: 10 });
-                    self.stats.irq_lowers += 1;
                 } else {
                     self.mmio_regs.insert(addr, val as u32);
                 }
@@ -1723,12 +1650,10 @@ impl MockQtestTransport {
                     self.write_ram_u16(used_addr + 2, self.used_idx);
                     self.mmio_regs.insert(base + 0x60, 1);
                     self.pending_irqs.push(QtestIrqEvent { raised: true, irq_line: 1 });
-                    self.stats.irq_raises += 1;
                 } else if addr == base + 0x64 {
                     let cur = *self.mmio_regs.get(&(base + 0x60)).unwrap_or(&0);
                     self.mmio_regs.insert(base + 0x60, cur & !(val as u32));
                     self.pending_irqs.push(QtestIrqEvent { raised: false, irq_line: 1 });
-                    self.stats.irq_lowers += 1;
                 } else {
                     self.mmio_regs.insert(addr, val as u32);
                 }
@@ -1922,7 +1847,6 @@ impl QtestTransport for MockQtestTransport {
                 Ok(QtestReply::Value(self.clock_ns))
             }
             "endianness" => Ok(QtestReply::Text("little".to_string())),
-            "irq_intercept_in" | "irq_intercept_out" => Ok(QtestReply::Ok),
             other => Err(QtestError::ProtocolFailure(format!("unsupported mock cmd: {other}"))),
         }
     }

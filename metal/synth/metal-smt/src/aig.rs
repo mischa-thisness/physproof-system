@@ -46,11 +46,6 @@ impl AigLit {
     }
 
     #[inline]
-    pub const fn is_const(self) -> bool {
-        self.0 <= 1
-    }
-
-    #[inline]
     pub const fn const_bool(self) -> Option<bool> {
         match self.0 {
             0 => Some(false),
@@ -103,12 +98,6 @@ impl Aig {
         self.nodes.len()
     }
 
-    /// Returns total number of primary input nodes.
-    #[inline]
-    pub fn input_count(&self) -> u32 {
-        self.input_count
-    }
-
     /// Returns total number of hash-consed AND gates.
     #[inline]
     pub fn and_gate_count(&self) -> usize {
@@ -134,12 +123,6 @@ impl Aig {
     #[inline]
     pub const fn constant(&self, val: bool) -> AigLit {
         if val { AigLit::TRUE } else { AigLit::FALSE }
-    }
-
-    /// Logical negation (zero-cost inverted edge).
-    #[inline]
-    pub const fn not(&self, a: AigLit) -> AigLit {
-        a.not()
     }
 
     /// Structurally hash-consed AND with constant folding, identity/complement,
@@ -313,23 +296,6 @@ impl Aig {
             layer = next;
         }
         layer[0]
-    }
-
-    /// Balanced binary OR-reduction of a slice of literals.
-    pub fn or_many(&mut self, lits: &[AigLit]) -> AigLit {
-        if lits.is_empty() {
-            return AigLit::FALSE;
-        }
-        let mut negated = Vec::with_capacity(lits.len());
-        for &l in lits {
-            if l.is_true() {
-                return AigLit::TRUE;
-            }
-            if !l.is_false() {
-                negated.push(l.not());
-            }
-        }
-        self.and_many(&negated).not()
     }
 
     /// Evaluates every AIG node in a single linear bottom-up pass using `input_val`.

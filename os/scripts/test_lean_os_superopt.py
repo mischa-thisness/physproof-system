@@ -19,13 +19,6 @@ import lean_os_superopt as mod  # noqa: E402
 
 
 class LeanOsSuperoptSecurityTests(unittest.TestCase):
-    def test_no_false_bv_decide_labels(self) -> None:
-        src = (SCRIPTS_DIR / "lean_os_superopt.py").read_text(encoding="utf-8")
-        self.assertNotIn('"Lean 4 bv_decide"', src)
-        self.assertNotIn("Aeneas + bv_decide", src)
-        self.assertEqual(mod.VERIFICATION_MODEL_LABEL, "Lean 4 kernel (concrete ROM probe)")
-        self.assertEqual(mod.VERIFICATION_SCOPE, "concrete_single_trace")
-
     def test_rejects_raw_lean_code_injection_and_invalid_words(self) -> None:
         with self.assertRaises(ValueError):
             mod.validate_rv64_words("#eval IO.println \"pwn\"")

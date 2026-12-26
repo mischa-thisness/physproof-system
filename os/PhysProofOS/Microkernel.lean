@@ -190,13 +190,6 @@ def releasesPadWithin : Nat → SecureState → Bool
 
 /-! ### Part 1.3: Helper Lemmas for `ECALL`, `returnToUser` & `handleEcallModel` -/
 
-private theorem bv64_and3_eq_zero_mod4 (a : BitVec 64) (h : (a &&& 3#64) = 0#64) :
-    a.toNat % 4 = 0 := by
-  have h1 : (a &&& 3#64).toNat = 0 := by rw [h]; rfl
-  rw [BitVec.toNat_and] at h1
-  have h2 : a.toNat &&& (2 ^ 2 - 1) = a.toNat % 2 ^ 2 := Nat.and_two_pow_sub_one_eq_mod a.toNat 2
-  simpa using h2.symm.trans h1
-
 private theorem inUCode_aligned_range (a : BitVec 64)
     (hC : inUCode a = true) (hAlign : (a &&& 3#64) = 0#64) :
     inUCode (a + 1#64) = true ∧
@@ -206,7 +199,7 @@ private theorem inUCode_aligned_range (a : BitVec 64)
     inDram (a + 1#64) = true ∧
     inDram (a + 2#64) = true ∧
     inDram (a + 3#64) = true := by
-  have hmod := bv64_and3_eq_zero_mod4 a hAlign
+  have hmod : a.toNat % 4 = 0 := (PhysProofISA.Bits.and_three _).symm.trans (congrArg BitVec.toNat hAlign)
   simp only [inUCode, inDram, DRAM_BASE, DRAM_SIZE, RESET_PC, Bool.and_eq_true,
              decide_eq_true_eq, BitVec.le_def, BitVec.lt_def, BitVec.toNat_add,
              BitVec.toNat_ofNat] at hC ⊢
@@ -456,16 +449,6 @@ private theorem stepMicrokernel_no_uart_without_cap (st : SecureState)
     · exact handleEcallModel_no_uart_without_cap st hNoCap
     · rfl
 
-private theorem runMicrokernel_no_uart_without_cap (n : Nat) (st : SecureState)
-    (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8) (hPmp : stage1PmpActive st) :
-    (runMicrokernel n st).uartTx = st.uartTx := by
-  induction n generalizing st with
-  | zero => rfl
-  | succ k ih =>
-    have h1 := stepMicrokernel_no_uart_without_cap st hNoCap hPmp
-    exact (ih _ (stepMicrokernel_no_new_cap st hPmp _ hNoCap)
-      (stepMicrokernel_preserves_stage1Pmp st hPmp)).trans h1
-
 /-- Theorem 2 (`cap_uart_enforcement`): if the capability mask in the vault lacks
     `CAP_UART_PUTC (0x01)`, no sequence of `n : Nat` user-mode and `ECALL` steps under active
     Stage-1 PMP appends a byte to the UART. The mask is read from memory at every syscall, so this
@@ -474,8 +457,13 @@ private theorem runMicrokernel_no_uart_without_cap (n : Nat) (st : SecureState)
 theorem cap_uart_enforcement (n : Nat) (st : SecureState)
     (hNoCap : (st.mem VAULT_CAP_ADDR &&& CAP_UART_PUTC) = 0#8)
     (hPmp : stage1PmpActive st) :
-    (runMicrokernel n st).uartTx = st.uartTx :=
-  runMicrokernel_no_uart_without_cap n st hNoCap hPmp
+    (runMicrokernel n st).uartTx = st.uartTx := by
+  induction n generalizing st with
+  | zero => rfl
+  | succ k ih =>
+    have h1 := stepMicrokernel_no_uart_without_cap st hNoCap hPmp
+    exact (ih _ (stepMicrokernel_no_new_cap st hPmp _ hNoCap)
+      (stepMicrokernel_preserves_stage1Pmp st hPmp)).trans h1
 
 private theorem handleEcallModel_seal_eq (st : SecureState)
     (hM : st.privMode = PRIV_M) (hCause : st.mcause = CAUSE_ECALL_U)

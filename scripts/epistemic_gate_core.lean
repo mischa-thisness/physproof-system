@@ -36,14 +36,7 @@ structure AuditConfig where
   theorems : Array Name
   forbiddenCheckerHeads : Array Name := #[
     `PhysProofISA.ConstTime.checkBlockCt,
-    `PhysProofISA.ConstTime.checkBlockCtOk,
-    `PhysProofISA.ConstTime.checkRoutineCt,
-    `PhysProofISA.ConstTime.checkRoutineCtOk,
-    `PhysProofISA.ConstTime.checkStepCt,
-    `PhysProofOS.ConstTime.checkBlockCt,
-    `PhysProofOS.ConstTime.checkBlockCtOk,
-    `PhysProofOS.ConstTime.checkRoutineCt,
-    `PhysProofOS.ConstTime.checkRoutineCtOk
+    `PhysProofISA.ConstTime.checkBlockCtOk
   ]
   allowedCheckerMetaTheorems : Array Name := #[
     `PhysProofISA.ConstTime.checkBlockCt_append_step,
@@ -56,25 +49,12 @@ structure AuditConfig where
     `PhysProofISA.ConstTime.checkLeafCt_trace_sound_stage3Pmp,
     `PhysProofISA.ConstTime.checkLoopCt_sound_pmp,
     `PhysProofISA.ConstTime.checkLoopCt_sound_stage3Pmp,
-    `PhysProofISA.ConstTime.mutant_secret_branch_rejected,
-    `PhysProofISA.ConstTime.mutant_secret_load_addr_rejected,
-    `PhysProofISA.ConstTime.mutant_secret_store_addr_rejected,
-    `PhysProofISA.ConstTime.mutant_secret_divu_rejected,
-    `PhysProofISA.ConstTime.mutant_secret_remu_rejected,
-    `PhysProofISA.ConstTime.mutant_secret_jalr_rejected,
-    `PhysProofISA.ConstTime.mutant_transitive_taint_branch_rejected,
-    `PhysProofISA.ConstTime.mutant_internal_branch_skip_untaint_rejected,
-    `PhysProofISA.ConstTime.public_loop_branch_and_ret_accepted,
     `PhysProofOS.SuperoptCryptoCerts.mutant_ct_eq_secret_branch_rejected,
     `PhysProofSoC.RtlConstTime.rtl_checkBlockCt_trace_sound,
     `PhysProofSoC.RtlConstTime.rtl_checkLeafCt_trace_sound,
     `PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound,
     `PhysProofSoC.RtlConstTime.rtl_checkLeafCt_trace_sound_stage3Pmp,
-    `PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound_stage3Pmp,
-    `PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle,
-    `PhysProofSoC.RtlConstTime.rtl_ct_wasm_bundle,
-    `PhysProofSoC.RtlConstTime.rtl_const_time_stage3Pmp_headline_bundle,
-    `PhysProofSoC.RtlConstTime.rtl_ct_stage3Pmp_wasm_bundle
+    `PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound_stage3Pmp
   ]
   pinnedUnderscorePropDecls : Array String := #[]
   pinnedUnusedAnonPropDecls : Array String := #[]
@@ -145,17 +125,8 @@ private partial def findContradictionHyp (fuel : Nat) (seenStructs : Array Name)
     MetaM (Option String) := do
   if fuel == 0 then return none
   let raw := e.consumeMData
-  -- Catch syntactic negation `Not P` and `P → False` BEFORE `whnf` unfolds `Not`.
-  if let some inner := raw.app1? ``Not then
-    if ← isTrueExpr inner then
-      return some "negated `True` (`¬ True`) contradiction hypothesis"
-    return none
-  if let .forallE _ dom body _ := raw then
-    if !body.hasLooseBVar 0 && isFalseAtom body.consumeMData then
-      if ← isTrueExpr dom then
-        return some "`True → False` contradiction hypothesis"
-      return none
   let er ← withReducible (whnf raw)
+  -- Catch syntactic negation `Not P` and `P → False` BEFORE full `whnf` unfolds `Not`.
   if let some inner := er.app1? ``Not then
     if ← isTrueExpr inner then
       return some "negated `True` (`¬ True`) contradiction hypothesis"

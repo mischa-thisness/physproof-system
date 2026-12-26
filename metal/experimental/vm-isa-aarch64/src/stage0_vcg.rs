@@ -165,6 +165,21 @@ fn check_mem_access(
     Err(Stage0VcgError::UnauthorizedMemoryWindow { pc, lo, hi: hi_end })
 }
 
+/// Base register, offset, width in bytes and store flag of a load or store.
+const fn mem_op(insn: Instruction) -> Option<(u8, u16, u64, bool)> {
+    match insn {
+        Instruction::Ldrb { rn, offset, .. } => Some((rn, offset, 1, false)),
+        Instruction::Ldrh { rn, offset, .. } => Some((rn, offset, 2, false)),
+        Instruction::Ldrw { rn, offset, .. } => Some((rn, offset, 4, false)),
+        Instruction::Ldrx { rn, offset, .. } => Some((rn, offset, 8, false)),
+        Instruction::Strb { rn, offset, .. } => Some((rn, offset, 1, true)),
+        Instruction::Strh { rn, offset, .. } => Some((rn, offset, 2, true)),
+        Instruction::Strw { rn, offset, .. } => Some((rn, offset, 4, true)),
+        Instruction::Strx { rn, offset, .. } => Some((rn, offset, 8, true)),
+        _ => None,
+    }
+}
+
 /// Deterministically verifies all 6 Stage-0 AArch64 EL2 safety & WCET obligations over `text`
 /// using bounded stack state (`0` heap) and writes the canonical packed `VMP1` refutation
 /// CNF into `out_cnf`, returning `(num_vars, num_orig_clauses, bytes_written)`.
@@ -195,6 +210,14 @@ pub fn emit_aarch64_stage0_vcg_packed_cnf(
         return Err(Stage0VcgError::CodeMonitorOverlap);
     }
 
+    let check_mem = |pc: u64, regs: &[RegBounds; 32], insn: Instruction| match mem_op(insn) {
+        Some((rn, offset, width, is_store)) => check_mem_access(
+            pc, read_gpr(regs, rn), offset, width, is_store, header, code_base, code_end, monitor_base, mon_end,
+        )
+        .map(|_| ()),
+        None => Ok(()),
+    };
+
     let n_insns = text.len() / 4;
     let mut regs = [RegBounds::top(); 32];
     regs[reg::XZR as usize] = RegBounds::exact(0);
@@ -224,6 +247,7 @@ pub fn emit_aarch64_stage0_vcg_packed_cnf(
         terminal_exit = false;
         regs[reg::XZR as usize] = RegBounds::exact(0);
 
+        check_mem(pc, &regs, insn)?;
         match insn {
             // Forbidden privileged / hypervisor / EL2-only instructions inside EL0 `.pcbm` payloads
             Instruction::Mrs { .. }
@@ -389,124 +413,16 @@ pub fn emit_aarch64_stage0_vcg_packed_cnf(
             }
 
             // Memory Loads
-            Instruction::Ldrb { rt, rn, offset } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    1,
-                    false,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-                write_gpr(&mut regs, rt, RegBounds { lo: 0, hi: 0xFF });
-            }
-            Instruction::Ldrh { rt, rn, offset } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    2,
-                    false,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-                write_gpr(&mut regs, rt, RegBounds { lo: 0, hi: 0xFFFF });
-            }
-            Instruction::Ldrw { rt, rn, offset } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    4,
-                    false,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-                write_gpr(&mut regs, rt, RegBounds { lo: 0, hi: 0xFFFF_FFFF });
-            }
-            Instruction::Ldrx { rt, rn, offset } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    8,
-                    false,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-                write_gpr(&mut regs, rt, RegBounds::top());
-            }
+            Instruction::Ldrb { rt, .. } => write_gpr(&mut regs, rt, RegBounds { lo: 0, hi: 0xFF }),
+            Instruction::Ldrh { rt, .. } => write_gpr(&mut regs, rt, RegBounds { lo: 0, hi: 0xFFFF }),
+            Instruction::Ldrw { rt, .. } => write_gpr(&mut regs, rt, RegBounds { lo: 0, hi: 0xFFFF_FFFF }),
+            Instruction::Ldrx { rt, .. } => write_gpr(&mut regs, rt, RegBounds::top()),
 
-            // Memory Stores
-            Instruction::Strb { rn, offset, .. } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    1,
-                    true,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-            }
-            Instruction::Strh { rn, offset, .. } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    2,
-                    true,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-            }
-            Instruction::Strw { rn, offset, .. } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    4,
-                    true,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-            }
-            Instruction::Strx { rn, offset, .. } => {
-                check_mem_access(
-                    pc,
-                    read_gpr(&regs, rn),
-                    offset,
-                    8,
-                    true,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
-            }
+            // Memory Stores: checked above
+            Instruction::Strb { .. }
+            | Instruction::Strh { .. }
+            | Instruction::Strw { .. }
+            | Instruction::Strx { .. } => {}
 
             // Branches & CFI
             Instruction::B { imm26 } => {
@@ -595,6 +511,7 @@ pub fn emit_aarch64_stage0_vcg_packed_cnf(
                             text[boff + 3],
                         ]);
                         if let Ok(binsn) = decode(bw) {
+                            check_mem(bpc, &regs, binsn)?;
                             match binsn {
                                 Instruction::AddReg { rd, rn, rm } if rd != reg::XZR => {
                                     let ra = read_gpr(&regs, rn);
@@ -606,118 +523,6 @@ pub fn emit_aarch64_stage0_vcg_packed_cnf(
                                     } else {
                                         write_gpr(&mut regs, rd, RegBounds::top());
                                     }
-                                }
-                                Instruction::Ldrb { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        1,
-                                        false,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
-                                }
-                                Instruction::Ldrh { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        2,
-                                        false,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
-                                }
-                                Instruction::Ldrw { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        4,
-                                        false,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
-                                }
-                                Instruction::Ldrx { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        8,
-                                        false,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
-                                }
-                                Instruction::Strb { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        1,
-                                        true,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
-                                }
-                                Instruction::Strh { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        2,
-                                        true,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
-                                }
-                                Instruction::Strw { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        4,
-                                        true,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
-                                }
-                                Instruction::Strx { rn, offset, .. } => {
-                                    check_mem_access(
-                                        bpc,
-                                        read_gpr(&regs, rn),
-                                        offset,
-                                        8,
-                                        true,
-                                        header,
-                                        code_base,
-                                        code_end,
-                                        monitor_base,
-                                        mon_end,
-                                    )?;
                                 }
                                 _ => {}
                             }

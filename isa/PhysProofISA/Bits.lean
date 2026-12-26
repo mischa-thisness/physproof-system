@@ -118,8 +118,6 @@ theorem and_zero' (n : Nat) : n &&& 0 = 0 := by
   · rw [ite_eq_left h]; rfl
   · rw [ite_eq_right h, ite_eq_left rfl]; rfl
 
-theorem bool_toNat_and_one (b : Bool) : (b && true) = b := by cases b <;> rfl
-
 theorem and_ones : ∀ (n x : Nat), x < 2 ^ n → x &&& (2 ^ n - 1) = x
   | 0, x, h => by rw [Nat.lt_one_iff.mp h]; rfl
   | n + 1, x, h => by

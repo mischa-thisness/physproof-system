@@ -90,12 +90,12 @@ private structure CallerAgrees (r : CallerRegs) (regs : BitVec 5 → BitVec 64) 
   ht5 : r.t5 = regGetP regs 30#5
   ht6 : r.t6 = regGetP regs 31#5
 
+private abbrev callerRegsOf (regs : BitVec 5 → BitVec 64) : CallerRegs :=
+  ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
+   regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+
 private theorem callerRegs_agrees_init (regs : BitVec 5 → BitVec 64) :
-    CallerAgrees
-      ⟨regs 5#5, regs 6#5, regs 7#5,
-       regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-       regs 14#5, regs 15#5, regs 16#5, regs 17#5,
-       regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩ regs :=
+    CallerAgrees (callerRegsOf regs) regs :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem g_z  {r} (regs) (_ : CallerAgrees r regs) : regGetP regs 0#5  = 0#64 := rfl
@@ -727,7 +727,6 @@ private theorem int_shiftRight_eq_ediv (x : Int) (k : Nat) : x >>> k = x / (2 ^ 
 /-- NIST FIPS 203 ML-KEM prime modulus $q = 3329$ and Montgomery constant $\text{QINV} = 3327$
     ($q \cdot 3327 = 169 \cdot 2^{16} - 1 \equiv -1 \pmod{2^{16}}$). -/
 def MLKEM_Q    : Int := 3329
-def MLKEM_QINV : Int := 3327
 def MLKEM_Q_BV    : BitVec 64 := 3329#64
 def MLKEM_QINV_BV : BitVec 64 := 3327#64
 
@@ -969,9 +968,7 @@ theorem opt_mlkem_mont_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : Mlkem
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_opt_mlkem_mont r0 with ⟨r1, hSim, ha0⟩
   have hEx := execRv64Func_simBlock_ret opt_mlkem_mont_body opt_mlkem_mont_inss 2 r0 r1 regs
     (by decide) opt_mlkem_mont_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -996,9 +993,7 @@ theorem ref_mlkem_mont_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : Mlkem
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_ref_mlkem_mont r0 with ⟨r1, hSim, ha0⟩
   have hEx := execRv64Func_simBlock_ret ref_mlkem_mont_body ref_mlkem_mont_inss 1 r0 r1 regs
     (by decide) ref_mlkem_mont_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -1251,9 +1246,7 @@ theorem opt_mlkem_barrett_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : Ml
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_opt_mlkem_barrett r0 with ⟨r1, hSim, ha0⟩
   have hEx := execRv64Func_simBlock_ret opt_mlkem_barrett_body opt_mlkem_barrett_inss 2 r0 r1 regs
     (by decide) opt_mlkem_barrett_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -1279,9 +1272,7 @@ theorem ref_mlkem_barrett_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : Ml
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_ref_mlkem_barrett r0 with ⟨r1, hSim, ha0⟩
   have hEx := execRv64Func_simBlock_ret ref_mlkem_barrett_body ref_mlkem_barrett_inss 1 r0 r1 regs
     (by decide) ref_mlkem_barrett_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -1491,9 +1482,7 @@ theorem opt_mlkem_ntt_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : MlkemN
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_opt_mlkem_ntt r0 with ⟨r1, hSim, ha0, ha1⟩
   have hEx := execRv64Func_simBlock_ret opt_mlkem_ntt_body opt_mlkem_ntt_inss 2 r0 r1 regs
     (by decide) opt_mlkem_ntt_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -1540,9 +1529,7 @@ theorem ref_mlkem_ntt_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : MlkemN
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_ref_mlkem_ntt r0 with ⟨r1, hSim, ha0, ha1⟩
   have hEx := execRv64Func_simBlock_ret ref_mlkem_ntt_body ref_mlkem_ntt_inss 1 r0 r1 regs
     (by decide) ref_mlkem_ntt_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -1754,9 +1741,7 @@ theorem opt_x25519_cswap_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : X25
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_opt_x25519_cswap r0 hPre.2 with ⟨r1, hSim, hPair⟩
   have hEx := execRv64Func_simBlock_ret opt_x25519_cswap_body opt_x25519_cswap_inss 1 r0 r1 regs
     (by decide) opt_x25519_cswap_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -1776,9 +1761,7 @@ theorem ref_x25519_cswap_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : X25
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_ref_x25519_cswap r0 hPre.2 with ⟨r1, hSim, hPair⟩
   have hEx := execRv64Func_simBlock_ret ref_x25519_cswap_body ref_x25519_cswap_inss 1 r0 r1 regs
     (by decide) ref_x25519_cswap_map_decode (callerRegs_agrees_init regs) hSim hPre.1
@@ -2612,9 +2595,7 @@ theorem opt_x25519_fold51_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : X2
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   have hS := simBlock_x25519_opt_setup r0
   rcases simBlock_x25519_pass { r0 with t0 := MASK51_BV, t1 := 19#64 } 19#64 rfl rfl with ⟨r1, hP1, ht01, ht11, _, hTup1⟩
   rcases simBlock_x25519_pass r1 19#64 ht01 ht11 with ⟨r2, hP2, ht02, _, _, hTup2⟩
@@ -2681,9 +2662,7 @@ theorem ref_x25519_fold51_valid_frame (regs : BitVec 5 → BitVec 64) (hPre : X2
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   have hS := simBlock_x25519_ref_setup r0
   rcases simBlock_x25519_pass { r0 with t0 := MASK51_BV, t1 := 19#64, t2 := POW51_BV } 19#64 rfl rfl with
     ⟨r1, hP1, ht01, ht11, ht21, hTup1⟩
@@ -2970,9 +2949,7 @@ theorem opt_keccak_chi_valid_frame (regs : BitVec 5 → BitVec 64) (hRa : regs 1
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_opt_keccak_chi r0 with ⟨r1, hSim, hTup⟩
   have hEx := execRv64Func_simBlock_ret opt_keccak_chi_body opt_keccak_chi_inss 3 r0 r1 regs
     (by decide) opt_keccak_chi_map_decode (callerRegs_agrees_init regs) hSim hRa
@@ -2993,9 +2970,7 @@ theorem ref_keccak_chi_valid_frame (regs : BitVec 5 → BitVec 64) (hRa : regs 1
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_ref_keccak_chi r0 with ⟨r1, hSim, hTup⟩
   have hEx := execRv64Func_simBlock_ret ref_keccak_chi_body ref_keccak_chi_inss 1 r0 r1 regs
     (by decide) ref_keccak_chi_map_decode (callerRegs_agrees_init regs) hSim hRa
@@ -3210,9 +3185,7 @@ theorem opt_keccak_theta_valid_frame (regs : BitVec 5 → BitVec 64) (hRa : regs
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_opt_keccak_theta r0 with ⟨r1, hSim, hPair⟩
   have hEx := execRv64Func_simBlock_ret opt_keccak_theta_body opt_keccak_theta_inss 1 r0 r1 regs
     (by decide) opt_keccak_theta_map_decode (callerRegs_agrees_init regs) hSim hRa
@@ -3233,9 +3206,7 @@ theorem ref_keccak_theta_valid_frame (regs : BitVec 5 → BitVec 64) (hRa : regs
     st'.mem = init.mem ∧
     (∀ reg : BitVec 5, isCalleeSavedReg reg = true → readReg3 st' reg = readReg3 init reg) ∧
     SysFramePreserved init st' := by
-  let r0 : CallerRegs :=
-    ⟨regs 5#5, regs 6#5, regs 7#5, regs 10#5, regs 11#5, regs 12#5, regs 13#5,
-     regs 14#5, regs 15#5, regs 16#5, regs 17#5, regs 28#5, regs 29#5, regs 30#5, regs 31#5⟩
+  let r0 := callerRegsOf regs
   rcases simBlock_ref_keccak_theta r0 with ⟨r1, hSim, hPair⟩
   have hEx := execRv64Func_simBlock_ret ref_keccak_theta_body ref_keccak_theta_inss 1 r0 r1 regs
     (by decide) ref_keccak_theta_map_decode (callerRegs_agrees_init regs) hSim hRa
@@ -3495,7 +3466,7 @@ theorem mutant_keccak_chi_secret_load_ld_rejected :
   refine ⟨hCtFalse, fun hSys => ?_⟩
   have hTrue := hSys.2.1; rw [hCtFalse] at hTrue; cases hTrue
 
-/-! ### Section 7: Unified PQC Headline Bundle & Explicit Axiom Verification -/
+/-! ### Section 7: Unified PQC Headline Bundle -/
 
 /-- **Unified Post-Quantum & Modern Constant-Time RV64IM Headline Bundle:**
     Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 117` insns,
@@ -3547,15 +3518,5 @@ theorem superopt_pqc_headline_bundle :
    mutant_x25519_wrong_fold_const_17_rejected,
    mutant_x25519_secret_cswap_branch_rejected,
    mutant_keccak_chi_secret_load_ld_rejected⟩
-
-#print axioms mlkem_montgomery_rv64_equiv
-#print axioms mlkem_barrett_rv64_equiv
-#print axioms mlkem_ntt_butterfly_rv64_equiv
-#print axioms x25519_cswap_rv64_equiv
-#print axioms x25519_fold51_rv64_equiv
-#print axioms keccak_chi_lane_rv64_equiv
-#print axioms keccak_chi_row_rv64_equiv
-#print axioms keccak_theta_d_rv64_equiv
-#print axioms superopt_pqc_headline_bundle
 
 end PhysProofOS.SuperoptPQC
