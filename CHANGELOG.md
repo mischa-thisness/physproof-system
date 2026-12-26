@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the processor multiplies and divides)
+- **M extension in `Core64` (`silicon/PhysProofSoC/{MulDiv,Core64MulDiv}.lean` and the other `Core64*.lean`, 2026-12-26):**
+  - The core now has all 13 instructions of the M extension. One unit does one bit per cycle on absolute values and then puts the sign back.
+  - `MulDiv.compute_eq` proves the arithmetic for all operands, also for a division by zero and for the overflow of a signed division. `core64_correct` covers programs with these instructions.
+  - `core_muldiv` says that an instruction of the M extension always finishes, after exactly 68 cycles. It can't trap or stop the core. By `core_step` no other instruction takes that long. The time therefore says nothing about the operands.
+  - A review of the statement against the RISC-V specification, by an agent that had not seen the work, found no difference. It compared 26,377 operand pairs with exact integers, in Lean and in the Verilog, and asked for `core_muldiv`.
+  - The core still stops before CSR instructions, `mret`, `sret` and `sfence.vma`.
+  - With the same Yosys 0.72, the core grows from about 3,900 to 4,800 LUT4, from 360 to 510 carry cells and from 300 to 370 flip-flops of an ECP5. It has not run on an FPGA.
+- **The Verilog module is now called `pp_rv64im_core` (`silicon/rtl/pp_rv64im_core.v`, formerly `pp_rv64i_core.v`).** The numbers of the phases from `halted` on are one higher than before.
+- **`silicon/scripts/core_lockstep.py` (2026-12-26):** the random programs multiply and divide, and a new program tries each of the 13 instructions with all 289 pairs of 17 corner values. `--faults` plants four mistakes in the new unit, ten in all, and the test finds each one. The version for the browser can now show wires of more than 64 bits (`core_signal_high`).
+
 ### Fixed (check times in the public list of proofs)
 - **`scripts/export_proofs.py` (2026-12-26):** three proofs were listed under "<70ms", but their recorded checks took 112, 132 and 151 ms. They are `soc_q411_mac_tile_cic0`, `leanos_pcc_wire_gate_cic0` and `leanos_q411_pcbm_compiler_cic0`. The label now says "<200ms".
 
@@ -18,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `soc.wasm` and the RV64 routine multiply signed numbers and were not affected.
 - **`SOC-015` in `SiliconScopeLedger` (2026-12-26):** the entry said that the tile was proved, but its theorem is about integers. It now cites `ir_q411_tile_exact`, and says that saturation is not in the circuit and that `yosys equiv` leaves the multiplier out.
 
+### Fixed (mutants that nobody ran are not reported as killed)
+- **`scripts/system_sim_ledger.py` (2026-12-26):** `evaluate_repair_churn_gate()` filled in 15 RTL, 6 CMOS and 6 forged-LRAT kills when no count was given, and the CEGIS ledger gives none. The counts and the retention rate are now empty in that case, and the gate judges the repair churn alone. A given count below the required one still fails.
+
 ### Added (a processor written in Lean, with a proof that it runs programs as the model does)
 - **RV64I core (`silicon/PhysProofSoC/{Hdl,Core64,Core64Mem,Core64Cycle,Core64Arith,Core64Exec,Core64Correct}.lean`, `silicon/rtl/pp_rv64i_core.v`, 2026-12-26):**
   - `Hdl.lean` is a small hardware language with registers, wires and memories. Lean checks every width as a type, and a design proves that it has no combinational loop. `Module.step` is one clock cycle. `Module.verilog` prints Verilog-2005.
@@ -27,18 +41,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Test of the printed Verilog (`silicon/scripts/core_lockstep.py`, `core64_tb.cpp`, `scripts/check.py`, `.github/workflows/ci-silicon.yml`, 2026-12-26):** checks that the committed file is the printed one, then runs 4,000 random programs on it with Verilator and compares every instruction with `stepStage3`. `--faults` plants six mistakes in the Verilog, and the test has to find each one.
 - **The core as WebAssembly (`silicon/browser/core64_wasm.cc`, `silicon/scripts/core_wasm.py`, `core64_trace.mjs`, 2026-12-26):** Yosys and clang compile the same Verilog for a web page, which can read every wire in every cycle. `core_lockstep.py --wasm` compares this version with `stepStage3` too, and CI does that. With the Yosys 0.33 of Ubuntu 24.04 the comparison failed: its C++ library shifts negative 64-bit numbers wrongly if the distance is 32 or more. The script therefore uses Yosys 0.72, which has no such error.
 
+### Changed (smaller build caches in CI)
+- **`.github/workflows/{ci-os,ci-proofs,ci-silicon}.yml` (2026-12-26):** the Lean toolchain (0.8 GB) was stored in all four Lean caches, about 4.7 GB for each new state of the sources. Old caches were deleted within an hour, and `os-aeneas/` then compiled Mathlib again for 12 to 19 minutes. The toolchain now has a cache of its own, `os-aeneas/` keeps only its packages, and `ci-proofs.yml` and `ci-silicon.yml` share one cache. The first of each two `restore-keys` could never match and is gone.
+
+### Fixed (an upload could remove the SKY130 sign-off from the site)
+- **`silicon/scripts/sky130_needed.py`, `silicon/scripts/soc_loop.py`, `ci-silicon.yml` (2026-12-26):** `soc_loop.py --publish` replaces the whole `/soc.json`. The section `eda.sky130_librelane` comes from a later job, which is skipped if a push leaves the design alone, so such a push removed the section from the site. CI now keeps the published section if the inputs of that job are the same as at the commit the published file names. Otherwise, or if that is unclear, the job runs.
+
 ### Added (documents that a machine can check)
 - **`llms.txt`, `NOTICE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/facts.json` (2026-12-24):** an index for AI agents, the licences of third-party software, a private route for security reports, and the evidence behind strong words.
 - **Documentation gate (`.github/workflows/docs.yml`, `docs/docs-gate.json`):** compares figures with commands, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. It also finds dead links and plants deliberate errors to test itself.
+
+### Changed (the lockstep test finds its faults in half the time)
+- **`scripts/lockstep/lockstep.py` (2026-12-26):** `lockstep.py faults` compiles one program for each planted fault, and compiling took most of its time. These programs are now compiled without optimisation. The comparison of the unchanged models still uses optimised code.
 
 ### Changed (what the documents say about the hardware)
 - **`README.md`, `AGENTS.md`, `CITATION.cff`, `docs/README.md` (2026-12-24):** the layout was called "manufacturable" and the stack was said to reach "physical transistors". The proofs are about Lean models and nothing has been fabricated, and the texts now say so. Figures about the other repositories were out of date and are gone. The authorship statement names Claude next to Gemini.
 - Two links in `DR-20261209-7728` pointed at a build result that is not in the repository. They are now plain text.
 
+### Changed (kernel ROM candidates are checked three at a time)
+- **`os/scripts/lean_os_superopt.py` (2026-12-26):** the loop started Lean for one candidate after the other. It now runs three at a time and reports them in the same order.
+
 ### Added (CI compares the machine models with the official Sail model)
 - **New job `compare-with-sail` (`.github/workflows/ci-silicon.yml`, `TRUST.md`, `isa/DEVIATIONS.md`, `docs/ROADMAP.md`, `scripts/lockstep/README.md` — 2026-12-24):**
   - It downloads release 0.17.1 of the simulator from `riscv/sail-riscv` (3.2 MB) and stops if the SHA-256 is not the pinned one. Then it runs the 12 kernel images and the programs of the lockstep test on `stepStage3`, `SocCore` and the simulator. A difference that `isa/DEVIATIONS.md` does not list fails the job. Until now this comparison only ran by hand.
   - The simulator is a program from another project. So the job has no secrets, is separate from the one that publishes results, and runs the simulator without network access.
+
+### Changed (the arithmetic gate needs a quarter less processor time)
+- **`scripts/kernel_primitives.py` (2026-12-26):** the faster version from `physproof-forge`. Over 39 exported proofs the gate gives byte for byte the same result with 340 instead of 449 processor-seconds.
 
 ### Fixed (publishing cannot take proofs of other repositories off the site)
 - **Only the entries of this repository are published (`scripts/export_proofs.py`, `scripts/publish_release.py`, `scripts/check.py`, `.github/workflows/ci-proofs.yml`, `AGENTS.md`, `README.md`, `TRUST.md` — 2026-12-23):**

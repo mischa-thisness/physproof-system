@@ -30,12 +30,13 @@ sys.path.insert(0, str(REPO / "scripts" / "lockstep"))
 import generate  # noqa: E402
 import rv64  # noqa: E402
 
-RTL = SILICON / "rtl" / "pp_rv64i_core.v"
+RTL = SILICON / "rtl" / "pp_rv64im_core.v"
 BIN = SILICON / ".lake" / "build" / "bin"
 OUT = REPO / "build" / "check" / "core64"
 DRAM, DRAM_END, UART = 0x80000000, 0x80010000, 0x10000000
 
-BASE = [n for n in rv64.TABLE if not n.startswith(("pp.", "csr", "mul", "div", "rem"))]
+BASE = [n for n in rv64.TABLE if not n.startswith(("pp.", "csr"))]
+MULDIV = [n for n in BASE if n.startswith(("mul", "div", "rem"))]
 ALU = [n for n in BASE if n not in rv64.LOADS and n not in rv64.STORES and n not in rv64.BRANCHES and n not in ("jal", "jalr")]
 # (name, text in the Verilog, wrong text). Each is a mistake that a printer or a synthesis tool could make.
 FAULTS = [
@@ -45,8 +46,13 @@ FAULTS = [
     ("byte bank in the wrong row", "assign row3 = (addr[15:0] + 16'h0004);", "assign row3 = addr[15:0];"),
     ("no check of the jump target", "assign misaligned = (jump & (~(target[1:0] == 2'h0)));", "assign misaligned = 1'b0;"),
     ("write to x0", "assign write_rd = ((~(rd == 5'h00)) & ", "assign write_rd = (1'b1 & "),
+    ("negated product without the check for a carry", "assign md_carry = (f3[2] | (a == 64'h0000000000000000));", "assign md_carry = 1'b1;"),
+    ("division by zero with the sign of the dividend", " & (~(md_b == 64'h0000000000000000)))", ")"),
+    ("product without the bit above 64", "assign md_sum = ({1'd0, hi} + (a[0] ? {1'd0, b} : 65'h00000000000000000));",
+     "assign md_sum = {1'b0, hi + (a[0] ? b : 64'd0)};"),
+    ("one round too few", "(cnt - 7'h01) : 7'h40)", "(cnt - 7'h01) : 7'h3f)"),
 ]
-UNSUPPORTED = {n for n in rv64.TABLE if n.startswith(("csr", "mul", "div", "rem"))} | {"mret", "sret", "sfence.vma"}
+UNSUPPORTED = {n for n in rv64.TABLE if n.startswith("csr")} | {"mret", "sret", "sfence.vma"}
 CORNERS = [0, 1, 2, 7, 8, 31, 32, 63, 64, 0x7FF, 0x800, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 1 << 63, (1 << 64) - 1]
 
 
@@ -107,7 +113,7 @@ def random_program(seed: int, number: int) -> generate.Program:
         elif kind < 0.97:
             put(rv64.encode(rng.choice(["fence", "fence.i"])))
         elif kind < 0.985:
-            put(rv64.encode(rng.choice(["ecall", "ebreak", "wfi", "mret", "csrrw", "mul", "divw"]), **{}))
+            put(rv64.encode(rng.choice(["ecall", "ebreak", "wfi", "mret", "csrrw"]), **{}))
         else:
             # A word that is close to an instruction, or any jump.
             word = rv64.encode(rng.choice(BASE), rd=rd, rs1=rs1, rs2=rs2) ^ (1 << rng.randrange(32))
@@ -115,6 +121,21 @@ def random_program(seed: int, number: int) -> generate.Program:
     for _ in range(6):
         put(rv64.encode("wfi"))
     return generate.Program(f"random-{number}", 400, words)
+
+
+def corner_program() -> generate.Program:
+    """Every multiplication and division with every pair of the corner values, zero and the smallest numbers included."""
+    pool = DRAM + 0x4000
+    code = [rv64.encode("lui", rd=31, imm=0x4000), rv64.encode("auipc", rd=30, imm=0), rv64.encode("add", rd=31, rs1=31, rs2=30)]
+    regs = range(1, len(CORNERS) + 1)
+    code += [rv64.encode("ld", rd=i, rs1=31, imm=8 * i - 4) for i in regs]
+    code += [rv64.encode(name, rd=20 + k % 10, rs1=i, rs2=j) for k, name in enumerate(MULDIV) for i in regs for j in regs]
+    code.append(rv64.encode("wfi"))
+    words = {DRAM + 4 * n: word for n, word in enumerate(code)}
+    assert max(words) < pool
+    for i, value in zip(regs, CORNERS, strict=True):
+        words[pool + 8 * i], words[pool + 8 * i + 4] = value & 0xFFFFFFFF, value >> 32
+    return generate.Program("mul-div-corners", len(code) + 1, words)
 
 
 def lean_programs() -> bool:
@@ -127,7 +148,7 @@ def lean_programs() -> bool:
 
 def build(rtl: Path, name: str = "obj") -> Path:
     subprocess.run(["verilator", "--cc", "--exe", "--build", "-O3", "--public-flat-rw", "-Wno-fatal", "-Wno-lint", "--top-module",
-                    "pp_rv64i_core", "-Mdir", str(OUT / name), "-o", "core64", str(rtl), str(SILICON / "scripts" / "core64_tb.cpp")],
+                    "pp_rv64im_core", "-Mdir", str(OUT / name), "-o", "core64", str(rtl), str(SILICON / "scripts" / "core64_tb.cpp")],
                    check=True, stdout=subprocess.DEVNULL)  # fmt: skip
     return OUT / name / "core64"
 
@@ -194,7 +215,7 @@ def core_trace(core: Path, path: Path) -> str:
 
 def write_programs(seed: int, count: int) -> Path:
     path = OUT / f"programs-{seed}-{count}.txt"
-    programs = [random_program(seed, n) for n in range(count)] + generate.directed_programs()
+    programs = [random_program(seed, n) for n in range(count)] + [corner_program()] + generate.directed_programs()
     path.write_text("".join(p.text() for p in programs))
     return path
 

@@ -8,9 +8,9 @@
 
 namespace {
 constexpr uint32_t MAX_SIGNALS = 256;
-constexpr uint8_t HALTED = 4;  // the first of the phases in which the core has stopped
+constexpr uint8_t HALTED = 5;  // the first of the phases in which the core has stopped
 
-cxxrtl_design::p_pp__rv64i__core core;
+cxxrtl_design::p_pp__rv64im__core core;
 cxxrtl::debug_items items;
 static_assert(sizeof(cxxrtl::value<64>) == 8, "core_regs would not point to an array of 64-bit numbers");
 struct Signal {
@@ -29,6 +29,16 @@ void clock(bool level) {
   core.step();
 }
 bool sends() { return core.p_uart__valid.get<bool>(); }
+
+/** 64 bits of a wire, from the 32-bit word `first` on. */
+uint64_t part(uint32_t i, size_t first) {
+  const cxxrtl::debug_item& item = *signals[i].item;
+  if (item.outline) item.outline->eval();
+  uint64_t value = 0;
+  if (item.width > 32 * first) value = item.curr[first];
+  if (item.width > 32 * (first + 1)) value |= uint64_t(item.curr[first + 1]) << 32;
+  return value;
+}
 }  // namespace
 
 // Exceptions are off. The generated code would throw only for a memory address that no program can reach.
@@ -57,12 +67,12 @@ EXPORT(core_clock) uint32_t core_clock(uint32_t n) {
 }
 
 /**
- * Runs the core until it has finished an instruction or stopped. Returns the number of cycles, which is at most 4 for a core
- * that works, or 0 after 8 cycles without an end.
+ * Runs the core until it has finished an instruction or stopped. Returns the number of cycles, which is at most 68 for a core
+ * that works, or 0 after 80 cycles without an end.
  */
 EXPORT(core_instruction) uint32_t core_instruction() {
   last_sent = -1;
-  for (uint32_t i = 1; i <= 8; i++) {
+  for (uint32_t i = 1; i <= 80; i++) {
     if (sends()) last_sent = core.p_uart__byte.get<uint8_t>();
     clock(true);
     clock(false);
@@ -95,17 +105,14 @@ EXPORT(core_signals) uint32_t core_signals() {
   for (const auto& entry : items.table) {
     const cxxrtl::debug_item& item = entry.second.front();
     if (item.type == CXXRTL_MEMORY) continue;
-    if (entry.second.size() != 1 || item.width > 64 || signals_found == MAX_SIGNALS) __builtin_trap();
+    if (entry.second.size() != 1 || item.width > 128 || signals_found == MAX_SIGNALS) __builtin_trap();
     signals[signals_found++] = {entry.first.c_str(), &item};
   }
   return signals_found;
 }
 EXPORT(core_signal_name) const char* core_signal_name(uint32_t i) { return signals[i].name; }
 EXPORT(core_signal_width) uint32_t core_signal_width(uint32_t i) { return uint32_t(signals[i].item->width); }
-EXPORT(core_signal) uint64_t core_signal(uint32_t i) {
-  const cxxrtl::debug_item& item = *signals[i].item;
-  if (item.outline) item.outline->eval();
-  uint64_t value = item.curr[0];
-  if (item.width > 32) value |= uint64_t(item.curr[1]) << 32;
-  return value;
-}
+/** The lowest 64 bits of a wire. */
+EXPORT(core_signal) uint64_t core_signal(uint32_t i) { return part(i, 0); }
+/** The bits from 64 on, 0 if there are none. */
+EXPORT(core_signal_high) uint64_t core_signal_high(uint32_t i) { return part(i, 2); }

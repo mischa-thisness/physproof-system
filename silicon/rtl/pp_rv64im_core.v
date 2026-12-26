@@ -1,6 +1,6 @@
-// RV64I processor with 64 KB of memory and a transmit-only UART.
+// RV64IM processor with 64 KB of memory and a transmit-only UART.
 // Printed from PhysProofSoC.Core64.core (Lean). Do not edit.
-module pp_rv64i_core (
+module pp_rv64im_core (
     input  wire clk,
     input  wire rst,
     output wire [2:0] phase_o,
@@ -15,6 +15,9 @@ module pp_rv64i_core (
     reg  [31:0] ir;
     reg  [63:0] a;
     reg  [63:0] b;
+    reg  [63:0] hi;
+    reg  [6:0] cnt;
+    reg  neg;
     reg  [7:0] q0;
     reg  [7:0] q1;
     reg  [7:0] q2;
@@ -38,6 +41,8 @@ module pp_rv64i_core (
     wire in_fetch;
     wire in_exec;
     wire in_mem;
+    wire in_mul_div;
+    wire late;
     wire [63:0] addr;
     wire [63:0] last;
     wire [2:0] size;
@@ -100,7 +105,7 @@ module pp_rv64i_core (
     wire is_wfi;
     wire is_csr;
     wire is_priv;
-    wire is_mul;
+    wire is_mul_div;
     wire unsupported;
     wire illegal;
     wire [63:0] op_b;
@@ -111,6 +116,23 @@ module pp_rv64i_core (
     wire [4:0] shamtw;
     wire [31:0] alu_w;
     wire [63:0] alu_wx;
+    wire [31:0] bw;
+    wire [63:0] md_a;
+    wire [63:0] md_b;
+    wire md_neg_a;
+    wire md_neg_b;
+    wire md_neg;
+    wire md_start;
+    wire md_done;
+    wire [64:0] md_sum;
+    wire [64:0] md_rest;
+    wire [64:0] md_diff;
+    wire md_fits;
+    wire [63:0] md_sel;
+    wire md_carry;
+    wire [63:0] md_signed;
+    wire [31:0] md_low;
+    wire [63:0] md_val;
     wire [63:0] pc4;
     wire [63:0] target;
     wire taken;
@@ -135,6 +157,8 @@ module pp_rv64i_core (
     assign in_fetch = (phase == 3'h0);
     assign in_exec = (phase == 3'h2);
     assign in_mem = (phase == 3'h3);
+    assign in_mul_div = (phase == 3'h4);
+    assign late = (in_mem | md_done);
     assign addr = (in_exec ? (a + (is_store ? imm_sx : imm_ix)) : pc);
     assign last = (addr + {61'd0, size});
     assign size = (in_exec ? {{(f3[0] & f3[1]), f3[1]}, (f3[0] | f3[1])} : 3'h3);
@@ -197,9 +221,9 @@ module pp_rv64i_core (
     assign is_wfi = (ir == 32'h10500073);
     assign is_csr = ((op == 7'h73) & ((f3 == 3'h1) | ((f3 == 3'h2) | ((f3 == 3'h3) | ((f3 == 3'h5) | ((f3 == 3'h6) | (f3 == 3'h7)))))));
     assign is_priv = (((ir == 32'h30200073) | (ir == 32'h10200073)) | ((((op == 7'h73) & (f3 == 3'h0)) & (f7 == 7'h09)) & (rd == 5'h00)));
-    assign is_mul = ((f7 == 7'h01) & ((op == 7'h33) | ((op == 7'h3b) & ((f3 == 3'h0) | ((f3 == 3'h4) | ((f3 == 3'h5) | ((f3 == 3'h6) | (f3 == 3'h7))))))));
-    assign unsupported = ((is_csr | is_priv) | is_mul);
-    assign illegal = (~((((((((((((((is_lui | is_auipc) | is_jal) | is_jalr) | is_branch) | is_load) | is_store) | is_imm) | is_reg) | is_imm_w) | is_reg_w) | is_fence) | is_ecall) | is_ebreak) | is_wfi));
+    assign is_mul_div = ((f7 == 7'h01) & ((op == 7'h33) | ((op == 7'h3b) & ((f3 == 3'h0) | ((f3 == 3'h4) | ((f3 == 3'h5) | ((f3 == 3'h6) | (f3 == 3'h7))))))));
+    assign unsupported = (is_csr | is_priv);
+    assign illegal = (~(((((((((((((((is_lui | is_auipc) | is_jal) | is_jalr) | is_branch) | is_load) | is_store) | is_imm) | is_reg) | is_imm_w) | is_reg_w) | is_fence) | is_ecall) | is_ebreak) | is_wfi) | is_mul_div));
     assign op_b = (is_reg ? b : imm_ix);
     assign shamt = (is_reg ? b[5:0] : ir[25:20]);
     assign alu = (f3[2] ? (f3[1] ? (f3[0] ? (a & op_b) : (a | op_b)) : (f3[0] ? (ir[30] ? $unsigned($signed(a) >>> shamt) : (a >> shamt)) : (a ^ op_b))) : (f3[1] ? (f3[0] ? {63'h0000000000000000, (a < op_b)} : {63'h0000000000000000, ($signed(a) < $signed(op_b))}) : (f3[0] ? (a << shamt) : ((is_reg & ir[30]) ? (a - op_b) : (a + op_b)))));
@@ -208,6 +232,23 @@ module pp_rv64i_core (
     assign shamtw = (is_reg_w ? b[4:0] : ir[24:20]);
     assign alu_w = ((f3 == 3'h0) ? ((is_reg_w & ir[30]) ? (aw - op_bw) : (aw + op_bw)) : ((f3 == 3'h1) ? (aw << shamtw) : (ir[30] ? $unsigned($signed(aw) >>> shamtw) : (aw >> shamtw))));
     assign alu_wx = {{32{alu_w[31]}}, alu_w};
+    assign bw = b[31:0];
+    assign md_a = (op[3] ? (((f3 == 3'h1) | ((f3 == 3'h2) | ((f3 == 3'h4) | (f3 == 3'h6)))) ? {{32{aw[31]}}, aw} : {32'd0, aw}) : a);
+    assign md_b = (op[3] ? (((f3 == 3'h1) | ((f3 == 3'h4) | (f3 == 3'h6))) ? {{32{bw[31]}}, bw} : {32'd0, bw}) : b);
+    assign md_neg_a = (((f3 == 3'h1) | ((f3 == 3'h2) | ((f3 == 3'h4) | (f3 == 3'h6)))) & md_a[63]);
+    assign md_neg_b = (((f3 == 3'h1) | ((f3 == 3'h4) | (f3 == 3'h6))) & md_b[63]);
+    assign md_neg = (f3[2] ? (f3[1] ? md_neg_a : ((md_neg_a ^ md_neg_b) & (~(md_b == 64'h0000000000000000)))) : (md_neg_a ^ md_neg_b));
+    assign md_start = (in_exec & is_mul_div);
+    assign md_done = (in_mul_div & (cnt == 7'h00));
+    assign md_sum = ({1'd0, hi} + (a[0] ? {1'd0, b} : 65'h00000000000000000));
+    assign md_rest = {hi, a[63]};
+    assign md_diff = (md_rest - {1'd0, b});
+    assign md_fits = (~(md_rest < {1'd0, b}));
+    assign md_sel = (((f3 == 3'h0) | ((f3 == 3'h4) | (f3 == 3'h5))) ? a : hi);
+    assign md_carry = (f3[2] | (a == 64'h0000000000000000));
+    assign md_signed = (neg ? ((~md_sel) + (md_carry ? 64'h0000000000000001 : 64'h0000000000000000)) : md_sel);
+    assign md_low = md_signed[31:0];
+    assign md_val = (op[3] ? {{32{md_low[31]}}, md_low} : md_signed);
     assign pc4 = (pc + 64'h0000000000000004);
     assign target = (is_jalr ? ((a + imm_ix) & 64'hfffffffffffffffe) : (pc + (is_jal ? imm_jx : imm_bx)));
     assign taken = ((f3[2] ? (f3[1] ? (a < b) : ($signed(a) < $signed(b))) : (a == b)) ^ f3[0]);
@@ -224,8 +265,8 @@ module pp_rv64i_core (
     assign word = {{{rbyte3, rbyte2}, rbyte1}, rbyte0};
     assign loaded = (f3[2] ? (f3[1] ? (f3[0] ? {{{{{{{rbyte7, rbyte6}, rbyte5}, rbyte4}, rbyte3}, rbyte2}, rbyte1}, rbyte0} : {32'd0, word}) : (f3[0] ? {48'd0, half} : {56'd0, rbyte0})) : (f3[1] ? (f3[0] ? {{{{{{{rbyte7, rbyte6}, rbyte5}, rbyte4}, rbyte3}, rbyte2}, rbyte1}, rbyte0} : {{32{word[31]}}, word}) : (f3[0] ? {{48{half[15]}}, half} : {{56{rbyte0[7]}}, rbyte0})));
     assign trap = ((((illegal | is_ecall) | is_ebreak) | misaligned) | mem_fault);
-    assign result = (in_mem ? loaded : (is_lui ? imm_ux : (is_auipc ? (pc + imm_ux) : ((is_jal | is_jalr) ? pc4 : ((is_imm_w | is_reg_w) ? alu_wx : (is_load ? ((addr[2:0] == 3'h5) ? 64'h0000000000000060 : 64'h0000000000000000) : alu))))));
-    assign write_rd = ((~(rd == 5'h00)) & (in_mem | (((in_exec & (~unsupported)) & (~trap)) & ((((((((is_lui | is_auipc) | is_jal) | is_jalr) | is_imm) | is_reg) | is_imm_w) | is_reg_w) | load_uart))));
+    assign result = (in_mem ? loaded : (in_mul_div ? md_val : (is_lui ? imm_ux : (is_auipc ? (pc + imm_ux) : ((is_jal | is_jalr) ? pc4 : ((is_imm_w | is_reg_w) ? alu_wx : (is_load ? ((addr[2:0] == 3'h5) ? 64'h0000000000000060 : 64'h0000000000000000) : alu)))))));
+    assign write_rd = ((~(rd == 5'h00)) & (late | (((in_exec & (~unsupported)) & (~trap)) & ((((((((is_lui | is_auipc) | is_jal) | is_jalr) | is_imm) | is_reg) | is_imm_w) | is_reg_w) | load_uart))));
     assign uart_we = ((in_exec & store_uart) & (addr[2:0] == 3'h0));
     assign uart_data = b[7:0];
 
@@ -243,6 +284,9 @@ module pp_rv64i_core (
             ir <= 32'h00000000;
             a <= 64'h0000000000000000;
             b <= 64'h0000000000000000;
+            hi <= 64'h0000000000000000;
+            cnt <= 7'h00;
+            neg <= 1'h0;
             q0 <= 8'h00;
             q1 <= 8'h00;
             q2 <= 8'h00;
@@ -255,11 +299,14 @@ module pp_rv64i_core (
             cause <= 4'h0;
             tval <= 64'h0000000000000000;
         end else begin
-            phase <= (in_fetch ? (in_ram ? 3'h1 : 3'h5) : ((phase == 3'h1) ? 3'h2 : (in_exec ? (unsupported ? 3'h6 : (trap ? 3'h5 : (is_wfi ? 3'h4 : (start_load ? 3'h3 : 3'h0)))) : (in_mem ? 3'h0 : phase))));
-            pc <= (in_mem ? pc4 : ((in_exec & (~((unsupported | trap) | start_load))) ? npc : pc));
+            phase <= (in_fetch ? (in_ram ? 3'h1 : 3'h6) : ((phase == 3'h1) ? 3'h2 : (in_exec ? (unsupported ? 3'h7 : (trap ? 3'h6 : (is_wfi ? 3'h5 : (start_load ? 3'h3 : (md_start ? 3'h4 : 3'h0))))) : (late ? 3'h0 : phase))));
+            pc <= (late ? pc4 : ((in_exec & (~(((unsupported | trap) | start_load) | md_start))) ? npc : pc));
             ir <= ((phase == 3'h1) ? word : ir);
-            a <= ((phase == 3'h1) ? ((word[19:15] == 5'h00) ? 64'h0000000000000000 : regs[word[19:15]]) : a);
-            b <= ((phase == 3'h1) ? ((word[24:20] == 5'h00) ? 64'h0000000000000000 : regs[word[24:20]]) : b);
+            a <= ((phase == 3'h1) ? ((word[19:15] == 5'h00) ? 64'h0000000000000000 : regs[word[19:15]]) : (md_start ? (md_neg_a ? (64'h0000000000000000 - md_a) : md_a) : (in_mul_div ? (f3[2] ? {a[62:0], md_fits} : {md_sum[0], a[63:1]}) : a)));
+            b <= ((phase == 3'h1) ? ((word[24:20] == 5'h00) ? 64'h0000000000000000 : regs[word[24:20]]) : (md_start ? (md_neg_b ? (64'h0000000000000000 - md_b) : md_b) : b));
+            hi <= (in_mul_div ? (f3[2] ? (md_fits ? md_diff[63:0] : md_rest[63:0]) : md_sum[64:1]) : 64'h0000000000000000);
+            cnt <= (in_mul_div ? (cnt - 7'h01) : 7'h40);
+            neg <= (in_exec ? md_neg : neg);
             q0 <= bank0[row0[15:3]];
             q1 <= bank1[row1[15:3]];
             q2 <= bank2[row2[15:3]];

@@ -18,6 +18,16 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import soc_loop as sl  # noqa: E402
 
 
+class KeptSignoffTests(unittest.TestCase):
+    def test_section_from_the_file_or_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "kept.json"
+            self.assertEqual(sl.kept_signoff(path), {})
+            path.write_text('{"status": "pass"}', encoding="utf-8")
+            self.assertEqual(sl.kept_signoff(path), {"sky130_librelane": {"status": "pass"}})
+        self.assertEqual(sl.kept_signoff(None), {})
+
+
 class MutantClassificationTests(unittest.TestCase):
     def test_real_unsolved_goals_and_decide_kills_accepted(self) -> None:
         killed1, st1, _ = sl.classify_mutant_result(

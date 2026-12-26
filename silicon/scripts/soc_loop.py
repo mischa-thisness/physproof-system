@@ -766,6 +766,12 @@ def git_state(path: pathlib.Path) -> str | None:
     return "committed"
 
 
+def kept_signoff(path: pathlib.Path | None) -> dict[str, Any]:
+    if path is None or not path.is_file():
+        return {}
+    return {"sky130_librelane": json.loads(path.read_text(encoding="utf-8"))}
+
+
 def emitted_rtl_error(state: str | None, publish: bool) -> str | None:
     """Why the run cannot go on with the emitted Verilog in `state` (see `git_state`), or None."""
     if state == "differs":
@@ -790,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--require-eda", action="store_true", help="Fail if an EDA stage was skipped (implied by --publish)")
     ap.add_argument("--no-eda", action="store_true", help="Leave the EDA stages out; run them with --only eda")
     ap.add_argument("--only", choices=("mutants", "eda"), help="Run a single stage and write no manifest")
+    ap.add_argument("--sky130-from", type=pathlib.Path, help="Put this SKY130 sign-off, kept by sky130_needed.py, into the manifest. Ignored if there is no such file")
     args = ap.parse_args(argv)
     if args.no_eda and (args.publish or args.require_eda or args.only == "eda"):
         ap.error("--no-eda cannot be combined with --publish, --require-eda or --only eda")
@@ -942,7 +949,7 @@ def main(argv: list[str] | None = None) -> int:
             "matches_commit": None if rtl_state is None else rtl_state == "committed",
         },
         "soc_wasm": wasm_res,
-        "eda": eda_res,
+        "eda": {**eda_res, **kept_signoff(args.sky130_from)},
         "pareto_frontier": pareto_points,
         "silicon_scope_ledger": ledger_doc.get("entries", []),
         "roms": roms_doc.get("roms", {}),

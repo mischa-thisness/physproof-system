@@ -94,19 +94,24 @@ jobs:
             scripts/nanoda-verify
             scripts/nanoda-wasm
 
-      - name: Cache Lean 4 toolchain & Lake build artifacts
+      # In a cache of its own, because all Lean jobs need the same 0.8 GB. GitHub deletes old caches above 10 GB in total.
+      - name: Cache Lean 4 toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      # ci-silicon.yml and ci-proofs.yml share this cache, so the paths must be the same and in the same order.
+      - name: Cache Lake build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.elan
             isa/.lake
             os/.lake
             silicon/.lake
             integration/.lake
-          key: physproof-proofs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
-          restore-keys: |
-            physproof-proofs-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'os/lakefile.toml', 'silicon/lakefile.toml', 'integration/lakefile.toml') }}-
-            physproof-proofs-${{ runner.os }}-
+          key: lake-system-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
+          restore-keys: lake-system-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
 
       - name: Install elan, Lean 4 toolchain & bubblewrap (bwrap --unshare-net)
         run: |

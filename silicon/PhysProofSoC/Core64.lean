@@ -2,18 +2,22 @@ import PhysProofSoC.Hdl
 import PhysProofISA.Rv64Isa
 
 /-!
-# PhysProofSoC.Core64 — an RV64I processor as a circuit
+# PhysProofSoC.Core64 — an RV64IM processor as a circuit
 
 `core` is a multi-cycle processor with 64 KB of memory and a transmit-only UART, written in `PhysProofSoC.Hdl`.
 `lake exe emit_core64` prints it as Verilog. `PhysProofSoC.Core64Correct` proves that it runs programs as
 `PhysProofISA.Stage3Isa.stepStage3` does.
 
-* **Instructions:** RV64I with the `*w` instructions, `fence` (does nothing) and `wfi` (stops the processor).
-* **Not implemented:** the M extension, CSRs, `mret`, `sret` and `sfence.vma`. The processor stops at such an instruction
-  in the phase `unsupported` and changes nothing. There is one privilege level, no PMP and no address translation.
+* **Instructions:** RV64I with the `*w` instructions, the 13 instructions of the M extension (multiplication and
+  division), `fence` (does nothing) and `wfi` (stops the processor).
+* **Not implemented:** CSRs, `mret`, `sret` and `sfence.vma`. The processor stops at such an instruction in the phase
+  `unsupported` and changes nothing. There is one privilege level, no PMP and no address translation.
 * **Exceptions** stop the processor in the phase `trapped`, with cause and value in two registers. There is no handler,
   because that needs CSRs.
-* **Time:** 3 cycles per instruction, 4 for a load from memory.
+* **Time:** 3 cycles per instruction, 4 for a load from memory, 68 for an instruction of the M extension.
+* **Multiplication and division** share one unit that does one bit per cycle on absolute values (`PhysProofSoC.MulDiv`).
+  The registers `hi` and `a` hold the pair of numbers that the rounds work on, `b` the multiplicand or the divisor. The
+  number of cycles does not depend on the operands.
 * **Memory:** eight byte-wide banks. Eight consecutive bytes always lie in eight different banks, so an access that is
   not aligned takes no extra cycle.
 -/
@@ -35,6 +39,12 @@ inductive R : Nat → Type where
   /-- Operands: the values of `rs1` and `rs2`. -/
   | a     : R 64
   | b     : R 64
+  /-- Upper half of the pair in a multiplication or division; `a` is the lower half. -/
+  | hi    : R 64
+  /-- Rounds that are left. -/
+  | cnt   : R 7
+  /-- The result has the opposite sign of what the rounds give. -/
+  | neg   : R 1
   /-- What the memory banks have read. -/
   | q (bank : Fin 8) : R 8
   /-- Position in its doubleword of the address that a load reads. -/
@@ -47,6 +57,9 @@ inductive W : Nat → Type where
   | inFetch : W 1
   | inExec : W 1
   | inMem : W 1
+  | inMulDiv : W 1
+  /-- Last cycle of an instruction that takes longer than `exec`. -/
+  | late : W 1
   -- memory
   | addr : W 64
   | last : W 64
@@ -91,7 +104,7 @@ inductive W : Nat → Type where
   | isWfi : W 1
   | isCsr : W 1
   | isPriv : W 1
-  | isMul : W 1
+  | isMulDiv : W 1
   | unsupported : W 1
   | illegal : W 1
   -- arithmetic
@@ -103,6 +116,27 @@ inductive W : Nat → Type where
   | shamtw : W 5
   | aluw : W 32
   | aluwx : W 64
+  -- multiplication and division
+  | bw : W 32
+  /-- Operands: the instructions on words use the lower halves. -/
+  | mdA : W 64
+  | mdB : W 64
+  | mdNegA : W 1
+  | mdNegB : W 1
+  | mdNeg : W 1
+  | mdStart : W 1
+  | mdDone : W 1
+  /-- `hi` plus the multiplicand, if this round adds it. -/
+  | mdSum : W 65
+  /-- What this round of a division subtracts from. -/
+  | mdRest : W 65
+  | mdDiff : W 65
+  | mdFits : W 1
+  | mdSel : W 64
+  | mdCarry : W 1
+  | mdSigned : W 64
+  | mdLow : W 32
+  | mdVal : W 64
   -- jumps
   | pc4 : W 64
   | target : W 64
@@ -137,12 +171,13 @@ abbrev Phase.fetch : BitVec 3 := 0#3
 abbrev Phase.decode : BitVec 3 := 1#3
 abbrev Phase.exec : BitVec 3 := 2#3
 abbrev Phase.mem : BitVec 3 := 3#3
+abbrev Phase.mulDiv : BitVec 3 := 4#3
 /-- After `wfi`. -/
-abbrev Phase.halted : BitVec 3 := 4#3
+abbrev Phase.halted : BitVec 3 := 5#3
 /-- After an exception. -/
-abbrev Phase.trapped : BitVec 3 := 5#3
+abbrev Phase.trapped : BitVec 3 := 6#3
 /-- Before an instruction that the processor does not implement. -/
-abbrev Phase.unsupported : BitVec 3 := 6#3
+abbrev Phase.unsupported : BitVec 3 := 7#3
 
 /-! ### Notation -/
 
@@ -189,6 +224,8 @@ def wire : {w : Nat} → W w → E w
   | _, .inFetch => .ref (re .phase) =. .lit Phase.fetch
   | _, .inExec  => .ref (re .phase) =. .lit Phase.exec
   | _, .inMem   => .ref (re .phase) =. .lit Phase.mem
+  | _, .inMulDiv => .ref (re .phase) =. .lit Phase.mulDiv
+  | _, .late    => W.inMem |. W.mdDone
 
   -- The memory serves the next instruction in the phase `fetch` and loads and stores in `exec`.
   | _, .addr => .mux W.inExec (R.a +. .mux W.isStore W.immSx W.immIx) R.pc
@@ -254,11 +291,12 @@ def wire : {w : Nat} → W w → E w
   | _, .isCsr    => (W.op =. .lit 0b1110011#7) &. oneOf W.f3 [1#3, 2#3, 3#3, 5#3, 6#3, 7#3]
   | _, .isPriv   => oneOf R.ir [encMret, 0x10200073#32] |.
       ((W.op =. .lit 0b1110011#7) &. (W.f3 =. .lit 0#3) &. (W.f7 =. .lit 0b0001001#7) &. (W.rd =. .lit 0#5))
-  | _, .isMul    => (W.f7 =. .lit 1#7) &.
+  | _, .isMulDiv => (W.f7 =. .lit 1#7) &.
       ((W.op =. .lit 0b0110011#7) |. ((W.op =. .lit 0b0111011#7) &. oneOf W.f3 [0#3, 4#3, 5#3, 6#3, 7#3]))
-  | _, .unsupported => W.isCsr |. W.isPriv |. W.isMul
+  | _, .unsupported => W.isCsr |. W.isPriv
   | _, .illegal  => .not (W.isLui |. W.isAuipc |. W.isJal |. W.isJalr |. W.isBranch |. W.isLoad |. W.isStore |.
-      W.isImm |. W.isReg |. W.isImmW |. W.isRegW |. W.isFence |. W.isEcall |. W.isEbreak |. W.isWfi)
+      W.isImm |. W.isReg |. W.isImmW |. W.isRegW |. W.isFence |. W.isEcall |. W.isEbreak |. W.isWfi |.
+      W.isMulDiv)
 
   | _, .opB   => .mux W.isReg R.b W.immIx
   | _, .shamt => .mux W.isReg (.bits (re .b) 0 6) (.bits (re .ir) 20 6)
@@ -279,6 +317,31 @@ def wire : {w : Nat} → W w → E w
       (.mux (W.f3 =. .lit 1#3) (.shl W.aw (.ref (wi .shamtw)))
         (.mux (.bits (re .ir) 30 1) (.ashr W.aw (.ref (wi .shamtw))) (.lshr W.aw (.ref (wi .shamtw)))))
   | _, .aluwx  => .sext (wi .aluw) 64
+
+  -- `mul` and `mulw` have the lowest bits of the product, which are the same for signed and unsigned operands.
+  | _, .bw      => .bits (re .b) 0 32
+  | _, .mdA     => .mux (.bits (wi .op) 3 1)
+      (.mux (oneOf W.f3 [1#3, 2#3, 4#3, 6#3]) (.sext (wi .aw) 64) (.zext (wi .aw) 64)) R.a
+  | _, .mdB     => .mux (.bits (wi .op) 3 1)
+      (.mux (oneOf W.f3 [1#3, 4#3, 6#3]) (.sext (wi .bw) 64) (.zext (wi .bw) 64)) R.b
+  | _, .mdNegA  => oneOf W.f3 [1#3, 2#3, 4#3, 6#3] &. .bits (wi .mdA) 63 1
+  | _, .mdNegB  => oneOf W.f3 [1#3, 4#3, 6#3] &. .bits (wi .mdB) 63 1
+  -- A remainder has the sign of the dividend. The quotient of a division by zero is -1 as it comes.
+  | _, .mdNeg   => .mux (.bits (wi .f3) 2 1)
+      (.mux (.bits (wi .f3) 1 1) W.mdNegA ((W.mdNegA ^. W.mdNegB) &. .not (W.mdB =. .lit 0#64)))
+      (W.mdNegA ^. W.mdNegB)
+  | _, .mdStart => W.inExec &. W.isMulDiv
+  | _, .mdDone  => W.inMulDiv &. (R.cnt =. .lit 0#7)
+  | _, .mdSum   => .zext (re .hi) 65 +. .mux (.bits (re .a) 0 1) (.zext (re .b) 65) (.lit 0#65)
+  | _, .mdRest  => .cat (.ref (re .hi)) (.bits (re .a) 63 1)
+  | _, .mdDiff  => W.mdRest -. .zext (re .b) 65
+  | _, .mdFits  => .not (.ult (w := 65) W.mdRest (.zext (re .b) 65))
+  | _, .mdSel   => .mux (oneOf W.f3 [0#3, 4#3, 5#3]) R.a R.hi
+  -- The upper half of the negated product has a carry from the lower half only if that is 0.
+  | _, .mdCarry => .bits (wi .f3) 2 1 |. (R.a =. .lit 0#64)
+  | _, .mdSigned => .mux R.neg (.not W.mdSel +. .mux W.mdCarry (.lit 1#64) (.lit 0#64)) W.mdSel
+  | _, .mdLow   => .bits (wi .mdSigned) 0 32
+  | _, .mdVal   => .mux (.bits (wi .op) 3 1) (.sext (wi .mdLow) 64) W.mdSigned
 
   | _, .pc4    => R.pc +. .lit 4#64
   | _, .target => .mux W.isJalr ((R.a +. W.immIx) &. .lit (~~~1#64)) (R.pc +. .mux W.isJal W.immJx W.immBx)
@@ -308,28 +371,31 @@ def wire : {w : Nat} → W w → E w
 
   | _, .trap   => W.illegal |. W.isEcall |. W.isEbreak |. W.misaligned |. W.memFault
   | _, .result => .mux W.inMem W.loaded <|
+      .mux W.inMulDiv W.mdVal <|
       .mux W.isLui W.immUx <|
       .mux W.isAuipc (R.pc +. W.immUx) <|
       .mux (W.isJal |. W.isJalr) W.pc4 <|
       .mux (W.isImmW |. W.isRegW) W.aluwx <|
       .mux W.isLoad (.mux (.bits (wi .addr) 0 3 =. .lit 5#3) (.lit 0x60#64) (.lit 0#64)) W.alu
-  | _, .writeRd => .not (W.rd =. .lit 0#5) &. (W.inMem |. (W.inExec &. .not W.unsupported &. .not W.trap &.
+  | _, .writeRd => .not (W.rd =. .lit 0#5) &. (W.late |. (W.inExec &. .not W.unsupported &. .not W.trap &.
       (W.isLui |. W.isAuipc |. W.isJal |. W.isJalr |. W.isImm |. W.isReg |. W.isImmW |. W.isRegW |. W.loadUart)))
   | _, .uartValid => W.inExec &. W.storeUart &. (.bits (wi .addr) 0 3 =. .lit 0#3)
   | _, .uartByte => .bits (re .b) 0 8
 
 /-- Order in which the wires can be computed. -/
 def depth : {w : Nat} → W w → Nat
-  | _, .inFetch | _, .inExec | _, .inMem | _, .op | _, .f3 | _, .f7 | _, .rd | _, .immI | _, .immS | _, .immB
+  | _, .inFetch | _, .inExec | _, .inMem | _, .inMulDiv | _, .bw | _, .mdSum | _, .mdRest
+  | _, .op | _, .f3 | _, .f7 | _, .rd | _, .immI | _, .immS | _, .immB
   | _, .immJ | _, .immU | _, .isEcall | _, .isEbreak | _, .isWfi | _, .aw | _, .pc4 | _, .uartByte => 0
   | _, .immIx | _, .immSx | _, .immBx | _, .immJx | _, .immUx | _, .immIw | _, .size | _, .off | _, .isByte
   | _, .isLui | _, .isAuipc | _, .isJal | _, .isJalr | _, .isBranch | _, .isLoad | _, .isStore | _, .isImm | _, .isReg
-  | _, .isImmW | _, .isRegW | _, .isFence | _, .isCsr | _, .isPriv | _, .isMul | _, .taken => 1
+  | _, .isImmW | _, .isRegW | _, .isFence | _, .isCsr | _, .isPriv | _, .isMulDiv | _, .taken
+  | _, .mdA | _, .mdB | _, .mdDone | _, .mdDiff | _, .mdFits | _, .mdSel | _, .mdCarry => 1
   | _, .addr | _, .unsupported | _, .illegal | _, .opB | _, .shamt | _, .opBw | _, .shamtw | _, .target | _, .jump
-  | _, .rbyte _ => 2
+  | _, .rbyte _ | _, .mdNegA | _, .mdNegB | _, .mdStart | _, .late | _, .mdSigned => 2
   | _, .last | _, .isUart | _, .row _ | _, .lane _ | _, .alu | _, .aluw | _, .misaligned | _, .npc
-  | _, .half | _, .word => 3
-  | _, .inRam | _, .loadUart | _, .storeUart | _, .aluwx | _, .loaded => 4
+  | _, .half | _, .word | _, .mdNeg | _, .mdLow => 3
+  | _, .inRam | _, .loadUart | _, .storeUart | _, .aluwx | _, .loaded | _, .mdVal => 4
   | _, .memFault | _, .startLoad | _, .store | _, .result | _, .uartValid => 5
   | _, .trap => 6
   | _, .writeRd => 7
@@ -341,13 +407,25 @@ def next : {w : Nat} → R w → E w
     .mux (R.phase =. .lit Phase.decode) (.lit Phase.exec) <|
     .mux W.inExec
       (.mux W.unsupported (.lit Phase.unsupported) <| .mux W.trap (.lit Phase.trapped) <|
-        .mux W.isWfi (.lit Phase.halted) <| .mux W.startLoad (.lit Phase.mem) (.lit Phase.fetch)) <|
-    .mux W.inMem (.lit Phase.fetch) R.phase
-  | _, .pc => .mux W.inMem W.pc4 <|
-      .mux (W.inExec &. .not (W.unsupported |. W.trap |. W.startLoad)) W.npc R.pc
+        .mux W.isWfi (.lit Phase.halted) <| .mux W.startLoad (.lit Phase.mem) <|
+        .mux W.mdStart (.lit Phase.mulDiv) (.lit Phase.fetch)) <|
+    .mux W.late (.lit Phase.fetch) R.phase
+  | _, .pc => .mux W.late W.pc4 <|
+      .mux (W.inExec &. .not (W.unsupported |. W.trap |. W.startLoad |. W.mdStart)) W.npc R.pc
   | _, .ir => .mux (R.phase =. .lit Phase.decode) W.word R.ir
-  | _, .a => .mux (R.phase =. .lit Phase.decode) (readReg 15) R.a
-  | _, .b => .mux (R.phase =. .lit Phase.decode) (readReg 20) R.b
+  | _, .a => .mux (R.phase =. .lit Phase.decode) (readReg 15) <|
+      .mux W.mdStart (.mux W.mdNegA (.lit 0#64 -. W.mdA) W.mdA) <|
+      .mux W.inMulDiv
+        (.mux (.bits (wi .f3) 2 1) (.cat (.bits (re .a) 0 63) (.ref (wi .mdFits)))
+          (.cat (.bits (wi .mdSum) 0 1) (.bits (re .a) 1 63))) R.a
+  | _, .b => .mux (R.phase =. .lit Phase.decode) (readReg 20) <|
+      .mux W.mdStart (.mux W.mdNegB (.lit 0#64 -. W.mdB) W.mdB) R.b
+  | _, .hi => .mux W.inMulDiv
+      (.mux (.bits (wi .f3) 2 1)
+        (.mux W.mdFits (.bits (wi .mdDiff) 0 64) (.bits (wi .mdRest) 0 64)) (.bits (wi .mdSum) 1 64))
+      (.lit 0#64)
+  | _, .cnt => .mux W.inMulDiv (R.cnt -. .lit 1#7) (.lit 64#7)
+  | _, .neg => .mux W.inExec W.mdNeg R.neg
   | _, .q i => .read (.bank i) (.bits (wi (.row i)) 3 13)
   | _, .loadOff => .bits (wi .addr) 0 3
   | _, .cause =>
@@ -401,15 +479,17 @@ def banks : List (Fin 8) := [0, 1, 2, 3, 4, 5, 6, 7]
 def bankName (s : String) (i : Fin 8) : String := s!"{s}{i.val}"
 
 def names : Names R W M where
-  module := "pp_rv64i_core"
+  module := "pp_rv64im_core"
   header :=
-    [ "RV64I processor with 64 KB of memory and a transmit-only UART."
+    [ "RV64IM processor with 64 KB of memory and a transmit-only UART."
     , "Printed from PhysProofSoC.Core64.core (Lean). Do not edit." ]
   reg := fun
-    | .phase => "phase" | .pc => "pc" | .ir => "ir" | .a => "a" | .b => "b" | .q i => bankName "q" i
+    | .phase => "phase" | .pc => "pc" | .ir => "ir" | .a => "a" | .b => "b" | .hi => "hi" | .cnt => "cnt"
+    | .neg => "neg" | .q i => bankName "q" i
     | .loadOff => "load_off" | .cause => "cause" | .tval => "tval"
   wire := fun
-    | .inFetch => "in_fetch" | .inExec => "in_exec" | .inMem => "in_mem" | .addr => "addr" | .last => "last"
+    | .inFetch => "in_fetch" | .inExec => "in_exec" | .inMem => "in_mem" | .inMulDiv => "in_mul_div"
+    | .late => "late" | .addr => "addr" | .last => "last"
     | .size => "size" | .inRam => "in_ram" | .isUart => "is_uart" | .row i => bankName "row" i | .off => "off"
     | .lane i => bankName "lane" i | .rbyte k => bankName "rbyte" k | .op => "op" | .f3 => "f3" | .f7 => "f7"
     | .rd => "rd" | .immI => "imm_i" | .immS => "imm_s" | .immB => "imm_b" | .immJ => "imm_j" | .immU => "imm_u"
@@ -418,9 +498,13 @@ def names : Names R W M where
     | .isBranch => "is_branch" | .isLoad => "is_load" | .isStore => "is_store" | .isImm => "is_imm"
     | .isReg => "is_reg" | .isImmW => "is_imm_w" | .isRegW => "is_reg_w" | .isFence => "is_fence"
     | .isEcall => "is_ecall" | .isEbreak => "is_ebreak" | .isWfi => "is_wfi" | .isCsr => "is_csr"
-    | .isPriv => "is_priv" | .isMul => "is_mul" | .unsupported => "unsupported" | .illegal => "illegal"
+    | .isPriv => "is_priv" | .isMulDiv => "is_mul_div" | .unsupported => "unsupported" | .illegal => "illegal"
     | .opB => "op_b" | .shamt => "shamt" | .alu => "alu" | .aw => "aw" | .opBw => "op_bw" | .shamtw => "shamtw"
-    | .aluw => "alu_w" | .aluwx => "alu_wx" | .pc4 => "pc4" | .target => "target" | .taken => "taken"
+    | .aluw => "alu_w" | .aluwx => "alu_wx" | .bw => "bw" | .mdA => "md_a" | .mdB => "md_b" | .mdNegA => "md_neg_a"
+    | .mdNegB => "md_neg_b" | .mdNeg => "md_neg" | .mdStart => "md_start" | .mdDone => "md_done" | .mdSum => "md_sum"
+    | .mdRest => "md_rest" | .mdDiff => "md_diff" | .mdFits => "md_fits" | .mdSel => "md_sel" | .mdCarry => "md_carry"
+    | .mdSigned => "md_signed" | .mdLow => "md_low" | .mdVal => "md_val"
+    | .pc4 => "pc4" | .target => "target" | .taken => "taken"
     | .jump => "jump" | .misaligned => "misaligned" | .npc => "npc" | .isByte => "is_byte"
     | .loadUart => "load_uart" | .storeUart => "store_uart" | .memFault => "mem_fault"
     | .startLoad => "start_load" | .store => "store" | .half => "half" | .word => "word" | .loaded => "loaded"
@@ -428,18 +512,22 @@ def names : Names R W M where
     | .uartByte => "uart_data"
   mem := fun
     | .regs => "regs" | .bank i => bankName "bank" i
-  regs := [⟨_, .phase⟩, ⟨_, .pc⟩, ⟨_, .ir⟩, ⟨_, .a⟩, ⟨_, .b⟩] ++ banks.map (fun i => ⟨_, .q i⟩) ++
+  regs := [⟨_, .phase⟩, ⟨_, .pc⟩, ⟨_, .ir⟩, ⟨_, .a⟩, ⟨_, .b⟩, ⟨_, .hi⟩, ⟨_, .cnt⟩, ⟨_, .neg⟩] ++
+    banks.map (fun i => ⟨_, .q i⟩) ++
     [⟨_, .loadOff⟩, ⟨_, .cause⟩, ⟨_, .tval⟩]
   wires :=
-    [⟨_, .inFetch⟩, ⟨_, .inExec⟩, ⟨_, .inMem⟩, ⟨_, .addr⟩, ⟨_, .last⟩, ⟨_, .size⟩, ⟨_, .inRam⟩, ⟨_, .isUart⟩] ++
+    [⟨_, .inFetch⟩, ⟨_, .inExec⟩, ⟨_, .inMem⟩, ⟨_, .inMulDiv⟩, ⟨_, .late⟩, ⟨_, .addr⟩, ⟨_, .last⟩,
+     ⟨_, .size⟩, ⟨_, .inRam⟩, ⟨_, .isUart⟩] ++
     banks.map (fun i => ⟨_, .row i⟩) ++ banks.map (fun i => ⟨_, .lane i⟩) ++ [⟨_, .off⟩] ++
     banks.map (fun i => ⟨_, .rbyte i⟩) ++
     [⟨_, .op⟩, ⟨_, .f3⟩, ⟨_, .f7⟩, ⟨_, .rd⟩, ⟨_, .immI⟩, ⟨_, .immS⟩, ⟨_, .immB⟩, ⟨_, .immJ⟩, ⟨_, .immU⟩, ⟨_, .immIx⟩,
      ⟨_, .immSx⟩, ⟨_, .immBx⟩, ⟨_, .immJx⟩, ⟨_, .immUx⟩, ⟨_, .immIw⟩, ⟨_, .isLui⟩, ⟨_, .isAuipc⟩, ⟨_, .isJal⟩,
      ⟨_, .isJalr⟩, ⟨_, .isBranch⟩, ⟨_, .isLoad⟩, ⟨_, .isStore⟩, ⟨_, .isImm⟩, ⟨_, .isReg⟩, ⟨_, .isImmW⟩, ⟨_, .isRegW⟩,
-     ⟨_, .isFence⟩, ⟨_, .isEcall⟩, ⟨_, .isEbreak⟩, ⟨_, .isWfi⟩, ⟨_, .isCsr⟩, ⟨_, .isPriv⟩, ⟨_, .isMul⟩,
+     ⟨_, .isFence⟩, ⟨_, .isEcall⟩, ⟨_, .isEbreak⟩, ⟨_, .isWfi⟩, ⟨_, .isCsr⟩, ⟨_, .isPriv⟩, ⟨_, .isMulDiv⟩,
      ⟨_, .unsupported⟩, ⟨_, .illegal⟩, ⟨_, .opB⟩, ⟨_, .shamt⟩, ⟨_, .alu⟩, ⟨_, .aw⟩, ⟨_, .opBw⟩, ⟨_, .shamtw⟩,
-     ⟨_, .aluw⟩, ⟨_, .aluwx⟩, ⟨_, .pc4⟩, ⟨_, .target⟩, ⟨_, .taken⟩, ⟨_, .jump⟩, ⟨_, .misaligned⟩, ⟨_, .npc⟩,
+     ⟨_, .aluw⟩, ⟨_, .aluwx⟩, ⟨_, .bw⟩, ⟨_, .mdA⟩, ⟨_, .mdB⟩, ⟨_, .mdNegA⟩, ⟨_, .mdNegB⟩, ⟨_, .mdNeg⟩, ⟨_, .mdStart⟩,
+     ⟨_, .mdDone⟩, ⟨_, .mdSum⟩, ⟨_, .mdRest⟩, ⟨_, .mdDiff⟩, ⟨_, .mdFits⟩, ⟨_, .mdSel⟩, ⟨_, .mdCarry⟩, ⟨_, .mdSigned⟩,
+     ⟨_, .mdLow⟩, ⟨_, .mdVal⟩, ⟨_, .pc4⟩, ⟨_, .target⟩, ⟨_, .taken⟩, ⟨_, .jump⟩, ⟨_, .misaligned⟩, ⟨_, .npc⟩,
      ⟨_, .isByte⟩, ⟨_, .loadUart⟩, ⟨_, .storeUart⟩, ⟨_, .memFault⟩, ⟨_, .startLoad⟩, ⟨_, .store⟩, ⟨_, .half⟩,
      ⟨_, .word⟩, ⟨_, .loaded⟩, ⟨_, .trap⟩, ⟨_, .result⟩, ⟨_, .writeRd⟩, ⟨_, .uartValid⟩, ⟨_, .uartByte⟩]
   mems := ⟨_, _, .regs⟩ :: banks.map fun i => ⟨_, _, .bank i⟩

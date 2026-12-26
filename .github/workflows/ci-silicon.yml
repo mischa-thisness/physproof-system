@@ -70,7 +70,7 @@ jobs:
       - name: Checkout physproof-system
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the SKY130 filter compares with the commit before the push
+          fetch-depth: 0 # the SKY130 filter compares with the commit of the published manifest
           persist-credentials: false
 
       - name: Verify lean-toolchain parity & strict silicon/ diamond isolation (zero os/ dep)
@@ -80,29 +80,15 @@ jobs:
           python3 scripts/check_trust_surface.py --self-test
           python3 silicon/scripts/test_soc_loop.py
           python3 silicon/scripts/test_extract_sky130_ppls.py
+          python3 silicon/scripts/test_sky130_needed.py
           python3 scripts/test_lockstep.py
 
       - name: Detect RTL/EDA changes for SKY130A GDSII gating
         id: rtl-filter
-        working-directory: .
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "run_sky130=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Compare with the state before the whole push, or with the target branch of a pull request.
-          # Harden the design if that commit is unknown (new branch, forced push).
-          if [ "$EVENT_NAME" = "pull_request" ]; then BASE="HEAD^1"; else BASE="$PUSH_BEFORE"; fi
-          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-            echo "run_sky130=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BASE" HEAD -- silicon/rtl/ silicon/eda/ silicon/PhysProofSoC/RtlIr.lean integration/PhysProofSystem/EmitMain.lean silicon/scripts/extract_sky130_ppls.py; then
-            echo "run_sky130=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run_sky130=true" >> "$GITHUB_OUTPUT"
-          fi
+          PHYSPROOF_ENDPOINT: ${{ vars.PHYSPROOF_SYNC_URL || 'https://physproof.thisness.us' }}
+        run: python3 scripts/sky130_needed.py --event "$EVENT_NAME" --endpoint "$PHYSPROOF_ENDPOINT" --keep build/sky130_kept.json >> "$GITHUB_OUTPUT"
 
       - name: Install Open-Source Linux EDA (Verilator, Icarus Verilog, Yosys, Binaryen)
         run: |
@@ -119,19 +105,24 @@ jobs:
         with:
           workspaces: silicon/crates/soc-wasm
 
-      - name: Cache Lean 4 toolchain & diamond Lake build artifacts
+      # In a cache of its own, because all Lean jobs need the same 0.8 GB. GitHub deletes old caches above 10 GB in total.
+      - name: Cache Lean 4 toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      # ci-silicon.yml and ci-proofs.yml share this cache, so the paths must be the same and in the same order.
+      - name: Cache diamond Lake build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.elan
             isa/.lake
             os/.lake
             silicon/.lake
             integration/.lake
-          key: physproof-silicon-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
-          restore-keys: |
-            physproof-silicon-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'silicon/lakefile.toml', 'integration/lakefile.toml') }}-
-            physproof-silicon-${{ runner.os }}-
+          key: lake-system-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
+          restore-keys: lake-system-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
 
       - name: Install Lean 4 (elan) & bubblewrap (bwrap --unshare-net)
         run: |
@@ -163,7 +154,7 @@ jobs:
           python3 scripts/lockstep/lockstep.py faults
 
       # The theorem is about the Lean source of the core. This is about the Verilog that Lean prints from it.
-      - name: Run the Verilog of the RV64I core and the Lean model in lockstep
+      - name: Run the Verilog of the RV64IM core and the Lean model in lockstep
         working-directory: .
         run: |
           (cd silicon && bash ../scripts/run_bwrap_lake.sh lake build emit_core64)
@@ -195,7 +186,7 @@ jobs:
         run: |
           PHYSPROOF_ENDPOINT="${PHYSPROOF_ENDPOINT%/}"
           export PHYSPROOF_ENDPOINT
-          FLAGS="--out build/soc.json --require-eda"
+          FLAGS="--out build/soc.json --require-eda --sky130-from build/sky130_kept.json"
           if [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             if [ -n "$PHYSPROOF_LIVE_TOKEN" ]; then
               FLAGS="$FLAGS --stream"
@@ -278,19 +269,24 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      # `verify-silicon` saves this cache.
-      - name: Restore Lean 4 toolchain & Lake build artifacts
+      # In a cache of its own, because all Lean jobs need the same 0.8 GB. GitHub deletes old caches above 10 GB in total.
+      - name: Restore Lean 4 toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      # `verify-silicon` and ci-proofs.yml save this cache.
+      - name: Restore Lake build artifacts
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.elan
             isa/.lake
             os/.lake
             silicon/.lake
             integration/.lake
-          key: physproof-silicon-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
-          restore-keys: |
-            physproof-silicon-${{ runner.os }}-
+          key: lake-system-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean', 'silicon/lakefile.toml', 'silicon/PhysProofSoC/*.lean', 'integration/lakefile.toml', 'integration/PhysProofSystem/*.lean') }}
+          restore-keys: lake-system-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
 
       - name: Install Lean 4 (elan) & bubblewrap, and check that programs can run without network
         run: |

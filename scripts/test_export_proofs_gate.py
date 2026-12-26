@@ -661,7 +661,7 @@ class ArithmeticGateTests(unittest.TestCase):
         text = (SCRIPTS_DIR / "kernel_primitives.py").read_text(encoding="utf-8")
         self.assertEqual(
             hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            "bf11702099c8133f5a3e99d32c1e9578f6a5a61de5365b05beb30aa1c24dd9e1",
+            "6e4f7ceffdc9e1881135ebec80a309c79e4072dc8f77bc263befb5e0390fda50",
             "Change guards/kernel_primitives.py in physproof-forge, run its mutants there, then copy it here",
         )
 

@@ -53,7 +53,7 @@ theorem target_eq : val s .target = if val s .isJalr = 1#1 then
 theorem jump_result (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) {k : Kind} (f : Flags s k)
     (hk : k = .jal ∨ k = .jalr) {t : BitVec 64} (ht : val s .target = t) :
     Result s st (if jumpMisaligned t then trap3 st CAUSE_FETCH_MISALIGNED t
-      else { writeReg3 st ((s.reg .ir).extractLsb' 7 5) (st.pc + 4#64) with pc := t }) true := by
+      else { writeReg3 st ((s.reg .ir).extractLsb' 7 5) (st.pc + 4#64) with pc := t }) .quick := by
   cases hm : jumpMisaligned t
   · exact .went (went_jump h hr f hk rd_val ht hm) (hp.write _ _ _)
   · exact .trapped (jump_trapped h hp hr f (by rcases hk with rfl | rfl <;> simp) ht hm)
@@ -92,7 +92,7 @@ theorem noflip (b : Bool) : BitVec.ofBool b ^^^ 0#1 = BitVec.ofBool b := by case
 theorem branch_result (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .branch)
     {t : BitVec 64} (ht : val s .target = t) {take : Bool} (htk : val s .taken = BitVec.ofBool take) :
     Result s st (if take && jumpMisaligned t then trap3 st CAUSE_FETCH_MISALIGNED t
-      else { st with pc := if take then t else st.pc + 4#64 }) true := by
+      else { st with pc := if take then t else st.pc + 4#64 }) .quick := by
   cases hm : take && jumpMisaligned t
   · exact .went (went_branch h hr f ht htk hm) (hp.go _)
   · rw [Bool.and_eq_true] at hm
@@ -167,7 +167,7 @@ theorem load_wide (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st
       (∀ k : Fin 8, k.val ≤ n → val s' (.rbyte k) = st.mem (a + BitVec.ofNat 64 k.val)) → val s' .loaded = v) :
     Result s st (if inDramRange a (n + 1) then
         { writeReg3 st ((s.reg .ir).extractLsb' 7 5) v with pc := st.pc + 4#64 }
-      else trap3 st CAUSE_LOAD_FAULT a) true := by
+      else trap3 st CAUSE_LOAD_FAULT a) .quick := by
   subst ha
   cases hd : inDramRange (val s .addr) (n + 1)
   · exact .trapped (access_trapped h hp hr f (.inl ⟨rfl, rfl⟩) hn (by
@@ -183,7 +183,7 @@ theorem load_byte (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st
         { writeReg3 st ((s.reg .ir).extractLsb' 7 5) (if a == UART0_BASE + 5#64 then 0x60#64 else 0#64)
           with pc := st.pc + 4#64 }
       else if inDramRange a 1 then { writeReg3 st ((s.reg .ir).extractLsb' 7 5) v with pc := st.pc + 4#64 }
-      else trap3 st CAUSE_LOAD_FAULT a) true := by
+      else trap3 st CAUSE_LOAD_FAULT a) .quick := by
   subst ha
   cases hu : inUart (val s .addr)
   · cases hd : inDramRange (val s .addr) 1
@@ -211,22 +211,22 @@ theorem exec_load (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0000011#7) : R
     have f : Flags s .load := by flags [hop, h3, n1, n2, n3, n4, n5, n6]
     have hf3 : val s .f3 = _ := f3_val.trans h3
   case inl | inr.inr.inr.inr.inl =>
-    change Result s st (doLoad3 st _ _ _ 1 _) true
+    change Result s st (doLoad3 st _ _ _ 1 _) .quick
     rw [doLoad3_byte hp]
     refine load_byte h hp hr f (by rw [hf3]; rfl) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), z]; rfl
   case inr.inl | inr.inr.inr.inr.inr.inl =>
-    change Result s st (doLoad3 st _ _ _ 2 _) true
+    change Result s st (doLoad3 st _ _ _ 2 _) .quick
     rw [(doLoad3_wide hp _ _ _ _).1]
     refine load_wide h hp hr f (n := 1) (by rw [hf3]; rfl) (by decide) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), hk 1 (by decide), z]; rfl
   case inr.inr.inl | inr.inr.inr.inr.inr.inr.inl =>
-    change Result s st (doLoad3 st _ _ _ 4 _) true
+    change Result s st (doLoad3 st _ _ _ 4 _) .quick
     rw [(doLoad3_wide hp _ _ _ _).2.1]
     refine load_wide h hp hr f (n := 3) (by rw [hf3]; rfl) (by decide) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), hk 1 (by decide), hk 2 (by decide), hk 3 (by decide), z]; rfl
   case inr.inr.inr.inl =>
-    change Result s st (doLoad3 st _ _ _ 8 false) true
+    change Result s st (doLoad3 st _ _ _ 8 false) .quick
     rw [(doLoad3_wide hp _ _ _ _).2.2]
     refine load_wide h hp hr f (n := 7) (by rw [hf3]; rfl) (by decide) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), hk 1 (by decide), hk 2 (by decide), hk 3 (by decide), hk 4 (by decide),
@@ -281,7 +281,7 @@ theorem tx_refused (h : s.reg .phase = Phase.exec) {n : Nat} (hn : (sizeOf (val 
 theorem store_wide (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .store) {n : Nat}
     (hn : (sizeOf (val s .f3)).toNat = n) (hn0 : n ≠ 0) {a v : BitVec 64} (ha : val s .addr = a) (hv : s.reg .b = v) :
     Result s st (if inDramRange a (n + 1) then { st with mem := writeBytes st.mem a v n, pc := st.pc + 4#64 }
-      else trap3 st CAUSE_STORE_FAULT a) true := by
+      else trap3 st CAUSE_STORE_FAULT a) .quick := by
   subst ha hv
   cases hd : inDramRange (val s .addr) (n + 1)
   · have ha : allowed (val s .addr) n = false := by rw [allowed, hd, beq_eq_false_iff_ne.mpr hn0]; rfl
@@ -293,7 +293,7 @@ theorem store_byte (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s s
     Result s st (if inUart a then
         { st with uartTx := if a == UART0_BASE then st.uartTx ++ [v.extractLsb' 0 8] else st.uartTx, pc := st.pc + 4#64 }
       else if inDramRange a 1 then { st with mem := writeBytes st.mem a v 0, pc := st.pc + 4#64 }
-      else trap3 st CAUSE_STORE_FAULT a) true := by
+      else trap3 st CAUSE_STORE_FAULT a) .quick := by
   subst ha hv
   cases hu : inUart (val s .addr)
   · cases hd : inDramRange (val s .addr) 1
@@ -320,16 +320,16 @@ theorem exec_store_op (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0100011#7)
   all_goals
     have f : Flags s .store := by flags [hop, h3, n1, n2, n3, n4, n5, n6]
     have hf3 : val s .f3 = _ := f3_val.trans h3
-  · change Result s st (doStore3 st _ _ _ 1) true
+  · change Result s st (doStore3 st _ _ _ 1) .quick
     rw [doStore3_byte hp]
     exact store_byte h hp hr f (by rw [hf3]; rfl) (addr f) hb
-  · change Result s st (doStore3 st _ _ _ 2) true
+  · change Result s st (doStore3 st _ _ _ 2) .quick
     rw [(doStore3_wide hp _ _ _).1]
     exact store_wide h hp hr f (n := 1) (by rw [hf3]; rfl) (by decide) (addr f) hb
-  · change Result s st (doStore3 st _ _ _ 4) true
+  · change Result s st (doStore3 st _ _ _ 4) .quick
     rw [(doStore3_wide hp _ _ _).2.1]
     exact store_wide h hp hr f (n := 3) (by rw [hf3]; rfl) (by decide) (addr f) hb
-  · change Result s st (doStore3 st _ _ _ 8) true
+  · change Result s st (doStore3 st _ _ _ 8) .quick
     rw [(doStore3_wide hp _ _ _).2.2]
     exact store_wide h hp hr f (n := 7) (by rw [hf3]; rfl) (by decide) (addr f) hb
 
@@ -337,8 +337,11 @@ theorem exec_store_op (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0100011#7)
 
 /-- `Flags` for one particular word. -/
 macro "flags_of" c:ident : tactic =>
-  `(tactic| (constructor <;> (rw [val_eq]; simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val, csr_val,
-      priv_val, mul_val, $c:ident]; try decide)))
+  `(tactic| (
+    constructor <;> (
+      rw [val_eq]
+      simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val, csr_val, priv_val, $c:ident]
+      try decide)))
 
 theorem exec_fence (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0001111#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r

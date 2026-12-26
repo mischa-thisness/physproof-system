@@ -17,7 +17,7 @@ No look at a file can tell whether the kernel itself works. `check_build` tests 
 a build that loses count of its variables.
 
 `kernel_primitives.py` is an unchanged copy of `guards/kernel_primitives.py` in `physproof-forge` (commit
-63426e5), where its tests and mutants are. Change it there first.
+13a8dbd), where its tests and mutants are. Change it there first.
 """
 from __future__ import annotations
 
