@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The phase `trapped` is now `trap` and lasts one cycle.
   - With the same Yosys 0.72, the core grows from about 4,800 to 7,000 LUT4 and from 370 to 1,700 flip-flops of an ECP5. It has not run on an FPGA.
 - **`silicon/scripts/core_lockstep.py` (2026-12-26):** compares the control registers and the mode after every instruction and goes on after an exception. The random programs have a handler and access the CSRs. New programs read all 4,096 CSR numbers and write 17 values to each CSR in six ways. `--faults` plants 13 more mistakes, 23 in all, and the test finds each one.
+- **`silicon/scripts/core_wasm.py` (2026-12-26):** clang now optimizes for speed. The version for the browser runs 2.5 times as many cycles per second as with `-Os`, and its file is smaller.
 
 ### Added (the processor multiplies and divides)
 - **M extension in `Core64` (`silicon/PhysProofSoC/{MulDiv,Core64MulDiv}.lean` and the other `Core64*.lean`, 2026-12-26):**
