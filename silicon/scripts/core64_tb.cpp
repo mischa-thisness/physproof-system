@@ -1,0 +1,157 @@
+// Runs programs on the Verilog of `PhysProofSoC.Core64` with Verilator and prints one line per instruction, in the format of
+// `scripts/lockstep/README.md`. `core_lockstep.py` builds and uses it.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+
+#include "Vpp_rv64i_core.h"
+#include "Vpp_rv64i_core___024root.h"
+
+namespace {
+constexpr uint64_t DRAM = 0x80000000;
+constexpr int DWORDS = 8192;
+enum Phase { FETCH, DECODE, EXEC, MEM, HALTED, TRAPPED, UNSUPPORTED };
+constexpr int MAX_CYCLES = 4;  // of one instruction
+
+struct Core {
+  std::unique_ptr<Vpp_rv64i_core> top = std::make_unique<Vpp_rv64i_core>();
+  uint64_t cycles = 0;
+
+  uint8_t* bank(int i) {
+    auto* r = top->rootp;
+    uint8_t* banks[] = {&r->pp_rv64i_core__DOT__bank0[0], &r->pp_rv64i_core__DOT__bank1[0], &r->pp_rv64i_core__DOT__bank2[0],
+                        &r->pp_rv64i_core__DOT__bank3[0], &r->pp_rv64i_core__DOT__bank4[0], &r->pp_rv64i_core__DOT__bank5[0],
+                        &r->pp_rv64i_core__DOT__bank6[0], &r->pp_rv64i_core__DOT__bank7[0]};
+    return banks[i];
+  }
+  uint64_t* regs() { return &top->rootp->pp_rv64i_core__DOT__regs[0]; }
+  uint64_t dword(int row) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v |= uint64_t(bank(i)[row]) << 8 * i;
+    return v;
+  }
+  void clock() {
+    top->clk = 0;
+    top->eval();
+    top->clk = 1;
+    top->eval();
+    cycles++;
+  }
+  /** Makes the outputs of the present cycle valid. */
+  void settle() {
+    top->clk = 0;
+    top->eval();
+  }
+};
+
+void run(Core& core, const std::string& name, long steps, const uint8_t* image) {
+  for (int i = 0; i < DWORDS * 8; i++) core.bank(i % 8)[i / 8] = image[i];
+  std::memset(core.regs(), 0, 32 * 8);
+  core.top->rst = 1;
+  core.clock();
+  core.top->rst = 0;
+  core.settle();
+  std::printf("program %s\n", name.c_str());
+  const char* result = "limit";
+  const uint64_t start = core.cycles;
+  auto* r = core.top->rootp;
+  for (long n = 0; n < steps; n++) {
+    const uint64_t pc = core.top->pc_o;
+    uint64_t before[32];
+    std::memcpy(before, core.regs(), sizeof before);
+    std::string changes;
+    char text[64];
+    int first = 0, second = 0;
+    uint64_t old[2];
+    bool stored = false, fetched = false;
+    uint32_t word = 0;
+    int cycle = 0;
+    do {
+      if (core.top->phase_o == EXEC) {
+        fetched = true;
+        word = r->pp_rv64i_core__DOT__ir;
+      }
+      if (core.top->uart_valid) {
+        std::snprintf(text, sizeof text, " uart=%x", core.top->uart_byte);
+        changes += text;
+      }
+      if (r->pp_rv64i_core__DOT__store) {
+        stored = true;
+        first = (r->pp_rv64i_core__DOT__addr - DRAM) / 8;
+        second = (r->pp_rv64i_core__DOT__last - DRAM) / 8;
+        old[0] = core.dword(first);
+        old[1] = core.dword(second);
+      }
+      core.clock();
+      core.settle();
+      if (++cycle > MAX_CYCLES) {
+        std::printf("end stuck\n");
+        return;
+      }
+    } while (core.top->phase_o != FETCH && core.top->phase_o < HALTED);
+    const int phase = core.top->phase_o;
+    if (phase == UNSUPPORTED) {
+      std::printf("unsupported %llx %08x\n", (unsigned long long)pc, word);
+      result = "unsupported";
+      break;
+    }
+    if (fetched) std::printf("%llx %08x 3", (unsigned long long)pc, word);
+    else std::printf("%llx - 3", (unsigned long long)pc);
+    if (phase == TRAPPED) std::printf(" trap=%d:%llx", core.top->cause_o, (unsigned long long)core.top->tval_o);
+    else if (core.top->pc_o != pc + 4) std::printf(" pc=%llx", (unsigned long long)core.top->pc_o);
+    for (int i = 0; i < 32; i++)
+      if (core.regs()[i] != before[i]) std::printf(" x%d=%llx", i, (unsigned long long)core.regs()[i]);
+    if (stored) {
+      if (core.dword(first) != old[0]) std::printf(" [%llx]=%llx", DRAM + 8ull * first, (unsigned long long)core.dword(first));
+      if (second != first && core.dword(second) != old[1])
+        std::printf(" [%llx]=%llx", DRAM + 8ull * second, (unsigned long long)core.dword(second));
+    }
+    std::printf("%s\n", changes.c_str());
+    if (phase >= HALTED) {
+      result = phase == HALTED ? "halt" : "trap";
+      // A stopped processor must stay as it is.
+      const uint64_t at = core.top->pc_o;
+      for (int i = 0; i < 3; i++) core.clock();
+      core.settle();
+      if (core.top->phase_o != phase || core.top->pc_o != at) result = "not-stopped";
+      break;
+    }
+  }
+  std::printf("end %s cycles=%llu\n", result, (unsigned long long)(core.cycles - start));
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 2) return 2;
+  std::ifstream file(argv[1]);
+  if (!file) return 2;
+  std::puts("# lockstep trace 1 core64");
+  Core core;
+  auto image = std::make_unique<uint8_t[]>(DWORDS * 8);
+  std::string line, name;
+  long steps = 0;
+  while (std::getline(file, line)) {
+    std::istringstream words(line);
+    std::string first;
+    if (!(words >> first) || first[0] == '#') continue;
+    if (first == "program") {
+      if (!name.empty()) run(core, name, steps, image.get());
+      words >> name >> steps;
+      std::memset(image.get(), 0, DWORDS * 8);
+      continue;
+    }
+    uint64_t address = std::stoull(first.substr(1), nullptr, 16) - DRAM;
+    for (std::string word; words >> word; address += 4) {
+      if (address + 4 > DWORDS * 8) return 2;
+      const uint32_t w = std::stoul(word, nullptr, 16);
+      std::memcpy(image.get() + address, &w, 4);
+    }
+  }
+  if (!name.empty()) run(core, name, steps, image.get());
+  return 0;
+}

@@ -2,7 +2,7 @@
 version: v0.4
 project:
   name: physproof-soc
-  description: "Zero-Mathlib Lean 4 proofs about a cycle-accurate model of a 4-phase RISC-V SoC core (Sv39, 8 PMP entries, gated secret vault, custom-0 opcodes, erasure counters), about a typed RTL IR from which five Verilog-2005 tiles are printed, and about a switch-level CMOS model. The core refines the ISA model of PhysProofISA for the instructions that both have. No Verilog of the core exists; six further Verilog modules are hand-written."
+  description: "Zero-Mathlib Lean 4 proofs about a cycle-accurate model of a 4-phase RISC-V SoC core (Sv39, 8 PMP entries, gated secret vault, custom-0 opcodes, erasure counters), about a typed RTL IR from which five Verilog-2005 tiles are printed, and about a switch-level CMOS model, and about a small RV64I core whose Verilog is printed from Lean (Core64). The 4-phase core refines the ISA model of PhysProofISA for the instructions that both have. No Verilog of that core exists; six further Verilog modules are hand-written."
   authors: [Mischa]
   responsible_maintainers: [Mischa]
   license: MIT
