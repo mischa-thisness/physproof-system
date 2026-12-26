@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the processor multiplies and divides)
+- **M extension in `Core64` (`silicon/PhysProofSoC/{MulDiv,Core64MulDiv}.lean` and the other `Core64*.lean`, 2026-12-26):**
+  - The core now has all 13 instructions of the M extension. One unit does one bit per cycle on absolute values and then puts the sign back.
+  - `MulDiv.compute_eq` proves the arithmetic for all operands, also for a division by zero and for the overflow of a signed division. `core64_correct` covers programs with these instructions.
+  - `core_step` says that an instruction of the M extension always takes 68 cycles, and that no other instruction does. The time therefore says nothing about the operands.
+  - The core still stops before CSR instructions, `mret`, `sret` and `sfence.vma`.
+  - With the same Yosys 0.72, the core grows from about 3,900 to 4,800 LUT4, from 360 to 510 carry cells and from 300 to 370 flip-flops of an ECP5. It has not run on an FPGA.
+- **The Verilog module is now called `pp_rv64im_core` (`silicon/rtl/pp_rv64im_core.v`, formerly `pp_rv64i_core.v`).** The numbers of the phases from `halted` on are one higher than before.
+- **`silicon/scripts/core_lockstep.py` (2026-12-26):** the random programs multiply and divide, and a new program tries each of the 13 instructions with all 289 pairs of 17 corner values. `--faults` plants four mistakes in the new unit, ten in all, and the test finds each one. The version for the browser can now show wires of more than 64 bits (`core_signal_high`).
+
 ### Fixed (the `Q4.11` multiplier was unsigned)
 - **`pp_q411_mul16` (`silicon/PhysProofSoC/RtlIr.lean`, `silicon/PhysProofSoC/Q411Ir.lean`, `integration/PhysProofSystem/EmitMain.lean`, `silicon/rtl/physproof_soc.v` — 2026-12-26):**
   - The multiplier in front of the `SOC-015` accumulator extended its signed 16-bit operands with zeros. For `-1 * 1` it gave `65535`, and in a simulation nearly every product with a negative factor was wrong. The module was hand-written text, and no test multiplied with it.

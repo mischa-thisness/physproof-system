@@ -210,7 +210,7 @@ CHECKS: list[Check] = [
     ),
     Check(
         "core64",
-        "the printed Verilog of the RV64I core and the instruction model agree step by step",
+        "the printed Verilog of the RV64IM core and the instruction model agree step by step",
         (py("silicon/scripts/core_lockstep.py"), py("silicon/scripts/core_lockstep.py", "--faults")),
         needs=("lake", "verilator"),
         after=("lean-silicon",),

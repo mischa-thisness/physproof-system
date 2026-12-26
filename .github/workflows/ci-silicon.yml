@@ -168,7 +168,7 @@ jobs:
           python3 scripts/lockstep/lockstep.py faults
 
       # The theorem is about the Lean source of the core. This is about the Verilog that Lean prints from it.
-      - name: Run the Verilog of the RV64I core and the Lean model in lockstep
+      - name: Run the Verilog of the RV64IM core and the Lean model in lockstep
         working-directory: .
         run: |
           (cd silicon && bash ../scripts/run_bwrap_lake.sh lake build emit_core64)

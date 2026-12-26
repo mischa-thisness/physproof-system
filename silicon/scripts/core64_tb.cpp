@@ -9,27 +9,27 @@
 #include <sstream>
 #include <string>
 
-#include "Vpp_rv64i_core.h"
-#include "Vpp_rv64i_core___024root.h"
+#include "Vpp_rv64im_core.h"
+#include "Vpp_rv64im_core___024root.h"
 
 namespace {
 constexpr uint64_t DRAM = 0x80000000;
 constexpr int DWORDS = 8192;
-enum Phase { FETCH, DECODE, EXEC, MEM, HALTED, TRAPPED, UNSUPPORTED };
-constexpr int MAX_CYCLES = 4;  // of one instruction
+enum Phase { FETCH, DECODE, EXEC, MEM, MULDIV, HALTED, TRAPPED, UNSUPPORTED };
+constexpr int MAX_CYCLES = 68;  // of one instruction; between 4 and this there is nothing
 
 struct Core {
-  std::unique_ptr<Vpp_rv64i_core> top = std::make_unique<Vpp_rv64i_core>();
+  std::unique_ptr<Vpp_rv64im_core> top = std::make_unique<Vpp_rv64im_core>();
   uint64_t cycles = 0;
 
   uint8_t* bank(int i) {
     auto* r = top->rootp;
-    uint8_t* banks[] = {&r->pp_rv64i_core__DOT__bank0[0], &r->pp_rv64i_core__DOT__bank1[0], &r->pp_rv64i_core__DOT__bank2[0],
-                        &r->pp_rv64i_core__DOT__bank3[0], &r->pp_rv64i_core__DOT__bank4[0], &r->pp_rv64i_core__DOT__bank5[0],
-                        &r->pp_rv64i_core__DOT__bank6[0], &r->pp_rv64i_core__DOT__bank7[0]};
+    uint8_t* banks[] = {&r->pp_rv64im_core__DOT__bank0[0], &r->pp_rv64im_core__DOT__bank1[0], &r->pp_rv64im_core__DOT__bank2[0],
+                        &r->pp_rv64im_core__DOT__bank3[0], &r->pp_rv64im_core__DOT__bank4[0], &r->pp_rv64im_core__DOT__bank5[0],
+                        &r->pp_rv64im_core__DOT__bank6[0], &r->pp_rv64im_core__DOT__bank7[0]};
     return banks[i];
   }
-  uint64_t* regs() { return &top->rootp->pp_rv64i_core__DOT__regs[0]; }
+  uint64_t* regs() { return &top->rootp->pp_rv64im_core__DOT__regs[0]; }
   uint64_t dword(int row) {
     uint64_t v = 0;
     for (int i = 0; i < 8; i++) v |= uint64_t(bank(i)[row]) << 8 * i;
@@ -74,16 +74,16 @@ void run(Core& core, const std::string& name, long steps, const uint8_t* image) 
     do {
       if (core.top->phase_o == EXEC) {
         fetched = true;
-        word = r->pp_rv64i_core__DOT__ir;
+        word = r->pp_rv64im_core__DOT__ir;
       }
       if (core.top->uart_valid) {
         std::snprintf(text, sizeof text, " uart=%x", core.top->uart_byte);
         changes += text;
       }
-      if (r->pp_rv64i_core__DOT__store) {
+      if (r->pp_rv64im_core__DOT__store) {
         stored = true;
-        first = (r->pp_rv64i_core__DOT__addr - DRAM) / 8;
-        second = (r->pp_rv64i_core__DOT__last - DRAM) / 8;
+        first = (r->pp_rv64im_core__DOT__addr - DRAM) / 8;
+        second = (r->pp_rv64im_core__DOT__last - DRAM) / 8;
         old[0] = core.dword(first);
         old[1] = core.dword(second);
       }
@@ -94,6 +94,10 @@ void run(Core& core, const std::string& name, long steps, const uint8_t* image) 
         return;
       }
     } while (core.top->phase_o != FETCH && core.top->phase_o < HALTED);
+    if (cycle > 4 && cycle != MAX_CYCLES) {
+      std::printf("end stuck\n");
+      return;
+    }
     const int phase = core.top->phase_o;
     if (phase == UNSUPPORTED) {
       std::printf("unsupported %llx %08x\n", (unsigned long long)pc, word);

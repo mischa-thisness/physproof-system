@@ -55,7 +55,7 @@ Trained controllers already ship as RV64 payloads, with closed-loop theorems abo
 3. **Keys:** load them through pins, only if a tapeout is planned. They are constants now.
 4. **Netlist:** compare the SKY130 netlist with the RTL, not only a generic synthesis.
 5. **Layout sweep:** clock, synthesis strategy and density with LibreLane.
-6. **Extend the RV64I core.** `Core64.lean` is a processor with printed Verilog and a proof that it follows `stepStage3`. The next steps, each with its part of the proof: the M extension in several cycles, CSRs and traps, then PMP. With them it could run the kernel images. The core with Sv39 and the vault (`SocCore`) still exists only as a Lean model.
+6. **Extend the RV64IM core.** `Core64.lean` is a processor with printed Verilog and a proof that it follows `stepStage3`. The next steps, each with its part of the proof: CSRs and traps, then PMP. With them it could run the kernel images. The core with Sv39 and the vault (`SocCore`) still exists only as a Lean model.
 7. **A verified printer:** give the printed subset of Verilog a meaning in Lean and prove that `Module.verilog` keeps it. Now only `core_lockstep.py` tests the printer.
 
 ## 8. Refine the official model

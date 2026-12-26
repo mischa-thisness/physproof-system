@@ -4,7 +4,7 @@
     python3 silicon/scripts/core_wasm.py OUT.wasm            then compare it with the ISA model:
     python3 silicon/scripts/core_lockstep.py --wasm OUT.wasm
 
-Yosys translates `rtl/pp_rv64i_core.v` to C++ (`write_cxxrtl`), and clang compiles that with `browser/core64_wasm.cc`. Neither
+Yosys translates `rtl/pp_rv64im_core.v` to C++ (`write_cxxrtl`), and clang compiles that with `browser/core64_wasm.cc`. Neither
 tool is verified. OUT.json gets the hashes of the Verilog and of the result and the versions of the tools.
 Needs the Python package `yowasp-yosys` (the version below), `clang`, `lld` and the WASI libraries (Debian and Ubuntu:
 `wasi-libc libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32`). The Yosys 0.33 of Ubuntu 24.04 is too old: its C++ library
@@ -26,7 +26,7 @@ from pathlib import Path
 import yowasp_yosys
 
 SILICON = Path(__file__).resolve().parent.parent
-RTL = SILICON / "rtl" / "pp_rv64i_core.v"
+RTL = SILICON / "rtl" / "pp_rv64im_core.v"
 YOWASP = "0.72.0.0.post1310"
 
 
@@ -39,7 +39,7 @@ def main() -> None:
     runtime = resources.files(yowasp_yosys) / "share" / "include" / "backends" / "cxxrtl" / "runtime"
     with tempfile.TemporaryDirectory() as folder:
         # Relative names, so that the result doesn't depend on where the repository is.
-        script = "read_verilog core.v; hierarchy -check -top pp_rv64i_core; write_cxxrtl -header core64_cxxrtl.cc"
+        script = "read_verilog core.v; hierarchy -check -top pp_rv64im_core; write_cxxrtl -header core64_cxxrtl.cc"
         (Path(folder) / "core.v").write_bytes(RTL.read_bytes())
         with contextlib.chdir(folder):
             if yowasp_yosys.run_yosys(["-q", "-p", script]):
