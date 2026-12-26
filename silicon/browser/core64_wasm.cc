@@ -101,6 +101,23 @@ EXPORT(core_regs) const void* core_regs() { return &core.memory_p_regs[0]; }
 EXPORT(core_reg) uint64_t core_reg(uint32_t i) { return core.memory_p_regs[i & 31].get<uint64_t>(); }
 EXPORT(core_set_reg) void core_set_reg(uint32_t i, uint64_t value) { core.memory_p_regs[i & 31].set<uint64_t>(value); }
 
+/**
+ * Address of the control registers, as they are now: numbers of 64 bits in the order of the list below. The last one is the
+ * privilege mode. Every call writes them anew.
+ */
+EXPORT(core_csrs) const void* core_csrs() {
+  static uint64_t values[26];
+  uint64_t* next = values;
+  for (const auto* csr : {&core.p_mstatus,  &core.p_mtvec,    &core.p_mepc,     &core.p_mcause,   &core.p_mtval,    &core.p_mscratch,
+                          &core.p_mcycle,   &core.p_minstret, &core.p_menvcfg,  &core.p_satp,     &core.p_pmpcfg0,  &core.p_pmpaddr0,
+                          &core.p_pmpaddr1, &core.p_pmpaddr2, &core.p_pmpaddr3, &core.p_pmpaddr4, &core.p_pmpaddr5, &core.p_pmpaddr6,
+                          &core.p_pmpaddr7, &core.p_stvec,    &core.p_sscratch, &core.p_sepc,     &core.p_scause,   &core.p_stval,
+                          &core.p_senvcfg})
+    *next++ = csr->get<uint64_t>();
+  *next = core.p_priv.get<uint8_t>();
+  return values;
+}
+
 /** How many wires there are. Call this before the other functions about wires, which take a number below it. */
 EXPORT(core_signals) uint32_t core_signals() {
   if (signals_found) return signals_found;
