@@ -45,7 +45,7 @@ def main() -> None:
             if yowasp_yosys.run_yosys(["-q", "-p", script]):
                 sys.exit("Yosys failed")
         subprocess.run(
-            ["clang++-18", "--target=wasm32-wasi", "-mexec-model=reactor", "-std=c++17", "-Os", "-fno-exceptions", "-w", "-I.",
+            ["clang++-18", "--target=wasm32-wasi", "-mexec-model=reactor", "-std=c++17", "-O2", "-fno-exceptions", "-w", "-I.",
              f"-I{runtime}", str(SILICON / "browser" / "core64_wasm.cc"), "core64_cxxrtl.cc", "-Wl,--strip-all", "-o", str(out)],
             cwd=folder, check=True)  # fmt: skip
     wasm = out.read_bytes()

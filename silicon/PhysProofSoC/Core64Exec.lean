@@ -1,4 +1,4 @@
-import PhysProofSoC.Core64Arith
+import PhysProofSoC.Core64Csr
 
 /-!
 # PhysProofSoC.Core64Exec — the phase `exec` agrees with the model for every word
@@ -25,7 +25,7 @@ theorem exec_lui (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0110111#7) : Ru
   unfold decodeStage3 decode
   simp only [hop, n1, n2, n3, n5, BitVec.reduceBEq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   have f : Flags s .lui := by flags [hop, n1, n2, n3, n4, n5, n6]
-  exact compute_result h hp hr f (by decide) rfl (by rw [result_eq h, f.lui, immUx_eq]; rfl)
+  exact compute_result h hp hr f (by decide) rfl (by rw [result_eq h f (by decide), f.lui, immUx_eq]; rfl)
 
 theorem exec_auipc (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0010111#7) : Runs s st (decodeStage3 w) := by
   obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
@@ -33,7 +33,7 @@ theorem exec_auipc (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0010111#7) : 
   unfold decodeStage3 decode
   simp only [hop, n1, n2, n3, n5, BitVec.reduceBEq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   have f : Flags s .auipc := by flags [hop, n1, n2, n3, n4, n5, n6]
-  exact compute_result h hp hr f (by decide) rfl (by rw [result_eq h, f.lui, f.auipc, immUx_eq, hr.pc]; rfl)
+  exact compute_result h hp hr f (by decide) rfl (by rw [result_eq h f (by decide), f.lui, f.auipc, immUx_eq, hr.pc]; rfl)
 
 theorem target_eq : val s .target = if val s .isJalr = 1#1 then
       (s.reg .a + ((s.reg .ir).extractLsb' 20 12).signExtend 64) &&& ~~~1#64
@@ -50,13 +50,13 @@ theorem target_eq : val s .target = if val s .isJalr = 1#1 then
     s.reg .pc + (if val s .isJal = 1#1 then (val s .immJ).signExtend 64 else (val s .immB).signExtend 64)) = _
   rw [val_eq s .immI, val_eq s .immJ, val_eq s .immB]; rfl
 
-theorem jump_result (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) {k : Kind} (f : Flags s k)
+theorem jump_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) {k : Kind} (f : Flags s k)
     (hk : k = .jal ∨ k = .jalr) {t : BitVec 64} (ht : val s .target = t) :
     Result s st (if jumpMisaligned t then trap3 st CAUSE_FETCH_MISALIGNED t
       else { writeReg3 st ((s.reg .ir).extractLsb' 7 5) (st.pc + 4#64) with pc := t }) .quick := by
   cases hm : jumpMisaligned t
-  · exact .went (went_jump h hr f hk rd_val ht hm) (hp.write _ _ _)
-  · exact .trapped (jump_trapped h hp hr f (by rcases hk with rfl | rfl <;> simp) ht hm)
+  · exact .went (went_jump h hr f hk rd_val ht hm) (runs_write hp _ _ _)
+  · exact .trapped (jump_trapped h hr f (by rcases hk with rfl | rfl <;> simp) ht hm)
       (tx_nil h f (by rcases hk with rfl | rfl <;> decide))
 
 theorem exec_jal (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b1101111#7) : Runs s st (decodeStage3 w) := by
@@ -89,14 +89,14 @@ theorem taken_eq : val s .taken = (if (val s .f3).extractLsb' 2 1 = 1#1 then
 theorem flip (b : Bool) : BitVec.ofBool b ^^^ 1#1 = BitVec.ofBool (!b) := by cases b <;> rfl
 theorem noflip (b : Bool) : BitVec.ofBool b ^^^ 0#1 = BitVec.ofBool b := by cases b <;> rfl
 
-theorem branch_result (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .branch)
+theorem branch_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .branch)
     {t : BitVec 64} (ht : val s .target = t) {take : Bool} (htk : val s .taken = BitVec.ofBool take) :
     Result s st (if take && jumpMisaligned t then trap3 st CAUSE_FETCH_MISALIGNED t
       else { st with pc := if take then t else st.pc + 4#64 }) .quick := by
   cases hm : take && jumpMisaligned t
-  · exact .went (went_branch h hr f ht htk hm) (hp.go _)
+  · exact .went (went_branch h hr f ht htk hm) hp
   · rw [Bool.and_eq_true] at hm
-    exact .trapped (jump_trapped h hp hr f (.inr (.inr ⟨rfl, by rw [htk, hm.1]; rfl⟩)) ht hm.2) (tx_nil h f (by decide))
+    exact .trapped (jump_trapped h hr f (.inr (.inr ⟨rfl, by rw [htk, hm.1]; rfl⟩)) ht hm.2) (tx_nil h f (by decide))
 
 theorem exec_branch (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b1100011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
@@ -161,7 +161,7 @@ theorem loaded_eq : val s .loaded = match val s .f3 with
   revert x
   apply fin8_eta <;> rfl
 
-theorem load_wide (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .load) {n : Nat}
+theorem load_wide (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .load) {n : Nat}
     (hn : (sizeOf (val s .f3)).toNat = n) (hn0 : n ≠ 0) {a v : BitVec 64} (ha : val s .addr = a)
     (hv : ∀ s' : State R M, val s' .f3 = val s .f3 →
       (∀ k : Fin 8, k.val ≤ n → val s' (.rbyte k) = st.mem (a + BitVec.ofNat 64 k.val)) → val s' .loaded = v) :
@@ -170,12 +170,12 @@ theorem load_wide (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st
       else trap3 st CAUSE_LOAD_FAULT a) .quick := by
   subst ha
   cases hd : inDramRange (val s .addr) (n + 1)
-  · exact .trapped (access_trapped h hp hr f (.inl ⟨rfl, rfl⟩) hn (by
+  · exact .trapped (access_trapped h hr f (.inl ⟨rfl, rfl⟩) hn (by
       rw [allowed, hd, beq_eq_false_iff_ne.mpr hn0]; rfl)) (tx_nil h f (by decide))
   · obtain ⟨h1, h2, h3, h4, h5⟩ := went_load h hr f hn hd rd_val hv
-    exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (hp.write _ _ _)
+    exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (runs_write hp _ _ _)
 
-theorem load_byte (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .load)
+theorem load_byte (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .load)
     (hn : (sizeOf (val s .f3)).toNat = 0) {a v : BitVec 64} (ha : val s .addr = a)
     (hv : ∀ s' : State R M, val s' .f3 = val s .f3 →
       (∀ k : Fin 8, k.val ≤ 0 → val s' (.rbyte k) = st.mem (a + BitVec.ofNat 64 k.val)) → val s' .loaded = v) :
@@ -187,14 +187,14 @@ theorem load_byte (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st
   subst ha
   cases hu : inUart (val s .addr)
   · cases hd : inDramRange (val s .addr) 1
-    · exact .trapped (access_trapped h hp hr f (.inl ⟨rfl, rfl⟩) hn (by rw [allowed, hd, hu]; rfl)) (tx_nil h f (by decide))
+    · exact .trapped (access_trapped h hr f (.inl ⟨rfl, rfl⟩) hn (by rw [allowed, hd, hu]; rfl)) (tx_nil h f (by decide))
     · obtain ⟨h1, h2, h3, h4, h5⟩ := went_load h hr f hn hd rd_val hv
-      exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (hp.write _ _ _)
-  · exact .went (went_load_uart h hr f hn hu rd_val) (hp.write _ _ _)
+      exact .loaded h1 h2 h3 h4 h5 (writeReg3_uart _ _ _) (runs_write hp _ _ _)
+  · exact .went (went_load_uart h hr f hn hu rd_val) (runs_write hp _ _ _)
 
 theorem exec_load (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0000011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
-  obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  obtain ⟨h, hp, hr, rfl, ha, hb, hq⟩ := r
   obtain ⟨n1, n2, n3, n4, n5, n6⟩ := not_system hop (by decide)
   unfold decodeStage3 decode
   simp only [hop, n1, n2, n3, n5, BitVec.reduceBEq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -212,22 +212,22 @@ theorem exec_load (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0000011#7) : R
     have hf3 : val s .f3 = _ := f3_val.trans h3
   case inl | inr.inr.inr.inr.inl =>
     change Result s st (doLoad3 st _ _ _ 1 _) .quick
-    rw [doLoad3_byte hp]
+    rw [doLoad3_byte hq]
     refine load_byte h hp hr f (by rw [hf3]; rfl) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), z]; rfl
   case inr.inl | inr.inr.inr.inr.inr.inl =>
     change Result s st (doLoad3 st _ _ _ 2 _) .quick
-    rw [(doLoad3_wide hp _ _ _ _).1]
+    rw [(doLoad3_wide hq _ _ _ _).1]
     refine load_wide h hp hr f (n := 1) (by rw [hf3]; rfl) (by decide) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), hk 1 (by decide), z]; rfl
   case inr.inr.inl | inr.inr.inr.inr.inr.inr.inl =>
     change Result s st (doLoad3 st _ _ _ 4 _) .quick
-    rw [(doLoad3_wide hp _ _ _ _).2.1]
+    rw [(doLoad3_wide hq _ _ _ _).2.1]
     refine load_wide h hp hr f (n := 3) (by rw [hf3]; rfl) (by decide) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), hk 1 (by decide), hk 2 (by decide), hk 3 (by decide), z]; rfl
   case inr.inr.inr.inl =>
     change Result s st (doLoad3 st _ _ _ 8 false) .quick
-    rw [(doLoad3_wide hp _ _ _ _).2.2]
+    rw [(doLoad3_wide hq _ _ _ _).2.2]
     refine load_wide h hp hr f (n := 7) (by rw [hf3]; rfl) (by decide) (addr f) fun s' e hk => ?_
     rw [loaded_eq, e, hf3, hk 0 (by decide), hk 1 (by decide), hk 2 (by decide), hk 3 (by decide), hk 4 (by decide),
       hk 5 (by decide), hk 6 (by decide), hk 7 (by decide), z]; rfl
@@ -278,17 +278,17 @@ theorem tx_refused (h : s.reg .phase = Phase.exec) {n : Nat} (hn : (sizeOf (val 
     revert a b c d; decide
   rw [tx, hu]; rfl
 
-theorem store_wide (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .store) {n : Nat}
+theorem store_wide (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .store) {n : Nat}
     (hn : (sizeOf (val s .f3)).toNat = n) (hn0 : n ≠ 0) {a v : BitVec 64} (ha : val s .addr = a) (hv : s.reg .b = v) :
     Result s st (if inDramRange a (n + 1) then { st with mem := writeBytes st.mem a v n, pc := st.pc + 4#64 }
       else trap3 st CAUSE_STORE_FAULT a) .quick := by
   subst ha hv
   cases hd : inDramRange (val s .addr) (n + 1)
   · have ha : allowed (val s .addr) n = false := by rw [allowed, hd, beq_eq_false_iff_ne.mpr hn0]; rfl
-    exact .trapped (access_trapped h hp hr f (.inr ⟨rfl, rfl⟩) hn ha) (tx_refused h hn ha)
-  · exact .went (went_store h hr f hn hd) ⟨hp.priv, hp.pmp, hp.mprv, hp.mtvec, hp.runs⟩
+    exact .trapped (access_trapped h hr f (.inr ⟨rfl, rfl⟩) hn ha) (tx_refused h hn ha)
+  · exact .went (went_store h hr f hn hd) hp
 
-theorem store_byte (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s st) (f : Flags s .store)
+theorem store_byte (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .store)
     (hn : (sizeOf (val s .f3)).toNat = 0) {a v : BitVec 64} (ha : val s .addr = a) (hv : s.reg .b = v) :
     Result s st (if inUart a then
         { st with uartTx := if a == UART0_BASE then st.uartTx ++ [v.extractLsb' 0 8] else st.uartTx, pc := st.pc + 4#64 }
@@ -298,13 +298,13 @@ theorem store_byte (h : s.reg .phase = Phase.exec) (hp : Plain st) (hr : Rel s s
   cases hu : inUart (val s .addr)
   · cases hd : inDramRange (val s .addr) 1
     · have ha : allowed (val s .addr) 0 = false := by rw [allowed, hd, hu]; rfl
-      exact .trapped (access_trapped h hp hr f (.inr ⟨rfl, rfl⟩) hn ha) (tx_refused h hn ha)
-    · exact .went (went_store h hr f hn hd) ⟨hp.priv, hp.pmp, hp.mprv, hp.mtvec, hp.runs⟩
-  · exact .went (went_store_uart h hr f hn hu) ⟨hp.priv, hp.pmp, hp.mprv, hp.mtvec, hp.runs⟩
+      exact .trapped (access_trapped h hr f (.inr ⟨rfl, rfl⟩) hn ha) (tx_refused h hn ha)
+    · exact .went (went_store h hr f hn hd) hp
+  · exact .went (went_store_uart h hr f hn hu) hp
 
 theorem exec_store_op (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0100011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
-  obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  obtain ⟨h, hp, hr, rfl, ha, hb, hq⟩ := r
   obtain ⟨n1, n2, n3, n4, n5, n6⟩ := not_system hop (by decide)
   unfold decodeStage3 decode
   simp only [hop, n1, n2, n3, n5, BitVec.reduceBEq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -321,26 +321,27 @@ theorem exec_store_op (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0100011#7)
     have f : Flags s .store := by flags [hop, h3, n1, n2, n3, n4, n5, n6]
     have hf3 : val s .f3 = _ := f3_val.trans h3
   · change Result s st (doStore3 st _ _ _ 1) .quick
-    rw [doStore3_byte hp]
+    rw [doStore3_byte hq]
     exact store_byte h hp hr f (by rw [hf3]; rfl) (addr f) hb
   · change Result s st (doStore3 st _ _ _ 2) .quick
-    rw [(doStore3_wide hp _ _ _).1]
+    rw [(doStore3_wide hq _ _ _).1]
     exact store_wide h hp hr f (n := 1) (by rw [hf3]; rfl) (by decide) (addr f) hb
   · change Result s st (doStore3 st _ _ _ 4) .quick
-    rw [(doStore3_wide hp _ _ _).2.1]
+    rw [(doStore3_wide hq _ _ _).2.1]
     exact store_wide h hp hr f (n := 3) (by rw [hf3]; rfl) (by decide) (addr f) hb
   · change Result s st (doStore3 st _ _ _ 8) .quick
-    rw [(doStore3_wide hp _ _ _).2.2]
+    rw [(doStore3_wide hq _ _ _).2.2]
     exact store_wide h hp hr f (n := 7) (by rw [hf3]; rfl) (by decide) (addr f) hb
 
 /-! ### The other groups -/
 
 /-- `Flags` for one particular word. -/
-macro "flags_of" c:ident : tactic =>
+macro "flags_of" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| (
     constructor <;> (
       rw [val_eq]
-      simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val, csr_val, priv_val, $c:ident]
+      simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val, encWfi, encMret, encEcall, encEbreak,
+        encSret, $ls,*]
       try decide)))
 
 theorem exec_fence (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0001111#7) : Runs s st (decodeStage3 w) := by
@@ -352,67 +353,98 @@ theorem exec_fence (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0001111#7) : 
   rcases f3_cases ((s.reg .ir).extractLsb' 12 3) with h3 | h3 | h3 | h3 | h3 | h3 | h3 | h3 <;>
     simp only [h3, BitVec.reduceBEq, Bool.or_false, Bool.or_true, Bool.false_eq_true, ↓reduceIte]
   case inl | inr.inl =>
-    exact .went (went_fence h hr (by flags [hop, h3, n1, n2, n3, n4, n5, n6])) (hp.go _)
+    exact .went (went_fence h hr (by flags [hop, h3, n1, n2, n3, n4, n5, n6])) hp
   all_goals exact hi (by flags [hop, h3, n1, n2, n3, n4, n5, n6])
 
-/-- `ecall`, `ebreak`, `wfi`, and what this processor does not implement: `mret`, `sret`, `sfence.vma` and the CSR
-    instructions. -/
+theorem not_one {b : Bool} (h : b = true) : BitVec.ofBool (!b) = 0#1 := by rw [h]; rfl
+theorem not_zero {b : Bool} (h : b = false) : BitVec.ofBool (!b) = 1#1 := by rw [h]; rfl
+
+/-- The opcode SYSTEM: `ecall`, `ebreak`, `wfi`, `mret`, `sret`, `sfence.vma` and the instructions for CSRs. -/
 theorem exec_system (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b1110011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
   obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  have refuse (f : Flags s .illegal) : Result s st (trap3 st CAUSE_ILLEGAL_INSN ((s.reg .ir).zeroExtend 64)) .quick :=
+    .trapped (trapped_system h hr f (.inr (.inr ⟨rfl, rfl, rfl⟩))) (tx_nil h f (by decide))
   by_cases c1 : s.reg .ir = encWfi
-  · have f : Flags s .wfi := by flags_of c1
-    obtain ⟨h1, h2⟩ := halted_wfi h hr f
-    have hm : s3ExecBody st st (s.reg .ir) (.base .wfi) = { st with halted := true, pc := st.pc + 4#64 } := by
-      change (if wfiIllegal st.privMode st.mstatus = true then _ else _) = _
-      rw [show wfiIllegal st.privMode st.mstatus = false from by rw [hp.priv]; rfl]; rfl
+  · have ho := allowedWith_eq hr 21
     have hd : decodeStage3 (s.reg .ir) = .base .wfi := by rw [c1]; decide
     unfold Runs
-    rw [hd, hm]
-    exact .halted h1 h2 rfl rfl (tx_nil h f (by decide))
+    rw [hd]
+    change Result s st (if wfiIllegal st.privMode st.mstatus = true then _ else _) .quick
+    cases hx : wfiIllegal st.privMode st.mstatus
+    · replace ho := ho.trans (not_zero hx)
+      have f : Flags s .wfi := by flags_of [c1, ho]
+      obtain ⟨h1, h2⟩ := halted_wfi h hr f
+      exact .halted h1 h2 rfl rfl (tx_nil h f (by decide))
+    · replace ho := ho.trans (not_one hx)
+      exact refuse (by flags_of [c1, ho])
   by_cases c2 : s.reg .ir = encMret
   · have hd : decodeStage3 (s.reg .ir) = .base .mret := by rw [c2]; decide
+    unfold Runs
     rw [hd]
-    exact unsupported_result h hr (by wire_simp [c2]; try decide) (by wire_simp [hop])
+    change Result s st (if (st.privMode != PRIV_M) = true then _ else _) .quick
+    cases hx : st.privMode == PRIV_M
+    · rw [bne, hx]
+      have ho : (s.reg .priv == PRIV_M) = false := by rw [hr.priv, hx]
+      exact refuse (by flags_of [c2, ho])
+    · rw [bne, hx]
+      have ho : (s.reg .priv == PRIV_M) = true := by rw [hr.priv, hx]
+      exact .went (went_mret h hr (by flags_of [c2, ho])) hp
   by_cases c3 : s.reg .ir = encEcall
   · have hd : decodeStage3 (s.reg .ir) = .base .ecall := by rw [c3]; decide
-    have f : Flags s .ecall := by flags_of c3
-    have hm : s3ExecBody st st (s.reg .ir) (.base .ecall) = trap3 st CAUSE_ECALL_M 0#64 := by
-      change trap3 st (if st.privMode == PRIV_U then _ else _) _ = _
-      rw [hp.priv]; rfl
+    have f : Flags s .ecall := by flags_of [c3]
     unfold Runs
-    rw [hd, hm]
-    exact .trapped (trapped_system h hp hr f (.inl ⟨rfl, rfl, rfl⟩)) (tx_nil h f (by decide))
+    rw [hd]
+    exact .trapped (trapped_system h hr f (.inl ⟨rfl, rfl, rfl⟩)) (tx_nil h f (by decide))
   by_cases c4 : s.reg .ir = encEbreak
   · have hd : decodeStage3 (s.reg .ir) = .base .ebreak := by rw [c4]; decide
-    have f : Flags s .ebreak := by flags_of c4
+    have f : Flags s .ebreak := by flags_of [c4]
     rw [hd]
-    exact .trapped (trapped_system h hp hr f (.inr (.inl ⟨rfl, rfl, rfl⟩))) (tx_nil h f (by decide))
+    exact .trapped (trapped_system h hr f (.inr (.inl ⟨rfl, rfl, rfl⟩))) (tx_nil h f (by decide))
   by_cases c5 : s.reg .ir = encSret
-  · have hd : decodeStage3 (s.reg .ir) = .sret := by rw [c5]; decide
+  · have ho := allowedWith_eq hr 22
+    have hd : decodeStage3 (s.reg .ir) = .sret := by rw [c5]; decide
+    unfold Runs
     rw [hd]
-    exact unsupported_result h hr (by wire_simp [c5]; try decide) (by wire_simp [hop])
+    change Result s st (if sretIllegal st.privMode st.mstatus = true then _ else _) .quick
+    cases hx : sretIllegal st.privMode st.mstatus
+    · replace ho := ho.trans (not_zero hx)
+      exact .went (went_sret h hr (by flags_of [c5, ho])) hp
+    · replace ho := ho.trans (not_one hx)
+      exact refuse (by flags_of [c5, ho])
   have n1 := beq_eq_false_iff_ne.mpr c1
   have n2 := beq_eq_false_iff_ne.mpr c2
   have n3 := beq_eq_false_iff_ne.mpr c3
   have n4 := beq_eq_false_iff_ne.mpr c4
   have n5 := beq_eq_false_iff_ne.mpr c5
-  have n6 : (s.reg .ir == 0x10200073#32) = false := n5
   unfold decodeStage3 decode
   simp only [hop, n1, n2, n3, n4, n5, BitVec.reduceBEq, Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
+  have hw := csrWrites_eq (s := s)
+  have hv := csrNew_eq hr
+  rw [ha] at hv
   rcases f3_cases ((s.reg .ir).extractLsb' 12 3) with h3 | h3 | h3 | h3 | h3 | h3 | h3 | h3 <;>
     simp only [h3, BitVec.reduceBEq, Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
   case inl =>
     cases h7 : (s.reg .ir).extractLsb' 25 7 == 0b0001001#7
     · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      have h1 : ((s.reg .ir).extractLsb' 25 7 == 1#7 && false) = false := Bool.and_false _
-      exact hi (by flags [hop, h3, h7, n1, n2, n3, n4, n5, n6])
+      exact hi (by flags [hop, h3, h7, n1, n2, n3, n4, n5])
     · cases hrd : (s.reg .ir).extractLsb' 7 5 == 0#5
       · simp only [Bool.true_and, Bool.false_eq_true, ↓reduceIte]
-        exact hi (by flags [hop, h3, h7, hrd, n1, n2, n3, n4, n5, n6])
-      · exact unsupported_result h hr (by wire_simp [hop, h3, h7, hrd]) (by wire_simp [hop])
-  case inr.inr.inr.inr.inl => exact hi (by flags [hop, h3, n1, n2, n3, n4, n5, n6])
-  all_goals exact unsupported_result h hr (by wire_simp [hop, h3]) (by wire_simp [hop])
+        exact hi (by flags [hop, h3, h7, hrd, n1, n2, n3, n4, n5])
+      · have ho := allowedWith_eq hr 20
+        change Result s st (if sfenceIllegal st.privMode st.mstatus = true then _ else _) .quick
+        cases hx : sfenceIllegal st.privMode st.mstatus
+        · replace ho := ho.trans (not_zero hx)
+          exact .went (went_fence h hr (by flags [hop, h3, h7, hrd, ho, n1, n2, n3, n4, n5])) hp
+        · replace ho := ho.trans (not_one hx)
+          exact refuse (by flags [hop, h3, h7, hrd, ho, n1, n2, n3, n4, n5])
+  case inr.inr.inr.inr.inl => exact hi (by flags [hop, h3, n1, n2, n3, n4, n5])
+  all_goals
+    rw [h3] at hw hv
+    refine csr_result h hp hr (writes := _) hw (v := _) (hv.trans ?_) (fun ho => by
+      change core.settle s .csrOk = 1#1 at ho; flags [hop, h3, ho, n1, n2, n3, n4, n5]) (fun ho => by
+      change core.settle s .csrOk = 0#1 at ho; flags [hop, h3, ho, n1, n2, n3, n4, n5])
+  all_goals rfl
 
 theorem exec_other (r : Ready s st w) (o1 : w.extractLsb' 0 7 ≠ 0b0110011#7) (o2 : w.extractLsb' 0 7 ≠ 0b0010011#7)
     (o3 : w.extractLsb' 0 7 ≠ 0b0011011#7) (o4 : w.extractLsb' 0 7 ≠ 0b0111011#7) (o5 : w.extractLsb' 0 7 ≠ 0b0110111#7)

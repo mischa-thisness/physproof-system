@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the processor has control registers and handles exceptions)
+- **CSRs, exceptions, `mret` and `sret` in `Core64` (`silicon/PhysProofSoC/Core64Csr.lean` and the other `Core64*.lean`, 2026-12-26):**
+  - The core has every CSR of the ISA model, with the same rules for access, locked bits and reserved values. An exception goes to the handler at `mtvec`, with cause, value and address in `mcause`, `mtval` and `mepc`.
+  - `core64_correct` covers all of it: after every step the circuit has the program counter, registers, memory, control registers and privilege mode of `stepStage3`. An exception is a step like any other and takes 4 cycles, or 2 if the instruction could not be fetched. The statement now ends only after `wfi` or at a mode that the core lacks.
+  - The core runs only in machine mode without memory protection. Before the first instruction in user or supervisor mode, with a PMP entry in use or with `mstatus.MPRV` set, it stops (`supported`).
+  - There are no interrupts, because the model has none, and `mcycle` and `minstret` count instructions, as in the model (`isa/DEVIATIONS.md`).
+  - The phase `trapped` is now `trap` and lasts one cycle.
+  - With the same Yosys 0.72, the core grows from about 4,800 to 7,000 LUT4 and from 370 to 1,700 flip-flops of an ECP5. It has not run on an FPGA.
+- **`silicon/scripts/core_lockstep.py` (2026-12-26):** compares the control registers and the mode after every instruction and goes on after an exception. The random programs have a handler and access the CSRs. New programs read all 4,096 CSR numbers and write 17 values to each CSR in six ways. `--faults` plants 13 more mistakes, 23 in all, and the test finds each one.
+- **`silicon/scripts/core_wasm.py` (2026-12-26):** clang now optimizes for speed. The version for the browser runs 2.5 times as many cycles per second as with `-Os`, and its file is smaller.
+
 ### Added (the processor multiplies and divides)
 - **M extension in `Core64` (`silicon/PhysProofSoC/{MulDiv,Core64MulDiv}.lean` and the other `Core64*.lean`, 2026-12-26):**
   - The core now has all 13 instructions of the M extension. One unit does one bit per cycle on absolute values and then puts the sign back.

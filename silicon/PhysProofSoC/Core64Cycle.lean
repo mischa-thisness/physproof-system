@@ -3,9 +3,10 @@ import PhysProofSoC.Core64Mem
 /-!
 # PhysProofSoC.Core64Cycle — what one clock cycle of the processor does
 
-`Rel` says that the processor and the ISA model `Stage3State` have the same program counter, registers and memory. The theorems
-here follow one instruction of each group (`Kind`) through the phases `exec` and `mem`, in terms of the decoder signals
-(`Flags`). `Core64Arith` and `Core64Exec` show that the decoder sets these signals as the decoder of the model says.
+`Rel` says that the processor and the ISA model `Stage3State` have the same program counter, registers, memory, control
+registers and mode. The theorems here follow one instruction of each group (`Kind`) through the phases `exec`, `mem` and
+`trap`, in terms of the decoder signals (`Flags`). `Core64Arith` and `Core64Exec` show that the decoder sets these signals as
+the decoder of the model says.
 -/
 
 namespace PhysProofSoC.Core64
@@ -49,11 +50,14 @@ end
 
 /-! ### One cycle -/
 
-/-- The processor and the model have the same program counter, registers and memory. -/
+/-- The processor and the model have the same program counter, registers, memory, control registers and privilege
+    mode. -/
 structure Rel (s : State R M) (st : Stage3State) : Prop where
   pc   : s.reg .pc = st.pc
   regs : ∀ r, r ≠ 0#5 → s.mem .regs r = st.regs r
   ram  : ∀ a, inDram a = true → ramByte s a = st.mem a
+  csr  : ∀ c, s.reg (.csr c) = csrOf st c
+  priv : s.reg .priv = st.privMode
 
 section
 variable {s : State R M}
@@ -75,9 +79,45 @@ theorem mdStart_eq (h : s.reg .phase = Phase.exec) : val s .mdStart = val s .isM
   rw [val_eq]; change val s .inExec &&& val s .isMulDiv = _; rw [(phase_exec h).2.1]
   generalize val s .isMulDiv = x; revert x; decide
 
+/-- This cycle changes no control register and not the mode. -/
+structure Quiet (s : State R M) : Prop where
+  begins  : val s .begins = 0#1
+  inTrap  : val s .inTrap = 0#1
+  csrWe   : val s .csrWe = 0#1
+  returns : val s .inExec &&& val s .returns = 0#1
+
+theorem inTrap_eq : val s .inTrap = BitVec.ofBool (s.reg .phase == Phase.trap) := val_eq s _
+theorem begins_eq : val s .begins = val s .inFetch &&& ~~~val s .unsupported := val_eq s _
+theorem csrWe_eq : val s .csrWe = val s .inExec &&& val s .isCsr &&& val s .csrWrites := val_eq s _
+theorem returns_eq : val s .returns = val s .isMret ||| val s .isSret := val_eq s _
+
+theorem quiet_exec (h : s.reg .phase = Phase.exec) (hc : val s .isCsr = 0#1) (hm : val s .isMret = 0#1)
+    (hs : val s .isSret = 0#1) : Quiet s := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [begins_eq, (phase_exec h).1, BitVec.zero_and]
+  · rw [inTrap_eq, h]; rfl
+  · rw [csrWe_eq, hc, BitVec.and_zero, BitVec.zero_and]
+  · rw [returns_eq, hm, hs, BitVec.or_zero, BitVec.and_zero]
+
+theorem Quiet.csr (q : Quiet s) (c : Csr) : (core.step s).reg (.csr c) = s.reg (.csr c) := by
+  change (if val s .begins = 1#1 then _ else if val s .inTrap = 1#1 then _ else if val s .csrWe = 1#1 then _ else
+    if val s .inExec &&& val s .returns = 1#1 then _ else s.reg (.csr c)) = _
+  rw [q.begins, q.inTrap, q.csrWe, q.returns]; rfl
+
+theorem Quiet.priv (q : Quiet s) : (core.step s).reg .priv = s.reg .priv := by
+  have h := q.returns
+  change (if val s .inTrap = 1#1 then _ else if val s .inExec &&& val s .isMret = 1#1 then _ else
+    if val s .inExec &&& val s .isSret = 1#1 then _ else s.reg .priv) = _
+  rw [returns_eq] at h
+  have h2 : val s .inExec &&& val s .isMret = 0#1 ∧ val s .inExec &&& val s .isSret = 0#1 := by
+    revert h
+    generalize val s .inExec = x; generalize val s .isMret = y; generalize val s .isSret = z
+    revert x y z; decide
+  rw [q.inTrap, h2.1, h2.2]; rfl
+
 theorem exec_phase (h : s.reg .phase = Phase.exec) :
     (core.step s).reg .phase =
-      if val s .unsupported = 1#1 then Phase.unsupported else if val s .trap = 1#1 then Phase.trapped else
+      if val s .trap = 1#1 then Phase.trap else
       if val s .isWfi = 1#1 then Phase.halted else if val s .startLoad = 1#1 then Phase.mem else
       if val s .mdStart = 1#1 then Phase.mulDiv else Phase.fetch := by
   obtain ⟨h0, h1, _⟩ := phase_exec h
@@ -86,27 +126,28 @@ theorem exec_phase (h : s.reg .phase = Phase.exec) :
     show BitVec.ofBool (Phase.exec == Phase.decode) = 0#1 from rfl]
   rfl
 
-theorem exec_pc (h : s.reg .phase = Phase.exec) (hu : val s .unsupported = 0#1) (ht : val s .trap = 0#1)
+theorem exec_pc (h : s.reg .phase = Phase.exec) (ht : val s .trap = 0#1)
     (hl : val s .startLoad = 0#1) (hm : val s .mdStart = 0#1) : (core.step s).reg .pc = val s .npc := by
   obtain ⟨_, h1, _⟩ := phase_exec h
   have h2 := (exec_not_late h).2
+  have h3 : val s .inTrap = 0#1 := by rw [inTrap_eq, h]; rfl
   change (next .pc).eval s (core.settle s) = _
-  simp only [next, Expr.eval, Ref.val, h1, h2, hu, ht, hl, hm]; rfl
+  simp only [next, Expr.eval, Ref.val, h1, h2, h3, ht, hl, hm]; rfl
 
 theorem exec_pc_stay (h : s.reg .phase = Phase.exec)
-    (hs : val s .unsupported = 1#1 ∨ val s .trap = 1#1 ∨ val s .startLoad = 1#1 ∨ val s .mdStart = 1#1) :
+    (hs : val s .trap = 1#1 ∨ val s .startLoad = 1#1 ∨ val s .mdStart = 1#1) :
     (core.step s).reg .pc = s.reg .pc := by
   obtain ⟨_, h1, _⟩ := phase_exec h
   have h2 := (exec_not_late h).2
+  have h3 : val s .inTrap = 0#1 := by rw [inTrap_eq, h]; rfl
   change (next .pc).eval s (core.settle s) = _
-  have : val s .unsupported ||| val s .trap ||| val s .startLoad ||| val s .mdStart = 1#1 := by
+  have : val s .trap ||| val s .startLoad ||| val s .mdStart = 1#1 := by
     revert hs
-    generalize val s .unsupported = x
     generalize val s .trap = y
     generalize val s .startLoad = z
     generalize val s .mdStart = u
-    revert x y z u; decide
-  simp only [next, Expr.eval, Ref.val, h1, h2, this]; rfl
+    revert y z u; decide
+  simp only [next, Expr.eval, Ref.val, h1, h2, h3, this]; rfl
 
 theorem step_regs (r : BitVec 5) :
     (core.step s).mem .regs r = if val s .writeRd = 1#1 ∧ r = val s .rd then val s .result else s.mem .regs r := rfl
@@ -157,14 +198,14 @@ theorem step_ram_store (hs : val s .store = 1#1) {st : Stage3State} (hr : Rel s 
 
 /-- An instruction that writes a register (or `x0`) and goes to `p`. -/
 theorem exec_write (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st)
-    (hu : val s .unsupported = 0#1) (ht : val s .trap = 0#1) (hw : val s .isWfi = 0#1)
+    (q : Quiet s) (ht : val s .trap = 0#1) (hw : val s .isWfi = 0#1)
     (hl : val s .startLoad = 0#1) (hm : val s .mdStart = 0#1) (hs : val s .store = 0#1)
     (hen : val s .writeRd = BitVec.ofBool (!(val s .rd == 0#5))) {rd : BitVec 5} (hrd : val s .rd = rd)
     {v p : BitVec 64} (hv : val s .result = v) (hp : val s .npc = p) :
     (core.step s).reg .phase = Phase.fetch ∧ Rel (core.step s) { writeReg3 st rd v with pc := p } := by
   subst hrd hv hp
-  refine ⟨?_, exec_pc h hu ht hl hm, fun r hr0 => ?_, fun a ha => ?_⟩
-  · rw [exec_phase h, hu, ht, hw, hl, hm]; rfl
+  refine ⟨?_, exec_pc h ht hl hm, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩
+  · rw [exec_phase h, ht, hw, hl, hm]; rfl
   · simp only [step_regs, hen, ofBool_eq_one, hr.regs r hr0]
     change _ = (writeReg3 st _ _).regs r
     rw [writeReg3_regs]
@@ -172,51 +213,68 @@ theorem exec_write (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel 
   · rw [step_ram_same hs, hr.ram a ha]
     change _ = (writeReg3 st _ _).mem a
     rw [writeReg3_mem]
+  · rw [q.csr, hr.csr]
+    change _ = csrOf (writeReg3 st _ _) c
+    rw [csrOf_writeReg]
+  · rw [q.priv, hr.priv]
+    change _ = (writeReg3 st _ _).privMode
+    rw [priv_writeReg]
 
 /-- An instruction that writes no register and goes to `p`. -/
 theorem exec_go (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st)
-    (hu : val s .unsupported = 0#1) (ht : val s .trap = 0#1) (hw : val s .isWfi = 0#1)
+    (q : Quiet s) (ht : val s .trap = 0#1) (hw : val s .isWfi = 0#1)
     (hl : val s .startLoad = 0#1) (hm : val s .mdStart = 0#1) (hs : val s .store = 0#1) (hen : val s .writeRd = 0#1)
     {p : BitVec 64} (hp : val s .npc = p) :
     (core.step s).reg .phase = Phase.fetch ∧ Rel (core.step s) { st with pc := p } := by
   subst hp
-  refine ⟨?_, exec_pc h hu ht hl hm, fun r hr0 => ?_, fun a ha => ?_⟩
-  · rw [exec_phase h, hu, ht, hw, hl, hm]; rfl
+  refine ⟨?_, exec_pc h ht hl hm, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩
+  · rw [exec_phase h, ht, hw, hl, hm]; rfl
   · simp only [step_regs, hen, hr.regs r hr0]; rfl
   · rw [step_ram_same hs, hr.ram a ha]
+  · rw [q.csr, hr.csr]; rfl
+  · rw [q.priv, hr.priv]
 
 /-- A store of `n + 1` bytes. -/
 theorem exec_store (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st)
-    (hu : val s .unsupported = 0#1) (ht : val s .trap = 0#1) (hw : val s .isWfi = 0#1)
+    (q : Quiet s) (ht : val s .trap = 0#1) (hw : val s .isWfi = 0#1)
     (hl : val s .startLoad = 0#1) (hm : val s .mdStart = 0#1) (hs : val s .store = 1#1) (hen : val s .writeRd = 0#1) {n : BitVec 3}
     (hsize : val s .size = n) (h0 : inDram (val s .addr) = true)
     (h1 : inDram (val s .addr + n.zeroExtend 64) = true) {p : BitVec 64} (hp : val s .npc = p) :
     (core.step s).reg .phase = Phase.fetch ∧
       Rel (core.step s) { st with mem := writeBytes st.mem (val s .addr) (s.reg .b) n.toNat, pc := p } := by
   subst hp
-  refine ⟨?_, exec_pc h hu ht hl hm, fun r hr0 => ?_, fun a ha => step_ram_store hs hr hsize h0 h1 a ha⟩
-  · rw [exec_phase h, hu, ht, hw, hl, hm]; rfl
+  refine ⟨?_, exec_pc h ht hl hm, fun r hr0 => ?_, fun a ha => step_ram_store hs hr hsize h0 h1 a ha,
+    fun c => ?_, by rw [q.priv, hr.priv]⟩
+  · rw [exec_phase h, ht, hw, hl, hm]; rfl
   · simp only [step_regs, hen, hr.regs r hr0]; rfl
+  · rw [q.csr, hr.csr]; rfl
 
-/-- Registers and memory are those of the model, but not the program counter. -/
+/-- Registers, memory, control registers and mode are those of the model, but not the program counter. -/
 structure RelData (s : State R M) (st : Stage3State) : Prop where
   regs : ∀ r, r ≠ 0#5 → s.mem .regs r = st.regs r
   ram  : ∀ a, inDram a = true → ramByte s a = st.mem a
+  csr  : ∀ c, s.reg (.csr c) = csrOf st c
+  priv : s.reg .priv = st.privMode
 
-theorem Rel.data {st : Stage3State} (hr : Rel s st) : RelData s st := ⟨hr.regs, hr.ram⟩
+theorem Rel.data {st : Stage3State} (hr : Rel s st) : RelData s st := ⟨hr.regs, hr.ram, hr.csr, hr.priv⟩
 
-theorem data_same {st : Stage3State} (hr : RelData s st) (hs : val s .store = 0#1) (hen : val s .writeRd = 0#1) :
-    RelData (core.step s) st :=
+theorem RelData.rel {st : Stage3State} (hr : RelData s st) (h : s.reg .pc = st.pc) : Rel s st :=
+  ⟨h, hr.regs, hr.ram, hr.csr, hr.priv⟩
+
+theorem data_same {st : Stage3State} (hr : RelData s st) (q : Quiet s) (hs : val s .store = 0#1)
+    (hen : val s .writeRd = 0#1) : RelData (core.step s) st :=
   ⟨fun r hr0 => by simp only [step_regs, hen, hr.regs r hr0]; rfl,
-   fun a ha => by rw [step_ram_same hs, hr.ram a ha]⟩
+   fun a ha => by rw [step_ram_same hs, hr.ram a ha], fun c => by rw [q.csr, hr.csr], by rw [q.priv, hr.priv]⟩
 
-theorem exec_trap (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (hu : val s .unsupported = 0#1)
+theorem exec_trap (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (q : Quiet s)
     (ht : val s .trap = 1#1) (hs : val s .store = 0#1) (hen : val s .writeRd = 0#1) :
-    (core.step s).reg .phase = Phase.trapped ∧ RelData (core.step s) st ∧ (core.step s).reg .pc = st.pc :=
-  ⟨by rw [exec_phase h, hu, ht]; rfl, data_same hr.data hs hen, (exec_pc_stay h (.inr (.inl ht))).trans hr.pc⟩
+    (core.step s).reg .phase = Phase.trap ∧ RelData (core.step s) st ∧ (core.step s).reg .pc = st.pc :=
+  ⟨by rw [exec_phase h, ht]; rfl, data_same hr.data q hs hen, (exec_pc_stay h (.inl ht)).trans hr.pc⟩
 
 theorem exec_cause (h : s.reg .phase = Phase.exec) :
-    (core.step s).reg .cause = (if val s .isEcall = 1#1 then 11#4 else if val s .isEbreak = 1#1 then 3#4 else
+    (core.step s).reg .cause = (if val s .isEcall = 1#1 then
+        (if BitVec.ofBool (s.reg .priv == PRIV_U) = 1#1 then 8#4 else if BitVec.ofBool (s.reg .priv == PRIV_S) = 1#1 then 9#4
+          else 11#4) else if val s .isEbreak = 1#1 then 3#4 else
       if val s .illegal = 1#1 then 2#4 else if val s .jump = 1#1 then 0#4 else
       if val s .isLoad = 1#1 then 5#4 else 7#4) := by
   obtain ⟨h0, h1, _⟩ := phase_exec h
@@ -236,12 +294,11 @@ theorem exec_tval (h : s.reg .phase = Phase.exec) :
 /-- The groups of instructions that the processor tells apart. -/
 inductive Kind where
   | lui | auipc | jal | jalr | branch | load | store | imm | reg | immW | regW | fence | ecall | ebreak | wfi | mulDiv
-  | illegal
+  | csr | mret | sret | illegal
   deriving DecidableEq
 
 /-- The decoder signals for a word of the group `k`. -/
 structure Flags (s : State R M) (k : Kind) : Prop where
-  unsupported : val s .unsupported = 0#1
   lui    : val s .isLui    = if k = .lui then 1#1 else 0#1
   auipc  : val s .isAuipc  = if k = .auipc then 1#1 else 0#1
   jal    : val s .isJal    = if k = .jal then 1#1 else 0#1
@@ -258,12 +315,21 @@ structure Flags (s : State R M) (k : Kind) : Prop where
   ebreak : val s .isEbreak = if k = .ebreak then 1#1 else 0#1
   wfi    : val s .isWfi    = if k = .wfi then 1#1 else 0#1
   mulDiv : val s .isMulDiv = if k = .mulDiv then 1#1 else 0#1
+  csr    : val s .isCsr    = if k = .csr then 1#1 else 0#1
+  mret   : val s .isMret   = if k = .mret then 1#1 else 0#1
+  sret   : val s .isSret   = if k = .sret then 1#1 else 0#1
 
 theorem Flags.illegal {k : Kind} (f : Flags s k) : val s .illegal = if k = .illegal then 1#1 else 0#1 := by
   rw [val_eq]
   simp only [wire, Expr.eval, Ref.val, f.lui, f.auipc, f.jal, f.jalr, f.branch, f.load, f.store, f.imm, f.reg, f.immW,
-    f.regW, f.fence, f.ecall, f.ebreak, f.wfi, f.mulDiv]
+    f.regW, f.fence, f.ecall, f.ebreak, f.wfi, f.mulDiv, f.csr, f.mret, f.sret]
   cases k <;> decide
+
+/-- Only the three groups for control registers change them in the phase `exec`. -/
+theorem Flags.quiet {k : Kind} (f : Flags s k) (h : s.reg .phase = Phase.exec) (hk : k ≠ .csr ∧ k ≠ .mret ∧ k ≠ .sret) :
+    Quiet s :=
+  quiet_exec h (by rw [f.csr, ite_eq_right hk.1]) (by rw [f.mret, ite_eq_right hk.2.1])
+    (by rw [f.sret, ite_eq_right hk.2.2])
 
 theorem start0 (h : s.reg .phase = Phase.exec) {k : Kind} (f : Flags s k) (hk : k ≠ .mulDiv) : val s .mdStart = 0#1 := by
   rw [mdStart_eq h, f.mulDiv, ite_eq_right hk]
@@ -275,8 +341,11 @@ theorem misaligned_eq :
     val s .misaligned = val s .jump &&& ~~~BitVec.ofBool ((val s .target).extractLsb' 0 2 == 0#2) := val_eq s _
 theorem memFault_eq : val s .memFault =
     (val s .isLoad ||| val s .isStore) &&& ~~~(val s .inRam ||| (val s .isByte &&& val s .isUart)) := val_eq s _
-theorem npc_eq : val s .npc = if val s .jump = 1#1 then val s .target else s.reg .pc + 4#64 := by
-  rw [val_eq, show s.reg .pc + 4#64 = val s .pc4 from (val_eq s .pc4).symm]; rfl
+theorem npc_eq {k : Kind} (f : Flags s k) (hk : k ≠ .csr ∧ k ≠ .mret ∧ k ≠ .sret) :
+    val s .npc = if val s .jump = 1#1 then val s .target else s.reg .pc + 4#64 := by
+  rw [val_eq, show s.reg .pc + 4#64 = val s .pc4 from (val_eq s .pc4).symm]
+  change (if val s .returns = 1#1 then _ else _) = _
+  rw [returns_eq, f.mret, f.sret, ite_eq_right hk.2.1, ite_eq_right hk.2.2]; rfl
 theorem startLoad_eq (h : s.reg .phase = Phase.exec) : val s .startLoad = val s .isLoad &&& val s .inRam := by
   rw [val_eq]; change val s .inExec &&& _ &&& _ = _; rw [(phase_exec h).2.1]
   change 1#1 &&& val s .isLoad &&& val s .inRam = _
@@ -292,26 +361,26 @@ theorem uartValid_eq (h : s.reg .phase = Phase.exec) : val s .uartValid =
   rw [val_eq]; change val s .inExec &&& val s .storeUart &&& _ = _; rw [(phase_exec h).2.1]
   change 1#1 &&& val s .storeUart &&& BitVec.ofBool ((val s .addr).extractLsb' 0 3 == 0#3) = _
   generalize val s .storeUart = x; generalize BitVec.ofBool _ = y; revert x y; decide
-private theorem and_true4 (x : BitVec 1) : 0#1 ||| (1#1 &&& ~~~0#1 &&& ~~~0#1 &&& x) = x := by revert x; decide
+private theorem and_true4 (x : BitVec 1) : 0#1 ||| (1#1 &&& ~~~0#1 &&& x) = x := by revert x; decide
 theorem writeRd_eq (h : s.reg .phase = Phase.exec) {k : Kind} (f : Flags s k) (ht : val s .trap = 0#1) :
     val s .writeRd = ~~~BitVec.ofBool (val s .rd == 0#5) &&&
       (val s .isLui ||| val s .isAuipc ||| val s .isJal ||| val s .isJalr ||| val s .isImm ||| val s .isReg |||
-        val s .isImmW ||| val s .isRegW ||| val s .loadUart) := by
-  rw [val_eq]
-  change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .unsupported &&& ~~~val s .trap &&& _)) = _
-  rw [(phase_exec h).2.1, (exec_not_late h).2, f.unsupported, ht]
-  change _ &&& (0#1 ||| (1#1 &&& ~~~0#1 &&& ~~~0#1 &&& (val s .isLui ||| val s .isAuipc ||| val s .isJal |||
-    val s .isJalr ||| val s .isImm ||| val s .isReg ||| val s .isImmW ||| val s .isRegW ||| val s .loadUart))) = _
+        val s .isImmW ||| val s .isRegW ||| val s .loadUart ||| if k = .csr then 1#1 else 0#1) := by
+  rw [val_eq, ← f.csr]
+  change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .trap &&& _)) = _
+  rw [(phase_exec h).2.1, (exec_not_late h).2, ht]
+  change _ &&& (0#1 ||| (1#1 &&& ~~~0#1 &&& (val s .isLui ||| val s .isAuipc ||| val s .isJal |||
+    val s .isJalr ||| val s .isImm ||| val s .isReg ||| val s .isImmW ||| val s .isRegW ||| val s .loadUart ||| val s .isCsr))) = _
   exact congrArg _ (and_true4 _)
-theorem result_eq (h : s.reg .phase = Phase.exec) : val s .result =
+theorem result_eq (h : s.reg .phase = Phase.exec) {k : Kind} (f : Flags s k) (hk : k ≠ .csr) : val s .result =
     if val s .isLui = 1#1 then val s .immUx else if val s .isAuipc = 1#1 then s.reg .pc + val s .immUx else
     if val s .isJal ||| val s .isJalr = 1#1 then s.reg .pc + 4#64 else
     if val s .isImmW ||| val s .isRegW = 1#1 then val s .aluwx else
     if val s .isLoad = 1#1 then (if BitVec.ofBool ((val s .addr).extractLsb' 0 3 == 5#3) = 1#1 then 0x60#64 else 0#64)
     else val s .alu := by
   rw [val_eq]
-  change (if val s .inMem = 1#1 then _ else if val s .inMulDiv = 1#1 then _ else _) = _
-  rw [(phase_exec h).2.2, (exec_not_late h).1, show s.reg .pc + 4#64 = val s .pc4 from (val_eq s .pc4).symm]; rfl
+  change (if val s .inMem = 1#1 then _ else if val s .inMulDiv = 1#1 then _ else if val s .isCsr = 1#1 then _ else _) = _
+  rw [(phase_exec h).2.2, (exec_not_late h).1, f.csr, ite_eq_right hk, show s.reg .pc + 4#64 = val s .pc4 from (val_eq s .pc4).symm]; rfl
 
 /-! ### Groups that only compute -/
 
@@ -346,7 +415,7 @@ theorem went_compute (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Re
   have ht : val s .trap = 0#1 := by
     rw [trap_eq, f.illegal, f.ecall, f.ebreak, misaligned_eq, memFault_eq, hj, hl, hs]
     rcases hk with rfl | rfl | rfl | rfl | rfl | rfl <;> simp
-  obtain ⟨h1, h2⟩ := exec_write h hr f.unsupported ht
+  obtain ⟨h1, h2⟩ := exec_write h hr (f.quiet h (by rcases hk with rfl | rfl | rfl | rfl | rfl | rfl <;> decide)) ht
     (by rw [f.wfi]; rcases hk with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl)
     (by rw [startLoad_eq h, hl, BitVec.zero_and])
     (start0 h f (by rcases hk with rfl | rfl | rfl | rfl | rfl | rfl <;> decide))
@@ -354,38 +423,39 @@ theorem went_compute (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Re
     (by
       rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]
       rcases hk with rfl | rfl | rfl | rfl | rfl | rfl <;> cases val s .rd == 0#5 <;> simp)
-    hrd hv (p := st.pc + 4#64) (by rw [npc_eq, hj, hr.pc]; rfl)
+    hrd hv (p := st.pc + 4#64) (by rw [npc_eq f (by rcases hk with rfl | rfl | rfl | rfl | rfl | rfl <;> decide), hj, hr.pc]; rfl)
   refine ⟨h1, h2, ?_⟩
   rw [tx_nil h f (by rcases hk with rfl | rfl | rfl | rfl | rfl | rfl <;> decide), List.append_nil]
   exact writeReg3_uart _ _ _
 
 /-! ### Jumps, branches and exceptions -/
 
-/-- The processor has stopped at an exception, with the same cause and value as the model. -/
-structure Trapped (s' : State R M) (st st' : Stage3State) : Prop where
-  phase   : s'.reg .phase = Phase.trapped
-  data    : RelData s' st'
-  trapped : st'.trapped = true
-  cause   : st'.mcause = (s'.reg .cause).zeroExtend 64
-  tval    : st'.mtval = s'.reg .tval
-  epc     : st'.mepc = s'.reg .pc
-  sent    : st'.uartTx = st.uartTx
+theorem trap3_uart (st : Stage3State) (cause tval : BitVec 64) : (trap3 st cause tval).uartTx = st.uartTx := by
+  unfold trap3; dsimp only; split <;> rfl
 
-theorem trapped_of (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : Plain st) (hr : Rel s st) {k : Kind}
-    (f : Flags s k) (ht : val s .trap = 1#1) (hs : val s .store = 0#1) {cause tval : BitVec 64}
+theorem trap3_halted (st : Stage3State) (cause tval : BitVec 64) : (trap3 st cause tval).halted = st.halted := by
+  unfold trap3; dsimp only; split <;> rfl
+
+/-- The processor is at an exception in `st`, with the cause and value that lead the model to `st'`. -/
+structure Trapped (s' : State R M) (st st' : Stage3State) : Prop where
+  phase : s'.reg .phase = Phase.trap
+  rel   : Rel s' st
+  out   : st' = trap3 st ((s'.reg .cause).zeroExtend 64) (s'.reg .tval)
+
+theorem trapped_of (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) {k : Kind}
+    (f : Flags s k) (hk : k ≠ .csr ∧ k ≠ .mret ∧ k ≠ .sret) (ht : val s .trap = 1#1) (hs : val s .store = 0#1)
+    {cause tval : BitVec 64}
     (hc : (core.step s).reg .cause = cause.extractLsb' 0 4) (hc' : (cause.extractLsb' 0 4).zeroExtend 64 = cause)
     (hv : (core.step s).reg .tval = tval) : Trapped (core.step s) st (trap3 st cause tval) := by
   have hen : val s .writeRd = 0#1 := by
     rw [val_eq]
-    change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .unsupported &&& ~~~val s .trap &&& _)) = _
-    rw [(phase_exec h).2.1, (exec_not_late h).2, f.unsupported, ht]
-    change _ &&& (0#1 ||| (1#1 &&& ~~~0#1 &&& ~~~1#1 &&& _)) = _
+    change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .trap &&& _)) = _
+    rw [(phase_exec h).2.1, (exec_not_late h).2, ht]
+    change _ &&& (0#1 ||| (1#1 &&& ~~~1#1 &&& _)) = _
     generalize (_ : BitVec 1) = x
     simp
-  obtain ⟨h1, h2, h3⟩ := exec_trap h hr f.unsupported ht hs hen
-  obtain ⟨t1, t2, t3, t4, t5, t6, t7⟩ := hp.trap cause tval
-  exact ⟨h1, ⟨fun r hr0 => by rw [t1]; exact h2.regs r hr0, fun a ha => by rw [t2]; exact h2.ram a ha⟩, t4,
-    by rw [t5, hc, hc'], by rw [t6, hv], by rw [t7, h3], t3⟩
+  obtain ⟨h1, h2, h3⟩ := exec_trap h hr (f.quiet h hk) ht hs hen
+  exact ⟨h1, h2.rel h3, by rw [hc, hc', hv]⟩
 
 theorem misaligned_iff (t : BitVec 64) : jumpMisaligned t = !(t.extractLsb' 0 2 == 0#2) := by
   have : t.toNat % 4 = 0 ↔ t.extractLsb' 0 2 = 0#2 := by
@@ -410,7 +480,7 @@ theorem went_jump (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s
   have ht : val s .trap = 0#1 := by
     rw [trap_eq, f.illegal, f.ecall, f.ebreak, misaligned_eq, memFault_eq, hj, hl, hs, hm']
     rcases hk with rfl | rfl <;> simp
-  obtain ⟨h1, h2⟩ := exec_write h hr f.unsupported ht
+  obtain ⟨h1, h2⟩ := exec_write h hr (f.quiet h (by rcases hk with rfl | rfl <;> decide)) ht
     (by rw [f.wfi]; rcases hk with rfl | rfl <;> rfl)
     (by rw [startLoad_eq h, hl, BitVec.zero_and])
     (start0 h f (by rcases hk with rfl | rfl <;> decide))
@@ -419,13 +489,13 @@ theorem went_jump (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s
       rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]
       rcases hk with rfl | rfl <;> cases val s .rd == 0#5 <;> simp)
     hrd (v := st.pc + 4#64) (by
-      rw [result_eq h, f.lui, f.auipc, f.jal, f.jalr, hr.pc]; rcases hk with rfl | rfl <;> rfl)
-    (p := t) (by rw [npc_eq, hj, htgt]; rfl)
+      rw [result_eq h f (by rcases hk with rfl | rfl <;> decide), f.lui, f.auipc, f.jal, f.jalr, hr.pc]; rcases hk with rfl | rfl <;> rfl)
+    (p := t) (by rw [npc_eq f (by rcases hk with rfl | rfl <;> decide), hj, htgt]; rfl)
   refine ⟨h1, h2, ?_⟩
   rw [tx_nil h f (by rcases hk with rfl | rfl <;> decide), List.append_nil]
   exact writeReg3_uart _ _ _
 
-theorem jump_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : Plain st) (hr : Rel s st) {k : Kind}
+theorem jump_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) {k : Kind}
     (f : Flags s k) (hk : k = .jal ∨ k = .jalr ∨ k = .branch ∧ val s .taken = 1#1) {t : BitVec 64}
     (htgt : val s .target = t) (hm : jumpMisaligned t = true) :
     Trapped (core.step s) st (trap3 st CAUSE_FETCH_MISALIGNED t) := by
@@ -434,7 +504,7 @@ theorem jump_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : Pl
   have hs : val s .isStore = 0#1 := by rw [f.store]; rcases hk with rfl | rfl | ⟨rfl, _⟩ <;> rfl
   have hm' : ((val s .target).extractLsb' 0 2 == 0#2) = false := by
     rw [htgt]; rw [misaligned_iff] at hm; simpa using hm
-  refine trapped_of h hp hr f (by
+  refine trapped_of h hr f (by rcases hk with rfl | rfl | ⟨rfl, _⟩ <;> decide) (by
       rw [trap_eq, misaligned_eq, hj, hm']
       generalize val s .illegal = a; generalize val s .isEcall = b; generalize val s .isEbreak = c
       generalize val s .memFault = d
@@ -460,10 +530,10 @@ theorem went_branch (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel
     · simp only [Bool.true_and, Bool.not_eq_false'] at hm; rw [hm]; decide
   have ht : val s .trap = 0#1 := by
     rw [trap_eq, f.illegal, f.ecall, f.ebreak, memFault_eq, hl, hs, hm']; simp
-  obtain ⟨h1, h2⟩ := exec_go h hr f.unsupported ht f.wfi
+  obtain ⟨h1, h2⟩ := exec_go h hr (f.quiet h (by decide)) ht f.wfi
     (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide)) (by rw [store_eq h, hs, BitVec.zero_and])
     (by rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]; simp)
-    (p := if take then t else st.pc + 4#64) (by rw [npc_eq, hj, htgt, hr.pc]; cases take <;> rfl)
+    (p := if take then t else st.pc + 4#64) (by rw [npc_eq f (by decide), hj, htgt, hr.pc]; cases take <;> rfl)
   exact ⟨h1, h2, by rw [tx_nil h f (by decide), List.append_nil]⟩
 
 theorem went_fence (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (f : Flags s .fence) :
@@ -473,10 +543,10 @@ theorem went_fence (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel 
   have hs : val s .isStore = 0#1 := f.store
   have ht : val s .trap = 0#1 := by
     rw [trap_eq, f.illegal, f.ecall, f.ebreak, memFault_eq, hl, hs, misaligned_eq, hj]; simp
-  obtain ⟨h1, h2⟩ := exec_go h hr f.unsupported ht f.wfi
+  obtain ⟨h1, h2⟩ := exec_go h hr (f.quiet h (by decide)) ht f.wfi
     (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide)) (by rw [store_eq h, hs, BitVec.zero_and])
     (by rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]; simp)
-    (p := st.pc + 4#64) (by rw [npc_eq, hj, hr.pc]; rfl)
+    (p := st.pc + 4#64) (by rw [npc_eq f (by decide), hj, hr.pc]; rfl)
   exact ⟨h1, h2, by rw [tx_nil h f (by decide), List.append_nil]⟩
 
 /-- `wfi` stops both. -/
@@ -488,15 +558,24 @@ theorem halted_wfi (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel 
   have ht : val s .trap = 0#1 := by
     rw [trap_eq, f.illegal, f.ecall, f.ebreak, memFault_eq, hl, hs, misaligned_eq, hj]; simp
   have hsl : val s .startLoad = 0#1 := by rw [startLoad_eq h, hl, BitVec.zero_and]
-  have hd := data_same hr.data (by rw [store_eq h, hs, BitVec.zero_and])
+  have hd := data_same hr.data (f.quiet h (by decide)) (by rw [store_eq h, hs, BitVec.zero_and])
     (by rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]; simp)
-  refine ⟨by rw [exec_phase h, f.unsupported, ht, f.wfi]; rfl, ?_, hd.regs, hd.ram⟩
-  rw [exec_pc h f.unsupported ht hsl (start0 h f (by decide)), npc_eq, hj, hr.pc]; rfl
+  refine ⟨by rw [exec_phase h, ht, f.wfi]; rfl, ?_, hd.regs, hd.ram, hd.csr, hd.priv⟩
+  rw [exec_pc h ht hsl (start0 h f (by decide)), npc_eq f (by decide), hj, hr.pc]; rfl
+
+/-- The cause of an `ecall` in the mode `p`. -/
+def ecallCause (p : BitVec 2) : BitVec 64 :=
+  if p == PRIV_U then CAUSE_ECALL_U else if p == PRIV_S then CAUSE_ECALL_S else CAUSE_ECALL_M
+
+theorem ecallCause_eq (p : BitVec 2) :
+    (if BitVec.ofBool (p == PRIV_U) = 1#1 then 8#4 else if BitVec.ofBool (p == PRIV_S) = 1#1 then 9#4 else 11#4) =
+      (ecallCause p).extractLsb' 0 4 ∧ ((ecallCause p).extractLsb' 0 4).zeroExtend 64 = ecallCause p := by
+  revert p; decide
 
 /-- `ecall`, `ebreak` and words that are no instruction. -/
-theorem trapped_system (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : Plain st) (hr : Rel s st) {k : Kind}
+theorem trapped_system (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) {k : Kind}
     (f : Flags s k) {cause tval : BitVec 64}
-    (hk : k = .ecall ∧ cause = CAUSE_ECALL_M ∧ tval = 0#64 ∨ k = .ebreak ∧ cause = CAUSE_BREAKPOINT ∧ tval = 0#64 ∨
+    (hk : k = .ecall ∧ cause = ecallCause st.privMode ∧ tval = 0#64 ∨ k = .ebreak ∧ cause = CAUSE_BREAKPOINT ∧ tval = 0#64 ∨
       k = .illegal ∧ cause = CAUSE_ILLEGAL_INSN ∧ tval = (s.reg .ir).zeroExtend 64) :
     Trapped (core.step s) st (trap3 st cause tval) := by
   have hs : val s .store = 0#1 := by
@@ -505,9 +584,16 @@ theorem trapped_system (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : 
     rw [trap_eq, f.illegal, f.ecall, f.ebreak]
     generalize val s .misaligned = a; generalize val s .memFault = b
     rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> revert a b <;> decide
-  refine trapped_of h hp hr f ht hs ?_ ?_ ?_
-  · rw [exec_cause h, f.ecall, f.ebreak, f.illegal]; rcases hk with ⟨rfl, rfl, _⟩ | ⟨rfl, rfl, _⟩ | ⟨rfl, rfl, _⟩ <;> rfl
-  · rcases hk with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ <;> rfl
+  refine trapped_of h hr f (by rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide) ht hs ?_ ?_ ?_
+  · rw [exec_cause h, f.ecall, f.ebreak, f.illegal]
+    rcases hk with ⟨rfl, rfl, _⟩ | ⟨rfl, rfl, _⟩ | ⟨rfl, rfl, _⟩
+    · rw [hr.priv]; exact (ecallCause_eq _).1
+    · rfl
+    · rfl
+  · rcases hk with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩
+    · exact (ecallCause_eq _).2
+    · rfl
+    · rfl
   · rw [exec_tval h, f.ecall, f.ebreak, f.illegal]; rcases hk with ⟨rfl, _, rfl⟩ | ⟨rfl, _, rfl⟩ | ⟨rfl, _, rfl⟩ <;> rfl
 
 /-! ### Loads and stores -/
@@ -586,7 +672,7 @@ theorem memFault_allowed (h : s.reg .phase = Phase.exec) (hk : val s .isLoad |||
   revert a b c; decide
 
 /-- An access that is not allowed is an exception in both. -/
-theorem access_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : Plain st) (hr : Rel s st) {k : Kind}
+theorem access_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) {k : Kind}
     (f : Flags s k) {cause : BitVec 64} (hk : k = .load ∧ cause = CAUSE_LOAD_FAULT ∨ k = .store ∧ cause = CAUSE_STORE_FAULT)
     {n : Nat} (hn : (sizeOf (val s .f3)).toNat = n) (ha : allowed (val s .addr) n = false) :
     Trapped (core.step s) st (trap3 st cause (val s .addr)) := by
@@ -597,7 +683,7 @@ theorem access_trapped (h : s.reg .phase = Phase.exec) {st : Stage3State} (hp : 
     rw [jump_eq, f.jal, f.jalr, f.branch]; rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp
   have hf : val s .memFault = 1#1 := by
     rw [memFault_allowed h (by rw [f.load, f.store]; rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> rfl), ha]; rfl
-  refine trapped_of h hp hr f (by
+  refine trapped_of h hr f (by rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide) (by
       rw [trap_eq, hf]
       generalize val s .illegal = a; generalize val s .isEcall = b; generalize val s .isEbreak = c
       generalize val s .misaligned = d
@@ -625,10 +711,10 @@ theorem went_store (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel 
   have hl : val s .isLoad = 0#1 := f.load
   have hram := ha
   rw [inDramRange_eq (size_cases _), Bool.and_eq_true] at ha
-  obtain ⟨h1, h2⟩ := exec_store h hr f.unsupported ht f.wfi (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide))
+  obtain ⟨h1, h2⟩ := exec_store h hr (f.quiet h (by decide)) ht f.wfi (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide))
     (by rw [store_eq h, f.store, inRam_range h, hram]; rfl)
     (by rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]; simp)
-    (size_eq h) ha.1 (by rw [← ofNat_size]; exact ha.2) (p := st.pc + 4#64) (by rw [npc_eq, hj, hr.pc]; rfl)
+    (size_eq h) ha.1 (by rw [← ofNat_size]; exact ha.2) (p := st.pc + 4#64) (by rw [npc_eq f (by decide), hj, hr.pc]; rfl)
   refine ⟨h1, h2, ?_⟩
   have hu : val s .uartValid = 0#1 := by
     rw [uartValid_eq h, storeUart_eq, isUart_eq, not_both ha.1]; simp
@@ -647,11 +733,11 @@ theorem went_store_uart (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr :
     cases hd : inDram (val s .addr)
     · rfl
     · rw [not_both hd] at ha; cases ha
-  obtain ⟨h1, h2⟩ := exec_go h hr f.unsupported ht f.wfi (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide))
+  obtain ⟨h1, h2⟩ := exec_go h hr (f.quiet h (by decide)) ht f.wfi (by rw [startLoad_eq h, hl, BitVec.zero_and]) (start0 h f (by decide))
     (by rw [store_eq h, hr0, BitVec.and_zero])
     (by rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]; simp)
-    (p := st.pc + 4#64) (by rw [npc_eq, hj, hr.pc]; rfl)
-  refine ⟨h1, ⟨h2.pc, h2.regs, h2.ram⟩, ?_⟩
+    (p := st.pc + 4#64) (by rw [npc_eq f (by decide), hj, hr.pc]; rfl)
+  refine ⟨h1, ⟨h2.pc, h2.regs, h2.ram, h2.csr, h2.priv⟩, ?_⟩
   have hoff := uart_offset ha (k := 0#64) (by decide)
   rw [BitVec.add_zero] at hoff
   have hu : val s .uartValid = BitVec.ofBool (val s .addr == UART0_BASE) := by
@@ -671,7 +757,7 @@ theorem went_load_uart (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : 
     cases hd : inDram (val s .addr)
     · rfl
     · rw [not_both hd] at ha; cases ha
-  obtain ⟨h1, h2⟩ := exec_write h hr f.unsupported ht f.wfi (by rw [startLoad_eq h, hr0, BitVec.and_zero]) (start0 h f (by decide))
+  obtain ⟨h1, h2⟩ := exec_write h hr (f.quiet h (by decide)) ht f.wfi (by rw [startLoad_eq h, hr0, BitVec.and_zero]) (start0 h f (by decide))
     (by rw [store_eq h, hr0, BitVec.and_zero])
     (by
       rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, f.load, isByte_eq,
@@ -679,29 +765,46 @@ theorem went_load_uart (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : 
       cases val s .rd == 0#5 <;> simp)
     hrd (v := if val s .addr == UART0_BASE + 5#64 then 0x60#64 else 0#64)
     (by
-      rw [result_eq h, f.lui, f.auipc, f.jal, f.jalr, f.immW, f.regW, f.load, uart_offset ha (by decide)]
+      rw [result_eq h f (by decide), f.lui, f.auipc, f.jal, f.jalr, f.immW, f.regW, f.load, uart_offset ha (by decide)]
       change (if BitVec.ofBool ((val s .addr).extractLsb' 0 3 == 5#3) = 1#1 then 0x60#64 else 0#64) = _
       generalize (val s .addr).extractLsb' 0 3 = x; revert x; decide)
-    (p := st.pc + 4#64) (by rw [npc_eq, hj, hr.pc]; rfl)
+    (p := st.pc + 4#64) (by rw [npc_eq f (by decide), hj, hr.pc]; rfl)
   exact ⟨h1, h2, by rw [tx_nil h f (by decide), List.append_nil]; exact writeReg3_uart _ _ _⟩
 
 /-! ### Several cycles -/
 
+theorem trap3_view (st : Stage3State) (cause tval : BitVec 64) : ∃ t : Bool, trap3 st cause tval =
+    { st with
+        mepc := st.pc, mcause := cause, mtval := tval, trapped := t
+        aux := { st.aux with instretOff := st.aux.instretOff - 1#64 }
+        privMode := PRIV_M, mstatus := mstatusTrap st.mstatus st.privMode, pc := st.mtvec &&& ~~~3#64 } := by
+  unfold trap3; dsimp only; split
+  · exact ⟨st.trapped, rfl⟩
+  · exact ⟨true, rfl⟩
+
 /-- A cycle that is not part of the execution. -/
-theorem idle (h1 : val s .inExec = 0#1) (h2 : val s .late = 0#1) :
+theorem idle (h1 : val s .inExec = 0#1) (h2 : val s .late = 0#1) (h3 : val s .inTrap = 0#1) :
     val s .store = 0#1 ∧ val s .writeRd = 0#1 ∧ tx s = [] ∧ (core.step s).reg .pc = s.reg .pc := by
   refine ⟨?_, ?_, ?_, ?_⟩
   · rw [val_eq]; change val s .inExec &&& val s .isStore &&& val s .inRam = _; rw [h1]; simp
   · rw [val_eq]
-    change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .unsupported &&& ~~~val s .trap &&& _)) = _
+    change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .trap &&& _)) = _
     rw [h1, h2]
     generalize (_ : BitVec 1) = x
     simp
   · have : val s .uartValid = 0#1 := by
       rw [val_eq]; change val s .inExec &&& val s .storeUart &&& _ = _; rw [h1]; simp
     rw [tx, this]; rfl
-  · change (if val s .late = 1#1 then _ else if val s .inExec &&& _ = 1#1 then _ else s.reg .pc) = _
-    rw [h1, h2, BitVec.zero_and]; rfl
+  · change (if val s .late = 1#1 then _ else if val s .inTrap = 1#1 then _ else if val s .inExec &&& _ = 1#1 then _ else
+      s.reg .pc) = _
+    rw [h1, h2, h3, BitVec.zero_and]; rfl
+
+/-- The phases `fetch`, `exec` and `trap` are the only ones that change control registers. -/
+theorem quiet_idle (h0 : val s .inFetch = 0#1) (h1 : val s .inExec = 0#1) (h3 : val s .inTrap = 0#1) : Quiet s := by
+  refine ⟨?_, h3, ?_, ?_⟩
+  · rw [begins_eq, h0, BitVec.zero_and]
+  · rw [csrWe_eq, h1, BitVec.zero_and, BitVec.zero_and]
+  · rw [h1, BitVec.zero_and]
 
 /-- The bytes that `n` cycles from `s` on send to the UART. -/
 def sent : Nat → State R M → List (BitVec 8)
@@ -717,6 +820,59 @@ theorem sent_add (a b : Nat) (s : State R M) : sent (a + b) s = sent a s ++ sent
   induction a generalizing s with
   | zero => rw [Nat.zero_add]; rfl
   | succ a ih => rw [Nat.succ_add, sent, sent, ih, List.append_assoc]; rfl
+
+/-- **The phase `trap`**: the exception goes to its handler as in the model. -/
+theorem trap_cycle {st st' : Stage3State} (t : Trapped s st st') :
+    (core.step s).reg .phase = Phase.fetch ∧ Rel (core.step s) st' ∧ tx s = [] := by
+  obtain ⟨h, hr, rfl⟩ := t
+  have p0 : val s .inFetch = 0#1 := by rw [val_eq]; simp only [wire, Expr.eval, Ref.val, h]; decide
+  have p1 : val s .inExec = 0#1 := by rw [val_eq]; simp only [wire, Expr.eval, Ref.val, h]; decide
+  have p2 : val s .inMem = 0#1 := by rw [val_eq]; simp only [wire, Expr.eval, Ref.val, h]; decide
+  have p3 : val s .inMulDiv = 0#1 := by rw [val_eq]; simp only [wire, Expr.eval, Ref.val, h]; decide
+  have pt : val s .inTrap = 1#1 := by rw [inTrap_eq, h]; rfl
+  have pl : val s .late = 0#1 := by rw [late_eq, p2, p3, BitVec.zero_and]; rfl
+  have pb : val s .begins = 0#1 := by rw [begins_eq, p0, BitVec.zero_and]
+  have hs : val s .store = 0#1 := by
+    rw [val_eq]; change val s .inExec &&& val s .isStore &&& val s .inRam = _; rw [p1]; simp
+  have hw : val s .writeRd = 0#1 := by
+    rw [val_eq]
+    change _ &&& (val s .late ||| (val s .inExec &&& ~~~val s .trap &&& _)) = _
+    rw [p1, pl]
+    generalize (_ : BitVec 1) = x
+    simp
+  have hu : val s .uartValid = 0#1 := by
+    rw [val_eq]; change val s .inExec &&& val s .storeUart &&& _ = _; rw [p1]; simp
+  obtain ⟨t, ht⟩ := trap3_view st ((s.reg .cause).zeroExtend 64) (s.reg .tval)
+  rw [ht]
+  refine ⟨?_, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, by rw [tx, hu]; rfl⟩
+  · change (next .phase).eval s (core.settle s) = _
+    simp only [next, Expr.eval, Ref.val, p0, h, p1, pl, pt]; rfl
+  · change (if val s .late = 1#1 then _ else if val s .inTrap = 1#1 then s.reg (.csr .mtvec) &&& ~~~3#64 else _) = _
+    rw [pl, pt, hr.csr]; rfl
+  · simp only [step_regs, hw, hr.regs r hr0]; rfl
+  · rw [step_ram_same hs, hr.ram a ha]
+  · change (if val s .begins = 1#1 then _ else if val s .inTrap = 1#1 then (next.trapped c).eval s (core.settle s) else _) = _
+    rw [pb, pt]
+    change (next.trapped c).eval s (core.settle s) = _
+    have hm := hr.csr .mstatus
+    have hi := hr.csr .instret
+    cases c
+    case mstatus =>
+      change (s.reg (.csr .mstatus) &&& ~~~0x1888#64) ||| ((s.reg .priv).zeroExtend 64 <<< 11) |||
+        ((s.reg (.csr .mstatus) &&& 8#64) <<< 4) = _
+      rw [hm, hr.priv]; rfl
+    case mepc => exact hr.pc
+    case mcause => rfl
+    case mtval => rfl
+    case instret =>
+      change s.reg (.csr .instret) - 1#64 = _
+      rw [hi]
+      change _ + _ - 1#64 = _ + (_ - 1#64)
+      rw [BitVec.sub_eq_add_neg, BitVec.sub_eq_add_neg, BitVec.add_assoc]
+    case pmpaddr i => revert i; apply fin8 <;> exact hr.csr _
+    all_goals exact hr.csr _
+  · change (if val s .inTrap = 1#1 then PRIV_M else _) = _
+    rw [pt]; rfl
 
 /-! ### The second cycle of a load -/
 
@@ -748,6 +904,7 @@ private theorem not_and_one (b : Bool) (x : BitVec 1) : ~~~BitVec.ofBool b &&& (
 /-- The last cycle of an instruction that takes longer than `exec`: `rd` gets its value, and the program counter moves
     on. -/
 theorem last_cycle {st : Stage3State} (h0 : val s .inFetch = 0#1) (h1 : val s .inExec = 0#1) (h2 : val s .late = 1#1)
+    (h3 : val s .inTrap = 0#1)
     (hph : s.reg .phase ≠ Phase.decode) (hd : RelData s st) (hpc : s.reg .pc = st.pc) {rd : BitVec 5} {v : BitVec 64}
     (hrd : val s .rd = rd) (hres : val s .result = v) :
     (core.step s).reg .phase = Phase.fetch ∧ Rel (core.step s) { writeReg3 st rd v with pc := st.pc + 4#64 } ∧
@@ -762,9 +919,10 @@ theorem last_cycle {st : Stage3State} (h0 : val s .inFetch = 0#1) (h1 : val s .i
     rw [val_eq]; change ~~~BitVec.ofBool (val s .rd == 0#5) &&& (val s .late ||| _) = _; rw [h2]
     exact not_and_one _ _
   have hdec : BitVec.ofBool (s.reg .phase == Phase.decode) = 0#1 := by rw [beq_eq_false_iff_ne.mpr hph]; rfl
-  refine ⟨?_, ⟨?_, fun r hr0 => ?_, fun a ha => ?_⟩, by rw [tx, hu]; rfl⟩
+  have q := quiet_idle h0 h1 h3
+  refine ⟨?_, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, by rw [tx, hu]; rfl⟩
   · change (next .phase).eval s (core.settle s) = _
-    simp only [next, Expr.eval, Ref.val, h0, hdec, h1, h2]; rfl
+    simp only [next, Expr.eval, Ref.val, h0, hdec, h1, h2, one_or]; rfl
   · change (if val s .late = 1#1 then val s .pc4 else _) = _
     rw [h2, val_eq]
     change s.reg .pc + 4#64 = _
@@ -776,6 +934,12 @@ theorem last_cycle {st : Stage3State} (h0 : val s .inFetch = 0#1) (h1 : val s .i
   · rw [step_ram_same hst, hd.ram a ha]
     change _ = (writeReg3 st _ _).mem a
     rw [writeReg3_mem]
+  · rw [q.csr, hd.csr]
+    change _ = csrOf (writeReg3 st _ _) c
+    rw [csrOf_writeReg]
+  · rw [q.priv, hd.priv]
+    change _ = (writeReg3 st _ _).privMode
+    rw [priv_writeReg]
 
 /-- The two cycles of a load from the memory. -/
 theorem went_load (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s st) (f : Flags s .load)
@@ -796,9 +960,9 @@ theorem went_load (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s
     rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, isUart_eq,
       not_both ha.1]
     simp
-  have hph : (core.step s).reg .phase = Phase.mem := by rw [exec_phase h, f.unsupported, ht, f.wfi, hsl]; rfl
-  have hd := data_same hr.data hst hen
-  have hpc : (core.step s).reg .pc = st.pc := (exec_pc_stay h (.inr (.inr (.inl hsl)))).trans hr.pc
+  have hph : (core.step s).reg .phase = Phase.mem := by rw [exec_phase h, ht, f.wfi, hsl]; rfl
+  have hd := data_same hr.data (f.quiet h (by decide)) hst hen
+  have hpc : (core.step s).reg .pc = st.pc := (exec_pc_stay h (.inr (.inl hsl))).trans hr.pc
   have hir : (core.step s).reg .ir = s.reg .ir := by
     change (if BitVec.ofBool (s.reg .phase == Phase.decode) = 1#1 then _ else s.reg .ir) = _
     rw [h]; rfl
@@ -823,7 +987,7 @@ theorem went_load (h : s.reg .phase = Phase.exec) {st : Stage3State} (hr : Rel s
   have hres : val s1 .result = v := by
     rw [val_eq]; change (if val s1 .inMem = 1#1 then val s1 .loaded else _) = _; rw [p3, hval]; rfl
   obtain ⟨e1, e2, e3⟩ := last_cycle p1 p2 (by rw [late_eq, p3]; exact one_or _)
-    (by rw [hph]; decide) hd hpc hrd' hres
+    (by rw [inTrap_eq, hph]; rfl) (by rw [hph]; decide) hd hpc hrd' hres
   exact ⟨hph, tx_nil h f (by decide), e3, e1, e2⟩
 
 end
