@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (check times in the public list of proofs)
+- **`scripts/export_proofs.py` (2026-12-26):** three proofs were listed under "<70ms", but their recorded checks took 112, 132 and 151 ms. They are `soc_q411_mac_tile_cic0`, `leanos_pcc_wire_gate_cic0` and `leanos_q411_pcbm_compiler_cic0`. The label now says "<200ms".
+
 ### Added (documents that a machine can check)
 - **`llms.txt`, `NOTICE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/facts.json` (2026-12-24):** an index for AI agents, the licences of third-party software, a private route for security reports, and the evidence behind strong words.
 - **Documentation gate (`.github/workflows/docs.yml`, `docs/docs-gate.json`):** compares figures with commands, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. It also finds dead links and plants deliberate errors to test itself.
