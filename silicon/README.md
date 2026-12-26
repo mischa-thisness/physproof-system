@@ -13,4 +13,7 @@ See the canonical root documentation for full architecture, pure-`CIC_0` `Cmos0`
 lake build
 cargo test --manifest-path crates/soc-wasm/Cargo.toml
 python3 scripts/soc_loop.py --out build/soc.json
+lake exe emit_core64                  # the Verilog of the RV64I core, as in rtl/pp_rv64i_core.v
+python3 scripts/core_lockstep.py      # runs it and the ISA model on the same programs (needs Verilator)
+python3 scripts/core_wasm.py OUT.wasm # the same Verilog as WebAssembly; core_lockstep.py --wasm OUT.wasm tests it
 ```
