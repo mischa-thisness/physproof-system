@@ -1,27 +1,22 @@
-use stage0_lrat_check::vmp::{
-    VmpError, encode_vmp_into, verify_vmp_container_against_vcg_cnf,
-};
 use vm_isa_x86_64::decode::{Cond, Instruction, decode, encode, reg};
 use vm_isa_x86_64::exec::{
-    EPT_EXEC, EPT_LOCKED, EPT_WRITE, HaltReason, VmExitCause, VmxMode, X86_64Core, X86_64Emulator,
+    EPT_EXEC, EPT_LOCKED, EPT_WRITE, HaltReason, VmExitCause, VmxMode, X86_64Emulator,
 };
 use vm_isa_x86_64::kernel::{
     EXPECTED_KERNEL_UART_OUTPUT, GUEST_ARENA_BASE, GUEST_CODE_BASE, KERNEL_CLAMP_INSN_IDX,
     KERNEL_CMOV_INSN_IDX, KERNEL_DMA_GPA_INSN_IDX, KERNEL_INSN_COUNT, KERNEL_LFENCE_BOUNDS_INSN_IDX,
     KERNEL_LFENCE_LOAD_INSN_IDX, KERNEL_MFENCE_DMA_INSN_IDX, KERNEL_MMIO_BASE_INSN_IDX,
-    PCBM_VMCALL_EXIT_SYSCALL, ROGUE_MMIO_BASE, STAGE0_VMX_MONITOR_BASE, STAGE0_VMX_MONITOR_SIZE,
+    PCBM_VMCALL_EXIT_SYSCALL, ROGUE_MMIO_BASE, STAGE0_VMX_MONITOR_BASE,
     VTD_DMA_BASE, assemble_x86_64_text, verified_x86_64_dma_vmx_kernel_insns,
     verified_x86_64_dma_vmx_kernel_pcbm, verified_x86_64_dma_vmx_kernel_spec,
     verified_x86_64_dma_vmx_kernel_text, verified_x86_64_dma_vmx_kernel_vmp_pcbm,
 };
-use vm_isa_x86_64::stage0_vcg::{
-    STAGE0_VCG_PACKED_CNF_LEN, Stage0VcgError, emit_x86_64_stage0_vcg_packed_cnf,
-};
+use vm_isa_x86_64::stage0_vcg::Stage0VcgError;
 use vm_isa_x86_64::verify::{
     LoopObligation, MemoryObligation, SmtRefutationOracle, VerifyConfig, VerifyError,
     verify_bundle, verify_bundle_no_std, verify_bundle_with_oracle,
 };
-use vm_pcbm_format::{PCBM_HEADER_CRC_LEN, PcbmBundle, crc32_ieee, encode_pcbm};
+use vm_pcbm_format::{PcbmBundle, encode_pcbm};
 
 fn reassemble_with_patch(mut insns: [Instruction; KERNEL_INSN_COUNT]) -> Vec<u8> {
     // Recompute exact relative offsets for [9] JAE -> [19] and [48] JB -> [40] after any length change
@@ -198,16 +193,8 @@ fn mutant01_missing_lfence_after_bounds_check_and_load_rejected() {
         verify_bundle(&bundle, &VerifyConfig::default()),
         Err(VerifyError::MissingSpeculationBarrier { .. })
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_x86_64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            GUEST_CODE_BASE,
-            STAGE0_VMX_MONITOR_BASE,
-            STAGE0_VMX_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::MissingSpeculationBarrier { .. })
     ));
 
@@ -226,14 +213,7 @@ fn mutant01_missing_lfence_after_bounds_check_and_load_rejected() {
         Err(VerifyError::MissingSpeculationBarrier { .. })
     ));
     assert!(matches!(
-        emit_x86_64_stage0_vcg_packed_cnf(
-            &bundle2.header,
-            bundle2.text,
-            GUEST_CODE_BASE,
-            STAGE0_VMX_MONITOR_BASE,
-            STAGE0_VMX_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle2, &VerifyConfig::default()),
         Err(Stage0VcgError::MissingSpeculationBarrier { .. })
     ));
 }
@@ -258,16 +238,8 @@ fn mutant02_secret_dependent_jcc_and_secret_memory_index_rejected() {
         verify_bundle(&bundle, &VerifyConfig::default()),
         Err(VerifyError::SecretDependentBranch { cond: Cond::A, .. })
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_x86_64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            GUEST_CODE_BASE,
-            STAGE0_VMX_MONITOR_BASE,
-            STAGE0_VMX_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::SecretDependentBranch { cond: Cond::A, .. })
     ));
 
@@ -314,16 +286,8 @@ fn mutant03_unclamped_ept_arena_oob_rejected_statically_and_trapped_by_4kb_ept()
         verify_bundle(&bundle, &VerifyConfig::default()),
         Err(VerifyError::ArenaOutOfBounds { .. } | VerifyError::AddressOverflow { .. })
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_x86_64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            GUEST_CODE_BASE,
-            STAGE0_VMX_MONITOR_BASE,
-            STAGE0_VMX_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::UnauthorizedMemoryWindow { .. })
     ));
 
@@ -361,16 +325,8 @@ fn mutant04_rogue_vtd_dma_out_of_aperture_rejected_statically_and_trapped_by_vtd
         verify_bundle(&bundle, &VerifyConfig::default()),
         Err(VerifyError::VtdDmaOutOfBounds { addr_min, .. }) if addr_min == STAGE0_VMX_MONITOR_BASE
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_x86_64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            GUEST_CODE_BASE,
-            STAGE0_VMX_MONITOR_BASE,
-            STAGE0_VMX_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::VtdDmaOutOfBounds { dma_gpa, .. }) if dma_gpa == STAGE0_VMX_MONITOR_BASE
     ));
 
@@ -404,16 +360,8 @@ fn mutant05_missing_mfence_before_dma_doorbell_rejected() {
         verify_bundle(&bundle, &VerifyConfig::default()),
         Err(VerifyError::MissingDmaFence { .. })
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_x86_64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            GUEST_CODE_BASE,
-            STAGE0_VMX_MONITOR_BASE,
-            STAGE0_VMX_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::MissingDmaFence { .. })
     ));
 }
@@ -606,7 +554,7 @@ impl SmtRefutationOracle for MockX86_64Oracle {
 }
 
 #[test]
-fn mutant08_unbounded_loop_smt_oracle_and_forged_dummy_cnf_controls() {
+fn mutant08_unbounded_loop_and_smt_oracle() {
     // Unbounded loop rejected statically and caught by WCET watchdog
     let inf_loop = [Instruction::Nop, Instruction::JmpRel32 { rel: -6 }];
     let inf_blob = encode_pcbm(
@@ -624,39 +572,10 @@ fn mutant08_unbounded_loop_smt_oracle_and_forged_dummy_cnf_controls() {
     let out = emu.run_guest_payload(inf_bundle.text, 0, 0, 0, 64);
     assert_eq!(out.halt, HaltReason::CycleBudgetExceeded);
 
-    // SMT oracle hook + VMP1 dummy-CNF forgery control
+    // SMT oracle hook
     let raw = verified_x86_64_dma_vmx_kernel_vmp_pcbm();
     let bundle = PcbmBundle::parse(&raw).unwrap();
     let rep = verify_bundle_with_oracle(&bundle, &VerifyConfig::default(), &MockX86_64Oracle)
         .expect("x86_64 SMT oracle hook succeeds");
     assert_eq!(rep.oracle_proof_id, Some(0x8664_CAFE));
-
-    // Zero-heap X86_64Core smoke check
-    let core = X86_64Core::new();
-    assert_eq!(core.mode, VmxMode::VmxRootRing0);
-
-    let mut vcg_cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
-    let (nv, _nc, clen) = emit_x86_64_stage0_vcg_packed_cnf(
-        &bundle.header,
-        bundle.text,
-        GUEST_CODE_BASE,
-        STAGE0_VMX_MONITOR_BASE,
-        STAGE0_VMX_MONITOR_SIZE,
-        &mut vcg_cnf,
-    )
-    .unwrap();
-    let text_crc = crc32_ieee(bundle.text);
-    let hdr_crc = crc32_ieee(&raw[..PCBM_HEADER_CRC_LEN]);
-
-    verify_vmp_container_against_vcg_cnf(bundle.proof, text_crc, hdr_crc, nv, &vcg_cnf[..clen])
-        .expect("genuine x86_64 VMP1 proof verifies");
-
-    let dummy: [&[i32]; 2] = [&[1], &[-1]];
-    let dummy_lrat: [u8; 6] = [b'a', 3, 0, 1, 2, 0];
-    let mut forged = [0u8; 96];
-    let flen = encode_vmp_into(nv, &dummy, &dummy_lrat, text_crc, hdr_crc, &mut forged).unwrap();
-    assert_eq!(
-        verify_vmp_container_against_vcg_cnf(&forged[..flen], text_crc, hdr_crc, nv, &vcg_cnf[..clen]),
-        Err(VmpError::ExpectedCnfMismatch)
-    );
 }

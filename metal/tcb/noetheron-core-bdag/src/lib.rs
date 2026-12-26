@@ -113,19 +113,10 @@ pub const LEVEL_IMAX: u8 = 3;
 pub const LEVEL_PARAM: u8 = 4;
 
 /// Verification policy passed to `verify_bdag`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VerifyPolicy {
     pub permit_custom_axioms: bool,
     pub require_header_flag_exact_match: bool,
-}
-
-impl Default for VerifyPolicy {
-    fn default() -> Self {
-        Self {
-            permit_custom_axioms: false,
-            require_header_flag_exact_match: false,
-        }
-    }
 }
 
 /// Digests and flags of an accepted file. It says nothing about the truth of the root
@@ -252,6 +243,11 @@ fn absorb(h: &mut Blake3Hasher, table: &[[u8; 32]], idx: u32) {
     h.update(&table[idx as usize]);
 }
 
+/// An entry that names a later or missing entry of `section`.
+fn bad_index(section: u8, index: u32, target: u32) -> BdagError {
+    BdagError::NonTopologicalIndex { section, index, target }
+}
+
 /// Validate the structure and hashes of a `.bdag` v0.1 file using caller-provided scratch
 /// buffers. Does not type-check, see the crate documentation.
 pub fn verify_bdag_with_scratch(
@@ -306,11 +302,7 @@ pub fn verify_bdag_with_scratch(
             NAME_STR => {
                 let parent = cur.read_u32_le()?;
                 if parent >= ni {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 1,
-                        index: ni,
-                        target: parent,
-                    });
+                    return Err(bad_index(1, ni, parent));
                 }
                 let slen = cur.read_u16_le()? as usize;
                 let sbytes = cur.read_bytes(slen)?;
@@ -356,11 +348,7 @@ pub fn verify_bdag_with_scratch(
             NAME_NUM => {
                 let parent = cur.read_u32_le()?;
                 if parent >= ni {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 1,
-                        index: ni,
-                        target: parent,
-                    });
+                    return Err(bad_index(1, ni, parent));
                 }
                 absorb(&mut h, scratch.name_hash, parent);
                 h.update_u64_le(cur.read_u64_le()?);
@@ -396,11 +384,7 @@ pub fn verify_bdag_with_scratch(
             LEVEL_SUCC => {
                 let u = cur.read_u32_le()?;
                 if u >= li {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 2,
-                        index: li,
-                        target: u,
-                    });
+                    return Err(bad_index(2, li, u));
                 }
                 absorb(&mut h, scratch.level_hash, u);
             }
@@ -408,11 +392,7 @@ pub fn verify_bdag_with_scratch(
                 let u = cur.read_u32_le()?;
                 let v = cur.read_u32_le()?;
                 if u >= li || v >= li {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 2,
-                        index: li,
-                        target: u.max(v),
-                    });
+                    return Err(bad_index(2, li, u.max(v)));
                 }
                 absorb(&mut h, scratch.level_hash, u);
                 absorb(&mut h, scratch.level_hash, v);
@@ -424,11 +404,7 @@ pub fn verify_bdag_with_scratch(
             LEVEL_PARAM => {
                 let pname = cur.read_u32_le()?;
                 if pname >= hdr.num_names {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 2,
-                        index: li,
-                        target: pname,
-                    });
+                    return Err(bad_index(2, li, pname));
                 }
                 absorb(&mut h, scratch.name_hash, pname);
             }
@@ -462,11 +438,7 @@ pub fn verify_bdag_with_scratch(
             EXPR_SORT => {
                 let lvl = cur.read_u32_le()?;
                 if lvl >= hdr.num_levels {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 3,
-                        index: ei,
-                        target: lvl,
-                    });
+                    return Err(bad_index(3, ei, lvl));
                 }
                 absorb(&mut h, scratch.level_hash, lvl);
                 meta.a = lvl;
@@ -474,11 +446,7 @@ pub fn verify_bdag_with_scratch(
             EXPR_CONST => {
                 let cname = cur.read_u32_le()?;
                 if cname >= hdr.num_names {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 3,
-                        index: ei,
-                        target: cname,
-                    });
+                    return Err(bad_index(3, ei, cname));
                 }
                 let n_lvls = cur.read_u16_le()? as usize;
                 absorb(&mut h, scratch.name_hash, cname);
@@ -487,11 +455,7 @@ pub fn verify_bdag_with_scratch(
                 while k < n_lvls {
                     let lv = cur.read_u32_le()?;
                     if lv >= hdr.num_levels {
-                        return Err(BdagError::NonTopologicalIndex {
-                            section: 3,
-                            index: ei,
-                            target: lv,
-                        });
+                        return Err(bad_index(3, ei, lv));
                     }
                     absorb(&mut h, scratch.level_hash, lv);
                     k += 1;
@@ -503,11 +467,7 @@ pub fn verify_bdag_with_scratch(
                 let f = cur.read_u32_le()?;
                 let a = cur.read_u32_le()?;
                 if f >= ei || a >= ei {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 3,
-                        index: ei,
-                        target: f.max(a),
-                    });
+                    return Err(bad_index(3, ei, f.max(a)));
                 }
                 absorb(&mut h, scratch.expr_hash, f);
                 absorb(&mut h, scratch.expr_hash, a);
@@ -520,11 +480,7 @@ pub fn verify_bdag_with_scratch(
                 let body = cur.read_u32_le()?;
                 let _bi = cur.read_u8()?;
                 if bname >= hdr.num_names || ty >= ei || body >= ei {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 3,
-                        index: ei,
-                        target: ty.max(body),
-                    });
+                    return Err(bad_index(3, ei, ty.max(body)));
                 }
                 // The name and annotation of the bound variable do not change the meaning.
                 absorb(&mut h, scratch.expr_hash, ty);
@@ -538,11 +494,7 @@ pub fn verify_bdag_with_scratch(
                 let val = cur.read_u32_le()?;
                 let body = cur.read_u32_le()?;
                 if lname >= hdr.num_names || ty >= ei || val >= ei || body >= ei {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 3,
-                        index: ei,
-                        target: ty.max(val).max(body),
-                    });
+                    return Err(bad_index(3, ei, ty.max(val).max(body)));
                 }
                 absorb(&mut h, scratch.expr_hash, ty);
                 absorb(&mut h, scratch.expr_hash, val);
@@ -555,11 +507,7 @@ pub fn verify_bdag_with_scratch(
                 let field_idx = cur.read_u16_le()?;
                 let sexpr = cur.read_u32_le()?;
                 if sname >= hdr.num_names || sexpr >= ei {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 3,
-                        index: ei,
-                        target: sexpr,
-                    });
+                    return Err(bad_index(3, ei, sexpr));
                 }
                 absorb(&mut h, scratch.name_hash, sname);
                 h.update_u32_le(field_idx as u32);
@@ -604,11 +552,7 @@ pub fn verify_bdag_with_scratch(
         let n_lparams = cur.read_u16_le()?;
         let type_expr = cur.read_u32_le()?;
         if name_idx >= hdr.num_names || type_expr >= hdr.num_exprs {
-            return Err(BdagError::NonTopologicalIndex {
-                section: 4,
-                index: di,
-                target: type_expr,
-            });
+            return Err(bad_index(4, di, type_expr));
         }
         if di == hdr.root_decl_idx {
             root = (kind, name_idx, n_lparams, type_expr);
@@ -640,11 +584,7 @@ pub fn verify_bdag_with_scratch(
                 if val_expr >= hdr.num_exprs
                     || conv_start.saturating_add(conv_len) > hdr.num_conv_ops
                 {
-                    return Err(BdagError::NonTopologicalIndex {
-                        section: 4,
-                        index: di,
-                        target: val_expr,
-                    });
+                    return Err(bad_index(4, di, val_expr));
                 }
             }
             DECL_OPAQUE => {

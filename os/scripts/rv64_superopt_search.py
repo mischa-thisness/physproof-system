@@ -251,10 +251,6 @@ def enc_jal(rd: int, off: int) -> int:
     return enc_j(rd, off)
 
 
-def enc_jalr(rd: int, rs1: int, imm12: int = 0) -> int:
-    return enc_i(0x67, rd, 0, rs1, imm12)
-
-
 WFI_WORD = 0x10500073
 
 
@@ -583,7 +579,6 @@ class TargetSpec:
     name: str
     rustc_def: str
     secret_regs: Tuple[int, ...]
-    arg_regs: Tuple[int, ...]
     fingerprints: List[Dict[int, int]]
     full_vectors: List[Dict[int, int]]
 
@@ -595,8 +590,6 @@ class SynthResult:
     rustc_words: List[int]
     opt_words: List[int]
     candidates_tested: int
-    rejected_fingerprint: int
-    rejected_ct_abi: int
     verified_vectors: int
     rustc_ct_ok: bool
     opt_ct_ok: bool
@@ -700,57 +693,51 @@ def build_target_specs() -> List[TargetSpec]:
         pmp_full.append({10: (s4 & 0xFFFFFFFF00000000) | (STAGE1_GOOD ^ (s4 & 0x07070707))})
 
     return [
-        TargetSpec("encode_pmp_napot_4k", "rv64_encode_pmp_napot_4k_words", (10,), (10,), napot_fp, napot_full),
-        TargetSpec("syscall_authorized", "rv64_syscall_authorized_words", (10,), (10, 11), auth_fp, auth_full),
-        TargetSpec("syscall_required_cap", "rv64_syscall_required_cap_words", (), (10,), req_fp, req_full),
-        TargetSpec("sv39_pte_is_valid_leaf", "rv64_sv39_pte_is_valid_leaf_words", (10,), (10,), sv39_fp, sv39_full),
-        TargetSpec("stage1_pmpcfg0_is_wx_locked", "rv64_stage1_pmpcfg0_is_wx_locked_words", (10,), (10,), pmp_fp, pmp_full),
+        TargetSpec("encode_pmp_napot_4k", "rv64_encode_pmp_napot_4k_words", (10,), napot_fp, napot_full),
+        TargetSpec("syscall_authorized", "rv64_syscall_authorized_words", (10,), auth_fp, auth_full),
+        TargetSpec("syscall_required_cap", "rv64_syscall_required_cap_words", (), req_fp, req_full),
+        TargetSpec("sv39_pte_is_valid_leaf", "rv64_sv39_pte_is_valid_leaf_words", (10,), sv39_fp, sv39_full),
+        TargetSpec("stage1_pmpcfg0_is_wx_locked", "rv64_stage1_pmpcfg0_is_wx_locked_words", (10,), pmp_fp, pmp_full),
     ]
 
 
 def gen_candidates_for_target(spec: TargetSpec, rustc_words: List[int]) -> Iterable[List[int]]:
     """Deterministic offline candidate generator ordered by strictly increasing length."""
-    max_len = len(rustc_words) - 1
-
     if spec.name == "encode_pmp_napot_4k":
         # Enumerate shift-extract-and-set pipelines of length 4..5 touching ONLY a0:
         #   slli a0, a0, sh1; srli a0, a0, sh2; [slli a0, a0, sh3]; {ori|addi} a0, a0, imm; ret
         for sh1 in range(0, 17):
             for sh2 in range(10, 25):
                 for imm in (0x1FF, 0x3FF, 0x0FF):
-                    if 4 <= max_len:
-                        yield [enc_slli(10, 10, sh1), enc_srli(10, 10, sh2), enc_ori(10, 10, imm), RET_WORD]
+                    yield [enc_slli(10, 10, sh1), enc_srli(10, 10, sh2), enc_ori(10, 10, imm), RET_WORD]
         for sh1 in range(4, 13):
             for sh2 in range(16, 25):
                 for sh3 in range(8, 13):
                     for imm in (0x1FF, 0x3FF):
                         for op in (enc_ori, enc_addi):
-                            if 5 <= max_len:
-                                yield [
-                                    enc_slli(10, 10, sh1),
-                                    enc_srli(10, 10, sh2),
-                                    enc_slli(10, 10, sh3),
-                                    op(10, 10, imm),
-                                    RET_WORD,
-                                ]
+                            yield [
+                                enc_slli(10, 10, sh1),
+                                enc_srli(10, 10, sh2),
+                                enc_slli(10, 10, sh3),
+                                op(10, 10, imm),
+                                RET_WORD,
+                            ]
 
     elif spec.name == "syscall_authorized":
         # Enumerate 4-5 insn range-guarded bit-test kernels:
         #   addi a1, a1, off; sltiu a2, a1, bound; srl a0, a0, a1; and a0, a0, a2; ret
         for bound in range(1, 6):
-            if 4 <= max_len:
-                yield [enc_sltiu(12, 11, bound), enc_srl(10, 10, 11), enc_and(10, 10, 12), RET_WORD]
+            yield [enc_sltiu(12, 11, bound), enc_srl(10, 10, 11), enc_and(10, 10, 12), RET_WORD]
         for off in (-2, -1, 0, 1):
             for bound in range(1, 6):
                 for sh_op in (enc_srl, enc_sll):
-                    if 5 <= max_len:
-                        yield [
-                            enc_addi(11, 11, off),
-                            enc_sltiu(12, 11, bound),
-                            sh_op(10, 10, 11),
-                            enc_and(10, 10, 12),
-                            RET_WORD,
-                        ]
+                    yield [
+                        enc_addi(11, 11, off),
+                        enc_sltiu(12, 11, bound),
+                        sh_op(10, 10, 11),
+                        enc_and(10, 10, 12),
+                        RET_WORD,
+                    ]
 
     elif spec.name == "syscall_required_cap":
         # Enumerate 6-7 insn branchless 1-hot-or-0xFF kernels (zero `lui`, pure RV64I):
@@ -758,28 +745,26 @@ def gen_candidates_for_target(spec: TargetSpec, rustc_words: List[int]) -> Itera
         for off in (-2, -1, 0):
             for bound in range(1, 6):
                 for mask in (0x0F, 0xFF, 0x1FF):
-                    if 6 <= max_len:
-                        yield [
-                            enc_addi(10, 10, off),
-                            enc_sltiu(11, 10, bound),
-                            enc_sll(12, 11, 10),
-                            enc_addi(11, 11, -1),
-                            enc_or(10, 12, 11),
-                            RET_WORD,
-                        ]
+                    yield [
+                        enc_addi(10, 10, off),
+                        enc_sltiu(11, 10, bound),
+                        enc_sll(12, 11, 10),
+                        enc_addi(11, 11, -1),
+                        enc_or(10, 12, 11),
+                        RET_WORD,
+                    ]
         for off in (-2, -1, 0):
             for bound in range(1, 6):
                 for mask in (0x0F, 0xFF, 0x1FF):
-                    if 7 <= max_len:
-                        yield [
-                            enc_addi(10, 10, off),
-                            enc_sltiu(11, 10, bound),
-                            enc_sll(12, 11, 10),
-                            enc_addi(11, 11, -1),
-                            enc_andi(11, 11, mask),
-                            enc_or(10, 12, 11),
-                            RET_WORD,
-                        ]
+                    yield [
+                        enc_addi(10, 10, off),
+                        enc_sltiu(11, 10, bound),
+                        enc_sll(12, 11, 10),
+                        enc_addi(11, 11, -1),
+                        enc_andi(11, 11, mask),
+                        enc_or(10, 12, 11),
+                        RET_WORD,
+                    ]
 
     elif spec.name == "sv39_pte_is_valid_leaf":
         # Synthesize exact 16-bit lookup table from live rustc oracle over nibbles 0..15,
@@ -790,7 +775,7 @@ def gen_candidates_for_target(spec: TargetSpec, rustc_words: List[int]) -> Itera
             if ok and (regs_out[10] & 1):
                 lut |= 1 << nib
         # Try 5-insn (fits in 12-bit signed imm?) then 6-insn (`lui + addi` split)
-        if -2048 <= lut <= 2047 and 5 <= max_len:
+        if -2048 <= lut <= 2047:
             yield [
                 enc_andi(10, 10, 15),
                 enc_addi(11, 0, lut),
@@ -802,7 +787,7 @@ def gen_candidates_for_target(spec: TargetSpec, rustc_words: List[int]) -> Itera
         lo12 = sext(lut - (hi20 << 12), 12)
         for cand_hi in (hi20 - 1, hi20, hi20 + 1):
             for cand_lo in (lo12 - 1, lo12, lo12 + 1):
-                if -2048 <= cand_lo <= 2047 and 6 <= max_len:
+                if -2048 <= cand_lo <= 2047:
                     yield [
                         enc_andi(10, 10, 15),
                         enc_lui(11, cand_hi & 0xFFFFF),
@@ -822,21 +807,20 @@ def gen_candidates_for_target(spec: TargetSpec, rustc_words: List[int]) -> Itera
             for m_mask in (0x303, 0x606, 0x707):
                 for l_shift in (15, 23, 24):
                     for l_mask in (0x101, 0x100, 0x001, 0x081):
-                        if 12 <= max_len:
-                            yield [
-                                enc_srli(11, 10, 1),
-                                enc_and(11, 11, 10),
-                                enc_lui(12, wx_hi20),
-                                enc_and(11, 11, 12),
-                                enc_andi(12, 10, m_mask),
-                                enc_or(11, 11, 12),
-                                enc_srli(10, 10, l_shift),
-                                enc_xori(10, 10, l_mask),
-                                enc_andi(10, 10, l_mask),
-                                enc_or(10, 10, 11),
-                                enc_sltiu(10, 10, 1),
-                                RET_WORD,
-                            ]
+                        yield [
+                            enc_srli(11, 10, 1),
+                            enc_and(11, 11, 10),
+                            enc_lui(12, wx_hi20),
+                            enc_and(11, 11, 12),
+                            enc_andi(12, 10, m_mask),
+                            enc_or(11, 11, 12),
+                            enc_srli(10, 10, l_shift),
+                            enc_xori(10, 10, l_mask),
+                            enc_andi(10, 10, l_mask),
+                            enc_or(10, 10, 11),
+                            enc_sltiu(10, 10, 1),
+                            RET_WORD,
+                        ]
 
 
 def search_target(spec: TargetSpec, rustc_words: List[int]) -> SynthResult:
@@ -855,8 +839,6 @@ def search_target(spec: TargetSpec, rustc_words: List[int]) -> SynthResult:
         full_expected.append(r_out[10])
 
     tested = 0
-    rej_fp = 0
-    rej_ct_abi = 0
     winner: Optional[List[int]] = None
 
     sentinel_regs = {r: 0xDEAD000000000000 | (r << 8) | 0xA5 for r in CALLEE_SAVED_REGS if r != 1}
@@ -866,7 +848,6 @@ def search_target(spec: TargetSpec, rustc_words: List[int]) -> SynthResult:
         if len(cand) >= len(rustc_words):
             continue
         if not is_branchless(cand) or not check_block_ct_ok(cand, spec.secret_regs) or not check_leaf_abi_frame(cand):
-            rej_ct_abi += 1
             continue
         # Stage A: fast fingerprint pruning
         fp_ok = True
@@ -876,7 +857,6 @@ def search_target(spec: TargetSpec, rustc_words: List[int]) -> SynthResult:
                 fp_ok = False
                 break
         if not fp_ok:
-            rej_fp += 1
             continue
         # Stage B: full differential + callee-saved preservation check
         full_ok = True
@@ -897,7 +877,6 @@ def search_target(spec: TargetSpec, rustc_words: List[int]) -> SynthResult:
         if full_ok:
             winner = list(cand)
             break
-        rej_fp += 1
 
     if winner is None:
         raise RuntimeError(f"Superoptimizer found no verified winner for {spec.name}")
@@ -908,8 +887,6 @@ def search_target(spec: TargetSpec, rustc_words: List[int]) -> SynthResult:
         rustc_words=list(rustc_words),
         opt_words=winner,
         candidates_tested=tested,
-        rejected_fingerprint=rej_fp,
-        rejected_ct_abi=rej_ct_abi,
         verified_vectors=len(spec.full_vectors),
         rustc_ct_ok=check_block_ct_ok(rustc_words, spec.secret_regs),
         opt_ct_ok=check_block_ct_ok(winner, spec.secret_regs),
@@ -929,6 +906,68 @@ def fmt_word_list(words: Sequence[int]) -> str:
         comma = "," if i + 1 < len(words) else ""
         lines.append(f"  0x{w:08X}#32{comma}  -- +{4*i:02x}: {disasm_rv64(w)}")
     return "\n".join(lines)
+
+
+def _frame_proof(words: str, fuel: int, args: str, value: str, eqs: str) -> str:
+    """Reduce a `*_valid_frame` theorem to a run from `withAbiRegs … args`, whose result in `a0` is `value`."""
+    return f'''  dsimp only [mkRv64CallState]
+  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
+      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+      (if r == 0#5 then 0#64 else withAbiRegs regs RustcValidation.RET_ADDR a0 a1 a2 a3 a4 r) =
+      (if r == 0#5 then 0#64 else regs r) :=
+    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
+      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
+  suffices hExec :
+      let initW : Stage3State :=
+        {{ pc := MROM_BASE,
+          regs := withAbiRegs regs RustcValidation.RET_ADDR {args},
+          mem := initStage3Mem {words} [] [] }}
+      let st' := execRv64Func {fuel} initW
+      st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+      readReg3 st' 10#5 = {value} ∧
+      st'.mem = initStage3Mem {words} [] [] ∧
+      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
+        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
+    have hEqR : regs = withAbiRegs regs RustcValidation.RET_ADDR {args} := by
+      rw [← hRa, {eqs}]; exact regs_eq_withAbiRegs regs
+    dsimp only at hExec ⊢
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · rw [hEqR]; exact hExec.1
+    · rw [hEqR]; exact hExec.2.1
+    · rw [hEqR]; exact hExec.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.1
+    · rw [hEqR]; exact hExec.2.2.2.2.1
+    · intro r h10 h11 h12 h13 h14
+      change readReg3 (execRv64Func {fuel} {{ pc := MROM_BASE, regs := regs, mem := initStage3Mem {words} [] [] }}) r =
+             (if r == 0#5 then 0#64 else regs r)
+      conv => lhs; rw [hEqR]
+      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14'''
+
+
+_EQUIV_PROOF = '''  dsimp only at hA hB ⊢
+  exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
+         hA.2.2.2.1.trans hB.2.2.2.1.symm,
+         fun r hr =>
+           have hna := calleeSaved_not_a0_a4 r hr
+           ⟨hA.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2,
+            hB.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2⟩,
+         fun a _ => congrFun hA.2.2.2.2.1 a,
+         fun a _ => congrFun hB.2.2.2.2.1 a⟩'''
+
+_OTHER_SYSCALL = '''      · have hne1 : (sid == SYS_UART_PUTC) = false := beq_false_of_ne h1
+        have hne2 : (sid == SYS_OTP_SEAL) = false := beq_false_of_ne h2
+        have hne3 : (sid == SYS_IPC_SEND) = false := beq_false_of_ne h3
+        have hult : BitVec.ult (sid + (0xFFF#12).signExtend 64) ((3#12).signExtend 64) = false := by
+          unfold BitVec.ult
+          have h3v : ((3#12).signExtend 64).toNat = 3 := by decide
+          have hm1 : ((0xFFF#12).signExtend 64).toNat = 2 ^ 64 - 1 := by decide
+          rw [h3v, BitVec.toNat_add, hm1, decide_eq_false_iff_not]
+          have hlt64 : sid.toNat < 2 ^ 64 := sid.isLt
+          have hn1 : sid.toNat ≠ 1 := fun h => h1 (BitVec.eq_of_toNat_eq h)
+          have hn2 : sid.toNat ≠ 2 := fun h => h2 (BitVec.eq_of_toNat_eq h)
+          have hn3 : sid.toNat ≠ 3 := fun h => h3 (BitVec.eq_of_toNat_eq h)
+          omega
+        rw [hult]'''
 
 
 def emit_lean_certificates(results: Dict[str, SynthResult]) -> str:
@@ -1095,38 +1134,7 @@ theorem opt_encode_pmp_napot_4k_valid_frame (regs : BitVec 5 → BitVec 64) (bas
     st'.mem = init.mem ∧
     (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
       readReg3 st' r = readReg3 init r) := by
-  dsimp only [mkRv64CallState]
-  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
-      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-      (if r == 0#5 then 0#64 else withAbiRegs regs RustcValidation.RET_ADDR a0 a1 a2 a3 a4 r) =
-      (if r == 0#5 then 0#64 else regs r) :=
-    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
-      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
-  suffices hExec :
-      let initW : Stage3State :=
-        {{ pc := MROM_BASE,
-          regs := withAbiRegs regs RustcValidation.RET_ADDR base (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5),
-          mem := initStage3Mem opt_encode_pmp_napot_4k_words [] [] }}
-      let st' := execRv64Func 8 initW
-      st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
-      readReg3 st' 10#5 = (((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64 ∧
-      st'.mem = initStage3Mem opt_encode_pmp_napot_4k_words [] [] ∧
-      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
-    have hEqR : regs = withAbiRegs regs RustcValidation.RET_ADDR base (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
-      rw [← hRa, ← hA0]; exact regs_eq_withAbiRegs regs
-    dsimp only at hExec ⊢
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hEqR]; exact hExec.1
-    · rw [hEqR]; exact hExec.2.1
-    · rw [hEqR]; exact hExec.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.2.1
-    · intro r h10 h11 h12 h13 h14
-      change readReg3 (execRv64Func 8 {{ pc := MROM_BASE, regs := regs, mem := initStage3Mem opt_encode_pmp_napot_4k_words [] [] }}) r =
-             (if r == 0#5 then 0#64 else regs r)
-      conv => lhs; rw [hEqR]
-      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+{_frame_proof("opt_encode_pmp_napot_4k_words", 8, "base (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5)", "(((base &&& ~~~0x0FFF#64) >>> 2) ||| 0x01FF#64) &&& 0x003FFFFFFFFFFFFF#64", "← hA0")}
   dsimp only
   opt_step stepStage3_bare_slli 0x{napot.opt_words[0]:08X}#32 10#5 10#5 8#6
   opt_step stepStage3_bare_srli 0x{napot.opt_words[1]:08X}#32 10#5 10#5 20#6
@@ -1148,15 +1156,7 @@ theorem opt_encode_pmp_napot_4k_abi_equiv :
   intro regs hRa
   have hA := rustc_encode_pmp_napot_4k_valid_frame regs (regs 10#5) hRa rfl
   have hB := opt_encode_pmp_napot_4k_valid_frame regs (regs 10#5) hRa rfl
-  dsimp only at hA hB ⊢
-  exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
-         hA.2.2.2.1.trans hB.2.2.2.1.symm,
-         fun r hr =>
-           have hna := calleeSaved_not_a0_a4 r hr
-           ⟨hA.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2,
-            hB.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2⟩,
-         fun a _ => congrFun hA.2.2.2.2.1 a,
-         fun a _ => congrFun hB.2.2.2.2.1 a⟩
+{_EQUIV_PROOF}
 
 theorem opt_encode_pmp_napot_4k_abi_ct_equiv :
     LeafFuncAbiCtEquiv rv64_encode_pmp_napot_4k_words opt_encode_pmp_napot_4k_words 12 8 10#5
@@ -1202,20 +1202,7 @@ private theorem bv64_opt_syscall_auth_exact (caps : BitVec 8) (sid : BitVec 64) 
         have hsh : ((3#64 + (0xFFF#12).signExtend 64).extractLsb' 0 6).toNat = 2 := by decide
         rw [hlt, hsh]; simp only [↓reduceIte, syscallAuthorizedSpec, syscallRequiredCapSpec, SYS_UART_PUTC, SYS_OTP_SEAL, SYS_IPC_SEND, CAP_IPC_SEND]
         revert caps; decide
-      · have hne1 : (sid == SYS_UART_PUTC) = false := beq_false_of_ne h1
-        have hne2 : (sid == SYS_OTP_SEAL) = false := beq_false_of_ne h2
-        have hne3 : (sid == SYS_IPC_SEND) = false := beq_false_of_ne h3
-        have hult : BitVec.ult (sid + (0xFFF#12).signExtend 64) ((3#12).signExtend 64) = false := by
-          unfold BitVec.ult
-          have h3v : ((3#12).signExtend 64).toNat = 3 := by decide
-          have hm1 : ((0xFFF#12).signExtend 64).toNat = 2 ^ 64 - 1 := by decide
-          rw [h3v, BitVec.toNat_add, hm1, decide_eq_false_iff_not]
-          have hlt64 : sid.toNat < 2 ^ 64 := sid.isLt
-          have hn1 : sid.toNat ≠ 1 := fun h => h1 (BitVec.eq_of_toNat_eq h)
-          have hn2 : sid.toNat ≠ 2 := fun h => h2 (BitVec.eq_of_toNat_eq h)
-          have hn3 : sid.toNat ≠ 3 := fun h => h3 (BitVec.eq_of_toNat_eq h)
-          omega
-        rw [hult]
+{_OTHER_SYSCALL}
         simp only [Bool.false_eq_true, ↓reduceIte, syscallAuthorizedSpec, syscallRequiredCapSpec,
                    hne1, hne2, hne3, beq_self_eq_true, boolToBv64]
         exact BitVec.and_zero
@@ -1231,38 +1218,7 @@ theorem opt_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
     st'.mem = init.mem ∧
     (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
       readReg3 st' r = readReg3 init r) := by
-  dsimp only [mkRv64CallState]
-  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
-      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-      (if r == 0#5 then 0#64 else withAbiRegs regs RustcValidation.RET_ADDR a0 a1 a2 a3 a4 r) =
-      (if r == 0#5 then 0#64 else regs r) :=
-    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
-      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
-  suffices hExec :
-      let initW : Stage3State :=
-        {{ pc := MROM_BASE,
-          regs := withAbiRegs regs RustcValidation.RET_ADDR (caps.zeroExtend 64) sid (regs 12#5) (regs 13#5) (regs 14#5),
-          mem := initStage3Mem opt_syscall_authorized_words [] [] }}
-      let st' := execRv64Func 8 initW
-      st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
-      readReg3 st' 10#5 = boolToBv64 (syscallAuthorizedSpec caps sid) ∧
-      st'.mem = initStage3Mem opt_syscall_authorized_words [] [] ∧
-      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
-    have hEqR : regs = withAbiRegs regs RustcValidation.RET_ADDR (caps.zeroExtend 64) sid (regs 12#5) (regs 13#5) (regs 14#5) := by
-      rw [← hRa, ← hA0, ← hA1]; exact regs_eq_withAbiRegs regs
-    dsimp only at hExec ⊢
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hEqR]; exact hExec.1
-    · rw [hEqR]; exact hExec.2.1
-    · rw [hEqR]; exact hExec.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.2.1
-    · intro r h10 h11 h12 h13 h14
-      change readReg3 (execRv64Func 8 {{ pc := MROM_BASE, regs := regs, mem := initStage3Mem opt_syscall_authorized_words [] [] }}) r =
-             (if r == 0#5 then 0#64 else regs r)
-      conv => lhs; rw [hEqR]
-      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+{_frame_proof("opt_syscall_authorized_words", 8, "(caps.zeroExtend 64) sid (regs 12#5) (regs 13#5) (regs 14#5)", "boolToBv64 (syscallAuthorizedSpec caps sid)", "← hA0, ← hA1")}
   dsimp only
   opt_step stepStage3_bare_addi  0x{auth.opt_words[0]:08X}#32 11#5 11#5 0xFFF#12
   opt_step stepStage3_bare_sltiu 0x{auth.opt_words[1]:08X}#32 12#5 11#5 3#12
@@ -1279,15 +1235,7 @@ theorem opt_syscall_authorized_abi_equiv :
   intro regs ⟨hRa, caps, hCaps⟩
   have hA := rustc_syscall_authorized_valid_frame regs caps (regs 11#5) hRa hCaps rfl
   have hB := opt_syscall_authorized_valid_frame regs caps (regs 11#5) hRa hCaps rfl
-  dsimp only at hA hB ⊢
-  exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
-         hA.2.2.2.1.trans hB.2.2.2.1.symm,
-         fun r hr =>
-           have hna := calleeSaved_not_a0_a4 r hr
-           ⟨hA.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2,
-            hB.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2⟩,
-         fun a _ => congrFun hA.2.2.2.2.1 a,
-         fun a _ => congrFun hB.2.2.2.2.1 a⟩
+{_EQUIV_PROOF}
 
 theorem opt_syscall_authorized_abi_ct_equiv :
     LeafFuncAbiCtEquiv rv64_syscall_authorized_words opt_syscall_authorized_words 16 8 10#5
@@ -1323,20 +1271,7 @@ private theorem bv64_opt_syscall_req_exact (sid : BitVec 64) :
     · subst h2; decide
     · by_cases h3 : sid = 3#64
       · subst h3; decide
-      · have hne1 : (sid == SYS_UART_PUTC) = false := beq_false_of_ne h1
-        have hne2 : (sid == SYS_OTP_SEAL) = false := beq_false_of_ne h2
-        have hne3 : (sid == SYS_IPC_SEND) = false := beq_false_of_ne h3
-        have hult : BitVec.ult (sid + (0xFFF#12).signExtend 64) ((3#12).signExtend 64) = false := by
-          unfold BitVec.ult
-          have h3v : ((3#12).signExtend 64).toNat = 3 := by decide
-          have hm1 : ((0xFFF#12).signExtend 64).toNat = 2 ^ 64 - 1 := by decide
-          rw [h3v, BitVec.toNat_add, hm1, decide_eq_false_iff_not]
-          have hlt64 : sid.toNat < 2 ^ 64 := sid.isLt
-          have hn1 : sid.toNat ≠ 1 := fun h => h1 (BitVec.eq_of_toNat_eq h)
-          have hn2 : sid.toNat ≠ 2 := fun h => h2 (BitVec.eq_of_toNat_eq h)
-          have hn3 : sid.toNat ≠ 3 := fun h => h3 (BitVec.eq_of_toNat_eq h)
-          omega
-        rw [hult]
+{_OTHER_SYSCALL}
         simp only [Bool.false_eq_true, ↓reduceIte, syscallRequiredCapSpec, hne1, hne2, hne3]
         have h0sh : ∀ n : Nat, (0#64 <<< n) = 0#64 := fun n => by
           apply BitVec.eq_of_getLsbD_eq; intro i hi; simp
@@ -1352,38 +1287,7 @@ theorem opt_syscall_required_cap_valid_frame (regs : BitVec 5 → BitVec 64) (si
     st'.mem = init.mem ∧
     (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
       readReg3 st' r = readReg3 init r) := by
-  dsimp only [mkRv64CallState]
-  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
-      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-      (if r == 0#5 then 0#64 else withAbiRegs regs RustcValidation.RET_ADDR a0 a1 a2 a3 a4 r) =
-      (if r == 0#5 then 0#64 else regs r) :=
-    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
-      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
-  suffices hExec :
-      let initW : Stage3State :=
-        {{ pc := MROM_BASE,
-          regs := withAbiRegs regs RustcValidation.RET_ADDR sid (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5),
-          mem := initStage3Mem opt_syscall_required_cap_words [] [] }}
-      let st' := execRv64Func 10 initW
-      st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
-      readReg3 st' 10#5 = (syscallRequiredCapSpec sid).zeroExtend 64 ∧
-      st'.mem = initStage3Mem opt_syscall_required_cap_words [] [] ∧
-      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
-    have hEqR : regs = withAbiRegs regs RustcValidation.RET_ADDR sid (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
-      rw [← hRa, ← hA0]; exact regs_eq_withAbiRegs regs
-    dsimp only at hExec ⊢
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hEqR]; exact hExec.1
-    · rw [hEqR]; exact hExec.2.1
-    · rw [hEqR]; exact hExec.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.2.1
-    · intro r h10 h11 h12 h13 h14
-      change readReg3 (execRv64Func 10 {{ pc := MROM_BASE, regs := regs, mem := initStage3Mem opt_syscall_required_cap_words [] [] }}) r =
-             (if r == 0#5 then 0#64 else regs r)
-      conv => lhs; rw [hEqR]
-      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+{_frame_proof("opt_syscall_required_cap_words", 10, "sid (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5)", "(syscallRequiredCapSpec sid).zeroExtend 64", "← hA0")}
   dsimp only
   opt_step stepStage3_bare_addi  0x{req.opt_words[0]:08X}#32 10#5 10#5 0xFFF#12
   opt_step stepStage3_bare_sltiu 0x{req.opt_words[1]:08X}#32 11#5 10#5 3#12
@@ -1402,15 +1306,7 @@ theorem opt_syscall_required_cap_abi_equiv :
   intro regs hRa
   have hA := rustc_syscall_required_cap_valid_frame regs (regs 10#5) hRa rfl
   have hB := opt_syscall_required_cap_valid_frame regs (regs 10#5) hRa rfl
-  dsimp only at hA hB ⊢
-  exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
-         hA.2.2.2.1.trans hB.2.2.2.1.symm,
-         fun r hr =>
-           have hna := calleeSaved_not_a0_a4 r hr
-           ⟨hA.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2,
-            hB.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2⟩,
-         fun a _ => congrFun hA.2.2.2.2.1 a,
-         fun a _ => congrFun hB.2.2.2.2.1 a⟩
+{_EQUIV_PROOF}
 
 theorem opt_syscall_required_cap_abi_ct_equiv :
     LeafFuncAbiCtEquiv rv64_syscall_required_cap_words opt_syscall_required_cap_words 16 10 10#5
@@ -1573,38 +1469,7 @@ theorem opt_stage1_pmpcfg0_is_wx_locked_valid_frame (regs : BitVec 5 → BitVec 
     st'.mem = init.mem ∧
     (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
       readReg3 st' r = readReg3 init r) := by
-  dsimp only [mkRv64CallState]
-  have hFr : ∀ a0 a1 a2 a3 a4 (r : BitVec 5),
-      r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-      (if r == 0#5 then 0#64 else withAbiRegs regs RustcValidation.RET_ADDR a0 a1 a2 a3 a4 r) =
-      (if r == 0#5 then 0#64 else regs r) :=
-    fun a0 a1 a2 a3 a4 r h10 h11 h12 h13 h14 =>
-      readReg3_withAbiRegs_preserved regs a0 a1 a2 a3 a4 hRa r ⟨h10, h11, h12, h13, h14⟩
-  suffices hExec :
-      let initW : Stage3State :=
-        {{ pc := MROM_BASE,
-          regs := withAbiRegs regs RustcValidation.RET_ADDR p (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5),
-          mem := initStage3Mem opt_stage1_pmpcfg0_is_wx_locked_words [] [] }}
-      let st' := execRv64Func 16 initW
-      st'.pc = RustcValidation.RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
-      readReg3 st' 10#5 = boolToBv64 (stage1Pmpcfg0IsWxLockedSpec p) ∧
-      st'.mem = initStage3Mem opt_stage1_pmpcfg0_is_wx_locked_words [] [] ∧
-      (∀ r : BitVec 5, r ≠ 10#5 → r ≠ 11#5 → r ≠ 12#5 → r ≠ 13#5 → r ≠ 14#5 →
-        readReg3 st' r = (if r == 0#5 then 0#64 else regs r)) by
-    have hEqR : regs = withAbiRegs regs RustcValidation.RET_ADDR p (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5) := by
-      rw [← hRa, ← hA0]; exact regs_eq_withAbiRegs regs
-    dsimp only at hExec ⊢
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hEqR]; exact hExec.1
-    · rw [hEqR]; exact hExec.2.1
-    · rw [hEqR]; exact hExec.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.1
-    · rw [hEqR]; exact hExec.2.2.2.2.1
-    · intro r h10 h11 h12 h13 h14
-      change readReg3 (execRv64Func 16 {{ pc := MROM_BASE, regs := regs, mem := initStage3Mem opt_stage1_pmpcfg0_is_wx_locked_words [] [] }}) r =
-             (if r == 0#5 then 0#64 else regs r)
-      conv => lhs; rw [hEqR]
-      exact hExec.2.2.2.2.2 r h10 h11 h12 h13 h14
+{_frame_proof("opt_stage1_pmpcfg0_is_wx_locked_words", 16, "p (regs 11#5) (regs 12#5) (regs 13#5) (regs 14#5)", "boolToBv64 (stage1Pmpcfg0IsWxLockedSpec p)", "← hA0")}
   dsimp only
   opt_step stepStage3_bare_srli  0x{pmp.opt_words[0]:08X}#32 11#5 10#5 1#6
   opt_step stepStage3_bare_and   0x{pmp.opt_words[1]:08X}#32 11#5 11#5 10#5
@@ -1635,15 +1500,7 @@ theorem opt_stage1_pmpcfg0_is_wx_locked_abi_equiv :
   intro regs hRa
   have hA := rustc_stage1_pmpcfg0_is_wx_locked_valid_frame regs (regs 10#5) hRa rfl
   have hB := opt_stage1_pmpcfg0_is_wx_locked_valid_frame regs (regs 10#5) hRa rfl
-  dsimp only at hA hB ⊢
-  exact ⟨hA.1, hB.1, hA.2.1, hB.2.1, hA.2.2.1, hB.2.2.1,
-         hA.2.2.2.1.trans hB.2.2.2.1.symm,
-         fun r hr =>
-           have hna := calleeSaved_not_a0_a4 r hr
-           ⟨hA.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2,
-            hB.2.2.2.2.2 r hna.1 hna.2.1 hna.2.2.1 hna.2.2.2.1 hna.2.2.2.2⟩,
-         fun a _ => congrFun hA.2.2.2.2.1 a,
-         fun a _ => congrFun hB.2.2.2.2.1 a⟩
+{_EQUIV_PROOF}
 
 theorem opt_stage1_pmpcfg0_is_wx_locked_abi_ct_equiv :
     LeafFuncAbiCtEquiv rv64_stage1_pmpcfg0_is_wx_locked_words opt_stage1_pmpcfg0_is_wx_locked_words 32 16 10#5
@@ -1863,7 +1720,7 @@ def build_qemu_selftest_words(results: Dict[str, SynthResult]) -> List[int]:
     for r, val in sentinels:
         words.extend(load_imm64(r, val))
 
-    fail_patch_indices: List[int] = []
+    fail_patches: List[Tuple[int, int]] = []  # (word index, register compared with t4)
 
     def emit_check_call(target: str, a0_val: int, a1_val: Optional[int] = None) -> None:
         # Call rustc version, save result in t4 (x29)
@@ -1880,7 +1737,7 @@ def build_qemu_selftest_words(results: Dict[str, SynthResult]) -> List[int]:
             words.extend(load_imm64(11, a1_val))
         cur_off = len(words) * 4
         words.append(enc_jal(1, sub_addr[(target, "opt")] - cur_off))
-        fail_patch_indices.append(len(words))
+        fail_patches.append((len(words), 10))
         words.append(0)  # placeholder: bne a0, t4, fail_label
 
     # Edge-case vectors for all 5 kernels
@@ -1905,17 +1762,8 @@ def build_qemu_selftest_words(results: Dict[str, SynthResult]) -> List[int]:
     # Verify all 13 callee-saved sentinels survived every single call untouched!
     for r, val in sentinels:
         words.extend(load_imm64(29, val))  # t4 = expected sentinel
-        fail_patch_indices.append(len(words))
-        words.append(0)  # placeholder: bne r, t4, fail_label (note: record reg in parallel)
-        fail_patch_indices[-1] = (fail_patch_indices[-1], r)
-
-    # Normalize fail_patch_indices entries to (word_idx, reg)
-    norm_patches: List[Tuple[int, int]] = []
-    for entry in fail_patch_indices:
-        if isinstance(entry, tuple):
-            norm_patches.append(entry)
-        else:
-            norm_patches.append((entry, 10))
+        fail_patches.append((len(words), r))
+        words.append(0)  # placeholder: bne r, t4, fail_label
 
     # Emit UART "SOPT_OK\n" + WFI
     words.append(enc_lui(10, UART0_BASE >> 12))
@@ -1924,7 +1772,6 @@ def build_qemu_selftest_words(results: Dict[str, SynthResult]) -> List[int]:
         words.append(enc_sb(10, 11, 0))
     words.append(WFI_WORD)
 
-    # Fail handler: jump via a shared local stub if >4KB away? Our total image is <2.5KB!
     fail_off = len(words) * 4
     words.append(enc_lui(10, UART0_BASE >> 12))
     for ch in b"SOPT_FAIL\n":
@@ -1932,8 +1779,7 @@ def build_qemu_selftest_words(results: Dict[str, SynthResult]) -> List[int]:
         words.append(enc_sb(10, 11, 0))
     words.append(WFI_WORD)
 
-    # Patch every conditional fail branch (if any distance > 4094, use trampoline — check!)
-    for idx, reg in norm_patches:
+    for idx, reg in fail_patches:
         off = fail_off - idx * 4
         if abs(off) > 4090:
             raise RuntimeError(f"Branch offset {off} exceeds B-type range; split test harness")
@@ -1942,8 +1788,8 @@ def build_qemu_selftest_words(results: Dict[str, SynthResult]) -> List[int]:
     return words
 
 
-def emulate_qemu_harness(words: Sequence[int], max_steps: int = 20000) -> Tuple[bool, str, int]:
-    """Run the bare-metal QEMU self-test ROM on our bit-exact RV64 emulator and capture UART0."""
+def emulate_qemu_harness(words: Sequence[int], max_steps: int = 50000) -> Tuple[bool, str, int]:
+    """Run a bare-metal QEMU self-test ROM on our bit-exact RV64IM emulator and capture UART0."""
     regs = [0] * 32
     pc = MROM_BASE
     n = len(words)
@@ -1971,6 +1817,8 @@ def emulate_qemu_harness(words: Sequence[int], max_steps: int = 20000) -> Tuple[
             wreg(d[1], pc + sext(d[2] << 12, 32))
         elif op == "addi":
             wreg(d[1], regs[d[2]] + d[3])
+        elif op == "slti":
+            wreg(d[1], 1 if s64(regs[d[2]]) < d[3] else 0)
         elif op == "sltiu":
             wreg(d[1], 1 if regs[d[2]] < u64(d[3]) else 0)
         elif op == "xori":
@@ -1983,22 +1831,32 @@ def emulate_qemu_harness(words: Sequence[int], max_steps: int = 20000) -> Tuple[
             wreg(d[1], regs[d[2]] << d[3])
         elif op == "srli":
             wreg(d[1], regs[d[2]] >> d[3])
+        elif op == "srai":
+            wreg(d[1], s64(regs[d[2]]) >> d[3])
         elif op == "add":
             wreg(d[1], regs[d[2]] + regs[d[3]])
         elif op == "sub":
             wreg(d[1], regs[d[2]] - regs[d[3]])
         elif op == "sll":
             wreg(d[1], regs[d[2]] << (regs[d[3]] & 63))
+        elif op == "slt":
+            wreg(d[1], 1 if s64(regs[d[2]]) < s64(regs[d[3]]) else 0)
         elif op == "sltu":
             wreg(d[1], 1 if regs[d[2]] < regs[d[3]] else 0)
         elif op == "xor":
             wreg(d[1], regs[d[2]] ^ regs[d[3]])
         elif op == "srl":
             wreg(d[1], regs[d[2]] >> (regs[d[3]] & 63))
+        elif op == "sra":
+            wreg(d[1], s64(regs[d[2]]) >> (regs[d[3]] & 63))
         elif op == "or":
             wreg(d[1], regs[d[2]] | regs[d[3]])
         elif op == "and":
             wreg(d[1], regs[d[2]] & regs[d[3]])
+        elif op == "mul":
+            wreg(d[1], regs[d[2]] * regs[d[3]])
+        elif op == "mulhu":
+            wreg(d[1], (regs[d[2]] * regs[d[3]]) >> 64)
         elif op == "srlw":
             val32 = u32(regs[d[2]]) >> (regs[d[3]] & 31)
             wreg(d[1], sext(val32, 32))
@@ -2007,6 +1865,18 @@ def emulate_qemu_harness(words: Sequence[int], max_steps: int = 20000) -> Tuple[
                 next_pc = u64(pc + d[3])
         elif op == "bne":
             if regs[d[1]] != regs[d[2]]:
+                next_pc = u64(pc + d[3])
+        elif op == "blt":
+            if s64(regs[d[1]]) < s64(regs[d[2]]):
+                next_pc = u64(pc + d[3])
+        elif op == "bge":
+            if s64(regs[d[1]]) >= s64(regs[d[2]]):
+                next_pc = u64(pc + d[3])
+        elif op == "bltu":
+            if regs[d[1]] < regs[d[2]]:
+                next_pc = u64(pc + d[3])
+        elif op == "bgeu":
+            if regs[d[1]] >= regs[d[2]]:
                 next_pc = u64(pc + d[3])
         elif op == "jal":
             wreg(d[1], next_pc)

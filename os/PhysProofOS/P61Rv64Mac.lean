@@ -173,41 +173,11 @@ private theorem bv64_and_P61_toNat (x : BitVec 64) :
   rw [Nat.testBit_and, Nat.testBit_two_pow_sub_one, Nat.testBit_mod_two_pow]
   by_cases hi : i < 61 <;> simp [hi]
 
-/-- Pure kernel proof: for `r < 8`, `(q * 8) ||| r = q * 8 + r`. -/
-private theorem nat_mul8_or_eq_add (q r : Nat) (hr : r < 8) :
-    (q * 8) ||| r = q * 8 + r := by
-  apply Nat.eq_of_testBit_eq
-  intro i
-  rw [Nat.testBit_or]
-  by_cases hi : i < 3
-  · have hcases : i = 0 ∨ i = 1 ∨ i = 2 := by omega
-    rcases hcases with rfl | rfl | rfl
-    · simp only [Nat.testBit, Nat.shiftRight_eq_div_pow, Nat.pow_zero, Nat.div_one]
-      have h1 : q * 8 % 2 = 0 := by omega
-      have h2 : (q * 8 + r) % 2 = r % 2 := by omega
-      simp [h1, h2]
-    · simp only [Nat.testBit, Nat.shiftRight_eq_div_pow]
-      have h1 : (q * 8) / 2 ^ 1 % 2 = 0 := by omega
-      have h2 : (q * 8 + r) / 2 ^ 1 % 2 = r / 2 ^ 1 % 2 := by omega
-      simp [h1, h2]
-    · simp only [Nat.testBit, Nat.shiftRight_eq_div_pow]
-      have h1 : (q * 8) / 2 ^ 2 % 2 = 0 := by omega
-      have h2 : (q * 8 + r) / 2 ^ 2 % 2 = r / 2 ^ 2 % 2 := by omega
-      simp [h1, h2]
-  · have hge : 3 ≤ i := by omega
-    have hrpow : r < 2 ^ i := by
-      have hpow : 2 ^ 3 ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
-      omega
-    have hrbit : r.testBit i = false := Nat.testBit_lt_two_pow hrpow
-    rw [hrbit, Bool.or_false]
-    simp only [Nat.testBit, Nat.shiftRight_eq_div_pow]
-    have hpow : 2 ^ i = 8 * 2 ^ (i - 3) := by
-      have : i = 3 + (i - 3) := by omega
-      conv => lhs; rw [this, Nat.pow_add]
-    rw [hpow, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul]
-    have hdiv1 : (q * 8) / 8 = q := Nat.mul_div_cancel q (by decide : 0 < 8)
-    have hdiv2 : (q * 8 + r) / 8 = q := by omega
-    rw [hdiv1, hdiv2]
+/-- When the low `n` bits of the left operand are zero, `|||` is addition. -/
+private theorem mul_two_pow_or_eq_add (a : Nat) {b n : Nat} (hb : b < 2 ^ n) : a * 2 ^ n ||| b = a * 2 ^ n + b := by
+  rw [← Nat.div_add_mod (a * 2 ^ n ||| b) (2 ^ n), Nat.or_div_two_pow, Nat.or_mod_two_pow,
+    Nat.mul_div_cancel _ (Nat.two_pow_pos n), Nat.div_eq_of_lt hb, Nat.or_zero, Nat.mul_mod_left, Nat.zero_or,
+    Nat.mod_eq_of_lt hb, Nat.mul_comm]
 
 /-- Pure kernel proof: combining `(hi <<< 3) ||| lo3` when `hi < 2^58` and `lo3 < 8`
     yields exact `hi * 8 + lo3` with zero wraparound. -/
@@ -217,7 +187,7 @@ private theorem bv64_or_shift3_toNat (hi lo3 : BitVec 64)
   rw [BitVec.toNat_or, BitVec.toNat_shiftLeft]
   have hsh : hi.toNat * 2 ^ 3 < 2 ^ 64 := by omega
   rw [Nat.shiftLeft_eq, Nat.mod_eq_of_lt hsh]
-  exact nat_mul8_or_eq_add hi.toNat lo3.toNat hlo
+  exact mul_two_pow_or_eq_add _ hlo
 
 /-- Pure kernel proof of branchless conditional subtraction `p61CondSub`:
     for ANY `x : BitVec 64` with `x.toNat < 2 * P61`, `p61CondSub x = BitVec.ofNat 64 (x.toNat % P61)`. -/
@@ -492,12 +462,6 @@ theorem pmpAllowsMModeRom_of_pmpOff (st : Stage3State) (hOff : st.pmpcfg0 = 0#64
   unfold pmpAllow8
   rw [hOff]
   rfl
-
-/-- When the low `n` bits of the left operand are zero, `|||` is addition. -/
-private theorem mul_two_pow_or_eq_add (a : Nat) {b n : Nat} (hb : b < 2 ^ n) : a * 2 ^ n ||| b = a * 2 ^ n + b := by
-  rw [← Nat.div_add_mod (a * 2 ^ n ||| b) (2 ^ n), Nat.or_div_two_pow, Nat.or_mod_two_pow,
-    Nat.mul_div_cancel _ (Nat.two_pow_pos n), Nat.div_eq_of_lt hb, Nat.or_zero, Nat.mul_mod_left, Nat.zero_or,
-    Nat.mod_eq_of_lt hb, Nat.mul_comm]
 
 /-- Reassembling the 4 little-endian bytes of a 32-bit word recovers the exact word. -/
 private theorem byte_pack32 (w : BitVec 32) :

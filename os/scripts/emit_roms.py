@@ -9,6 +9,25 @@ import json
 import pathlib
 import struct
 
+from rv64_superopt_search import (
+    enc_add,
+    enc_addi,
+    enc_and,
+    enc_auipc,
+    enc_b,
+    enc_bne,
+    enc_jal,
+    enc_lui,
+    enc_or,
+    enc_ori,
+    enc_r,
+    enc_sb,
+    enc_slli,
+    enc_srli,
+    enc_sub,
+    enc_xor,
+)
+
 RESET_PC = 0x80000000
 UMODE_OFFSET = 0x2000
 DOMB_OFFSET = 0x4000
@@ -16,68 +35,16 @@ ISOLATION_IMAGE_SIZE = 0x3000  # 12 KB flat image: 0x8000_0000..0x8000_2FFF
 STAGE3_IMAGE_SIZE = 0x5000     # 20 KB flat image: M-mode @ +0, DomA @ +0x2000, DomB @ +0x4000
 
 
-def enc_lui(rd: int, imm20: int) -> int:
-    return ((imm20 & 0xFFFFF) << 12) | ((rd & 0x1F) << 7) | 0b0110111
-
-
-def enc_auipc(rd: int, imm20: int) -> int:
-    return ((imm20 & 0xFFFFF) << 12) | ((rd & 0x1F) << 7) | 0b0010111
-
-
-def enc_addi(rd: int, rs1: int, imm12: int) -> int:
-    return ((imm12 & 0xFFF) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0010011
-
-
-def enc_ori(rd: int, rs1: int, imm12: int) -> int:
-    return ((imm12 & 0xFFF) << 20) | ((rs1 & 0x1F) << 15) | (0b110 << 12) | ((rd & 0x1F) << 7) | 0b0010011
-
-
-def enc_slli(rd: int, rs1: int, shamt: int) -> int:
-    return ((shamt & 0x3F) << 20) | ((rs1 & 0x1F) << 15) | (0b001 << 12) | ((rd & 0x1F) << 7) | 0b0010011
-
-
-def enc_srli(rd: int, rs1: int, shamt: int) -> int:
-    return ((shamt & 0x3F) << 20) | ((rs1 & 0x1F) << 15) | (0b101 << 12) | ((rd & 0x1F) << 7) | 0b0010011
-
-
 def enc_lb(rd: int, rs1: int, imm12: int) -> int:
     return ((imm12 & 0xFFF) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0000011
 
 
-def enc_lbu(rd: int, rs1: int, imm12: int) -> int:
-    return ((imm12 & 0xFFF) << 20) | ((rs1 & 0x1F) << 15) | (0b100 << 12) | ((rd & 0x1F) << 7) | 0b0000011
-
-
-def enc_andi(rd: int, rs1: int, imm12: int) -> int:
-    return ((imm12 & 0xFFF) << 20) | ((rs1 & 0x1F) << 15) | (0b111 << 12) | ((rd & 0x1F) << 7) | 0b0010011
-
-
-def enc_xor(rd: int, rs1: int, rs2: int) -> int:
-    return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b100 << 12) | ((rd & 0x1F) << 7) | 0b0110011
-
-
-def enc_add(rd: int, rs1: int, rs2: int) -> int:
-    return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0110011
-
-
-def enc_sub(rd: int, rs1: int, rs2: int) -> int:
-    return (0b0100000 << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0110011
-
-
-def enc_or(rd: int, rs1: int, rs2: int) -> int:
-    return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b110 << 12) | ((rd & 0x1F) << 7) | 0b0110011
-
-
-def enc_and(rd: int, rs1: int, rs2: int) -> int:
-    return ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b111 << 12) | ((rd & 0x1F) << 7) | 0b0110011
-
-
 def enc_mul(rd: int, rs1: int, rs2: int) -> int:
-    return (0b0000001 << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+    return enc_r(0x33, rd, 0, rs1, rs2, 0x01)
 
 
 def enc_mulhu(rd: int, rs1: int, rs2: int) -> int:
-    return (0b0000001 << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b011 << 12) | ((rd & 0x1F) << 7) | 0b0110011
+    return enc_r(0x33, rd, 3, rs1, rs2, 0x01)
 
 
 def enc_ld(rd: int, rs1: int, imm12: int) -> int:
@@ -91,72 +58,7 @@ def enc_sd(rs1: int, rs2: int, imm12: int) -> int:
 
 
 def enc_bltu(rs1: int, rs2: int, offset: int) -> int:
-    imm = offset & 0x1FFF
-    b12 = (imm >> 12) & 0x1
-    b10_5 = (imm >> 5) & 0x3F
-    b4_1 = (imm >> 1) & 0xF
-    b11 = (imm >> 11) & 0x1
-    return (
-        (b12 << 31)
-        | (b10_5 << 25)
-        | ((rs2 & 0x1F) << 20)
-        | ((rs1 & 0x1F) << 15)
-        | (0b110 << 12)
-        | (b4_1 << 8)
-        | (b11 << 7)
-        | 0b1100011
-    )
-
-
-def enc_jal(rd: int, offset: int) -> int:
-    imm = offset & 0x1FFFFF
-    b20 = (imm >> 20) & 0x1
-    b10_1 = (imm >> 1) & 0x3FF
-    b11 = (imm >> 11) & 0x1
-    b19_12 = (imm >> 12) & 0xFF
-    return (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12) | ((rd & 0x1F) << 7) | 0b1101111
-
-
-def enc_beq(rs1: int, rs2: int, offset: int) -> int:
-    imm = offset & 0x1FFF
-    b12 = (imm >> 12) & 0x1
-    b10_5 = (imm >> 5) & 0x3F
-    b4_1 = (imm >> 1) & 0xF
-    b11 = (imm >> 11) & 0x1
-    return (
-        (b12 << 31)
-        | (b10_5 << 25)
-        | ((rs2 & 0x1F) << 20)
-        | ((rs1 & 0x1F) << 15)
-        | (0b000 << 12)
-        | (b4_1 << 8)
-        | (b11 << 7)
-        | 0b1100011
-    )
-
-
-def enc_sb(rs1: int, rs2: int, imm12: int) -> int:
-    hi = (imm12 >> 5) & 0x7F
-    lo = imm12 & 0x1F
-    return (hi << 25) | ((rs2 & 0x1F) << 20) | ((rs1 & 0x1F) << 15) | (0b000 << 12) | (lo << 7) | 0b0100011
-
-
-def enc_bne(rs1: int, rs2: int, offset: int) -> int:
-    imm = offset & 0x1FFF
-    b12 = (imm >> 12) & 0x1
-    b10_5 = (imm >> 5) & 0x3F
-    b4_1 = (imm >> 1) & 0xF
-    b11 = (imm >> 11) & 0x1
-    return (
-        (b12 << 31)
-        | (b10_5 << 25)
-        | ((rs2 & 0x1F) << 20)
-        | ((rs1 & 0x1F) << 15)
-        | (0b001 << 12)
-        | (b4_1 << 8)
-        | (b11 << 7)
-        | 0b1100011
-    )
+    return enc_b(6, rs1, rs2, offset)
 
 
 def enc_csrrw(rd: int, rs1: int, csr: int) -> int:
@@ -185,7 +87,6 @@ CSR_MSTATUS = 0x300
 CSR_MTVEC = 0x305
 CSR_MEPC = 0x341
 CSR_MCAUSE = 0x342
-CSR_MTVAL = 0x343
 CSR_PMPCFG0 = 0x3A0
 CSR_PMPADDR0 = 0x3B0
 CSR_PMPADDR1 = 0x3B1

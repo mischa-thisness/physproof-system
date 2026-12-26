@@ -24,15 +24,11 @@ pub use crate::vmt::{
     ARCH_AARCH64, ARCH_RV64GC, ARCH_X86_64, FL_BARRIER_POST, FL_BARRIER_PRE, FL_IOMMU_MAP,
     FL_IRQ_PENDING, FL_WIDTH_1, FL_WIDTH_2, FL_WIDTH_4, FL_WIDTH_8, FL_WIDTH_MASK, FL_WIDTH_SHIFT,
     FL_WRITE, TargetArch, VMT_EVENT_SIZE, VMT_HEADER_SIZE, VMT_MAGIC, VMT_VERSION, VmtError,
-    VmtEvent, VmtEventIter, VmtFileHeader, VmtView, crc32_events, encode_vmt_into,
-    encoded_vmt_len,
+    VmtEvent, VmtEventIter, VmtFileHeader, VmtView, encode_vmt_into, encoded_vmt_len,
 };
 
 #[cfg(feature = "alloc")]
 pub use crate::vmt::{decode_vmt, encode_vmt};
-
-#[cfg(feature = "std")]
-pub use crate::vmt::{VmtFileError, read_vmt_file, write_vmt_file};
 
 #[cfg(feature = "alloc")]
 pub use crate::hcd::{

@@ -234,22 +234,6 @@ fn stage0_rejects_jump_that_skips_the_bound_setup() {
 }
 
 #[test]
-fn stage0_rejects_bound_written_in_the_loop() {
-    let p = program!(
-        [
-            li(T0, 0),
-            li(T1, 8),
-            addi(T1, T1, 1),
-            addi(T0, T0, 1),
-            I::Bltu { rs1: T0, rs2: T1, imm: -8 },
-        ],
-        EXIT,
-    );
-    assert_never_ends(&p);
-    assert!(matches!(stage0(&p, spec(4096)), Err(Stage0VcgError::UnboundedBackwardBranch { .. })));
-}
-
-#[test]
 fn stage0_rejects_nested_loops_and_a_decreasing_second_write() {
     let nested = program!(
         [

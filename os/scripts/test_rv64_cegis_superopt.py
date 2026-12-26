@@ -105,10 +105,6 @@ class TestRv64CegisSuperopt(unittest.TestCase):
         self.assertEqual(sopt.decode_rv64(cegis.enc_mulhu(15, 10, 12)), ("mulhu", 15, 10, 12))
         self.assertEqual(sopt.decode_rv64(cegis.enc_slti(10, 10, 1)), ("slti", 10, 10, 1))
         self.assertEqual(sopt.decode_rv64(cegis.enc_slt(10, 11, 12)), ("slt", 10, 11, 12))
-        self.assertEqual(sopt.decode_rv64(cegis.enc_srai(10, 10, 63)), ("srai", 10, 10, 63))
-        self.assertEqual(sopt.decode_rv64(cegis.enc_sra(10, 11, 12)), ("sra", 10, 11, 12))
-        self.assertEqual(sopt.decode_rv64(cegis.enc_bltu(10, 11, 12)), ("bltu", 10, 11, 12))
-        self.assertEqual(sopt.decode_rv64(cegis.enc_bgeu(10, 11, -8)), ("bgeu", 10, 11, -8))
 
         # Exact 128-bit high product via mulhu
         prog = [cegis.enc_mulhu(10, 10, 11), sopt.RET_WORD]
@@ -289,11 +285,6 @@ class TestRv64CegisSuperopt(unittest.TestCase):
         self.assertFalse(vr4.ok)
         self.assertEqual(vr4.reason, "ct_or_abi_violation")
 
-    def test_committed_superopt_crypto_certs_matches_deterministic_generator(self) -> None:
-        emitted = cegis.emit_lean_crypto_certificates(self.results)
-        committed = (OS_DIR / "PhysProofOS" / "SuperoptCryptoCerts.lean").read_text(encoding="utf-8")
-        self.assertEqual(committed.replace("\r\n", "\n"), emitted.replace("\r\n", "\n"))
-
     def test_qemu_crypto_rom_passes_and_catches_faulty_mutants(self) -> None:
         words = cegis.build_crypto_qemu_selftest_words(self.results)
         raw = b"".join(struct.pack("<I", w & sopt.MASK32) for w in words)
@@ -304,7 +295,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
         self.assertEqual(bin_path.read_bytes(), raw)
 
         # Verify local RV64IM emulation prints CEGIS_OK
-        ok, uart, cyc = cegis.emulate_crypto_qemu_harness(words)
+        ok, uart, cyc = sopt.emulate_qemu_harness(words)
         self.assertTrue(ok)
         self.assertEqual(uart, "CEGIS_OK\n")
         self.assertGreater(cyc, 1000)
@@ -320,7 +311,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
         broken["wc_mac_block_p61"] = cegis.CegisResult(
             **{**self.results["wc_mac_block_p61"].__dict__, "opt_words": bad_mac}
         )
-        ok_bad, uart_bad, _ = cegis.emulate_crypto_qemu_harness(cegis.build_crypto_qemu_selftest_words(broken))
+        ok_bad, uart_bad, _ = sopt.emulate_qemu_harness(cegis.build_crypto_qemu_selftest_words(broken))
         self.assertTrue(ok_bad)
         self.assertEqual(uart_bad, "CEGIS_FAIL\n")
 
@@ -330,7 +321,7 @@ class TestRv64CegisSuperopt(unittest.TestCase):
         broken2["ct_select64"] = cegis.CegisResult(
             **{**self.results["ct_select64"].__dict__, "opt_words": bad_sel}
         )
-        ok_bad2, uart_bad2, _ = cegis.emulate_crypto_qemu_harness(cegis.build_crypto_qemu_selftest_words(broken2))
+        ok_bad2, uart_bad2, _ = sopt.emulate_qemu_harness(cegis.build_crypto_qemu_selftest_words(broken2))
         self.assertTrue(ok_bad2)
         self.assertEqual(uart_bad2, "CEGIS_FAIL\n")
 

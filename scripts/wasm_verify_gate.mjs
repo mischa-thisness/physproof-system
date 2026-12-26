@@ -42,12 +42,9 @@ async function main() {
     (fileBytes.length >= 2 && fileBytes[0] === 0x1f && fileBytes[1] === 0x8b);
   const raw = isGz ? zlib.gunzipSync(fileBytes) : fileBytes;
 
-  let progressTicks = 0;
   const { instance } = await WebAssembly.instantiate(wasmBytes, {
     env: {
-      on_progress: () => {
-        progressTicks += 1;
-      },
+      on_progress: () => {},
     },
   });
   const e = instance.exports;
@@ -74,10 +71,7 @@ async function main() {
     raw_bytes: raw.length,
     gz_bytes: isGz ? fileBytes.length : null,
     peak_wasm_ram_bytes: peakWasmRamBytes,
-    peak_wasm_ram_mb: Number((peakWasmRamBytes / 1_000_000).toFixed(2)),
-    peak_wasm_ram_mib: Number((peakWasmRamBytes / 1_048_576).toFixed(2)),
     verify_ms: Number(verifyMs.toFixed(1)),
-    progress_ticks: progressTicks,
   };
 
   process.stdout.write(`${JSON.stringify(result)}\n`);

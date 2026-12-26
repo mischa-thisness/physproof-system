@@ -1,7 +1,4 @@
 //! Built-in verified bare-metal RV64IM payload kernel and canonical memory map.
-//!
-//! 100% `#![no_std]` and `const fn`-compatible so `vm-stage0` embeds the exact
-//! `.pcbm` v1 binary proved by `vm-isa-rv64::verify` with zero drift.
 
 use vm_pcbm_format::{
     CAP_UART_MMIO, CAP_WX_STRICT, ISA_RV64GC, PCBM_HEADER_CRC_LEN, PCBM_HEADER_SIZE, PcbmHeader,
@@ -14,31 +11,13 @@ use crate::stage0_vcg::{
     STAGE0_VCG_NUM_VARS, STAGE0_VCG_PACKED_CNF_LEN,
 };
 
-/// Stage-0 Monitor RAM physical base address (QEMU `virt` DRAM reset address).
-pub const STAGE0_MONITOR_BASE: u64 = 0x8000_0000;
-/// Stage-0 Monitor RAM window size (64 KiB, M-mode exclusive).
-pub const STAGE0_MONITOR_SIZE: u64 = 0x0001_0000;
-
-/// Isolated U-mode code window physical base (`R|X`, W^X locked).
-pub const UMODE_CODE_BASE: u64 = 0x8002_0000;
-/// Isolated U-mode code window size (64 KiB).
-pub const UMODE_CODE_SIZE: u64 = 0x0001_0000;
-
-/// Isolated U-mode static Arena physical base (`R|W`, W^X locked).
-pub const UMODE_ARENA_BASE: u64 = 0x8003_0000;
-/// Isolated U-mode static Arena size (64 KiB).
-pub const UMODE_ARENA_SIZE: u64 = 0x0001_0000;
-
-/// Authorized NS16550A UART0 MMIO base address (`R|W`, locked).
-pub const UART0_MMIO_BASE: u64 = 0x1000_0000;
-/// Authorized NS16550A UART0 MMIO window size (4 KiB).
-pub const UART0_MMIO_SIZE: u64 = 0x0000_1000;
+pub use vm_isa_rv64::pmp::{
+    PCBM_ECALL_EXIT, STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UART0_MMIO_BASE, UART0_MMIO_SIZE,
+    UMODE_ARENA_BASE, UMODE_ARENA_SIZE, UMODE_CODE_BASE, UMODE_CODE_SIZE,
+};
 
 /// Unauthorized PMIC MMIO physical address used by adversarial mutant tests.
 pub const ROGUE_PMIC_MMIO_BASE: u64 = 0x1001_0000;
-
-/// Canonical U-mode exit `ECALL` ABI identifier loaded into `a7` (`x17`).
-pub const PCBM_ECALL_EXIT: u64 = 93;
 
 /// Number of 32-bit RV64IM instructions in [`verified_uart_packet_kernel_words`].
 pub const KERNEL_INSN_COUNT: usize = 33;

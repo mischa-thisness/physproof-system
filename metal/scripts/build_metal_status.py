@@ -34,6 +34,9 @@ from typing import Any
 import record_evidence
 from qemu_boots import EVIDENCE_NAME as QEMU_EVIDENCE, RV64_BOOTS
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
+from check_trust_surface import STAGE0_TCB_VERIFIER_CRATES, count_rust_sloc
+
 SCHEMA_VERSION = "vm-status-v1"
 DEFAULT_PUBLISH_URL = "https://physproof.thisness.us"
 STATUS_FILENAME = "metal-status.json"
@@ -74,61 +77,6 @@ def _git_rev_parse(repo_root: pathlib.Path, *args: str) -> str:
     return "0000000" if "--short" in args else ("0" * 40)
 
 
-STAGE0_TCB_VERIFIER_CRATES = (
-    "vm-pcbm-format",
-    "vm-pcbm-auth",
-    "stage0-lrat-check",
-    "vm-isa-rv64",
-    "vm-stage0",
-)
-
-
-def _count_rust_sloc(src: str) -> int:
-    out: list[str] = []
-    i, n, depth = 0, len(src), 0
-    in_str = False
-    while i < n:
-        ch = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if depth > 0:
-            if ch == "/" and nxt == "*":
-                depth += 1
-                i += 2
-            elif ch == "*" and nxt == "/":
-                depth -= 1
-                i += 2
-            else:
-                if ch == "\n":
-                    out.append("\n")
-                i += 1
-            continue
-        if in_str:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-            elif ch == '"':
-                in_str = False
-                i += 1
-            else:
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            depth = 1
-            i += 2
-        elif ch == "/" and nxt == "/":
-            while i < n and src[i] != "\n":
-                i += 1
-        elif ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return sum(1 for ln in "".join(out).splitlines() if ln.strip())
-
-
 def _measure_stage0_tcb_sloc(metal_root: pathlib.Path) -> tuple[int, dict[str, int]]:
     per_crate: dict[str, int] = {}
     total = 0
@@ -137,7 +85,7 @@ def _measure_stage0_tcb_sloc(metal_root: pathlib.Path) -> tuple[int, dict[str, i
         c_sloc = 0
         if src_dir.is_dir():
             for rs in sorted(src_dir.rglob("*.rs")):
-                c_sloc += _count_rust_sloc(rs.read_text(encoding="utf-8", errors="replace"))
+                c_sloc += count_rust_sloc(rs.read_text(encoding="utf-8", errors="replace"))
         per_crate[crate] = c_sloc
         total += c_sloc
     return total, per_crate

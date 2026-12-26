@@ -72,13 +72,8 @@ theorem otp_bijective {n : Nat} (msg : BitVec n) :
     every ciphertext has exact probability `2^(-n)` independent of `msg` (`I(M; C) = 0`). -/
 theorem otp_unique_key {n : Nat} (msg ct : BitVec n) :
     ∃ k : BitVec n, otpEncrypt msg k = ct ∧ ∀ k' : BitVec n, otpEncrypt msg k' = ct → k' = k := by
-  refine ⟨msg ^^^ ct, ?_, ?_⟩
-  · unfold otpEncrypt
-    rw [← BitVec.xor_assoc, BitVec.xor_self, BitVec.zero_xor]
-  · intro k hk
-    have h1 : msg ^^^ (msg ^^^ k) = msg ^^^ ct := congrArg (msg ^^^ ·) hk
-    rw [← BitVec.xor_assoc, BitVec.xor_self, BitVec.zero_xor] at h1
-    exact h1
+  have ⟨k, hk⟩ := (otp_bijective msg).2 ct
+  exact ⟨k, hk, fun _ h => (otp_bijective msg).1 (h.trans hk.symm)⟩
 
 /-- Byte-slice One-Time Pad XOR matching `firmware/src/lib.rs` (`otp_xor_slice_zeroize`). -/
 def otpXorList (msg key : List (BitVec 8)) : List (BitVec 8) :=
@@ -758,6 +753,15 @@ private theorem fpSub_add_both_right (p : Nat) [NeZero p] (x y z : Fin p) :
   have hrhs : (x.val + (p - y.val)) + (y.val + z.val) = (x.val + z.val) + p := by omega
   rw [hlhs, hrhs, Nat.add_mul_mod_self_left, Nat.mod_mod, Nat.add_mod_right]
 
+private theorem fpAdd_comm (p : Nat) [NeZero p] (a b : Fin p) :
+    fpAdd p a b = fpAdd p b a := by
+  apply Fin.ext
+  simp [fpAdd, Nat.add_comm]
+
+private theorem fpAdd_left_unique (p : Nat) [NeZero p] (h t : Fin p) :
+    fpAdd p h (fpSub p t h) = t ∧ ∀ k : Fin p, fpAdd p h k = t → k = fpSub p t h :=
+  ⟨by rw [fpAdd_comm, fpAdd_sub_cancel], fun k hk => by rw [← hk, fpAdd_comm, fpSub_add_cancel]⟩
+
 /-- **Wegman–Carter Universal-Hash MAC** over $\mathbb{F}_p$:
     `wcMac p k1 k2 m = (k1 * m + k2) mod p`. -/
 def wcMac (p : Nat) [NeZero p] (k1 k2 m : Fin p) : Fin p :=
@@ -771,18 +775,8 @@ def wcMac61 (k1 k2 m : Fin P61) : Fin P61 :=
 /-- Single-message uniformity: for ANY `p`, `k1`, `m`, and target tag `t`, there is a UNIQUE
     masking key `k2` such that `wcMac p k1 k2 m = t`. -/
 theorem wcMac_single_uniform (p : Nat) [NeZero p] (k1 m t : Fin p) :
-    ∃ k2 : Fin p, wcMac p k1 k2 m = t ∧ ∀ k2' : Fin p, wcMac p k1 k2' m = t → k2' = k2 := by
-  refine ⟨fpSub p t (fpMul p k1 m), ?_, ?_⟩
-  · unfold wcMac
-    have hcomm : fpAdd p (fpMul p k1 m) (fpSub p t (fpMul p k1 m)) =
-                 fpAdd p (fpSub p t (fpMul p k1 m)) (fpMul p k1 m) := by
-      apply Fin.ext; simp [fpAdd, Nat.add_comm]
-    rw [hcomm, fpAdd_sub_cancel]
-  · intro k2 hk2
-    unfold wcMac at hk2
-    have hcomm : fpAdd p k2 (fpMul p k1 m) = t := by
-      rw [← hk2]; apply Fin.ext; simp [fpAdd, Nat.add_comm]
-    rw [← hcomm, fpSub_add_cancel]
+    ∃ k2 : Fin p, wcMac p k1 k2 m = t ∧ ∀ k2' : Fin p, wcMac p k1 k2' m = t → k2' = k2 :=
+  ⟨_, fpAdd_left_unique p (fpMul p k1 m) t⟩
 
 /-- **Wegman–Carter Exact Strongly Universal₂ Theorem (Zero Computational Assumptions)**:
     For ANY prime `p`, ANY two distinct messages `m1 ≠ m2 : Fin p`, and ANY target tags
@@ -809,9 +803,7 @@ theorem wcMac_universal_unique_key (p : Nat) [NeZero p] (hp : IsPrime p)
         Nat.mod_mod, Nat.mod_eq_of_lt dt.isLt]
   have h1Star : wcMac p k1Star k2Star m1 = t1 := by
     unfold wcMac
-    have hcomm : fpAdd p (fpMul p k1Star m1) k2Star = fpAdd p k2Star (fpMul p k1Star m1) := by
-      apply Fin.ext; simp [fpAdd, Nat.add_comm]
-    rw [hcomm]
+    rw [fpAdd_comm]
     exact fpAdd_sub_cancel p t1 (fpMul p k1Star m1)
   refine ⟨(k1Star, k2Star), ⟨h1Star, ?_⟩, ?_⟩
   · -- Verify wcMac p k1Star k2Star m2 = t2
@@ -824,11 +816,7 @@ theorem wcMac_universal_unique_key (p : Nat) [NeZero p] (hp : IsPrime p)
     rw [fpAdd_sub_cancel] at h1'
     have h2' : fpAdd p dt t2 = t1 := fpAdd_sub_cancel p t1 t2
     have h3' : fpAdd p dt (wcMac p k1Star k2Star m2) = fpAdd p dt t2 := h1'.symm.trans h2'.symm
-    have hcommL : fpAdd p dt (wcMac p k1Star k2Star m2) = fpAdd p (wcMac p k1Star k2Star m2) dt := by
-      apply Fin.ext; simp [fpAdd, Nat.add_comm]
-    have hcommR : fpAdd p dt t2 = fpAdd p t2 dt := by
-      apply Fin.ext; simp [fpAdd, Nat.add_comm]
-    rw [hcommL, hcommR] at h3'
+    rw [fpAdd_comm p dt, fpAdd_comm p dt] at h3'
     have h4' := congrArg (fpSub p · dt) h3'
     rw [fpSub_add_cancel, fpSub_add_cancel] at h4'
     exact h4'
@@ -850,13 +838,7 @@ theorem wcMac_universal_unique_key (p : Nat) [NeZero p] (hp : IsPrime p)
       rw [hlhs] at hmul
       exact hmul
     subst hk1
-    have hk2 : k2 = k2Star := by
-      unfold wcMac at h1
-      have hcomm : fpAdd p k2 (fpMul p k1Star m1) = t1 := by
-        rw [← h1]; apply Fin.ext; simp [fpAdd, Nat.add_comm]
-      show k2 = fpSub p t1 (fpMul p k1Star m1)
-      rw [← hcomm, fpSub_add_cancel]
-    rw [hk2]
+    rw [(fpAdd_left_unique p (fpMul p k1Star m1) t1).2 k2 h1]
 
 /-- **Concrete Stage-1 Wegman–Carter Universality Theorem over `F_{2^61 - 1}`**:
     Zero unproven primality assumptions (`p61_prime` discharged by kernel Pocklington proof).
@@ -891,40 +873,11 @@ theorem wcPolyMac_single_uniform (p : Nat) [NeZero p] (k1 : Fin p) (blocks : Lis
     ∃ k2 : Fin p, wcPolyMac p k1 k2 blocks = t ∧
       ∀ k2' : Fin p, wcPolyMac p k1 k2' blocks = t → k2' = k2 := by
   let h : Fin p := ⟨wcPolyHash p k1 blocks % p, Nat.mod_lt _ (neZero_pos p)⟩
-  refine ⟨fpSub p t h, ?_, ?_⟩
-  · apply Fin.ext
-    simp only [wcPolyMac, fpSub, h]
-    have hlt : wcPolyHash p k1 blocks % p < p := Nat.mod_lt _ (neZero_pos p)
-    have hdiv : wcPolyHash p k1 blocks =
-                p * (wcPolyHash p k1 blocks / p) + wcPolyHash p k1 blocks % p :=
-      (Nat.div_add_mod _ p).symm
-    have hp1 : p * (wcPolyHash p k1 blocks / p + 1) = p * (wcPolyHash p k1 blocks / p) + p := by
-      rw [Nat.mul_add, Nat.mul_one]
-    rw [Nat.add_mod_mod]
-    have hsum : wcPolyHash p k1 blocks + (t.val + (p - wcPolyHash p k1 blocks % p)) =
-                t.val + p * (wcPolyHash p k1 blocks / p + 1) := by omega
-    rw [hsum, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt t.isLt]
-  · intro k2 hk2
-    have hval : (wcPolyHash p k1 blocks + k2.val) % p = t.val := congrArg Fin.val hk2
-    apply Fin.ext
-    simp only [fpSub, h]
-    rw [← hval, Nat.mod_add_mod]
-    have hdiv : wcPolyHash p k1 blocks =
-                p * (wcPolyHash p k1 blocks / p) + wcPolyHash p k1 blocks % p :=
-      (Nat.div_add_mod _ p).symm
-    have hlt : wcPolyHash p k1 blocks % p < p := Nat.mod_lt _ (neZero_pos p)
-    have hp1 : p * (wcPolyHash p k1 blocks / p + 1) = p * (wcPolyHash p k1 blocks / p) + p := by
-      rw [Nat.mul_add, Nat.mul_one]
-    have hsum : wcPolyHash p k1 blocks + k2.val + (p - wcPolyHash p k1 blocks % p) =
-                k2.val + p * (wcPolyHash p k1 blocks / p + 1) := by omega
-    rw [hsum, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt k2.isLt]
+  have e : ∀ k2, wcPolyMac p k1 k2 blocks = fpAdd p h k2 := fun _ => Fin.ext (Nat.mod_add_mod _ _ _).symm
+  simp only [e]
+  exact ⟨_, fpAdd_left_unique p h t⟩
 
 /-! ### Part 5: General Multi-Block Wegman–Carter Polynomial Root-Count & Forgery Bounds -/
-
-private theorem fpAdd_comm (p : Nat) [NeZero p] (a b : Fin p) :
-    fpAdd p a b = fpAdd p b a := by
-  apply Fin.ext
-  simp [fpAdd, Nat.add_comm]
 
 private theorem fpAdd_assoc (p : Nat) [NeZero p] (a b c : Fin p) :
     fpAdd p (fpAdd p a b) c = fpAdd p a (fpAdd p b c) := by
@@ -1653,6 +1606,13 @@ private theorem product_nodup_length_le {α β : Type} [DecidableEq α] [Decidab
   rw [hlen_prod] at hle1
   exact Nat.le_trans hle1 (Nat.mul_le_mul ha hb)
 
+private theorem dedup_map_length_le {α β : Type} [DecidableEq β] (xs : List α) (f : α → β) {ok : β → Prop} {n : Nat}
+    (bound : ∀ ys : List β, ys.Nodup → (∀ y ∈ ys, ok y) → ys.length ≤ n) (h : ∀ x ∈ xs, ok (f x)) :
+    (dedupList (xs.map f)).length ≤ n := by
+  refine bound _ (dedupList_nodup _) fun y hy => ?_
+  rcases List.mem_map.mp ((mem_dedupList_iff y _).mp hy) with ⟨x, hx, rfl⟩
+  exact h x hx
+
 /-- **244-Bit Multi-Block Independent Dual-`P61` Forgery Bound**:
     For ANY two distinct same-length messages `m1 ≠ m2 : List (Fin P61)` of length `d`,
     ANY target dual tags `t1, t2 : DualMac61Tag`, and ANY duplicate-free list of candidate
@@ -1664,18 +1624,12 @@ theorem dualWcPolyMac61_forgery_keys_le
     (t1 t2 : DualMac61Tag) (kps : List DualMac61Key) (hnodup : kps.Nodup)
     (hmatch : ∀ kp ∈ kps, dualWcPolyMac61 kp m1 = t1 ∧ dualWcPolyMac61 kp m2 = t2) :
     kps.length ≤ m1.length * m1.length := by
-  have ha : (dedupList (kps.map Prod.fst)).length ≤ m1.length := by
-    apply wcPolyMac61_forgery_keys_le m1 m2 hlen hne t1.1 t2.1 _ (dedupList_nodup _)
-    intro kA hkA
-    have hkA' := (mem_dedupList_iff kA _).mp hkA
-    rcases List.mem_map.mp hkA' with ⟨kp, hkp, rfl⟩
-    exact ⟨congrArg Prod.fst (hmatch kp hkp).1, congrArg Prod.fst (hmatch kp hkp).2⟩
-  have hb : (dedupList (kps.map Prod.snd)).length ≤ m1.length := by
-    apply wcPolyMac61_forgery_keys_le m1 m2 hlen hne t1.2 t2.2 _ (dedupList_nodup _)
-    intro kB hkB
-    have hkB' := (mem_dedupList_iff kB _).mp hkB
-    rcases List.mem_map.mp hkB' with ⟨kp, hkp, rfl⟩
-    exact ⟨congrArg Prod.snd (hmatch kp hkp).1, congrArg Prod.snd (hmatch kp hkp).2⟩
+  have ha : (dedupList (kps.map Prod.fst)).length ≤ m1.length :=
+    dedup_map_length_le kps _ (wcPolyMac61_forgery_keys_le m1 m2 hlen hne t1.1 t2.1) fun kp h =>
+      ⟨congrArg Prod.fst (hmatch kp h).1, congrArg Prod.fst (hmatch kp h).2⟩
+  have hb : (dedupList (kps.map Prod.snd)).length ≤ m1.length :=
+    dedup_map_length_le kps _ (wcPolyMac61_forgery_keys_le m1 m2 hlen hne t1.2 t2.2) fun kp h =>
+      ⟨congrArg Prod.snd (hmatch kp h).1, congrArg Prod.snd (hmatch kp h).2⟩
   exact product_nodup_length_le kps hnodup m1.length m1.length ha hb
 
 /-- **244-Bit Variable-Length Domain-Separated Dual-`P61` Forgery Bound**:
@@ -1686,18 +1640,12 @@ theorem dualWcPolyMacLen61_forgery_keys_le
     (t1 t2 : DualMac61Tag) (kps : List DualMac61Key) (hnodup : kps.Nodup)
     (hmatch : ∀ kp ∈ kps, dualWcPolyMacLen61 kp m1 = t1 ∧ dualWcPolyMacLen61 kp m2 = t2) :
     kps.length ≤ (max m1.length m2.length + 1) * (max m1.length m2.length + 1) := by
-  have ha : (dedupList (kps.map Prod.fst)).length ≤ max m1.length m2.length + 1 := by
-    apply wcPolyMacLen61_forgery_keys_le m1 m2 h1lt h2lt hne t1.1 t2.1 _ (dedupList_nodup _)
-    intro kA hkA
-    have hkA' := (mem_dedupList_iff kA _).mp hkA
-    rcases List.mem_map.mp hkA' with ⟨kp, hkp, rfl⟩
-    exact ⟨congrArg Prod.fst (hmatch kp hkp).1, congrArg Prod.fst (hmatch kp hkp).2⟩
-  have hb : (dedupList (kps.map Prod.snd)).length ≤ max m1.length m2.length + 1 := by
-    apply wcPolyMacLen61_forgery_keys_le m1 m2 h1lt h2lt hne t1.2 t2.2 _ (dedupList_nodup _)
-    intro kB hkB
-    have hkB' := (mem_dedupList_iff kB _).mp hkB
-    rcases List.mem_map.mp hkB' with ⟨kp, hkp, rfl⟩
-    exact ⟨congrArg Prod.snd (hmatch kp hkp).1, congrArg Prod.snd (hmatch kp hkp).2⟩
+  have ha : (dedupList (kps.map Prod.fst)).length ≤ max m1.length m2.length + 1 :=
+    dedup_map_length_le kps _ (wcPolyMacLen61_forgery_keys_le m1 m2 h1lt h2lt hne t1.1 t2.1) fun kp h =>
+      ⟨congrArg Prod.fst (hmatch kp h).1, congrArg Prod.fst (hmatch kp h).2⟩
+  have hb : (dedupList (kps.map Prod.snd)).length ≤ max m1.length m2.length + 1 :=
+    dedup_map_length_le kps _ (wcPolyMacLen61_forgery_keys_le m1 m2 h1lt h2lt hne t1.2 t2.2) fun kp h =>
+      ⟨congrArg Prod.snd (hmatch kp h).1, congrArg Prod.snd (hmatch kp h).2⟩
   exact product_nodup_length_le kps hnodup _ _ ha hb
 
 end PhysProofISA.ItsCrypto

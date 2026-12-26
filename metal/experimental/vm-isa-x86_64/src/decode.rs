@@ -63,31 +63,8 @@ pub enum Cond {
 
 impl Cond {
     #[inline]
-    pub const fn from_u8(raw: u8) -> Option<Self> {
+    pub const fn from_u8(raw: u8) -> Self {
         match raw & 0x0F {
-            0x0 => Some(Self::O),
-            0x1 => Some(Self::No),
-            0x2 => Some(Self::B),
-            0x3 => Some(Self::Ae),
-            0x4 => Some(Self::E),
-            0x5 => Some(Self::Ne),
-            0x6 => Some(Self::Be),
-            0x7 => Some(Self::A),
-            0x8 => Some(Self::S),
-            0x9 => Some(Self::Ns),
-            0xA => Some(Self::P),
-            0xB => Some(Self::Np),
-            0xC => Some(Self::L),
-            0xD => Some(Self::Ge),
-            0xE => Some(Self::Le),
-            0xF => Some(Self::G),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub const fn invert(self) -> Self {
-        match (self as u8) ^ 1 {
             0x0 => Self::O,
             0x1 => Self::No,
             0x2 => Self::B,
@@ -274,23 +251,74 @@ pub const fn encode_const(inst: Instruction) -> EncodedInsn {
     }
 }
 
+/// `?` for the const encoders, where the operator is not available.
+macro_rules! tri {
+    ($result:expr) => {
+        match $result {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        }
+    };
+}
+
+#[inline]
+const fn check_regs(a: u8, b: u8) -> Result<(), DecodeError> {
+    if a > 15 {
+        return Err(DecodeError::InvalidRegister(a));
+    }
+    if b > 15 {
+        return Err(DecodeError::InvalidRegister(b));
+    }
+    Ok(())
+}
+
+/// `opcode r/m64, r64` with two registers.
+const fn enc_rr(buf: &mut [u8; MAX_INSN_LEN], len: &mut u8, opcode: u8, dst: u8, src: u8) -> Result<(), DecodeError> {
+    tri!(check_regs(dst, src));
+    push_byte(buf, len, rex(true, src, false, dst));
+    push_byte(buf, len, opcode);
+    push_byte(buf, len, modrm(0b11, src, dst));
+    Ok(())
+}
+
+/// `opcode /digit r/m64` with a register; the immediate follows.
+const fn enc_ri(buf: &mut [u8; MAX_INSN_LEN], len: &mut u8, opcode: u8, digit: u8, dst: u8) -> Result<(), DecodeError> {
+    tri!(check_regs(dst, 0));
+    push_byte(buf, len, rex(true, 0, false, dst));
+    push_byte(buf, len, opcode);
+    push_byte(buf, len, modrm(0b11, digit, dst));
+    Ok(())
+}
+
+/// `opcode r, [base + disp32]` or the store in the other direction. A REX prefix is always there, with
+/// `w` false too, so that all 16 registers and their low bytes are encoded the same way.
+const fn enc_mem(
+    buf: &mut [u8; MAX_INSN_LEN],
+    len: &mut u8,
+    w: bool,
+    opcode: &[u8],
+    reg: u8,
+    base: u8,
+    disp: i32,
+) -> Result<(), DecodeError> {
+    tri!(check_regs(reg, base));
+    push_byte(buf, len, rex(w, reg, false, base));
+    let mut i = 0;
+    while i < opcode.len() {
+        push_byte(buf, len, opcode[i]);
+        i += 1;
+    }
+    push_mem_disp32(buf, len, reg, base, disp);
+    Ok(())
+}
+
 /// Encode an [`Instruction`] into authentic Intel 64 SDM x86-64 machine bytes.
 pub const fn encode(inst: Instruction) -> Result<EncodedInsn, DecodeError> {
     let mut bytes = [0u8; MAX_INSN_LEN];
     let mut len = 0u8;
 
     match inst {
-        Instruction::MovReg { dst, src } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, src, false, dst));
-            push_byte(&mut bytes, &mut len, 0x89);
-            push_byte(&mut bytes, &mut len, modrm(0b11, src, dst));
-        }
+        Instruction::MovReg { dst, src } => tri!(enc_rr(&mut bytes, &mut len, 0x89, dst, src)),
         Instruction::MovImm64 { dst, imm } => {
             if dst > 15 {
                 return Err(DecodeError::InvalidRegister(dst));
@@ -300,12 +328,7 @@ pub const fn encode(inst: Instruction) -> Result<EncodedInsn, DecodeError> {
             push_u64(&mut bytes, &mut len, imm);
         }
         Instruction::MovImm32 { dst, imm } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, dst));
-            push_byte(&mut bytes, &mut len, 0xC7);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 0, dst));
+            tri!(enc_ri(&mut bytes, &mut len, 0xC7, 0, dst));
             push_i32(&mut bytes, &mut len, imm);
         }
         Instruction::Cmov { cond, dst, src } => {
@@ -320,203 +343,57 @@ pub const fn encode(inst: Instruction) -> Result<EncodedInsn, DecodeError> {
             push_byte(&mut bytes, &mut len, 0x40 | (cond as u8));
             push_byte(&mut bytes, &mut len, modrm(0b11, dst, src));
         }
-        Instruction::AddReg { dst, src } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, src, false, dst));
-            push_byte(&mut bytes, &mut len, 0x01);
-            push_byte(&mut bytes, &mut len, modrm(0b11, src, dst));
-        }
+        Instruction::AddReg { dst, src } => tri!(enc_rr(&mut bytes, &mut len, 0x01, dst, src)),
         Instruction::AddImm { dst, imm } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, dst));
-            push_byte(&mut bytes, &mut len, 0x81);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 0, dst));
+            tri!(enc_ri(&mut bytes, &mut len, 0x81, 0, dst));
             push_i32(&mut bytes, &mut len, imm);
         }
-        Instruction::SubReg { dst, src } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, src, false, dst));
-            push_byte(&mut bytes, &mut len, 0x29);
-            push_byte(&mut bytes, &mut len, modrm(0b11, src, dst));
-        }
+        Instruction::SubReg { dst, src } => tri!(enc_rr(&mut bytes, &mut len, 0x29, dst, src)),
         Instruction::SubImm { dst, imm } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, dst));
-            push_byte(&mut bytes, &mut len, 0x81);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 5, dst));
+            tri!(enc_ri(&mut bytes, &mut len, 0x81, 5, dst));
             push_i32(&mut bytes, &mut len, imm);
         }
-        Instruction::XorReg { dst, src } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, src, false, dst));
-            push_byte(&mut bytes, &mut len, 0x31);
-            push_byte(&mut bytes, &mut len, modrm(0b11, src, dst));
-        }
+        Instruction::XorReg { dst, src } => tri!(enc_rr(&mut bytes, &mut len, 0x31, dst, src)),
         Instruction::XorImm { dst, imm } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, dst));
-            push_byte(&mut bytes, &mut len, 0x81);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 6, dst));
+            tri!(enc_ri(&mut bytes, &mut len, 0x81, 6, dst));
             push_i32(&mut bytes, &mut len, imm);
         }
-        Instruction::AndReg { dst, src } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, src, false, dst));
-            push_byte(&mut bytes, &mut len, 0x21);
-            push_byte(&mut bytes, &mut len, modrm(0b11, src, dst));
-        }
+        Instruction::AndReg { dst, src } => tri!(enc_rr(&mut bytes, &mut len, 0x21, dst, src)),
         Instruction::AndImm { dst, imm } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, dst));
-            push_byte(&mut bytes, &mut len, 0x81);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 4, dst));
+            tri!(enc_ri(&mut bytes, &mut len, 0x81, 4, dst));
             push_i32(&mut bytes, &mut len, imm);
         }
-        Instruction::OrReg { dst, src } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, src, false, dst));
-            push_byte(&mut bytes, &mut len, 0x09);
-            push_byte(&mut bytes, &mut len, modrm(0b11, src, dst));
-        }
+        Instruction::OrReg { dst, src } => tri!(enc_rr(&mut bytes, &mut len, 0x09, dst, src)),
         Instruction::ShlImm { dst, shift } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, dst));
-            push_byte(&mut bytes, &mut len, 0xC1);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 4, dst));
+            tri!(enc_ri(&mut bytes, &mut len, 0xC1, 4, dst));
             push_byte(&mut bytes, &mut len, shift & 63);
         }
         Instruction::ShrImm { dst, shift } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, dst));
-            push_byte(&mut bytes, &mut len, 0xC1);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 5, dst));
+            tri!(enc_ri(&mut bytes, &mut len, 0xC1, 5, dst));
             push_byte(&mut bytes, &mut len, shift & 63);
         }
-        Instruction::CmpReg { lhs, rhs } => {
-            if lhs > 15 {
-                return Err(DecodeError::InvalidRegister(lhs));
-            }
-            if rhs > 15 {
-                return Err(DecodeError::InvalidRegister(rhs));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, rhs, false, lhs));
-            push_byte(&mut bytes, &mut len, 0x39);
-            push_byte(&mut bytes, &mut len, modrm(0b11, rhs, lhs));
-        }
+        Instruction::CmpReg { lhs, rhs } => tri!(enc_rr(&mut bytes, &mut len, 0x39, lhs, rhs)),
         Instruction::CmpImm { lhs, imm } => {
-            if lhs > 15 {
-                return Err(DecodeError::InvalidRegister(lhs));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, 0, false, lhs));
-            push_byte(&mut bytes, &mut len, 0x81);
-            push_byte(&mut bytes, &mut len, modrm(0b11, 7, lhs));
+            tri!(enc_ri(&mut bytes, &mut len, 0x81, 7, lhs));
             push_i32(&mut bytes, &mut len, imm);
         }
         Instruction::Load8 { dst, base, disp } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if base > 15 {
-                return Err(DecodeError::InvalidRegister(base));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, dst, false, base));
-            push_byte(&mut bytes, &mut len, 0x0F);
-            push_byte(&mut bytes, &mut len, 0xB6);
-            push_mem_disp32(&mut bytes, &mut len, dst, base, disp);
+            tri!(enc_mem(&mut bytes, &mut len, true, &[0x0F, 0xB6], dst, base, disp));
         }
         Instruction::Load32 { dst, base, disp } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if base > 15 {
-                return Err(DecodeError::InvalidRegister(base));
-            }
-            // Explicit REX (W=0) makes 32-bit zero-extending load uniform across R0..R15.
-            push_byte(&mut bytes, &mut len, rex(false, dst, false, base));
-            push_byte(&mut bytes, &mut len, 0x8B);
-            push_mem_disp32(&mut bytes, &mut len, dst, base, disp);
+            tri!(enc_mem(&mut bytes, &mut len, false, &[0x8B], dst, base, disp));
         }
         Instruction::Load64 { dst, base, disp } => {
-            if dst > 15 {
-                return Err(DecodeError::InvalidRegister(dst));
-            }
-            if base > 15 {
-                return Err(DecodeError::InvalidRegister(base));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, dst, false, base));
-            push_byte(&mut bytes, &mut len, 0x8B);
-            push_mem_disp32(&mut bytes, &mut len, dst, base, disp);
+            tri!(enc_mem(&mut bytes, &mut len, true, &[0x8B], dst, base, disp));
         }
         Instruction::Store8 { base, disp, src } => {
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            if base > 15 {
-                return Err(DecodeError::InvalidRegister(base));
-            }
-            // Explicit REX (W=0) enables uniform low-byte addressing (SIL/DIL/SPL/BPL/R8B..R15B).
-            push_byte(&mut bytes, &mut len, rex(false, src, false, base));
-            push_byte(&mut bytes, &mut len, 0x88);
-            push_mem_disp32(&mut bytes, &mut len, src, base, disp);
+            tri!(enc_mem(&mut bytes, &mut len, false, &[0x88], src, base, disp));
         }
         Instruction::Store32 { base, disp, src } => {
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            if base > 15 {
-                return Err(DecodeError::InvalidRegister(base));
-            }
-            push_byte(&mut bytes, &mut len, rex(false, src, false, base));
-            push_byte(&mut bytes, &mut len, 0x89);
-            push_mem_disp32(&mut bytes, &mut len, src, base, disp);
+            tri!(enc_mem(&mut bytes, &mut len, false, &[0x89], src, base, disp));
         }
         Instruction::Store64 { base, disp, src } => {
-            if src > 15 {
-                return Err(DecodeError::InvalidRegister(src));
-            }
-            if base > 15 {
-                return Err(DecodeError::InvalidRegister(base));
-            }
-            push_byte(&mut bytes, &mut len, rex(true, src, false, base));
-            push_byte(&mut bytes, &mut len, 0x89);
-            push_mem_disp32(&mut bytes, &mut len, src, base, disp);
+            tri!(enc_mem(&mut bytes, &mut len, true, &[0x89], src, base, disp));
         }
         Instruction::Nop => {
             push_byte(&mut bytes, &mut len, 0x90);
@@ -983,17 +860,13 @@ pub const fn decode(bytes: &[u8]) -> Result<(Instruction, usize), DecodeError> {
                     }
                     let dst = ((mrm >> 3) & 0b111) | (rex_r << 3);
                     let src = (mrm & 0b111) | (rex_b << 3);
-                    let Some(cond) = Cond::from_u8(op2 & 0x0F) else {
-                        return Err(DecodeError::UnsupportedTwoByteOpcode(op2));
-                    };
+                    let cond = Cond::from_u8(op2);
                     Ok((Instruction::Cmov { cond, dst, src }, pos + 1))
                 }
 
                 // Jcc rel32 (`0F 80..8F rel32`)
                 0x80..=0x8F if !has_rex => {
-                    let Some(cond) = Cond::from_u8(op2 & 0x0F) else {
-                        return Err(DecodeError::UnsupportedTwoByteOpcode(op2));
-                    };
+                    let cond = Cond::from_u8(op2);
                     let rel = match read_i32(bytes, pos) {
                         Ok(v) => v,
                         Err(e) => return Err(e),

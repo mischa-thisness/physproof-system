@@ -129,17 +129,9 @@ def decodeSoc (w : BitVec 32) : SocInstr :=
 def hwVaultCe (priv : BitVec 2) (addr : BitVec 64) (pmpOk : Bool) : Bool :=
   (priv == PRIV_M) && inVault addr && pmpOk
 
-/-- Hardware Vault Write-Enable gate: asserted ONLY when `hwVaultCe` is asserted on a store. -/
-def hwVaultWe (priv : BitVec 2) (addr : BitVec 64) (pmpOk isWrite : Bool) : Bool :=
-  hwVaultCe priv addr pmpOk && isWrite
-
 /-- Hardware Vault Read-Data Mux: forces `0#64` on the data bus whenever `vaultCe = false`. -/
 def hwVaultRdataBus (vaultCe : Bool) (rawWord : BitVec 64) : BitVec 64 :=
   if vaultCe then rawWord else 0#64
-
-/-- Hardware Vault Zeroize Strobe gate: asserted ONLY in M-mode on a zeroize request. -/
-def hwVaultZeroizeEn (priv : BitVec 2) (req : Bool) : Bool :=
-  (priv == PRIV_M) && req
 
 /-- Extract all 8 physical hardware PMP lock bits (`pmpcfg0` bits `7, 15, 23, 31, 39, 47, 55, 63`). -/
 def pmpLockWireVec (pmpcfg0 : BitVec 64) : BitVec 8 :=

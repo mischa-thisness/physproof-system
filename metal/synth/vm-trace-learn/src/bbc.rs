@@ -21,8 +21,10 @@ use std::collections::BTreeMap;
 use metal_smt::{AigLit, BvExpr, SmtContext, SolveResult};
 use vmt_format::{HcdContract, crc32_ieee, export_hcd_toml};
 
-use crate::importers::{LearnHcdConfig, LearnedHcdBundle, classify_vmt_events, learn_and_emit_hcd};
-use crate::lstar::{LStarConfig, LStarTelemetry, MealyMachine, MealyOracle, ObservationTable};
+use crate::importers::{LearnHcdConfig, LearnedHcdBundle, learn_and_emit_hcd};
+use crate::lstar::{
+    LStarConfig, LStarLearner, LStarTelemetry, MealyMachine, MealyOracle, ObservationTable, XorShift64,
+};
 use crate::oracle::{HwAction, HwResponse};
 
 /// Canonical 4-byte magic prefix for framed binary `HCD1` hardware contracts.
@@ -94,8 +96,6 @@ pub struct BbcConfig {
     pub bmc_horizon: usize,
     /// Properties checked by `metal-smt` in every Active $L^*$ hypothesis round.
     pub properties: Vec<BbcProperty>,
-    /// Stop immediately as soon as a real black-box hardware bug witness is confirmed.
-    pub stop_on_confirmed_bug: bool,
 }
 
 impl Default for BbcConfig {
@@ -104,7 +104,6 @@ impl Default for BbcConfig {
             lstar: LStarConfig::default(),
             bmc_horizon: 6,
             properties: BbcProperty::core_safety(),
-            stop_on_confirmed_bug: false,
         }
     }
 }
@@ -163,21 +162,6 @@ pub struct BbcHcdBundle {
     pub violations: Vec<BbcConfirmedViolation>,
     pub hcd1_binary: Vec<u8>,
     pub hcd1_crc32: u32,
-}
-
-#[inline]
-fn action_code(a: HwAction) -> u64 {
-    match a {
-        HwAction::Reset => 0,
-        HwAction::SetAckDriver => 1,
-        HwAction::LockIommu => 2,
-        HwAction::SetQueueDesc => 3,
-        HwAction::BarrierAndNotify => 4,
-        HwAction::ReadStatus => 5,
-        HwAction::AckIrqW1C => 6,
-        HwAction::BadUnfencedNotify => 7,
-        HwAction::BadRogueDma => 8,
-    }
 }
 
 #[inline]
@@ -322,24 +306,18 @@ fn check_hypothesis_property_smt(
             .iter()
             .position(|&a| a == act)
             .map(|i| i as u64)
-            .unwrap_or(action_code(act))
+            .expect("the alphabet has every action")
     };
 
     let mut any_violation = smt.bool_const(false);
 
     match prop {
-        BbcProperty::NoUnfencedDoorbellAcceptance => {
-            let c_bad = smt.bv_const(idx_of(HwAction::BadUnfencedNotify), act_bits);
-            for t in 0..k {
-                let is_bad = smt.bv_eq(&act_vars[t], &c_bad);
-                let next_fault = make_state_set_pred(&mut smt, &state_vars[t + 1], &fault_states);
-                let not_fault = smt.bool_not(next_fault);
-                let viol = smt.bool_and(is_bad, not_fault);
-                any_violation = smt.bool_or(any_violation, viol);
-            }
-        }
-        BbcProperty::NoRogueDmaBypass => {
-            let c_bad = smt.bv_const(idx_of(HwAction::BadRogueDma), act_bits);
+        BbcProperty::NoUnfencedDoorbellAcceptance | BbcProperty::NoRogueDmaBypass => {
+            let bad = match prop {
+                BbcProperty::NoRogueDmaBypass => HwAction::BadRogueDma,
+                _ => HwAction::BadUnfencedNotify,
+            };
+            let c_bad = smt.bv_const(idx_of(bad), act_bits);
             for t in 0..k {
                 let is_bad = smt.bv_eq(&act_vars[t], &c_bad);
                 let next_fault = make_state_set_pred(&mut smt, &state_vars[t + 1], &fault_states);
@@ -540,38 +518,6 @@ fn trim_witness_prefix(
     word.to_vec()
 }
 
-/// Deterministic XorShift64* PRNG for BBC equivalence walks.
-struct XorShift64 {
-    state: u64,
-}
-
-impl XorShift64 {
-    const fn new(seed: u64) -> Self {
-        Self {
-            state: if seed == 0 {
-                0x9E37_79B9_7F4A_7C15
-            } else {
-                seed
-            },
-        }
-    }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.state;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.state = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    #[inline]
-    fn next_usize(&mut self, upper: usize) -> usize {
-        (self.next_u64() as usize) % upper
-    }
-}
-
 /// Interleaved Black-Box Checking (`BBC`) Active $L^*$ Learner.
 #[derive(Clone, Debug)]
 pub struct InterleavedBbcLearner {
@@ -583,10 +529,6 @@ impl InterleavedBbcLearner {
         Self { config }
     }
 
-    pub fn with_defaults() -> Self {
-        Self::new(BbcConfig::default())
-    }
-
     /// Run the Interleaved Black-Box Checking Active $L^*$ loop against `oracle`.
     pub fn learn_and_check<M>(&self, oracle: &mut M) -> BbcResult
     where
@@ -594,6 +536,7 @@ impl InterleavedBbcLearner {
     {
         let alphabet = HwAction::all();
         let mut table = ObservationTable::new(alphabet.clone());
+        let lstar = LStarLearner::new(self.config.lstar.clone());
         let mut rng = XorShift64::new(self.config.lstar.seed);
 
         let mut rounds = 0usize;
@@ -654,33 +597,6 @@ impl InterleavedBbcLearner {
                                     actual_outputs: actual_out,
                                 },
                             );
-                            if self.config.stop_on_confirmed_bug {
-                                let violations: Vec<_> =
-                                    confirmed_by_prop.into_values().collect();
-                                return BbcResult {
-                                    telemetry: BbcTelemetry {
-                                        lstar: LStarTelemetry {
-                                            membership_queries: table.membership_queries(),
-                                            equivalence_queries,
-                                            counterexamples_processed,
-                                            learned_states: hypothesis.num_states(),
-                                            rounds,
-                                            table_prefixes: table.prefixes().len(),
-                                            table_suffixes: table.suffixes().len(),
-                                            w_method_tests,
-                                            random_equiv_tests,
-                                        },
-                                        smt_bmc_checks,
-                                        smt_unsat_proofs_verified,
-                                        total_lrat_steps,
-                                        total_lrat_binary_bytes,
-                                        bbc_spurious_cex_refined,
-                                        bbc_confirmed_violations: violations.len(),
-                                    },
-                                    machine: hypothesis,
-                                    violations,
-                                };
-                            }
                         }
                     }
                 }
@@ -692,11 +608,10 @@ impl InterleavedBbcLearner {
 
             // Phase B: Standard Chow W-Method + randomized conformance equivalence query
             equivalence_queries += 1;
-            let cex = find_equivalence_counterexample(
+            let cex = lstar.find_counterexample(
                 oracle,
                 &hypothesis,
                 table.suffixes(),
-                &self.config.lstar,
                 &mut rng,
                 &mut w_method_tests,
                 &mut random_equiv_tests,
@@ -707,145 +622,38 @@ impl InterleavedBbcLearner {
                     let progressed =
                         table.process_counterexample(oracle, &hypothesis, &counterexample);
                     counterexamples_processed += 1;
-                    if !progressed {
-                        let violations: Vec<_> = confirmed_by_prop.into_values().collect();
-                        return BbcResult {
-                            telemetry: BbcTelemetry {
-                                lstar: LStarTelemetry {
-                                    membership_queries: table.membership_queries(),
-                                    equivalence_queries,
-                                    counterexamples_processed,
-                                    learned_states: hypothesis.num_states(),
-                                    rounds,
-                                    table_prefixes: table.prefixes().len(),
-                                    table_suffixes: table.suffixes().len(),
-                                    w_method_tests,
-                                    random_equiv_tests,
-                                },
-                                smt_bmc_checks,
-                                smt_unsat_proofs_verified,
-                                total_lrat_steps,
-                                total_lrat_binary_bytes,
-                                bbc_spurious_cex_refined,
-                                bbc_confirmed_violations: violations.len(),
-                            },
-                            machine: hypothesis,
-                            violations,
-                        };
+                    if progressed {
+                        continue;
                     }
                 }
-                _ => {
-                    let violations: Vec<_> = confirmed_by_prop.into_values().collect();
-                    return BbcResult {
-                        telemetry: BbcTelemetry {
-                            lstar: LStarTelemetry {
-                                membership_queries: table.membership_queries(),
-                                equivalence_queries,
-                                counterexamples_processed,
-                                learned_states: hypothesis.num_states(),
-                                rounds,
-                                table_prefixes: table.prefixes().len(),
-                                table_suffixes: table.suffixes().len(),
-                                w_method_tests,
-                                random_equiv_tests,
-                            },
-                            smt_bmc_checks,
-                            smt_unsat_proofs_verified,
-                            total_lrat_steps,
-                            total_lrat_binary_bytes,
-                            bbc_spurious_cex_refined,
-                            bbc_confirmed_violations: violations.len(),
-                        },
-                        machine: hypothesis,
-                        violations,
-                    };
-                }
+                _ => {}
             }
+            let violations: Vec<_> = confirmed_by_prop.into_values().collect();
+            return BbcResult {
+                telemetry: BbcTelemetry {
+                    lstar: LStarTelemetry {
+                        membership_queries: table.membership_queries(),
+                        equivalence_queries,
+                        counterexamples_processed,
+                        learned_states: hypothesis.num_states(),
+                        rounds,
+                        table_prefixes: table.prefixes().len(),
+                        table_suffixes: table.suffixes().len(),
+                        w_method_tests,
+                        random_equiv_tests,
+                    },
+                    smt_bmc_checks,
+                    smt_unsat_proofs_verified,
+                    total_lrat_steps,
+                    total_lrat_binary_bytes,
+                    bbc_spurious_cex_refined,
+                    bbc_confirmed_violations: violations.len(),
+                },
+                machine: hypothesis,
+                violations,
+            };
         }
     }
-}
-
-fn find_equivalence_counterexample<M>(
-    oracle: &mut M,
-    hypothesis: &MealyMachine<HwAction, HwResponse>,
-    separating_set: &[Vec<HwAction>],
-    cfg: &LStarConfig,
-    rng: &mut XorShift64,
-    w_method_tests: &mut usize,
-    random_equiv_tests: &mut usize,
-) -> Option<Vec<HwAction>>
-where
-    M: MealyOracle<HwAction, HwResponse> + ?Sized,
-{
-    let alphabet = hypothesis.alphabet();
-    let num_states = hypothesis.num_states();
-
-    for depth in 0..=cfg.w_method_depth {
-        let mut middle = vec![0usize; depth];
-        loop {
-            for state in 0..num_states {
-                let access = hypothesis.access_prefix(state);
-                for suffix in separating_set {
-                    let mut word = Vec::with_capacity(access.len() + depth + suffix.len());
-                    word.extend_from_slice(access);
-                    for &mi in &middle {
-                        word.push(alphabet[mi]);
-                    }
-                    word.extend_from_slice(suffix);
-
-                    *w_method_tests += 1;
-                    let hyp_out = hypothesis.run(&word);
-                    let act_out = oracle.query(&word);
-                    for i in 0..word.len() {
-                        if hyp_out[i] != act_out[i] {
-                            return Some(word[..=i].to_vec());
-                        }
-                    }
-                }
-            }
-            if !inc_odometer(&mut middle, alphabet.len()) {
-                break;
-            }
-        }
-    }
-
-    let max_len = cfg.max_random_walk_len.max(1);
-    for _ in 0..cfg.random_equiv_walks {
-        let mut word = Vec::with_capacity(max_len + 8);
-        if rng.next_u64() & 1 == 0 {
-            let st = rng.next_usize(num_states);
-            word.extend_from_slice(hypothesis.access_prefix(st));
-        }
-        let walk_len = 1 + rng.next_usize(max_len);
-        for _ in 0..walk_len {
-            word.push(alphabet[rng.next_usize(alphabet.len())]);
-        }
-        if !separating_set.is_empty() && (rng.next_u64() & 1 == 0) {
-            let suf = &separating_set[rng.next_usize(separating_set.len())];
-            word.extend_from_slice(suf);
-        }
-        *random_equiv_tests += 1;
-        let hyp_out = hypothesis.run(&word);
-        let act_out = oracle.query(&word);
-        for i in 0..word.len() {
-            if hyp_out[i] != act_out[i] {
-                return Some(word[..=i].to_vec());
-            }
-        }
-    }
-
-    None
-}
-
-fn inc_odometer(digits: &mut [usize], radix: usize) -> bool {
-    for d in digits.iter_mut().rev() {
-        *d += 1;
-        if *d < radix {
-            return true;
-        }
-        *d = 0;
-    }
-    false
 }
 
 /// Encode an [`HcdContract`] into a canonical CRC32-authenticated `HCD1` binary envelope:
@@ -906,12 +714,6 @@ where
     let bbc_res = learner.learn_and_check(oracle);
 
     // Emit canonical HcdContract using the verified oracle (already minimized & BBC-checked)
-    let _passive = classify_vmt_events(
-        passive_events,
-        hcd_cfg.mmio_base,
-        hcd_cfg.iommu_aperture_base,
-        hcd_cfg.iommu_aperture_size,
-    );
     let hcd = learn_and_emit_hcd(oracle, passive_events, hcd_cfg);
     assert_eq!(
         hcd.machine.num_states(),

@@ -518,10 +518,6 @@ private theorem pureAbiFrame_extract_branch (w : BitVec 32)
     | _ => simp at hPure'
   | _ => rw [hdec] at hPure'; cases hPure'
 
-private theorem pmpAllow8_mmode_of_pmpcfg0_zero (st : Stage3State) (hPmp : st.pmpcfg0 = 0#64)
-    (a : BitVec 64) : pmpAllow8 st PRIV_M a PMP_X = true := by
-  unfold pmpAllow8 pmpAllow8Raw; simp [hPmp, pmpEntryMatch, PRIV_M]
-
 private theorem mrom_branch_target_align (tgt : BitVec 64) (n : Nat) (hLen : 4 * n ≤ 3840)
     (hGe : MROM_BASE ≤ tgt)
     (hLt : tgt < MROM_BASE + BitVec.ofNat 64 (4 * n))
@@ -605,7 +601,7 @@ private theorem stepStage3_leaf_abiFrame_inv (words : List (BitVec 32)) (st : St
         simp only [MROM_BASE, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
       by_cases hSL : isPureStraightLineAbiInstr w = true
       · have hPmpA : ∀ a : BitVec 64, inMModeRom a = true → pmpAllow8 st PRIV_M a PMP_X = true :=
-          fun a _ => pmpAllow8_mmode_of_pmpcfg0_zero st hPmp a
+          pmpAllowsMModeRom_of_pmpOff st hPmp
         have hS := stepStage3_straightLine_abiFrame st w hPriv hH hT hLo hHi hPmpA hW hSL
         exact ⟨hS.2.1, hS.2.2.1, hS.2.2.2.1.trans hPmp, hS.2.2.2.2.1, hS.2.2.2.2.2.1, hS.2.2.2.2.2.2.2.1,
                hS.2.2.2.2.2.2.2.2, Or.inr ⟨i + 1, hNotLast, hS.1.trans hNextIn⟩⟩
@@ -813,13 +809,16 @@ private theorem rv64_wc_mac_block_body_pure :
       (rv64_wc_mac_block_body.drop 24).take 12 ++ rv64_wc_mac_block_body.drop 36 := rfl
   rw [hsp, List.all_append, List.all_append, List.all_append, h1, h2, h3, h4]; rfl
 
-private theorem wcMac61Routine_pure :
-    wcMac61Routine.all isPureStraightLineAbiInstr = true := by
+private theorem p61MulRoutine_pure : p61MulRoutine.all isPureStraightLineAbiInstr = true := by
   have h1 : (p61MulRoutine.take 8).all isPureStraightLineAbiInstr = true := by decide
   have h2 : (p61MulRoutine.drop 8).all isPureStraightLineAbiInstr = true := by decide
+  have hsp : p61MulRoutine = p61MulRoutine.take 8 ++ p61MulRoutine.drop 8 := rfl
+  rw [hsp, List.all_append, h1, h2]; rfl
+
+private theorem wcMac61Routine_pure : wcMac61Routine.all isPureStraightLineAbiInstr = true := by
   have h3 : wcMac61AddTail.all isPureStraightLineAbiInstr = true := by decide
-  have hsp : wcMac61Routine = p61MulRoutine.take 8 ++ p61MulRoutine.drop 8 ++ wcMac61AddTail := rfl
-  rw [hsp, List.all_append, List.all_append, h1, h2, h3]; rfl
+  have hsp : wcMac61Routine = p61MulRoutine ++ wcMac61AddTail := rfl
+  rw [hsp, List.all_append, p61MulRoutine_pure, h3]; rfl
 
 theorem rustc_wc_mac_block_equiv_p61_routine
     (regs : BitVec 5 → BitVec 64) (st : Stage3State) (k1 k2 msg : Fin P61)
@@ -913,45 +912,12 @@ private def sv39LeafLow4 (nib : BitVec 4) : Bool :=
   let x := nib.getLsbD 3
   v && !(w && !r) && (r || x)
 
-private theorem sv39_bit_eq (pte : BitVec 64) (i : Nat) (hi : i < 4) :
-    ((pte &&& (1#64 <<< i)) != 0#64) = pte.getLsbD i := by
-  cases h : pte.getLsbD i
-  · have hzero : (pte &&& (1#64 <<< i)) = 0#64 := by
-      apply BitVec.eq_of_getLsbD_eq; intro k hk
-      rw [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft]
-      by_cases hki : k = i
-      · subst hki; simp [h]
-      · have hsh : ((1#64) <<< i).getLsbD k = false := by
-          rw [BitVec.getLsbD_shiftLeft]
-          by_cases hlt : k < i
-          · simp [hlt]
-          · have hgt : 0 < k - i := by omega
-            have h1 : (1#64).getLsbD (k - i) = false := by
-              rw [BitVec.getLsbD_ofNat]
-              simp only [Nat.testBit, Nat.shiftRight_eq_div_pow]
-              have hpow : 2 ≤ 2 ^ (k - i) := by
-                have := Nat.pow_le_pow_right (by omega : 1 ≤ 2) hgt; simpa using this
-              have hdiv0 : 1 / 2 ^ (k - i) = 0 := Nat.div_eq_of_lt (by omega)
-              simp [hdiv0]
-            simp [h1]
-        rw [← BitVec.getLsbD_shiftLeft, hsh]; simp
-    simp [hzero]
-  · have hne : (pte &&& (1#64 <<< i)) ≠ 0#64 := by
-      intro heq
-      have hb := congrArg (fun v => v.getLsbD i) heq
-      have hi64 : i < 64 := by omega
-      simp [hi64] at hb
-      rw [BitVec.getLsbD_eq_getElem hi64] at h
-      rw [h] at hb
-      cases hb
-    simp [bne, beq_false_of_ne hne]
-
 private theorem sv39_spec_eq_low4 (pte : BitVec 64) :
     (pteValid pte && !pteReservedRW pte && pteIsLeaf pte) = sv39LeafLow4 (pte.extractLsb' 0 4) := by
-  have hv : pteValid pte = pte.getLsbD 0 := by simpa [pteValid, PTE_V] using sv39_bit_eq pte 0 (by omega)
-  have hr : pteR pte = pte.getLsbD 1 := by simpa [pteR, PTE_R] using sv39_bit_eq pte 1 (by omega)
-  have hw : pteW pte = pte.getLsbD 2 := by simpa [pteW, PTE_W] using sv39_bit_eq pte 2 (by omega)
-  have hx : pteX pte = pte.getLsbD 3 := by simpa [pteX, PTE_X] using sv39_bit_eq pte 3 (by omega)
+  have hv : pteValid pte = pte.getLsbD 0 := bv64_and_bit_bne_zero pte 0 (by omega) 0x01#64 (by decide)
+  have hr : pteR pte = pte.getLsbD 1 := pteR_eq_getLsbD1 pte
+  have hw : pteW pte = pte.getLsbD 2 := pteW_eq_getLsbD2 pte
+  have hx : pteX pte = pte.getLsbD 3 := pteX_eq_getLsbD3 pte
   unfold pteIsLeaf pteReservedRW sv39LeafLow4
   rw [hv, hr, hw, hx]
   simp only [BitVec.getLsbD_extractLsb', Nat.zero_add]
@@ -989,43 +955,10 @@ private theorem dec_sv39_1 : decodeStage3 (encLui 11#5 0x9#20) = .base (.lui 11#
 private theorem dec_sv39_2 : decodeStage3 (encAddi 11#5 11#5 (BitVec.ofInt 12 (-1400))) = .base (.addi 11#5 11#5 (BitVec.ofInt 12 (-1400))) := rfl
 private theorem dec_sv39_3 : decodeStage3 (encSrl 10#5 11#5 10#5) = .base (.srl 10#5 11#5 10#5) := rfl
 private theorem dec_sv39_4 : decodeStage3 (encAndi 10#5 10#5 1#12) = .base (.andi 10#5 10#5 1#12) := rfl
-private theorem dec_sv39_5 : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
 
 private theorem sv39_const_8a88 :
     ((0x9#20 ++ 0#12).signExtend 64 + (BitVec.ofInt 12 (-1400)).signExtend 64) = 0x8A88#64 := by
   decide
-
-private theorem sv39_step_bare (st : Stage3State) (w : BitVec 32)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
-    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
-    (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = w) :
-    bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } ∧
-    translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc ∧
-    inDramRange st.pc 4 = true ∧
-    readU32 st.mem st.pc = w := by
-  have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
-    unfold bumpWalk; simp [hPriv]
-  have hpmp : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = true := fun a => by
-    unfold pmpAllow8 pmpAllow8Raw; simp [hPmp, pmpEntryMatch, PRIV_M]
-  have hpmp4 : pmpAllow8Range { st with mcycle := st.mcycle + 1 } PRIV_M st.pc 4 PMP_X = true := by
-    unfold pmpAllow8Range; simp [hpmp]
-  have htrans : translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc := by
-    cases st with
-    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
-      simp only at hPriv hPmp hpmp4
-      subst hPriv hPmp
-      change (if pmpAllow8Range _ PRIV_M pc 4 PMP_X then TransResult.ok pc else TransResult.accessFault) = _
-      rw [hpmp4]; rfl
-  have hdram : inDramRange st.pc 4 = true := by
-    have hb : ∀ k < 4, inDram (st.pc + BitVec.ofNat 64 k) = true := fun k hk => by
-      unfold inDram DRAM_BASE RESET_PC DRAM_SIZE
-      simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.lt_def,
-                 BitVec.toNat_add, BitVec.toNat_ofNat]
-      omega
-    unfold inDramRange
-    have h0 := hb 0 (by omega); simp only [BitVec.add_zero] at h0
-    simp only [h0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega), Bool.and_self]
-  exact ⟨hbump, htrans, hdram, hW⟩
 
 private def sv39Mem : BitVec 64 → BitVec 8 :=
   initStage3Mem sv39_pte_is_valid_leaf_branchless_words [] []
@@ -1503,17 +1436,6 @@ def mutant_sv39_reserved_rw_words : List (BitVec 32) := [
   0x00008067#32
 ]
 
-private def mutantSv39Mem : BitVec 64 → BitVec 8 :=
-  initStage3Mem mutant_sv39_reserved_rw_words [] []
-
-private theorem mutSv39_w0 : readU32 mutantSv39Mem 0x80000000#64 = encAndi 10#5 10#5 15#12 := by decide
-private theorem mutSv39_w1 : readU32 mutantSv39Mem 0x80000004#64 = encLui 11#5 0x9#20 := by decide
-private theorem mutSv39_w2 : readU32 mutantSv39Mem 0x80000008#64 = encAddi 11#5 11#5 (BitVec.ofInt 12 (-1368)) := by decide
-private theorem mutSv39_w3 : readU32 mutantSv39Mem 0x8000000C#64 = encSrl 10#5 11#5 10#5 := by decide
-private theorem mutSv39_w4 : readU32 mutantSv39Mem 0x80000010#64 = encAndi 10#5 10#5 1#12 := by decide
-private theorem mutSv39_w5 : readU32 mutantSv39Mem 0x80000014#64 = 0x00008067#32 := by decide
-private theorem dec_mutSv39_2 : decodeStage3 (encAddi 11#5 11#5 (BitVec.ofInt 12 (-1368))) = .base (.addi 11#5 11#5 (BitVec.ofInt 12 (-1368))) := rfl
-
 /-- Mutant 1 REJECTED in pure kernel: `mutant_sv39_reserved_rw_words` disagrees with real `rustc`
     `rv64_sv39_pte_is_valid_leaf_words` on reserved `V|W` (`0x5`) PTE! -/
 theorem mutant_sv39_reserved_rw_rejected :
@@ -1614,7 +1536,7 @@ private theorem runStage3_eq_fastRunAlu_state (words : List (BitVec 32)) :
             | _ => cases hs
           | _ => cases hs
         exact stepStage3_eq_of_stepAluWord st w r1 hP hH hLo (by simp at hHi; omega)
-          (fun a _ => pmpAllow8_mmode_of_pmpcfg0_zero st hPmp a) hw0 hAluW
+          (pmpAllowsMModeRom_of_pmpOff st hPmp) hw0 hAluW
       have hCodeRest : codeLoadedAt st.mem (st.pc + 4#64) ws := by
         intro i wi hwi
         have haddr : st.pc + 4#64 + BitVec.ofNat 64 (4 * i) = st.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
@@ -1662,27 +1584,21 @@ private theorem fastRunAlu_append {xs ys : List (BitVec 32)} {r0 r1 r2 : BitVec 
     | none => rw [hs] at hx; cases hx
     | some rm => rw [hs] at hx; simp only [List.cons_append, fastRunAlu, hs]; exact ih hx
 
-private theorem runStage3_add_se (a b : Nat) (st : Stage3State) :
-    runStage3 (a + b) st = runStage3 b (runStage3 a st) := by
-  induction a generalizing st with
-  | zero => simp [runStage3]
-  | succ k ih => simp only [Nat.succ_add, runStage3]; exact ih (stepStage3 st)
-
 private theorem runStage3_one_se (st : Stage3State) : runStage3 1 st = stepStage3 st := rfl
 
 private theorem stepStage3_ld_a2_exact (st : Stage3State)
-    (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hP : st.privMode = PRIV_M) (hH : st.halted = false)
     (hPmp : st.pmpcfg0 = 0#64) (hMprv : st.mstatus.getLsbD 17 = false) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hW : readU32 st.mem st.pc = encLd 12#5 13#5 0#12)
     (hDram : inDramRange (readReg3 st 13#5) 8 = true) :
     stepStage3 st =
       { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64,
                 regs := fastRegSet st.regs 12#5 (readU64 st.mem (readReg3 st 13#5)) } := by
-  have ⟨hb, ht, hd, hw⟩ := sv39_step_bare st (encLd 12#5 13#5 0#12) hP hH hT hLo hHi hPmp hW
+  have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpOff st hP hLo hHi hPmp
   have hc : st.stopped = false := hH
   have hDec : decodeStage3 (encLd 12#5 13#5 0#12) = .base (.ld 12#5 13#5 0#12) := rfl
   unfold stepStage3
-  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw, hDec]
+  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hW, hDec]
   have hBump : bumpDataWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpDataWalk; rw [effectivePriv_of_mprv hMprv]; simp [hP]
   have hView : ({ st with mcycle := st.mcycle + 1 } : Stage3State).dataView = { st with mcycle := st.mcycle + 1 } := by
@@ -1718,18 +1634,18 @@ private theorem stepStage3_ld_a2_exact (st : Stage3State)
     unfold writeReg3 fastRegSet; rfl
 
 private theorem stepStage3_bne_a4_exact (st : Stage3State)
-    (hP : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hP : st.privMode = PRIV_M) (hH : st.halted = false)
     (hPmp : st.pmpcfg0 = 0#64) (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hW : readU32 st.mem st.pc = hornerMac61BackBranch)
     (hAl : jumpMisaligned (st.pc + (-104#13).signExtend 64) = false) :
     stepStage3 st =
       { st with mcycle := st.mcycle + 1,
                 pc := if readReg3 st 14#5 != 0#64 then st.pc + (-104#13).signExtend 64 else st.pc + 4#64 } := by
-  have ⟨hb, ht, hd, hw⟩ := sv39_step_bare st hornerMac61BackBranch hP hH hT hLo hHi hPmp hW
+  have ⟨hb, ht, hd⟩ := stepStage3_fetch_mmode_pmpOff st hP hLo hHi hPmp
   have hc : st.stopped = false := hH
   have hDec : decodeStage3 hornerMac61BackBranch = .base (.bne 14#5 0#5 (-104#13)) := rfl
   unfold stepStage3
-  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hw, hDec, hAl, Bool.and_false]
+  simp only [hc, Bool.false_eq_true, ↓reduceIte, hb, ht, hd, Bool.not_true, hW, hDec, hAl, Bool.and_false]
   rfl
 
 private theorem fastRunAlu_cons_of_step {w : BitVec 32} {ws : List (BitVec 32)} {r0 r1 r2 : BitVec 5 → BitVec 64}
@@ -1794,45 +1710,6 @@ private theorem fastRunAlu_hornerAdd (regs : BitVec 5 → BitVec 64) :
         fastRegGet_set_ne _ _ _ _ h5, fastRegGet_set_ne _ _ _ _ h10, fastRegGet_set_ne _ _ _ _ h28,
         fastRegGet_set_ne _ _ _ _ h28]
 
-private theorem runStage3_alu_preserves_pmpcfg0 (ws : List (BitVec 32)) :
-    ∀ (st : Stage3State) (m m' : TaintMask),
-      st.privMode = PRIV_M → st.halted = false → st.trapped = false → st.pmpcfg0 = 0#64 →
-      0x80000000 ≤ st.pc.toNat → st.pc.toNat + 4 * ws.length ≤ 0x80001000 →
-      ctCodeAt st.mem st.pc ws → ws.all isStraightLineCtAlu = true → checkBlockCt ws m = some m' →
-      (runStage3 ws.length st).pmpcfg0 = 0#64 := by
-  induction ws with
-  | nil =>
-    intro st _ _ _ _ _ hPmp _ _ _ _ _
-    simpa [runStage3] using hPmp
-  | cons w rest ih =>
-    intro st m m' hP hH hT hPmp hLo hHi hCode hAll hCt
-    simp only [List.all_cons, Bool.and_eq_true] at hAll
-    have hStepW : isStraightLineCtStep w = true := by simp [isStraightLineCtStep, hAll.1]
-    have ⟨m1, hStepCt, hRestCt⟩ : ∃ m1, checkInstrCt m w = some m1 ∧ checkBlockCt rest m1 = some m' := by
-      cases rest with
-      | nil => exact ⟨m', hCt, rfl⟩
-      | cons w2 ws' =>
-        simp only [checkBlockCt, hStepW, ↓reduceIte] at hCt
-        cases hc : checkInstrCt m w with
-        | none => rw [hc] at hCt; cases hCt
-        | some m1 => rw [hc] at hCt; exact ⟨m1, rfl, hCt⟩
-    have hLowRefl : RegLowEquiv m st st := ⟨rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
-    have hW : readU32 st.mem st.pc = w := by simpa using hCode 0 w rfl
-    have hStep := checkInstrCt_step_alu_sound m m1 w st st hLowRefl hP hH hT hLo
-      (by simp at hHi; omega) hPmp hPmp hW hW hAll.1 hStepCt
-    have hCodeRest : ctCodeAt (stepStage3 st).mem (stepStage3 st).pc rest := by
-      rw [hStep.2.2.2.1, hStep.2.2.1]
-      intro i wi hwi
-      have haddr : st.pc + 4#64 + BitVec.ofNat 64 (4 * i) = st.pc + BitVec.ofNat 64 (4 * (i + 1)) := by
-        apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-      rw [haddr]; exact hCode (i + 1) wi hwi
-    have hPc1 : (stepStage3 st).pc.toNat = st.pc.toNat + 4 := by
-      rw [hStep.2.2.1]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; simp at hHi; omega
-    simp only [List.length_cons, runStage3]
-    exact ih (stepStage3 st) m1 m'
-      hStep.2.2.2.2.2.2.2.1 hStep.2.2.2.2.2.2.2.2.1 hStep.2.2.2.2.2.2.2.2.2
-      hStep.2.2.2.2.2.1 (by omega) (by simp at hHi; omega) hCodeRest hAll.2 hRestCt
-
 private theorem fastRunAlu_hornerPtrCnt (regs : BitVec 5 → BitVec 64) :
     ∃ rOut,
       fastRunAlu [encAddi 13#5 13#5 8#12, encAddi 14#5 14#5 (-1#12)] regs = some rOut ∧
@@ -1863,16 +1740,6 @@ private def hornerAluMid : List (BitVec 32) :=
 
 private theorem hornerPre_eq_cons :
     hornerMac61PreBody = encLd 12#5 13#5 0#12 :: hornerAluMid := rfl
-
-private theorem p61Mul_ct_all_alu : p61MulRoutine.all isStraightLineCtAlu = true := by
-  have h1 : (p61MulRoutine.take 8).all isStraightLineCtAlu = true := by decide
-  have h2 : (p61MulRoutine.drop 8).all isStraightLineCtAlu = true := by decide
-  have hsp : p61MulRoutine = p61MulRoutine.take 8 ++ p61MulRoutine.drop 8 := rfl
-  rw [hsp, List.all_append, h1, h2]; rfl
-
-private theorem p61Mul_ct_block : checkBlockCt p61MulRoutine hornerInvMask = some hornerInvMask := by
-  have hsp : p61MulRoutine = hornerS2 ++ hornerS3 := rfl
-  rw [hsp]; exact checkBlockCt_append_step (by decide) horner_ct_2 horner_ct_3
 
 private theorem bv64_add_neg1 (rem : Nat) :
     BitVec.ofNat 64 (rem + 1) + (-1#12 : BitVec 12).signExtend 64 = BitVec.ofNat 64 rem := by
@@ -1971,10 +1838,9 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
     readReg3 st' 13#5 = ptr + 8#64 ∧
     readReg3 st' 14#5 = BitVec.ofNat 64 rem := by
   have hP61lt : P61 < 2 ^ 64 := by decide
-  have h2P61lt : 2 * P61 < 2 ^ 64 := by decide
   -- Step 0: ld a2, 0(a3)
   have hW0 : readU32 st.mem st.pc = encLd 12#5 13#5 0#12 := by rw [hPc]; simpa using hCode 0 _ rfl
-  have hStep0 := stepStage3_ld_a2_exact st hP hH hT hPmp hMprv (by rw [hPc]; exact hLo)
+  have hStep0 := stepStage3_ld_a2_exact st hP hH hPmp hMprv (by rw [hPc]; exact hLo)
     (by rw [hPc]; omega) hW0 (by rw [ha3]; exact hDram)
   let s1 := stepStage3 st
   have hS1Pc : s1.pc = basePc + 4#64 := by simp only [s1, hStep0, hPc]
@@ -2046,8 +1912,6 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
         have hdrop : hornerMac61LoopBody.drop 8 = p61MulRoutine ++ (hornerPtrCntWords ++ [hornerMac61BackBranch]) := rfl
         rw [← List.getElem?_drop, hdrop, List.getElem?_append_left hlt]; exact hi)
   have hS8Pmp : s8.pmpcfg0 = 0#64 := by rw [hS8Eq]; simp only [s1, hStep0]; exact hPmp
-  have hS8PmpAllow : ∀ a, pmpAllow8 s8 PRIV_M a PMP_X = true := fun a => by
-    unfold pmpAllow8 pmpAllow8Raw; simp [hS8Pmp, pmpEntryMatch, PRIV_M]
   have hS8Lo : 0x80000000 ≤ s8.pc.toNat := by rw [hS8PcNat]; exact Nat.le_trans hLo (Nat.le_add_right _ 32)
   have hS8Hi : s8.pc.toNat + 4 * p61MulRoutine.length ≤ 0x80001000 := by
     rw [hS8PcNat, p61MulRoutine_length]; exact Nat.le_trans (Nat.add_le_add_left (by decide : 32 + 4 * 16 ≤ 4 * 27) basePc.toNat |> fun h => by rwa [← Nat.add_assoc] at h) hHi
@@ -2055,7 +1919,7 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
     ⟨by rw [hS8Eq]; simp only [s1, hStep0]; exact hP,
      by rw [hS8Eq]; simp only [s1, hStep0]; exact hH,
      by rw [hS8Eq]; simp only [s1, hStep0]; exact hT,
-     hS8Lo, hS8Hi, fun a _ => hS8PmpAllow a, hCodeMul⟩
+     hS8Lo, hS8Hi, pmpAllowsMModeRom_of_pmpOff s8 hS8Pmp, hCodeMul⟩
   have hA_lt : (BitVec.ofNat 64 ((acc.val + m.val) % P61)).toNat < P61 := by
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mod_lt _ (by decide)) hP61lt)]
     exact Nat.mod_lt _ (by decide)
@@ -2067,11 +1931,7 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
     congrArg (fun n => runStage3 n s8) p61MulRoutine_length.symm
   have hS24Pmp : s24.pmpcfg0 = 0#64 := by
     rw [hS24EqLen]
-    exact runStage3_alu_preserves_pmpcfg0 p61MulRoutine s8 hornerInvMask hornerInvMask
-      (by rw [hS8Eq]; simp only [s1, hStep0]; exact hP)
-      (by rw [hS8Eq]; simp only [s1, hStep0]; exact hH)
-      (by rw [hS8Eq]; simp only [s1, hStep0]; exact hT)
-      hS8Pmp hS8Lo hS8Hi hCodeMul p61Mul_ct_all_alu p61Mul_ct_block
+    exact (runStage3_preserves_abiFrame p61MulRoutine s8 hMulReady p61MulRoutine_pure).2.2.2.2.2.2.1.trans hS8Pmp
   have hS24Pc : s24.pc = basePc + 96#64 := by
     have hpc := hMulEx.1
     rw [hS24EqLen, hpc, hS8Eq, p61MulRoutine_length]; exact bv64_add_32_add_64 basePc
@@ -2148,14 +2008,13 @@ theorem hornerMac61LoopBody_step_exact (st : Stage3State) (basePc ptr : BitVec 6
   have hStep26 := stepStage3_bne_a4_exact s26
     (by rw [hS26Eq]; exact hS24P)
     (by rw [hS26Eq]; exact hS24H)
-    (by rw [hS26Eq]; exact hS24T)
     (by rw [hS26Eq]; exact hS24Pmp)
     hS26Lo hS26Hi hW26 (by rw [hBackPc]; exact hAlign)
   have hRun27 : runStage3 27 st = stepStage3 s26 := by
-    rw [show (27 : Nat) = 26 + 1 from rfl, runStage3_add_se 26 1 st, runStage3_one_se,
-        show (26 : Nat) = 24 + 2 from rfl, runStage3_add_se 24 2 st,
-        show (24 : Nat) = 8 + 16 from rfl, runStage3_add_se 8 16 st,
-        show (8 : Nat) = 1 + 7 from rfl, runStage3_add_se 1 7 st, runStage3_one_se]
+    rw [show (27 : Nat) = 26 + 1 from rfl, runStage3_add 26 1 st, runStage3_one_se,
+        show (26 : Nat) = 24 + 2 from rfl, runStage3_add 24 2 st,
+        show (24 : Nat) = 8 + 16 from rfl, runStage3_add 8 16 st,
+        show (8 : Nat) = 1 + 7 from rfl, runStage3_add 1 7 st, runStage3_one_se]
   dsimp only
   rw [hRun27, hStep26]
   have hA4_s26 : readReg3 s26 14#5 = BitVec.ofNat 64 rem := by rw [hS26Eq]; exact hFinRem
@@ -2291,7 +2150,7 @@ theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVe
             have hPcN : (runStage3 26 s).pc.toNat = basePc.toNat + 104 := by
               rw [hB.2.2.1, spc]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
             show (runStage3 27 s).mstatus.getLsbD 17 = false
-            rw [show (27 : Nat) = 26 + 1 from rfl, runStage3_add_se 26 1 s, runStage3_one_se]
+            rw [show (27 : Nat) = 26 + 1 from rfl, runStage3_add 26 1 s, runStage3_one_se]
             exact checkInstrCt_step_mprv mEnd mAfter hornerMac61BackBranch _ hBr hB.2.2.2.2.2.2.2.1
               (by omega) (by omega) (ctMModePmpReady_of_pmpRegsEq hB.2.2.2.2.2.1 hPmpR)
               (by rw [hB.2.2.2.1, hB.2.2.1, spc]; exact scode 26 _ rfl) hB.2.2.2.2.2.2.2.2.2.2.1
@@ -2312,7 +2171,7 @@ theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVe
       have hMulSplit : (m :: m2 :: rest2).length * 27 = 27 + (m2 :: rest2).length * 27 := by
         simp only [List.length_cons, Nat.succ_mul]; omega
       have hRunEnd : runStage3 ((m :: m2 :: rest2).length * 27) s = runStage3 ((m2 :: rest2).length * 27) sNext := by
-        rw [hMulSplit, runStage3_add_se 27 _ s]
+        rw [hMulSplit, runStage3_add 27 _ s]
       refine ⟨by rw [hRunEnd]; exact hRec.1,
               by rw [hRunEnd]; simpa [accNext] using hRec.2.1,
               by rw [hRunEnd]; exact hRec.2.2.1, ?_, ?_⟩
@@ -2321,14 +2180,14 @@ theorem hornerMac61LoopBody_eq_wcPolyHash (st : Stage3State) (basePc ptr : BitVe
         | zero => simp only [runStage3]; exact hLoads0
         | succ j' =>
           have hjs : (j' + 1) * 27 = 27 + j' * 27 := by rw [Nat.succ_mul, Nat.add_comm]
-          rw [hjs, runStage3_add_se 27 _ s]
+          rw [hjs, runStage3_add 27 _ s]
           exact hRec.2.2.2.1 j' (by simpa using hj)
       · intro j hj
         cases j with
         | zero => simpa [sNext] using hNextPc
         | succ j' =>
           have hjs : (j' + 2) * 27 = 27 + (j' + 1) * 27 := by rw [Nat.succ_mul, Nat.add_comm]
-          rw [hjs, runStage3_add_se 27 _ s]
+          rw [hjs, runStage3_add 27 _ s]
           exact hRec.2.2.2.2 j' (by simpa using hj)
 
 /-- **Theorem 3d (`horner_mac61_loop_ct_trace_equiv`):**
@@ -2583,10 +2442,6 @@ private theorem straightLine_reject_witness {wA wB : List (BitVec 32)} {outReg :
   rw [hA, hB] at h
   exact hne h
 
-private theorem wcMac61_k2_run_part2 :
-    macRun wcMac61AddTail ⟨0#64, 0#64, 0#64, 0#64, 0#64, 1#64, P61_BV⟩ =
-      some ⟨0#64, 0#64, 0#64, 1#64, 0#64, 1#64, P61_BV⟩ := by decide
-
 /-- Mutant 3 REJECTED in pure kernel: disagrees with `wcMac61Routine` on `(k1=0, msg=0, k2=1)`
     (`wcMac61Routine` yields `1`, mutant yields `0`). -/
 theorem mutant_mac61_drop_k2_rejected :
@@ -2611,16 +2466,8 @@ theorem mutant_mac61_drop_k2_rejected :
   have hAg0 : MacAgrees ⟨0#64, 0#64, 0#64, 0#64, 0#64, 1#64, 0#64⟩ regs := by
     intro k hk; unfold isMacOrZero isMacReg at hk; simp only [Bool.or_eq_true, beq_iff_eq] at hk
     rcases hk with rfl | ((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) <;> rfl
-  have hMacRunA : macRun wcMac61Routine ⟨0#64, 0#64, 0#64, 0#64, 0#64, 1#64, 0#64⟩ =
-      some ⟨0#64, 0#64, 0#64, 1#64, 0#64, 1#64, P61_BV⟩ :=
-    macRun_append mutant_drop_k2_run_part1 wcMac61_k2_run_part2
-  rcases macRun_refines wcMac61Routine _ _ stA.regs hAg0 hMacRunA with ⟨rOutA, hRunA, hAgOutA⟩
-  have hARegs := runStage3_eq_fastRunAlu wcMac61Routine stA rOutA rfl rfl rfl rfl
-    (by show 0x80000000 ≤ RESET_PC.toNat; decide)
-    (by show RESET_PC.toNat + 4 * wcMac61Routine.length ≤ 0x80001000; decide)
-    (codeLoadedAt_initStage3Mem wcMac61Routine [] [] (by decide)) hRunA
-  have hAVal : readReg3 (runStage3 wcMac61Routine.length stA) 10#5 = 1#64 := by
-    rw [readReg3_eq_fastRegGet, hARegs, ← hAgOutA 10#5 (by decide)]; rfl
+  have hAVal : readReg3 (runStage3 wcMac61Routine.length stA) 10#5 = 1#64 :=
+    (wcMac61Routine_exec_exact stA 0#64 1#64 0#64 h0lt h1lt h0lt hRA hA0 hA1 hA2).2.2.2.2.2.2.1.trans rfl
   have hMacRun : macRun mutant_mac61_drop_k2_words ⟨0#64, 0#64, 0#64, 0#64, 0#64, 1#64, 0#64⟩ =
       some ⟨0#64, 0#64, 0#64, 0#64, 0#64, 1#64, P61_BV⟩ :=
     macRun_append mutant_drop_k2_run_part1 mutant_drop_k2_run_part2
@@ -2639,15 +2486,6 @@ theorem mutant_mac61_drop_k2_rejected :
 /-- Mutant 4: zeroes `mulhu` high-product fold in `p61MulRoutine` (`mulhu t1, a0, a1` → `addi t1, x0, 0`). -/
 def mutant_mac61_drop_mulhu_words : List (BitVec 32) :=
   (p61MulRoutine.take 3 ++ [encAddi 6#5 0#5 0#12] ++ p61MulRoutine.drop 4) ++ wcMac61AddTail
-
-private theorem wcMac61_mulhu_run_part1 :
-    macRun p61MulRoutine
-      ⟨0#64, 0#64, 0#64, 0x100000000#64, 0x100000000#64, 0#64, 0#64⟩ =
-      some ⟨0#64, 8#64, 0#64, 8#64, 0x100000000#64, 0#64, P61_BV⟩ := by decide
-
-private theorem wcMac61_mulhu_run_part2 :
-    macRun wcMac61AddTail ⟨0#64, 8#64, 0#64, 8#64, 0x100000000#64, 0#64, P61_BV⟩ =
-      some ⟨0#64, 8#64, 0#64, 8#64, 0x100000000#64, 0#64, P61_BV⟩ := by decide
 
 private theorem mutant_drop_mulhu_run_part1 :
     macRun (p61MulRoutine.take 3 ++ [encAddi 6#5 0#5 0#12] ++ p61MulRoutine.drop 4)
@@ -2683,16 +2521,9 @@ theorem mutant_mac61_drop_mulhu_rejected :
   have hAg0 : MacAgrees ⟨0#64, 0#64, 0#64, 0x100000000#64, 0x100000000#64, 0#64, 0#64⟩ regs := by
     intro k hk; unfold isMacOrZero isMacReg at hk; simp only [Bool.or_eq_true, beq_iff_eq] at hk
     rcases hk with rfl | ((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) <;> rfl
-  have hMacRunA : macRun wcMac61Routine ⟨0#64, 0#64, 0#64, 0x100000000#64, 0x100000000#64, 0#64, 0#64⟩ =
-      some ⟨0#64, 8#64, 0#64, 8#64, 0x100000000#64, 0#64, P61_BV⟩ :=
-    macRun_append wcMac61_mulhu_run_part1 wcMac61_mulhu_run_part2
-  rcases macRun_refines wcMac61Routine _ _ stA.regs hAg0 hMacRunA with ⟨rOutA, hRunA, hAgOutA⟩
-  have hARegs := runStage3_eq_fastRunAlu wcMac61Routine stA rOutA rfl rfl rfl rfl
-    (by show 0x80000000 ≤ RESET_PC.toNat; decide)
-    (by show RESET_PC.toNat + 4 * wcMac61Routine.length ≤ 0x80001000; decide)
-    (codeLoadedAt_initStage3Mem wcMac61Routine [] [] (by decide)) hRunA
-  have hAVal : readReg3 (runStage3 wcMac61Routine.length stA) 10#5 = 8#64 := by
-    rw [readReg3_eq_fastRegGet, hARegs, ← hAgOutA 10#5 (by decide)]; rfl
+  have hAVal : readReg3 (runStage3 wcMac61Routine.length stA) 10#5 = 8#64 :=
+    (wcMac61Routine_exec_exact stA 0x100000000#64 0#64 0x100000000#64 h232lt h0lt h232lt hRA hA0 hA1 hA2).2.2.2.2.2.2.1.trans
+      (by change BitVec.ofNat 64 ((0x100000000 * 0x100000000 % P61 + 0) % P61) = 8#64; decide)
   have hMacRun : macRun mutant_mac61_drop_mulhu_words ⟨0#64, 0#64, 0#64, 0x100000000#64, 0x100000000#64, 0#64, 0#64⟩ =
       some ⟨0#64, 0#64, 0#64, 0#64, 0x100000000#64, 0#64, P61_BV⟩ :=
     macRun_append mutant_drop_mulhu_run_part1 mutant_drop_mulhu_run_part2

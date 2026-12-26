@@ -70,7 +70,6 @@ private theorem subNatNat_add_one : ∀ m n : Nat, Int.subNatNat m n + (1 : Int)
   | 0, 1 => rfl
   | 0, n + 2 => by
     change Int.negSucc (n + 1) + 1 = Int.subNatNat 1 (n + 2)
-    change Int.subNatNat 1 (n + 2) = Int.subNatNat 1 (n + 2)
     rfl
   | m + 1, 0 => by
     rw [subNatNat_zero_right (m + 1), subNatNat_zero_right (m + 2)]

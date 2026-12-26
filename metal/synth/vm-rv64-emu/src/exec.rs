@@ -3,57 +3,27 @@
 //! Enforces exact RISC-V Privileged Architecture PMP matching (`OFF`/`TOR`/`NA4`/`NAPOT`),
 //! `L=1` lock immutability, W^X (`R`/`W`/`X`) permissions, and privilege separation (`M`/`U`).
 
-#[cfg(any(feature = "std", test))]
-extern crate std;
-
-#[cfg(any(feature = "std", test))]
 use crate::decode::{Instruction, csr, decode};
-#[cfg(any(feature = "std", test))]
 use crate::kernel::{
     STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UART0_MMIO_BASE, UART0_MMIO_SIZE, UMODE_ARENA_BASE,
     UMODE_ARENA_SIZE, UMODE_CODE_BASE, UMODE_CODE_SIZE,
 };
 
-/// PMP configuration bit: Read permission.
-pub const PMP_R: u8 = 1 << 0;
-/// PMP configuration bit: Write permission.
-pub const PMP_W: u8 = 1 << 1;
-/// PMP configuration bit: Execute permission.
-pub const PMP_X: u8 = 1 << 2;
-/// PMP address-matching mode: disabled (`OFF`).
-pub const PMP_A_OFF: u8 = 0b00 << 3;
-/// PMP address-matching mode: Top-of-Range (`TOR`).
-pub const PMP_A_TOR: u8 = 0b01 << 3;
-/// PMP address-matching mode: Naturally aligned 4-byte (`NA4`).
-pub const PMP_A_NA4: u8 = 0b10 << 3;
-/// PMP address-matching mode: Naturally aligned power-of-two (`NAPOT`, >= 8 bytes).
-pub const PMP_A_NAPOT: u8 = 0b11 << 3;
-/// PMP lock bit: locks entry immutable until reset and enforces `R`/`W`/`X` in M-mode.
-pub const PMP_L: u8 = 1 << 7;
-
-/// Catch-all 56-bit physical address space NAPOT mask (`pmpaddr` covering all physical RAM/MMIO).
-pub const PMP_NAPOT_ALL: u64 = 0x003F_FFFF_FFFF_FFFF;
+pub use vm_isa_rv64::pmp::{
+    PMP_A_NA4, PMP_A_NAPOT, PMP_A_OFF, PMP_A_TOR, PMP_L, PMP_NAPOT_ALL, PMP_R, PMP_W, PMP_X,
+    pmp_napot_addr,
+};
 
 /// Bits of a `pmpaddr` CSR that exist: bits 55..2 of an address.
 const PMPADDR_BITS: u64 = (1 << 54) - 1;
 
 /// Address of the CSR `minstret`.
-#[cfg(any(feature = "std", test))]
 const MINSTRET: u16 = 0xB02;
 /// Bit 17 of `mstatus`: loads and stores in M-mode are checked as in the mode in `MPP`.
-#[cfg(any(feature = "std", test))]
 const MSTATUS_MPRV: u64 = 1 << 17;
 
 /// Default static RAM span starting at `0x8000_0000` (256 KiB covering Monitor + Code + Arena).
 pub const DEFAULT_RAM_SIZE: usize = 256 * 1024;
-
-/// Encode a naturally aligned power-of-two region `[base, base + size)` into a RISC-V NAPOT `pmpaddr`.
-pub const fn pmp_napot_addr(base: u64, size: u64) -> u64 {
-    assert!(size >= 8, "NAPOT PMP region size must be >= 8 bytes");
-    assert!(size.is_power_of_two(), "NAPOT PMP region size must be a power of two");
-    assert!((base & (size - 1)) == 0, "NAPOT PMP base must be aligned to size");
-    (base >> 2) | ((size >> 3) - 1)
-}
 
 /// RISC-V privilege modes modeled by the bare-metal emulator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +46,6 @@ pub enum TrapCause {
     EnvCallFromMmode = 11,
 }
 
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AccessKind {
     Read,
@@ -98,7 +67,6 @@ pub enum HaltReason {
 }
 
 /// Result summary returned by [`Rv64Emulator::run`].
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecOutcome {
     pub halt: HaltReason,
@@ -107,7 +75,6 @@ pub struct ExecOutcome {
 }
 
 /// Cycle-accurate RV64IM + Locked-PMP + NS16550A UART0 bare-metal machine.
-#[cfg(any(feature = "std", test))]
 pub struct Rv64Emulator {
     pub regs: [u64; 32],
     pub pc: u64,
@@ -142,7 +109,6 @@ pub struct Rv64Emulator {
 }
 
 /// The CSRs of `PhysProofISA.Rv64.csrExists`. An access to any other CSR is an illegal instruction.
-#[cfg(any(feature = "std", test))]
 fn csr_exists(addr: u16) -> bool {
     matches!(addr,
         0x300..=0x306 | 0x30A | 0x320 | 0x323..=0x33F | 0x340..=0x344 | 0x3A0 | 0x3A2 | 0x3B0..=0x3BF
@@ -152,7 +118,6 @@ fn csr_exists(addr: u16) -> bool {
 
 /// `mstatus` after a write of `val`: only the bits of `PhysProofISA.Rv64.MSTATUS_FIELDS` can change, and
 /// `MPP = 2`, which is not a mode, becomes U-mode.
-#[cfg(any(feature = "std", test))]
 fn legal_mstatus(old: u64, val: u64) -> u64 {
     const FIELDS: u64 = 0x7E_19AA;
     let new = (old & !FIELDS) | (val & FIELDS);
@@ -160,18 +125,15 @@ fn legal_mstatus(old: u64, val: u64) -> u64 {
 }
 
 /// `mtvec` after a write of `val`. The modes 2 and 3 are reserved and leave the mode as it is.
-#[cfg(any(feature = "std", test))]
 fn legal_mtvec(old: u64, val: u64) -> u64 {
     if val & 0b10 != 0 { (val & !0b11) | (old & 0b11) } else { val }
 }
 
 /// `satp` after a write of `val`. A mode other than Bare (0) and Sv39 (8) makes the write have no effect.
-#[cfg(any(feature = "std", test))]
 fn legal_satp(old: u64, val: u64) -> u64 {
     if matches!(val >> 60, 0 | 8) { val } else { old }
 }
 
-#[cfg(any(feature = "std", test))]
 impl Rv64Emulator {
     /// Create a fresh M-mode bare-metal RV64IM machine with `DEFAULT_RAM_SIZE` zeroed DRAM.
     pub fn new() -> Self {
@@ -775,11 +737,7 @@ impl Rv64Emulator {
                     return true;
                 }
                 let size = 1u64 << (trailing + 3);
-                let mask = if trailing == 0 {
-                    !0u64
-                } else {
-                    !((1u64 << trailing) - 1)
-                };
+                let mask = !((1u64 << trailing) - 1);
                 let base = (addr_reg & mask).wrapping_shl(2);
                 byte_addr >= base && byte_addr < base.saturating_add(size)
             }
@@ -938,7 +896,6 @@ impl Rv64Emulator {
     }
 }
 
-#[cfg(any(feature = "std", test))]
 impl Default for Rv64Emulator {
     fn default() -> Self {
         Self::new()

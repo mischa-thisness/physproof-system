@@ -252,8 +252,6 @@ def translateSv39 (st : SecureState) (mstatusSum : Bool) (va : BitVec 64) (acc :
 /-! ### Section 3: Stage-2B 4-Entry Locked PMP Layout (16 KB Read-Only Sv39 Page-Table Arena) -/
 
 /-- Stage-2B 16 KB Sv39 Page-Table Arena (`0x8000_4000..0x8000_7FFF`: L2/L1/L0 + spare frame). -/
-def SV39_PT_BASE : BitVec 64 := 0x80004000#64
-
 def inSv39PtRegion (a : BitVec 64) : Bool :=
   0x80004000#64 <= a && a <= 0x80007FFF#64
 
@@ -282,137 +280,14 @@ def stage2bPmpActive (st : SecureState) : Prop :=
 
 /-! ### Section 4: Pure Kernel Bit-Vector & Non-M-Mode PMP Lemmas -/
 
-private theorem bv64_and_mask8k_toNat (x : BitVec 64) :
-    (x &&& 0xFFFFFFFFFFFFE000#64).toNat = (x.toNat / 8192) * 8192 := by
-  have hEq : (x &&& 0xFFFFFFFFFFFFE000#64) = (x >>> 13) <<< 13 := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi]
-    by_cases hlt : i < 13
-    · have hmask : (0xFFFFFFFFFFFFE000#64).getLsbD i = false := by
-        have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨
-               i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 ∨ i = 12 := by omega
-        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                         rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-      have hge : ¬ (13 ≤ i) := by omega
-      simp [hmask, hge]
-    · have hge : 13 ≤ i := by omega
-      have hmask : (0xFFFFFFFFFFFFE000#64).getLsbD i = true := by
-        have hnot : (0xFFFFFFFFFFFFE000#64) = ~~~(0x1FFF#64) := by decide
-        rw [hnot, BitVec.getLsbD_not]
-        have hpow : 8192 ≤ 2 ^ i := by
-          have : 2 ^ 13 ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
-          omega
-        have hzero : (0x1FFF#64)[i] = false := by
-          rw [BitVec.getElem_eq_testBit_toNat]
-          exact Nat.testBit_lt_two_pow (by change 8191 < 2 ^ i; omega)
-        simp [hi, hzero]
-      simp [hmask, hge]
-  rw [hEq]
-  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight,
-             Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]
-  have hlt : x.toNat < 2 ^ 64 := x.isLt
-  have hmul : x.toNat / 2 ^ 13 * 2 ^ 13 < 2 ^ 64 := by omega
-  rw [Nat.mod_eq_of_lt hmul]
-
-private theorem bv64_and_mask16k_toNat (x : BitVec 64) :
-    (x &&& 0xFFFFFFFFFFFFC000#64).toNat = (x.toNat / 16384) * 16384 := by
-  have hEq : (x &&& 0xFFFFFFFFFFFFC000#64) = (x >>> 14) <<< 14 := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, hi]
-    by_cases hlt : i < 14
-    · have hmask : (0xFFFFFFFFFFFFC000#64).getLsbD i = false := by
-        have : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨
-               i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 ∨ i = 12 ∨ i = 13 := by omega
-        rcases this with rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-                         rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
-      have hge : ¬ (14 ≤ i) := by omega
-      simp [hmask, hge]
-    · have hge : 14 ≤ i := by omega
-      have hmask : (0xFFFFFFFFFFFFC000#64).getLsbD i = true := by
-        have hnot : (0xFFFFFFFFFFFFC000#64) = ~~~(0x3FFF#64) := by decide
-        rw [hnot, BitVec.getLsbD_not]
-        have hpow : 16384 ≤ 2 ^ i := by
-          have : 2 ^ 14 ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
-          omega
-        have hzero : (0x3FFF#64)[i] = false := by
-          rw [BitVec.getElem_eq_testBit_toNat]
-          exact Nat.testBit_lt_two_pow (by change 16383 < 2 ^ i; omega)
-        simp [hi, hzero]
-      simp [hmask, hge]
-  rw [hEq]
-  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight,
-             Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]
-  have hlt : x.toNat < 2 ^ 64 := x.isLt
-  have hmul : x.toNat / 2 ^ 14 * 2 ^ 14 < 2 ^ 64 := by omega
-  rw [Nat.mod_eq_of_lt hmul]
-
-private theorem xor_and_dist (a c m : BitVec 64) :
-    (a ^^^ c) &&& m = (a &&& m) ^^^ (c &&& m) := by
-  apply BitVec.eq_of_getLsbD_eq
-  intro i _
-  simp only [BitVec.getLsbD_and, BitVec.getLsbD_xor]
-  cases a.getLsbD i <;> cases c.getLsbD i <;> cases m.getLsbD i <;> rfl
-
-private theorem napot_8k_iff_toNat (a c : BitVec 64) :
-    (((a ^^^ c) &&& 0xFFFFFFFFFFFFE000#64) == 0#64) =
-      decide (a.toNat / 8192 = c.toNat / 8192) := by
-  rw [xor_and_dist]
-  cases h : ((a &&& 0xFFFFFFFFFFFFE000#64) ^^^ (c &&& 0xFFFFFFFFFFFFE000#64) == 0#64)
-  · symm
-    rw [decide_eq_false_iff_not]
-    intro hdiv
-    have htoNat : (a &&& 0xFFFFFFFFFFFFE000#64).toNat = (c &&& 0xFFFFFFFFFFFFE000#64).toNat := by
-      rw [bv64_and_mask8k_toNat, bv64_and_mask8k_toNat, hdiv]
-    have heq : (a &&& 0xFFFFFFFFFFFFE000#64) = (c &&& 0xFFFFFFFFFFFFE000#64) :=
-      BitVec.eq_of_toNat_eq htoNat
-    rw [heq, BitVec.xor_self] at h
-    simp at h
-  · symm
-    rw [decide_eq_true_eq]
-    have hzero : (a &&& 0xFFFFFFFFFFFFE000#64) ^^^ (c &&& 0xFFFFFFFFFFFFE000#64) = 0#64 :=
-      beq_iff_eq.mp h
-    have heq : (a &&& 0xFFFFFFFFFFFFE000#64) = (c &&& 0xFFFFFFFFFFFFE000#64) :=
-      BitVec.xor_eq_zero_iff.mp hzero
-    have htoNat : (a &&& 0xFFFFFFFFFFFFE000#64).toNat = (c &&& 0xFFFFFFFFFFFFE000#64).toNat :=
-      congrArg BitVec.toNat heq
-    rw [bv64_and_mask8k_toNat, bv64_and_mask8k_toNat] at htoNat
-    omega
-
-private theorem napot_16k_iff_toNat (a c : BitVec 64) :
-    (((a ^^^ c) &&& 0xFFFFFFFFFFFFC000#64) == 0#64) =
-      decide (a.toNat / 16384 = c.toNat / 16384) := by
-  rw [xor_and_dist]
-  cases h : ((a &&& 0xFFFFFFFFFFFFC000#64) ^^^ (c &&& 0xFFFFFFFFFFFFC000#64) == 0#64)
-  · symm
-    rw [decide_eq_false_iff_not]
-    intro hdiv
-    have htoNat : (a &&& 0xFFFFFFFFFFFFC000#64).toNat = (c &&& 0xFFFFFFFFFFFFC000#64).toNat := by
-      rw [bv64_and_mask16k_toNat, bv64_and_mask16k_toNat, hdiv]
-    have heq : (a &&& 0xFFFFFFFFFFFFC000#64) = (c &&& 0xFFFFFFFFFFFFC000#64) :=
-      BitVec.eq_of_toNat_eq htoNat
-    rw [heq, BitVec.xor_self] at h
-    simp at h
-  · symm
-    rw [decide_eq_true_eq]
-    have hzero : (a &&& 0xFFFFFFFFFFFFC000#64) ^^^ (c &&& 0xFFFFFFFFFFFFC000#64) = 0#64 :=
-      beq_iff_eq.mp h
-    have heq : (a &&& 0xFFFFFFFFFFFFC000#64) = (c &&& 0xFFFFFFFFFFFFC000#64) :=
-      BitVec.xor_eq_zero_iff.mp hzero
-    have htoNat : (a &&& 0xFFFFFFFFFFFFC000#64).toNat = (c &&& 0xFFFFFFFFFFFFC000#64).toNat :=
-      congrArg BitVec.toNat heq
-    rw [bv64_and_mask16k_toNat, bv64_and_mask16k_toNat] at htoNat
-    omega
-
 /-- Stage-2B PMP0 (`0x2000_03FF`, 8 KB NAPOT) matches exact union `inMModeRom a || inVault a`. -/
 theorem stage2b_napot0_iff (a : BitVec 64) :
     napotMatch STAGE2B_PMPADDR0 a = (inMModeRom a || inVault a) := by
   change (((a ^^^ 0x80000FFC#64) &&& 0xFFFFFFFFFFFFE000#64) == 0#64) = (inMModeRom a || inVault a)
-  rw [napot_8k_iff_toNat]
+  rw [Bits.masked_xor_iff 13 51 a _ _ rfl rfl]
   unfold inMModeRom inVault
   simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 8192 = 0x80000FFC % 2 ^ 64 / 8192
+  by_cases h : a.toNat / 2 ^ 13 = 0x80000FFC % 2 ^ 64 / 2 ^ 13
   · simp only [h, decide_true]
     by_cases h1 : 0x80000000 % 2 ^ 64 ≤ a.toNat ∧ a.toNat ≤ 0x80000FFF % 2 ^ 64
     · simp [h1.1, h1.2]
@@ -436,10 +311,7 @@ theorem stage2b_napot0_iff (a : BitVec 64) :
 theorem stage2b_napot3_iff (a : BitVec 64) :
     napotMatch STAGE2B_PMPADDR3 a = inSv39PtRegion a := by
   change (((a ^^^ 0x80005FFC#64) &&& 0xFFFFFFFFFFFFC000#64) == 0#64) = inSv39PtRegion a
-  rw [napot_16k_iff_toNat]
-  unfold inSv39PtRegion
-  simp only [BitVec.le_def, BitVec.toNat_ofNat]
-  by_cases h : a.toNat / 16384 = 0x80005FFC % 2 ^ 64 / 16384 <;> simp [h] <;> omega
+  exact Bits.masked_page_iff 14 50 0x80004000 0x80007FFF a 0x80005FFC#64 0xFFFFFFFFFFFFC000#64 rfl rfl rfl rfl
 
 theorem inSv39PtRegion_not_inVault (a : BitVec 64) (h : inSv39PtRegion a = true) :
     inVault a = false := by
@@ -878,10 +750,6 @@ def sfenceVmaAll (_tlb : List TlbEntry) : List TlbEntry :=
 def sfenceVmaAsid (asid : BitVec 16) (tlb : List TlbEntry) : List TlbEntry :=
   tlb.filter (·.asid != asid)
 
-/-- ASID + VPN scoped TLB shootdown (`SFENCE.VMA rs1, rs2`). -/
-def sfenceVmaAsidVpn (asid : BitVec 16) (vpn : BitVec 27) (tlb : List TlbEntry) : List TlbEntry :=
-  tlb.filter fun e => (e.asid != asid) || (e.vpn != vpn)
-
 /-- TLB coherence invariant: every cached entry tagged with the active `satp.ASID` agrees
     bit-for-bit with the architectural 3-level walk `sv39Walk st sum` across all 4096 byte
     offsets of the page and every authorized access type. -/
@@ -1083,17 +951,6 @@ theorem sv39_concrete_walk_witness :
     translateSv39 witnessSv39State false 0x0000000000001000#64 .exec  = none ∧
     -- Hardware SMEP: S-mode cannot execute U=1 page VA 0x2000 even with SUM=true
     translateSv39 { witnessSv39State with privMode := PRIV_S } true 0x0000000000002000#64 .exec = none := by
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
-  · decide
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
 
 end PhysProofISA.Sv39Mmu

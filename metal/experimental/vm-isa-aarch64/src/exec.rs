@@ -24,8 +24,6 @@ pub const S2_PAGE: u64 = 1 << 1;
 pub const S2_ATTR_DEVICE: u64 = 0b0000 << 2;
 /// Stage-2 memory attribute index: Normal WB-WA cacheable RAM.
 pub const S2_ATTR_NORMAL: u64 = 0b1111 << 2;
-/// Stage-2 access permissions (`S2AP[7:6]`): no access.
-pub const S2_S2AP_NONE: u64 = 0b00 << 6;
 /// Stage-2 access permissions (`S2AP[7:6]`): read-only.
 pub const S2_S2AP_RO: u64 = 0b01 << 6;
 /// Stage-2 access permissions (`S2AP[7:6]`): write-only.
@@ -158,10 +156,6 @@ impl Stage2Region {
 
     pub const fn is_executable(self) -> bool {
         (self.attrs & (0b11 << 53)) == S2_XN_ALLOW && self.is_readable()
-    }
-
-    pub const fn is_locked(self) -> bool {
-        (self.attrs & S2_LOCKED) != 0
     }
 
     pub const fn translate_byte(self, ipa: u64) -> Option<u64> {

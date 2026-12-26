@@ -14,8 +14,8 @@ pub mod cdcl;
 use std::collections::HashMap;
 
 use stage0_lrat_check::{
-    DEFAULT_MAX_CLAUSES, DEFAULT_MAX_VARS, LratError, LratScratch, StepKind, encode_lrat_step,
-    verify_lrat, verify_lrat_binary, verify_lrat_binary_with_scratch, verify_lrat_with_scratch,
+    LratError, LratScratch, StepKind, encode_lrat_step, verify_lrat_binary_with_scratch,
+    verify_lrat_with_scratch,
 };
 
 pub use crate::aig::{Aig, AigLit, TseitinEncoder};
@@ -103,14 +103,10 @@ impl LratCertificate {
             self.steps.iter().map(OwnedLratStep::as_step_kind).collect();
         let max_id = self.max_clause_id() as usize;
 
-        if (self.num_vars as usize) <= DEFAULT_MAX_VARS && max_id <= DEFAULT_MAX_CLAUSES {
-            verify_lrat(self.num_vars, &orig_refs, &step_kinds)
-        } else {
-            let mut lit_marks = vec![0u16; 2 * (self.num_vars as usize + 1)];
-            let mut clause_dir = vec![0u32; max_id + 1];
-            let mut scratch = LratScratch::new(&mut lit_marks, &mut clause_dir);
-            verify_lrat_with_scratch(self.num_vars, &orig_refs, &step_kinds, &mut scratch)
-        }
+        let mut lit_marks = vec![0u16; 2 * (self.num_vars as usize + 1)];
+        let mut clause_dir = vec![0u32; max_id + 1];
+        let mut scratch = LratScratch::new(&mut lit_marks, &mut clause_dir);
+        verify_lrat_with_scratch(self.num_vars, &orig_refs, &step_kinds, &mut scratch)
     }
 
     /// Encodes all proof steps into the compact binary LRAT wire format via `stage0-lrat-check`.
@@ -139,14 +135,10 @@ impl LratCertificate {
         let orig_refs: Vec<&[i32]> = self.orig_clauses.iter().map(Vec::as_slice).collect();
         let max_id = self.max_clause_id() as usize;
 
-        if (self.num_vars as usize) <= DEFAULT_MAX_VARS && max_id <= DEFAULT_MAX_CLAUSES {
-            verify_lrat_binary(self.num_vars, &orig_refs, &wire)?;
-        } else {
-            let mut lit_marks = vec![0u16; 2 * (self.num_vars as usize + 1)];
-            let mut clause_dir = vec![0u32; max_id + 1];
-            let mut scratch = LratScratch::new(&mut lit_marks, &mut clause_dir);
-            verify_lrat_binary_with_scratch(self.num_vars, &orig_refs, &wire, &mut scratch)?;
-        }
+        let mut lit_marks = vec![0u16; 2 * (self.num_vars as usize + 1)];
+        let mut clause_dir = vec![0u32; max_id + 1];
+        let mut scratch = LratScratch::new(&mut lit_marks, &mut clause_dir);
+        verify_lrat_binary_with_scratch(self.num_vars, &orig_refs, &wire, &mut scratch)?;
         Ok(wire)
     }
 }
@@ -183,12 +175,6 @@ impl SmtContext {
         }
     }
 
-    /// Direct read-only access to the underlying hash-consed AIG.
-    #[inline]
-    pub fn aig(&self) -> &Aig {
-        &self.aig
-    }
-
     // -----------------------------------------------------------------------
     // Boolean Operations
     // -----------------------------------------------------------------------
@@ -221,11 +207,6 @@ impl SmtContext {
     #[inline]
     pub fn bool_xor(&mut self, a: AigLit, b: AigLit) -> AigLit {
         self.aig.xor(a, b)
-    }
-
-    #[inline]
-    pub fn bool_iff(&mut self, a: AigLit, b: AigLit) -> AigLit {
-        self.aig.iff(a, b)
     }
 
     #[inline]
@@ -349,21 +330,6 @@ impl SmtContext {
     }
 
     #[inline]
-    pub fn bv_sle(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
-        bv::bv_sle(&mut self.aig, a, b)
-    }
-
-    #[inline]
-    pub fn bv_sgt(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
-        bv::bv_sgt(&mut self.aig, a, b)
-    }
-
-    #[inline]
-    pub fn bv_sge(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
-        bv::bv_sge(&mut self.aig, a, b)
-    }
-
-    #[inline]
     pub fn bv_eq(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
         bv::bv_eq(&mut self.aig, a, b)
     }
@@ -427,6 +393,24 @@ impl SmtContext {
         self.assertions.push(cond);
     }
 
+    /// The counters that the solver and the circuit keep themselves.
+    fn solver_stats(&self, cdcl: &CdclSolver) -> SolveStats {
+        let s = cdcl.stats();
+        SolveStats {
+            num_vars: cdcl.num_vars() as u32,
+            num_orig_clauses: cdcl.num_orig_clauses() as u32,
+            aig_nodes: self.aig.node_count(),
+            aig_and_gates: self.aig.and_gate_count(),
+            decisions: s.decisions,
+            propagations: s.propagations,
+            conflicts: s.conflicts,
+            learned_clauses: s.learned_clauses,
+            deleted_clauses: s.deleted_clauses,
+            restarts: s.restarts,
+            ..SolveStats::default()
+        }
+    }
+
     /// Solves the current `QF_ABV` constraint system via AIG Tseitin bit-blasting,
     /// `2WL` CDCL SAT, and lazy CEGAR array lemma instantiation.
     ///
@@ -453,21 +437,13 @@ impl SmtContext {
             match cdcl.solve() {
                 SatStatus::Unsat => {
                     let raw = cdcl.export_lrat_proof();
-                    let cdcl_stats = cdcl.stats();
                     let stats = SolveStats {
                         num_vars: raw.num_vars,
                         num_orig_clauses: raw.orig_clauses.len() as u32,
-                        aig_nodes: self.aig.node_count(),
-                        aig_and_gates: self.aig.and_gate_count(),
-                        decisions: cdcl_stats.decisions,
-                        propagations: cdcl_stats.propagations,
-                        conflicts: cdcl_stats.conflicts,
-                        learned_clauses: cdcl_stats.learned_clauses,
-                        deleted_clauses: cdcl_stats.deleted_clauses,
-                        restarts: cdcl_stats.restarts,
                         cegar_rounds,
                         array_lemmas,
                         lrat_steps: raw.steps.len(),
+                        ..self.solver_stats(&cdcl)
                     };
                     let cert = LratCertificate {
                         num_vars: raw.num_vars,
@@ -493,22 +469,7 @@ impl SmtContext {
                     let new_lemmas = arrays.check_model_and_emit_lemmas(&mut self.aig, &aig_vals);
 
                     if new_lemmas.is_empty() {
-                        let cdcl_stats = cdcl.stats();
-                        let stats = SolveStats {
-                            num_vars: cdcl.num_vars() as u32,
-                            num_orig_clauses: cdcl.num_orig_clauses() as u32,
-                            aig_nodes: self.aig.node_count(),
-                            aig_and_gates: self.aig.and_gate_count(),
-                            decisions: cdcl_stats.decisions,
-                            propagations: cdcl_stats.propagations,
-                            conflicts: cdcl_stats.conflicts,
-                            learned_clauses: cdcl_stats.learned_clauses,
-                            deleted_clauses: cdcl_stats.deleted_clauses,
-                            restarts: cdcl_stats.restarts,
-                            cegar_rounds,
-                            array_lemmas,
-                            lrat_steps: 0,
-                        };
+                        let stats = SolveStats { cegar_rounds, array_lemmas, ..self.solver_stats(&cdcl) };
                         let mut named_vals = HashMap::with_capacity(self.named_vars.len());
                         for (name, expr) in &self.named_vars {
                             named_vals.insert(name.clone(), expr.eval_from_table(&aig_vals));

@@ -5,10 +5,6 @@ edition = "2024"
 license = "MIT"
 description = "Active Angluin L* + Interleaved Black-Box Checking (BBC) Mealy automaton learner backed by metal-smt QF_BV + LRAT, stateful hardware peripheral twins, real QEMU qtest transport, and QEMU/m1n1 trace importers."
 
-[features]
-default = []
-qtest = []
-
 [dependencies]
 metal-smt = { path = "../metal-smt" }
 vmt-format = { path = "../vmt-format" }

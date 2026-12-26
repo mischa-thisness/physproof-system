@@ -67,7 +67,6 @@ pub const QUADROTOR6D_AARCH64_PAYLOAD_CRC32: u32 = 0xee1a_d736;
 /// Certified 4D CartPole Q20 Lyapunov & domain parameters (matching `polytope_crown_nd.py`).
 pub const CARTPOLE4D_SUBLEVEL_C_Q20: i64 = 107_374;
 pub const CARTPOLE4D_C_TRAP_Q20: i64 = 25_166;
-pub const CARTPOLE4D_RHO_Q20: i64 = 1_015_808;
 pub const CARTPOLE4D_INIT_STATE_Q20: [i64; 4] = [114_739, -152_186, 109_600, -406_517];
 
 pub const CARTPOLE4D_P_Q20: [[i64; 4]; 4] = [
@@ -80,7 +79,6 @@ pub const CARTPOLE4D_P_Q20: [[i64; 4]; 4] = [
 /// Certified 6D Planar Quadrotor Q20 Lyapunov & domain parameters (matching `polytope_crown_6d.py`).
 pub const QUADROTOR6D_SUBLEVEL_C_Q20: i64 = 12_373;
 pub const QUADROTOR6D_C_TRAP_Q20: i64 = 11_325;
-pub const QUADROTOR6D_RHO_Q20: i64 = 1_015_808;
 pub const QUADROTOR6D_INIT_STATE_Q20: [i64; 6] = [98_754, -69_877, 9_222, -128_137, 232_100, -193_889];
 
 pub const QUADROTOR6D_P_Q20: [[i64; 6]; 6] = [

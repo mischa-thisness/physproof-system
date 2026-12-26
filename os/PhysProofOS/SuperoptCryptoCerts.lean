@@ -942,16 +942,7 @@ def opt_p61_mul_words : List (BitVec 32) := [
   0x00008067#32  -- +20: ret
 ]
 
-def opt_p61_mul_body : List (BitVec 32) := [
-  0x00351513#32,  -- +00: slli a0, a0, 3
-  0x02B53633#32,  -- +04: mulhu a2, a0, a1
-  0x02B50533#32,  -- +08: mul a0, a0, a1
-  0x00361613#32,  -- +0c: slli a2, a2, 3
-  0x00C50533#32,  -- +10: add a0, a0, a2
-  0x00C53633#32,  -- +14: sltu a2, a0, a2
-  0x00355513#32,  -- +18: srli a0, a0, 3
-  0x00C50533#32  -- +1c: add a0, a0, a2
-]
+def opt_p61_mul_body : List (BitVec 32) := opt_p61_mul_words.take 8
 
 private theorem opt_p61_mul_words_eq :
     opt_p61_mul_words = opt_p61_mul_body ++ [0x00008067#32] := rfl
@@ -1465,11 +1456,7 @@ private theorem dec_gm6 : decodeStage3 0x00E50533#32 = .base (.add 10#5 10#5 14#
 private theorem dec_gm7 : decodeStage3 0x03D71713#32 = .base (.slli 14#5 14#5 61#6) := rfl
 private theorem dec_gm8 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := rfl
 
-private theorem dec_mod0 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := dec_mac06
-private theorem dec_mod1 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := dec_mac05
 private theorem dec_mod2 : decodeStage3 0x00150513#32 = .base (.addi 10#5 10#5 1#12) := rfl
-private theorem dec_mod3 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := dec_mac00
-private theorem dec_mod4 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := dec_mac03
 private theorem dec_mod5 : decodeStage3 0x00A5B5B3#32 = .base (.sltu 11#5 11#5 10#5) := rfl
 private theorem dec_mod6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := rfl
 
@@ -1686,11 +1673,11 @@ private theorem runReg8C_opt_p61_mod (r0 : Reg8C) :
   let s6 : Reg8C := ⟨sm, noOv, a2, a3, a4, a5, a6, a7⟩
   let s7 : Reg8C := ⟨sm - noOv, noOv, a2, a3, a4, a5, a6, a7⟩
   refine ⟨s7, ?_, rfl⟩
-  exact runReg8C_cons (stepReg8C_of_decode dec_mod0 (rfl : stepDecC _ s0 = some s1)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod1 (rfl : stepDecC _ s1 = some s2)) <|
+  exact runReg8C_cons (stepReg8C_of_decode dec_mac06 (rfl : stepDecC _ s0 = some s1)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s1 = some s2)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod2 (rfl : stepDecC _ s2 = some s3)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod3 (rfl : stepDecC _ s3 = some s4)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod4 (rfl : stepDecC _ s4 = some s5)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac00 (rfl : stepDecC _ s3 = some s4)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac03 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod5 (rfl : stepDecC _ s5 = some s6)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod6 (rfl : stepDecC _ s6 = some s7)) rfl
 
@@ -1792,11 +1779,8 @@ private theorem dec_add_r1 : decodeStage3 0x00365613#32 = .base (.srli 12#5 12#5
 private theorem dec_add_r3 : decodeStage3 0x00C535B3#32 = .base (.sltu 11#5 10#5 12#5) := rfl
 private theorem dec_add_r4 : decodeStage3 0xFFF58593#32 = .base (.addi 11#5 11#5 (-1#12)) := rfl
 private theorem dec_add_r5 : decodeStage3 0x00C5F5B3#32 = .base (.and 11#5 11#5 12#5) := rfl
-private theorem dec_add_r6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := dec_mod6
 
 private theorem dec_add_o1 : decodeStage3 0x00150593#32 = .base (.addi 11#5 10#5 1#12) := rfl
-private theorem dec_add_o2 : decodeStage3 0x03D5D593#32 = .base (.srli 11#5 11#5 61#6) := dec_mac09
-private theorem dec_add_o5 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := dec_mac03
 
 private def p61AddShiftBv (a b : BitVec 64) : BitVec 64 :=
   let s := a + b
@@ -1873,7 +1857,7 @@ private theorem runReg8C_ref_p61_add (r0 : Reg8C) :
     runReg8C_cons (stepReg8C_of_decode dec_add_r3 (rfl : stepDecC _ s3 = some s4)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_r4 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_r5 (rfl : stepDecC _ s5 = some s6)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_add_r6 (rfl : stepDecC _ s6 = some s7)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_mod6 (rfl : stepDecC _ s6 = some s7)) rfl
 
 private theorem runReg8C_opt_p61_add (r0 : Reg8C) :
     ∃ r', runReg8C opt_p61_add_mod_body r0 = some r' ∧ r'.a0 = p61AddShiftBv r0.a0 r0.a1 := by
@@ -1891,10 +1875,10 @@ private theorem runReg8C_opt_p61_add (r0 : Reg8C) :
   refine ⟨s6, ?_, rfl⟩
   exact runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s0 = some s1)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_o1 (rfl : stepDecC _ s1 = some s2)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_add_o2 (rfl : stepDecC _ s2 = some s3)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac09 (rfl : stepDecC _ s2 = some s3)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s3 = some s4)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod3 (rfl : stepDecC _ s4 = some s5)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_add_o5 (rfl : stepDecC _ s5 = some s6)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_mac00 (rfl : stepDecC _ s4 = some s5)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac03 (rfl : stepDecC _ s5 = some s6)) rfl
 
 theorem opt_p61_add_mod_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P61)
     (hRa : regs 1#5 = RustcValidation.RET_ADDR)
@@ -2227,7 +2211,6 @@ private theorem opt_ct_eq64_words_eq : opt_ct_eq64_words = opt_ct_eq64_body ++ [
 private theorem opt_ct_is_zero64_words_eq : opt_ct_is_zero64_words = opt_ct_is_zero64_body ++ [0x00008067#32] := rfl
 
 private theorem dec_eq0 : decodeStage3 0x00B54533#32 = .base (.xor 10#5 10#5 11#5) := rfl
-private theorem dec_eq1 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1#12) := dec_sel_o0
 
 private theorem stepStage3_branch_eqC (st : Stage3State) (w : BitVec 32) (rs1 rs2 : BitVec 5) (off : BitVec 13)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
@@ -2358,7 +2341,7 @@ theorem opt_ct_eq64_valid_frame (regs : BitVec 5 → BitVec 64) (x y : BitVec 64
   let r2 : Reg8C := { r1 with a0 := if BitVec.ult r1.a0 ((1#12).signExtend 64) then 1#64 else 0#64 }
   have hRun : runReg8C opt_ct_eq64_body r0 = some r2 :=
     runReg8C_cons (stepReg8C_of_decode dec_eq0 (rfl : stepDecC _ r0 = some r1)) <|
-      runReg8C_cons (stepReg8C_of_decode dec_eq1 (rfl : stepDecC _ r1 = some r2)) rfl
+      runReg8C_cons (stepReg8C_of_decode dec_sel_o0 (rfl : stepDecC _ r1 = some r2)) rfl
   rcases runReg8C_refines opt_ct_eq64_body r0 r2 regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_ct_eq64_body 3 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
   have hFuel : opt_ct_eq64_body.length + 1 + 3 = 6 := rfl
@@ -2411,7 +2394,7 @@ theorem opt_ct_is_zero64_valid_frame (regs : BitVec 5 → BitVec 64) (x : BitVec
   let r0 : Reg8C := ⟨regs 10#5, regs 11#5, regs 12#5, regs 13#5, regs 14#5, regs 15#5, regs 16#5, regs 17#5⟩
   let r1 : Reg8C := { r0 with a0 := if BitVec.ult r0.a0 ((1#12).signExtend 64) then 1#64 else 0#64 }
   have hRun : runReg8C opt_ct_is_zero64_body r0 = some r1 :=
-    runReg8C_cons (stepReg8C_of_decode dec_eq1 (rfl : stepDecC _ r0 = some r1)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_sel_o0 (rfl : stepDecC _ r0 = some r1)) rfl
   rcases runReg8C_refines opt_ct_is_zero64_body r0 r1 regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_ct_is_zero64_body 4 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
   have hFuel : opt_ct_is_zero64_body.length + 1 + 4 = 6 := rfl

@@ -24,11 +24,9 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-net --ro-bind / / -- true
   if [ -d "${HOME}/.elan" ]; then
     BWRAP_ARGS+=(--bind "${HOME}/.elan" "${HOME}/.elan")
   fi
-  if [ -d "${WORKDIR}/.." ]; then
-    REPO_PARENT="$(cd "${WORKDIR}/.." && pwd)"
-    if [ -f "${REPO_PARENT}/lean-toolchain" ]; then
-      BWRAP_ARGS+=(--bind "${REPO_PARENT}" "${REPO_PARENT}")
-    fi
+  REPO_PARENT="$(cd "${WORKDIR}/.." && pwd)"
+  if [ -f "${REPO_PARENT}/lean-toolchain" ]; then
+    BWRAP_ARGS+=(--bind "${REPO_PARENT}" "${REPO_PARENT}")
   fi
   exec bwrap "${BWRAP_ARGS[@]}" --chdir "$WORKDIR" -- "$@"
 else

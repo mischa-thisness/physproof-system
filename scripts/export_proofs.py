@@ -120,10 +120,6 @@ WASM_TIME_MAX_MS = 5000.0               # 5,000 ms single-threaded Wasm verify b
 # measured again, and the fastest of these runs counts.
 WASM_TIME_SAMPLES = 3
 
-# All 4 pre-Phase-1 legacy closures (Stage-2/3 boots + soc_cycle_ni) have been refactored to
-# pass the strict 25 MiB / 256 MB / 5,000 ms single-threaded browser Wasm gate with zero pins.
-LEGACY_WASM_CEILINGS: dict[str, dict[str, Any]] = {}
-
 WASM_ISA_FEATURES = "+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext"
 
 # Canonical 44 hardware/OS/ISA/integration proof closures matching physproof-live/public/data/proofs.json
@@ -610,26 +606,19 @@ def evaluate_wasm_gate(
     max_verify_ms: float = WASM_TIME_MAX_MS,
 ) -> dict[str, Any]:
     """Evaluate a single proof closure against the 3-axis browser Wasm gate."""
-    legacy = LEGACY_WASM_CEILINGS.get(key)
-    eff_raw = legacy["max_raw_bytes"] if legacy else max_raw_bytes
-    eff_ram = legacy["max_ram_bytes"] if legacy else max_ram_bytes
-    eff_ms = legacy["max_verify_ms"] if legacy else max_verify_ms
-
     warnings: list[str] = []
     failures: list[str] = []
     if raw_bytes > warn_raw_bytes:
         warnings.append(f"raw {raw_bytes / 1048576:.2f} MiB > 22.00 MiB warn threshold")
-    if raw_bytes > eff_raw:
-        failures.append(f"raw {raw_bytes / 1048576:.2f} MiB > {eff_raw / 1048576:.2f} MiB limit")
-    if peak_ram_bytes > eff_ram:
-        failures.append(f"peak 1T Wasm RAM {peak_ram_bytes / 1_000_000:.1f} MB > {eff_ram / 1_000_000:.1f} MB limit")
-    if verify_ms > eff_ms:
-        failures.append(f"1T Wasm verify {verify_ms:.0f} ms > {eff_ms:.0f} ms limit")
+    if raw_bytes > max_raw_bytes:
+        failures.append(f"raw {raw_bytes / 1048576:.2f} MiB > {max_raw_bytes / 1048576:.2f} MiB limit")
+    if peak_ram_bytes > max_ram_bytes:
+        failures.append(f"peak 1T Wasm RAM {peak_ram_bytes / 1_000_000:.1f} MB > {max_ram_bytes / 1_000_000:.1f} MB limit")
+    if verify_ms > max_verify_ms:
+        failures.append(f"1T Wasm verify {verify_ms:.0f} ms > {max_verify_ms:.0f} ms limit")
 
     if failures:
         status = "FAIL"
-    elif legacy:
-        status = "LEGACY_PIN"
     elif warnings:
         status = "WARN"
     else:
@@ -643,8 +632,6 @@ def evaluate_wasm_gate(
         "peak_ram_bytes": peak_ram_bytes,
         "peak_ram_mb": round(peak_ram_bytes / 1_000_000, 1),
         "verify_ms": round(verify_ms, 1),
-        "legacy_pin": bool(legacy),
-        "legacy_reason": legacy["reason"] if legacy else None,
         "warnings": warnings,
         "failures": failures,
     }
@@ -660,18 +647,16 @@ def format_wasm_telemetry_markdown(rows: list[dict[str, Any]]) -> str:
     ]
     for r in rows:
         gz_mib = r.get("gz_bytes", 0) / 1048576
-        note = f" ({r['legacy_reason']})" if r.get("legacy_reason") else ""
         lines.append(
-            f"| `{r['key']}` | {r['raw_mib']:.2f} | {gz_mib:.2f} | {r['peak_ram_mb']:.1f} | {r['verify_ms']:.0f} | **{r['status']}**{note} |"
+            f"| `{r['key']}` | {r['raw_mib']:.2f} | {gz_mib:.2f} | {r['peak_ram_mb']:.1f} | {r['verify_ms']:.0f} | **{r['status']}** |"
         )
-    passed = sum(1 for r in rows if r["status"] in ("PASS", "WARN", "LEGACY_PIN"))
+    passed = sum(1 for r in rows if r["status"] in ("PASS", "WARN"))
     warns = sum(1 for r in rows if r["status"] == "WARN")
     fails = sum(1 for r in rows if r["status"] == "FAIL")
-    legacy_n = sum(1 for r in rows if r["status"] == "LEGACY_PIN")
     lines.append("")
     lines.append(
         f"**Budget:** Raw `<= 25.00 MiB` (warn `> 22.00 MiB`) · Peak 1T Wasm RAM `<= 256.0 MB` · 1T Verify `<= 5,000 ms` — "
-        f"**{passed}/{len(rows)} cleared** (`{warns}` warn, `{legacy_n}` legacy pin, `{fails}` fail)."
+        f"**{passed}/{len(rows)} cleared** (`{warns}` warn, `{fails}` fail)."
     )
     return "\n".join(lines) + "\n"
 

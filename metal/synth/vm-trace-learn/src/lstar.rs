@@ -526,12 +526,12 @@ pub struct LStarResult<I, O> {
 
 /// Deterministic XorShift64* PRNG (zero external crates).
 #[derive(Clone, Copy, Debug)]
-struct XorShift64 {
+pub(crate) struct XorShift64 {
     state: u64,
 }
 
 impl XorShift64 {
-    const fn new(seed: u64) -> Self {
+    pub(crate) const fn new(seed: u64) -> Self {
         Self {
             state: if seed == 0 {
                 0x9E37_79B9_7F4A_7C15
@@ -609,46 +609,28 @@ impl LStarLearner {
                 Some(counterexample) if rounds < self.config.max_rounds => {
                     let progressed = table.process_counterexample(oracle, &hypothesis, &counterexample);
                     counterexamples_processed += 1;
-                    if !progressed {
-                        let telemetry = LStarTelemetry {
-                            membership_queries: table.membership_queries(),
-                            equivalence_queries,
-                            counterexamples_processed,
-                            learned_states: hypothesis.num_states(),
-                            rounds,
-                            table_prefixes: table.prefixes().len(),
-                            table_suffixes: table.suffixes().len(),
-                            w_method_tests,
-                            random_equiv_tests,
-                        };
-                        return LStarResult {
-                            machine: hypothesis,
-                            telemetry,
-                        };
+                    if progressed {
+                        continue;
                     }
                 }
-                _ => {
-                    let telemetry = LStarTelemetry {
-                        membership_queries: table.membership_queries(),
-                        equivalence_queries,
-                        counterexamples_processed,
-                        learned_states: hypothesis.num_states(),
-                        rounds,
-                        table_prefixes: table.prefixes().len(),
-                        table_suffixes: table.suffixes().len(),
-                        w_method_tests,
-                        random_equiv_tests,
-                    };
-                    return LStarResult {
-                        machine: hypothesis,
-                        telemetry,
-                    };
-                }
+                _ => {}
             }
+            let telemetry = LStarTelemetry {
+                membership_queries: table.membership_queries(),
+                equivalence_queries,
+                counterexamples_processed,
+                learned_states: hypothesis.num_states(),
+                rounds,
+                table_prefixes: table.prefixes().len(),
+                table_suffixes: table.suffixes().len(),
+                w_method_tests,
+                random_equiv_tests,
+            };
+            return LStarResult { machine: hypothesis, telemetry };
         }
     }
 
-    fn find_counterexample<I, O, M>(
+    pub(crate) fn find_counterexample<I, O, M>(
         &self,
         oracle: &mut M,
         hypothesis: &MealyMachine<I, O>,

@@ -7,7 +7,7 @@
 //!   `ProspectivePreCommitted`, `ApparatusModel`, `ArbBall`, and SAVI wealth mutants.
 
 use noetheron_core_bdag::conv_cert::{
-    EXPR_APP, EXPR_PROJ, EXPR_SORT, OP_BETA, OP_REFL, OP_SYM, OP_TRANS,
+    EXPR_APP, EXPR_PROJ, EXPR_SORT, OP_REFL,
 };
 use noetheron_core_bdag::regvm::{
     RV_ADD, RV_ASSERT_EQ, RV_CMP_LT, RV_HALT, RV_LOAD_IMM, RV_MOD, RV_SUB,
@@ -344,7 +344,6 @@ fn kills_40_of_40_cmos0_bdag_and_edag_mutants() {
     bad_refl[0] = OP_REFL;
     bad_refl[4..8].copy_from_slice(&0u32.to_le_bytes());
     bad_refl[8..12].copy_from_slice(&1u32.to_le_bytes());
-    let _ = (OP_SYM, OP_TRANS, OP_BETA);
     assert!(verify_bdag_alloc(&build_single_decl(DECL_THM, b"BadConv", Some(app_ex), Some(bad_refl)), VerifyPolicy::default()).is_err());
     killed += 1;
 

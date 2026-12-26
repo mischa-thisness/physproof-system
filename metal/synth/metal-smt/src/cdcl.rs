@@ -546,12 +546,7 @@ impl CdclSolver {
             _ => {
                 // Place two UNDEF literals into watched positions [0] and [1].
                 self.lit_pool.swap(start, start + first_undef);
-                let second_pos = if second_undef == 0 {
-                    first_undef
-                } else {
-                    second_undef
-                };
-                self.lit_pool.swap(start + 1, start + second_pos);
+                self.lit_pool.swap(start + 1, start + second_undef);
                 self.attach_watch(cidx);
             }
         }
@@ -727,11 +722,6 @@ impl CdclSolver {
         clear_min: &mut Vec<usize>,
     ) -> bool {
         let r = self.reason[v];
-        if r == NO_REASON {
-            self.min_mark[v] = 3;
-            clear_min.push(v);
-            return false;
-        }
         let start = self.clauses[r as usize].start;
         let len = self.clauses[r as usize].len as usize;
         for k in 0..len {
@@ -1026,11 +1016,7 @@ impl CdclSolver {
             ws.retain(|w| !clauses[w.clause as usize].deleted);
         }
 
-        if !del_ids.is_empty() {
-            self.raw_proof.push(RawProofStep::Delete {
-                internal_ids: del_ids,
-            });
-        }
+        self.raw_proof.push(RawProofStep::Delete { internal_ids: del_ids });
         self.next_reduce_threshold = (self.active_learned + 1_000).max(self.next_reduce_threshold + 500);
     }
 
