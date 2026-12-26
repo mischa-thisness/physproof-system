@@ -2306,9 +2306,7 @@ def opt_p61_mul_words : List (BitVec 32) := [
 {w_mul}
 ]
 
-def opt_p61_mul_body : List (BitVec 32) := [
-{w_mul_body}
-]
+def opt_p61_mul_body : List (BitVec 32) := opt_p61_mul_words.take 8
 
 private theorem opt_p61_mul_words_eq :
     opt_p61_mul_words = opt_p61_mul_body ++ [0x00008067#32] := rfl

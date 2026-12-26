@@ -1196,7 +1196,7 @@ private theorem bv64_or_not_bit_eq_ff (caps : BitVec 8) (k : Nat) (hk : k < 8)
     exact beq_false_of_ne (fun h => hne (hiff.mp h))
   · exact beq_iff_eq.mpr (hiff.mpr (beq_iff_eq.mp h1))
 
-private theorem bv64_and_bit_bne_zero (x : BitVec 64) (k : Nat) (hk : k < 64)
+theorem bv64_and_bit_bne_zero (x : BitVec 64) (k : Nat) (hk : k < 64)
     (mask : BitVec 64) (hm : ∀ i, i < 64 → mask.getLsbD i = decide (i = k)) :
     ((x &&& mask) != 0#64) = x.getLsbD k := by
   cases hxk : x.getLsbD k
@@ -1230,17 +1230,17 @@ private theorem bv64_and_maskA_bne_zero (x : BitVec 64) :
     try (have h := congrArg (fun v => v.getLsbD 1) heq; rw [BitVec.getLsbD_and, hm 1 (by omega), h1, BitVec.getLsbD_zero] at h; exact Bool.noConfusion h)
     try (have h := congrArg (fun v => v.getLsbD 3) heq; rw [BitVec.getLsbD_and, hm 3 (by omega), h3, BitVec.getLsbD_zero] at h; exact Bool.noConfusion h)
 
-private theorem pteR_eq_getLsbD1 (pte : BitVec 64) : pteR pte = pte.getLsbD 1 := by
+theorem pteR_eq_getLsbD1 (pte : BitVec 64) : pteR pte = pte.getLsbD 1 := by
   unfold pteR PTE_R
   apply bv64_and_bit_bne_zero pte 1 (by omega) 0x02#64
   decide
 
-private theorem pteW_eq_getLsbD2 (pte : BitVec 64) : pteW pte = pte.getLsbD 2 := by
+theorem pteW_eq_getLsbD2 (pte : BitVec 64) : pteW pte = pte.getLsbD 2 := by
   unfold pteW PTE_W
   apply bv64_and_bit_bne_zero pte 2 (by omega) 0x04#64
   decide
 
-private theorem pteX_eq_getLsbD3 (pte : BitVec 64) : pteX pte = pte.getLsbD 3 := by
+theorem pteX_eq_getLsbD3 (pte : BitVec 64) : pteX pte = pte.getLsbD 3 := by
   unfold pteX PTE_X
   apply bv64_and_bit_bne_zero pte 3 (by omega) 0x08#64
   decide
@@ -1729,17 +1729,17 @@ theorem rustc_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
   rv_ret
   refine ⟨rfl, rfl, rfl, ?_, rfl, hFr _ _ _ _ _⟩
   rw [readReg3_10_bare]
+  have hm255 : (0xF01#12).signExtend 64 = -0xFF#64 := by decide
+  have hm1 : (1#12).signExtend 64 = 1#64 := by decide
+  have h1and : ∀ b : Bool, (1#64 &&& boolToBv64 b) = boolToBv64 b := fun b => by cases b <;> decide
   by_cases h1 : sid = 1#64
   · subst h1
     have hlt : BitVec.ult (1#64 + (0xFFF#12).signExtend 64) ((3#12).signExtend 64) = true := by decide
     have htbl : ((((0x00FC0#20 ++ 0#12).signExtend 64 + (0xDFE#12).signExtend 64) >>>
                   (((1#64 + (0xFFF#12).signExtend 64) <<< (3#6).toNat).extractLsb' 0 6).toNat) &&&
                  (0x0FF#12).signExtend 64) = 0xFE#64 := by decide
-    have hm255 : (0xF01#12).signExtend 64 = -0xFF#64 := by decide
-    have hm1 : (1#12).signExtend 64 = 1#64 := by decide
     rw [hlt, htbl, hm255, hm1]
     simp only [↓reduceIte, bv64_seqz_eq_boolToBv64, bv64_add_neg_beq_zero]
-    have h1and : ∀ b : Bool, (1#64 &&& boolToBv64 b) = boolToBv64 b := fun b => by cases b <;> decide
     rw [h1and]
     have hspec : syscallAuthorizedSpec caps 1#64 = ((caps &&& 0x01#8) == 0x01#8) := by
       simp [syscallAuthorizedSpec, syscallRequiredCapSpec, SYS_UART_PUTC, CAP_UART_PUTC]
@@ -1754,11 +1754,8 @@ theorem rustc_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
       have htbl : ((((0x00FC0#20 ++ 0#12).signExtend 64 + (0xDFE#12).signExtend 64) >>>
                     (((2#64 + (0xFFF#12).signExtend 64) <<< (3#6).toNat).extractLsb' 0 6).toNat) &&&
                    (0x0FF#12).signExtend 64) = 0xFD#64 := by decide
-      have hm255 : (0xF01#12).signExtend 64 = -0xFF#64 := by decide
-      have hm1 : (1#12).signExtend 64 = 1#64 := by decide
       rw [hlt, htbl, hm255, hm1]
       simp only [↓reduceIte, bv64_seqz_eq_boolToBv64, bv64_add_neg_beq_zero]
-      have h1and : ∀ b : Bool, (1#64 &&& boolToBv64 b) = boolToBv64 b := fun b => by cases b <;> decide
       rw [h1and]
       have hspec : syscallAuthorizedSpec caps 2#64 = ((caps &&& 0x02#8) == 0x02#8) := by
         simp [syscallAuthorizedSpec, syscallRequiredCapSpec, SYS_UART_PUTC, SYS_OTP_SEAL, CAP_OTP_SEAL]
@@ -1773,11 +1770,8 @@ theorem rustc_syscall_authorized_valid_frame (regs : BitVec 5 → BitVec 64)
         have htbl : ((((0x00FC0#20 ++ 0#12).signExtend 64 + (0xDFE#12).signExtend 64) >>>
                       (((3#64 + (0xFFF#12).signExtend 64) <<< (3#6).toNat).extractLsb' 0 6).toNat) &&&
                      (0x0FF#12).signExtend 64) = 0xFB#64 := by decide
-        have hm255 : (0xF01#12).signExtend 64 = -0xFF#64 := by decide
-        have hm1 : (1#12).signExtend 64 = 1#64 := by decide
         rw [hlt, htbl, hm255, hm1]
         simp only [↓reduceIte, bv64_seqz_eq_boolToBv64, bv64_add_neg_beq_zero]
-        have h1and : ∀ b : Bool, (1#64 &&& boolToBv64 b) = boolToBv64 b := fun b => by cases b <;> decide
         rw [h1and]
         have hspec : syscallAuthorizedSpec caps 3#64 = ((caps &&& 0x04#8) == 0x04#8) := by
           simp [syscallAuthorizedSpec, syscallRequiredCapSpec, SYS_UART_PUTC, SYS_OTP_SEAL,

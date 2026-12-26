@@ -1112,43 +1112,10 @@ private theorem runRv64Words0_append_alu : ∀ (pre suf : List Nat) (rf rf1 : Re
     dsimp only [listAllCtAlu0] at hAlu
     dsimp only [List.cons_append, runRv64Words0] at hPre ⊢
     cases hDec : decodeRv64Insn0 w with
-    | ret =>
+    | ret | branch _ _ _ | other _ =>
       rw [hDec] at hAlu
       exact Bool.noConfusion hAlu
-    | branch _ _ _ =>
-      rw [hDec] at hAlu
-      exact Bool.noConfusion hAlu
-    | other _ =>
-      rw [hDec] at hAlu
-      exact Bool.noConfusion hAlu
-    | addi rd rs1 i12 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | sltiu rd rs1 i12 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | xori rd rs1 i12 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | srli rd rs1 sh =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | add rd rs1 rs2 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | sub rd rs1 rs2 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | sltu rd rs1 rs2 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | xor rd rs1 rs2 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | or rd rs1 rs2 =>
-      rw [hDec] at hAlu hPre
-      exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
-    | and rd rs1 rs2 =>
+    | _ =>
       rw [hDec] at hAlu hPre
       exact runRv64Words0_append_alu ws suf _ rf1 (bAnd_right hAlu) hPre
 

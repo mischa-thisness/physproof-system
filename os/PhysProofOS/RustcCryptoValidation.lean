@@ -536,12 +536,11 @@ private theorem aluInsn_ok (st stf : Stage3State) (hPc : st.pc = stf.pc) (w : Bi
   | base b => cases b <;> first | exact aluWordOk_none | exact aluWordOk_some _ _ (hP _)
   | _ => first | exact aluWordOk_none | exact aluWordOk_some _ _ (hP _)
 
-private theorem stepStage3_of_stepAlu (st : Stage3State) (w : BitVec 32) (regs' : BitVec 5 → BitVec 64)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
-    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
-    (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = w) (hA : stepAlu w st.regs = some regs') :
-    stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } := by
-  have hcond : st.stopped = false := hH
+private theorem stepStage3_fetch_ok (st : Stage3State) (hPriv : st.privMode = PRIV_M)
+    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000) (hPmp : st.pmpcfg0 = 0#64) :
+    bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } ∧
+      translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc ∧
+      inDramRange st.pc 4 = true := by
   have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
     unfold bumpWalk; simp [hPriv]
   have hpmp : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = true := fun a => by
@@ -564,40 +563,28 @@ private theorem stepStage3_of_stepAlu (st : Stage3State) (w : BitVec 32) (regs' 
     unfold inDramRange
     have h0 := hb 0 (by omega); simp only [BitVec.add_zero] at h0
     simp only [h0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega), Bool.and_self]
+  exact ⟨hbump, htrans, hdram⟩
+
+private theorem stepStage3_of_stepAlu (st : Stage3State) (w : BitVec 32) (regs' : BitVec 5 → BitVec 64)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
+    (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
+    (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = w) (hA : stepAlu w st.regs = some regs') :
+    stepStage3 st = { st with mcycle := st.mcycle + 1, pc := st.pc + 4#64, regs := regs' } := by
+  have hcond : st.stopped = false := hH
+  have ⟨hbump, htrans, hdram⟩ := stepStage3_fetch_ok st hPriv hLo hHi hPmp
   exact (stepStage3_eq_execBody st _ _ w hcond hbump htrans hdram hW).trans
     (aluInsn_ok st { st with mcycle := st.mcycle + 1 } rfl w (decodeStage3 w) regs' hA)
 
 private theorem dec_ret : decodeStage3 0x00008067#32 = .base (.jalr 0#5 1#5 0#12) := rfl
 
 private theorem stepStage3_ret (st : Stage3State)
-    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false) (hT : st.trapped = false)
+    (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
     (hLo : 0x80000000 ≤ st.pc.toNat) (hHi : st.pc.toNat + 4 ≤ 0x80001000)
     (hPmp : st.pmpcfg0 = 0#64) (hW : readU32 st.mem st.pc = 0x00008067#32)
     (hAl : jumpMisaligned (readReg3 st 1#5 &&& ~~~1#64) = false) :
     stepStage3 st = { st with mcycle := st.mcycle + 1, pc := (readReg3 st 1#5) &&& (~~~1#64) } := by
   have hcond : st.stopped = false := hH
-  have hbump : bumpWalk { st with mcycle := st.mcycle + 1 } = { st with mcycle := st.mcycle + 1 } := by
-    unfold bumpWalk; simp [hPriv]
-  have hpmp : ∀ a, pmpAllow8 { st with mcycle := st.mcycle + 1 } PRIV_M a PMP_X = true := fun a => by
-    unfold pmpAllow8 pmpAllow8Raw; simp [hPmp, pmpEntryMatch, PRIV_M]
-  have hpmp4 : pmpAllow8Range { st with mcycle := st.mcycle + 1 } PRIV_M st.pc 4 PMP_X = true := by
-    unfold pmpAllow8Range; simp [hpmp]
-  have htrans : translateStage3 { st with mcycle := st.mcycle + 1 } st.pc 4 .exec = .ok st.pc := by
-    cases st with
-    | mk pc regs mem pmpcfg0 a0 a1 a2 a3 a4 a5 a6 a7 mstatus mtvec mepc mcause mtval satp mcycle mmuWalks privMode uartTx halted trapped aux =>
-      simp only at hPriv hPmp hpmp4
-      subst hPriv hPmp
-      change (if pmpAllow8Range _ PRIV_M pc 4 PMP_X then TransResult.ok pc else TransResult.accessFault) = _
-      rw [hpmp4]; rfl
-  have hdram : inDramRange st.pc 4 = true := by
-    have hb : ∀ k < 4, inDram (st.pc + BitVec.ofNat 64 k) = true := fun k hk => by
-      unfold inDram DRAM_BASE RESET_PC DRAM_SIZE
-      simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.lt_def,
-                 BitVec.toNat_add, BitVec.toNat_ofNat]
-      omega
-    unfold inDramRange
-    have h0 := hb 0 (by omega); simp only [BitVec.add_zero] at h0
-    simp only [h0, hb 1 (by omega), hb 2 (by omega), hb 3 (by omega), Bool.and_self]
+  have ⟨hbump, htrans, hdram⟩ := stepStage3_fetch_ok st hPriv hLo hHi hPmp
   unfold stepStage3
   simp only [hcond, Bool.false_eq_true, ↓reduceIte, hbump, htrans, hdram, Bool.not_true, hW, dec_ret]
   have h0s : (0#12).signExtend 64 = 0#64 := by decide
@@ -641,7 +628,7 @@ private theorem execCryptoFunc_body_ret (body : List (BitVec 32)) (regs regs' : 
           have := congrArg BitVec.toNat heq
           simp only [RET_ADDR, BitVec.toNat_ofNat] at this
           omega
-        have hStep := stepStage3_of_stepAlu st w r1 hP hH hT hLo (by simp at hHi; omega) hPmp (by simpa using hCode 0 w rfl) hs
+        have hStep := stepStage3_of_stepAlu st w r1 hP hH hLo (by simp at hHi; omega) hPmp (by simpa using hCode 0 w rfl) hs
         have hCodeRest : romLoadedAt st.mem (st.pc + 4#64) rest := by
           intro i wi hwi
           have hci := hCode (i + 1) wi hwi
@@ -693,7 +680,7 @@ private theorem execCryptoFunc_body_ret (body : List (BitVec 32)) (regs regs' : 
   have hRaMid : readReg3 stMid 1#5 = RET_ADDR := by
     change regGet regs' 1#5 = RET_ADDR
     rw [hRaKeep]; exact hRa
-  have hRetStep := stepStage3_ret stMid rfl rfl rfl
+  have hRetStep := stepStage3_ret stMid rfl rfl
     (by simp [stMid, MROM_BASE]; omega)
     (by simp [stMid, MROM_BASE]; omega)
     rfl hRetWord (by rw [hRaMid]; decide)
@@ -1366,43 +1353,6 @@ private theorem runReg8_wc_mac_block_body (r0 : Reg8) :
 
 /-! ### Section 6: Headline Universal Translation-Validation Theorems -/
 
-/-- **Theorem 2 (`rustc_wc_mac_block_valid`):**
-    For ALL `(k1, k2, msg : BitVec 64)` (all $2^{192}$ arbitrary 64-bit inputs!) and ALL caller
-    register banks (`ra = RET_ADDR`, `a0 = k1`, `a1 = k2`, `a2 = msg`), executing the live
-    `rustc 1.100.0` machine code `rv64_wc_mac_block_words` (48 insns, 192 B, 0 relocations,
-    0 branches, 0 `divu`/`remu`) via `execCryptoFunc 48` (fuel bound 48 `Stage3Isa.stepStage3` steps) returns cleanly with
-    `a0 = BitVec.ofNat 64 (wcMac61 (k1 mod P61) (k2 mod P61) (msg mod P61)).val`. -/
-theorem rustc_wc_mac_block_valid (regs : BitVec 5 → BitVec 64) (k1 k2 msg : BitVec 64)
-    (hRa : regs 1#5 = RET_ADDR)
-    (hA0 : regs 10#5 = k1)
-    (hA1 : regs 11#5 = k2)
-    (hA2 : regs 12#5 = msg) :
-    let st' := execCryptoFunc 48 (mkCryptoCallState rv64_wc_mac_block_words regs)
-    st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
-    readReg3 st' 10#5 =
-      BitVec.ofNat 64 (wcMac61 ⟨k1.toNat % P61, Nat.mod_lt _ (by decide)⟩
-                               ⟨k2.toNat % P61, Nat.mod_lt _ (by decide)⟩
-                               ⟨msg.toNat % P61, Nat.mod_lt _ (by decide)⟩).val := by
-  let r0 : Reg8 := ⟨regs 10#5, regs 11#5, regs 12#5, regs 13#5, regs 14#5, regs 15#5, regs 16#5, regs 17#5⟩
-  have hAg0 : Reg8Agrees r0 regs := by
-    intro k hk; unfold isAreg at hk; simp only [Bool.or_eq_true, beq_iff_eq] at hk
-    rcases hk with (((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) <;> rfl
-  rcases runReg8_wc_mac_block_body r0 with ⟨r', hRun, hA0'⟩
-  rcases runReg8_refines rv64_wc_mac_block_body r0 r' regs hAg0 hRun with ⟨regs', hAlu, hAg', hFr⟩
-  have hEx := execCryptoFunc_body_ret rv64_wc_mac_block_body regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
-  have hFuel48 : rv64_wc_mac_block_body.length + 1 = 48 := rfl
-  rw [hFuel48] at hEx
-  dsimp only at hEx ⊢
-  rw [rv64_wc_mac_block_words_eq]
-  refine ⟨hEx.1, hEx.2.1, hEx.2.2.1, ?_⟩
-  change regGet (execCryptoFunc 48 (mkCryptoCallState (rv64_wc_mac_block_body ++ [0x00008067#32]) regs)).regs 10#5 = _
-  rw [hEx.2.2.2.1, ← hAg' 10#5 (by decide)]
-  change r'.a0 = _
-  rw [hA0']
-  change evalWcMacBlockReg8 (regs 10#5) (regs 11#5) (regs 12#5) = _
-  rw [hA0, hA1, hA2]
-  exact evalWcMacBlockReg8_exact k1 k2 msg
-
 /-- Frame-preserving refinement of `rustc_wc_mac_block_valid`: additionally proves exact
     data-memory invariance (`st'.mem = init.mem`) and register preservation for every
     non-argument register (`r ∉ {a0..a7}`, covering all C-ABI callee-saved `ra, sp, s0..s11`). -/
@@ -1454,6 +1404,26 @@ theorem rustc_wc_mac_block_valid_frame (regs : BitVec 5 → BitVec 64) (k1 k2 ms
                  hne 14#5 ⟨by decide, by decide⟩, hne 15#5 ⟨by decide, by decide⟩,
                  hne 16#5 ⟨by decide, by decide⟩, hne 17#5 ⟨by decide, by decide⟩, Bool.or_self]
     exact hFr r hNotA
+
+/-- **Theorem 2 (`rustc_wc_mac_block_valid`):**
+    For ALL `(k1, k2, msg : BitVec 64)` (all $2^{192}$ arbitrary 64-bit inputs!) and ALL caller
+    register banks (`ra = RET_ADDR`, `a0 = k1`, `a1 = k2`, `a2 = msg`), executing the live
+    `rustc 1.100.0` machine code `rv64_wc_mac_block_words` (48 insns, 192 B, 0 relocations,
+    0 branches, 0 `divu`/`remu`) via `execCryptoFunc 48` (fuel bound 48 `Stage3Isa.stepStage3` steps) returns cleanly with
+    `a0 = BitVec.ofNat 64 (wcMac61 (k1 mod P61) (k2 mod P61) (msg mod P61)).val`. -/
+theorem rustc_wc_mac_block_valid (regs : BitVec 5 → BitVec 64) (k1 k2 msg : BitVec 64)
+    (hRa : regs 1#5 = RET_ADDR)
+    (hA0 : regs 10#5 = k1)
+    (hA1 : regs 11#5 = k2)
+    (hA2 : regs 12#5 = msg) :
+    let st' := execCryptoFunc 48 (mkCryptoCallState rv64_wc_mac_block_words regs)
+    st'.pc = RET_ADDR ∧ st'.trapped = false ∧ st'.halted = false ∧
+    readReg3 st' 10#5 =
+      BitVec.ofNat 64 (wcMac61 ⟨k1.toNat % P61, Nat.mod_lt _ (by decide)⟩
+                               ⟨k2.toNat % P61, Nat.mod_lt _ (by decide)⟩
+                               ⟨msg.toNat % P61, Nat.mod_lt _ (by decide)⟩).val :=
+  have h := rustc_wc_mac_block_valid_frame regs k1 k2 msg hRa hA0 hA1 hA2
+  ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 
 /-- **Canonical-Field Specialization (`rustc_wc_mac_block_valid_fin`):**
     When `k1, k2, msg : Fin P61`, `rv64_wc_mac_block_words` computes the exact field tag

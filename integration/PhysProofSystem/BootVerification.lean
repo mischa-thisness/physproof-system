@@ -97,9 +97,6 @@ theorem rtl_stage1_superopt_boots_pmp_ok :
 
 /-! ### Part 3: Stage-2 Verified Capability `ECALL` Microkernel ROMs on 4-Phase RTL (`"SYS_OK\n"`) -/
 
-def expectedUartSysOk : List (BitVec 8) :=
-  [0x53#8, 0x59#8, 0x53#8, 0x5F#8, 0x4F#8, 0x4B#8, 0x0A#8]
-
 theorem rtl_stage2_baseline_boots_sys_ok :
     let fin := rtlRun (4 * 160) (mkSocState bootMicrokernelRom umodeMicrokernelPayload)
     observeRtl fin =

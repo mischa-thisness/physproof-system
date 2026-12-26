@@ -942,16 +942,7 @@ def opt_p61_mul_words : List (BitVec 32) := [
   0x00008067#32  -- +20: ret
 ]
 
-def opt_p61_mul_body : List (BitVec 32) := [
-  0x00351513#32,  -- +00: slli a0, a0, 3
-  0x02B53633#32,  -- +04: mulhu a2, a0, a1
-  0x02B50533#32,  -- +08: mul a0, a0, a1
-  0x00361613#32,  -- +0c: slli a2, a2, 3
-  0x00C50533#32,  -- +10: add a0, a0, a2
-  0x00C53633#32,  -- +14: sltu a2, a0, a2
-  0x00355513#32,  -- +18: srli a0, a0, 3
-  0x00C50533#32  -- +1c: add a0, a0, a2
-]
+def opt_p61_mul_body : List (BitVec 32) := opt_p61_mul_words.take 8
 
 private theorem opt_p61_mul_words_eq :
     opt_p61_mul_words = opt_p61_mul_body ++ [0x00008067#32] := rfl
