@@ -13,7 +13,10 @@ defaultTargets = [
   "PhysProofSoC.CmosMutants0",
   "PhysProofSoC.CmosBridge",
   "PhysProofSoC.Q411MacTile",
-  "PhysProofSoC.SiliconScopeLedger"
+  "PhysProofSoC.SiliconScopeLedger",
+  "PhysProofSoC.Hdl",
+  "PhysProofSoC.Core64",
+  "PhysProofSoC.Core64Correct"
 ]
 
 [[require]]
@@ -35,10 +38,18 @@ roots = [
   "PhysProofSoC.CmosMutants0",
   "PhysProofSoC.CmosBridge",
   "PhysProofSoC.Q411MacTile",
-  "PhysProofSoC.SiliconScopeLedger"
+  "PhysProofSoC.SiliconScopeLedger",
+  "PhysProofSoC.Hdl",
+  "PhysProofSoC.Core64",
+  "PhysProofSoC.Core64Correct"
 ]
 
 # Test program of scripts/lockstep/, which is why it is not a default target.
 [[lean_exe]]
 name = "lockstep_trace"
 root = "PhysProofSoC.LockstepTrace"
+
+# Prints rtl/pp_rv64i_core.v. scripts/core_lockstep.py uses it.
+[[lean_exe]]
+name = "emit_core64"
+root = "PhysProofSoC.EmitCore64"

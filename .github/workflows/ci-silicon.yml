@@ -167,6 +167,23 @@ jobs:
           python3 scripts/lockstep/lockstep.py run
           python3 scripts/lockstep/lockstep.py faults
 
+      # The theorem is about the Lean source of the core. This is about the Verilog that Lean prints from it.
+      - name: Run the Verilog of the RV64I core and the Lean model in lockstep
+        working-directory: .
+        run: |
+          (cd silicon && bash ../scripts/run_bwrap_lake.sh lake build emit_core64)
+          python3 silicon/scripts/core_lockstep.py
+          python3 silicon/scripts/core_lockstep.py --faults
+
+      - name: Compile the core for the browser and compare that version with the ISA model
+        working-directory: .
+        run: |
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 wasi-libc libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32
+          python3 -m venv "$RUNNER_TEMP/yosys"
+          "$RUNNER_TEMP/yosys/bin/pip" install --no-cache-dir "yowasp-yosys==0.72.0.0.post1310"
+          "$RUNNER_TEMP/yosys/bin/python" silicon/scripts/core_wasm.py "$RUNNER_TEMP/core64.wasm"
+          python3 silicon/scripts/core_lockstep.py --wasm "$RUNNER_TEMP/core64.wasm"
+
       - name: Upload the programs on which the models differ
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
