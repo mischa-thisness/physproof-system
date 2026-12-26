@@ -286,7 +286,7 @@ theorem exec_cause (h : s.reg .phase = Phase.exec) :
       val s .accCause) := by
   obtain ⟨h0, h1, _⟩ := phase_exec h
   change (next .cause).eval s (core.settle s) = _
-  simp only [next, Expr.eval, Ref.val, h0, h1]; rfl
+  simp only [next, Expr.eval, Ref.val, h1]; rfl
 
 theorem exec_tval (h : s.reg .phase = Phase.exec) :
     (core.step s).reg .tval = (if val s .isEcall ||| val s .isEbreak = 1#1 then 0#64 else

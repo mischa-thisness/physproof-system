@@ -120,9 +120,17 @@ theorem low_parts (x : BitVec 64) : ((ptePpn x).extractLsb' 0 9 == 0#9) = (x.ext
 
 /-! ### The same function -/
 
+/-- The walk in `translateStage3` is private to `Stage3Isa`. Its name is built here, because the published boot theorems are
+    pinned to `Stage3Isa` as it is, names included. -/
+private def rawWalkName : Lean.Name :=
+  .num (`_private ++ `PhysProofISA.Stage3Isa) 0 ++ `PhysProofISA.Stage3Isa.sv39RawWalk3
+local macro "rawWalk" : term => return Lean.mkIdent rawWalkName
+local macro "unfold_rawWalk" : tactic => do `(tactic| unfold $(Lean.mkIdent rawWalkName))
+
 theorem walk_eq {st : Stage3State} (hm : satpMode st.satp = SATP_MODE_BARE ∨ satpMode st.satp = SATP_MODE_SV39)
-    (va : BitVec 64) (acc : MemAccess) : sv39RawWalk3 st va acc = place st va acc := by
-  unfold sv39RawWalk3 place
+    (va : BitVec 64) (acc : MemAccess) : rawWalk st va acc = place st va acc := by
+  unfold_rawWalk
+  unfold place
   change (if isDirect st = true then _ else _) = _
   cases hd : isDirect st
   · have hs : satpMode st.satp = SATP_MODE_SV39 := hm.resolve_left fun h => by
