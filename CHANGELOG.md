@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (smaller build caches in CI)
+- **`.github/workflows/{ci-os,ci-proofs,ci-silicon}.yml` (2026-12-26):** the Lean toolchain (0.8 GB) was stored in all four Lean caches, about 4.7 GB for each new state of the sources. Old caches were deleted within an hour, and `os-aeneas/` then compiled Mathlib again for 12 to 19 minutes. The toolchain now has a cache of its own, `os-aeneas/` keeps only its packages, and `ci-proofs.yml` and `ci-silicon.yml` share one cache. The first of each two `restore-keys` could never match and is gone.
+
 ### Added (documents that a machine can check)
 - **`llms.txt`, `NOTICE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/facts.json` (2026-12-24):** an index for AI agents, the licences of third-party software, a private route for security reports, and the evidence behind strong words.
 - **Documentation gate (`.github/workflows/docs.yml`, `docs/docs-gate.json`):** compares figures with commands, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. It also finds dead links and plants deliberate errors to test itself.

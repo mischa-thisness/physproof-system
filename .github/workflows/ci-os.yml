@@ -67,17 +67,21 @@ jobs:
           python3 scripts/test_check_layout.py
           python3 scripts/check.py --require-all layout trust-surface
 
-      - name: Cache Lean 4 toolchain & isa/os .lake build artifacts
+      # In a cache of its own, because all Lean jobs need the same 0.8 GB. GitHub deletes old caches above 10 GB in total.
+      - name: Cache Lean 4 toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Cache isa/os .lake build artifacts
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.elan
             isa/.lake
             os/.lake
-          key: physproof-os-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean') }}
-          restore-keys: |
-            physproof-os-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'os/lakefile.toml') }}-
-            physproof-os-${{ runner.os }}-
+          key: lake-os-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os/lakefile.toml', 'os/PhysProofOS/*.lean') }}
+          restore-keys: lake-os-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}-
 
       - name: Cache Rust firmware crate
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -510,17 +514,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Cache Lean 4 toolchain & os-aeneas .lake build artifacts
+      # In a cache of its own, because all Lean jobs need the same 0.8 GB. GitHub deletes old caches above 10 GB in total.
+      - name: Cache Lean 4 toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.elan
-            isa/.lake
-            os-aeneas/.lake
-          key: physproof-aeneas-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'isa/lakefile.toml', 'isa/PhysProofISA/*.lean', 'os-aeneas/lakefile.toml', 'os-aeneas/lake-manifest.json', 'os-aeneas/PhysProofOS/*.lean') }}
-          restore-keys: |
-            physproof-aeneas-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'os-aeneas/lake-manifest.json') }}-
-            physproof-aeneas-${{ runner.os }}-
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      # Only the packages: Mathlib and Aeneas take 12 to 19 minutes to compile, the modules of this repository a few seconds.
+      - name: Cache compiled packages of os-aeneas (Mathlib, Aeneas)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: os-aeneas/.lake/packages
+          key: aeneas-packages-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'os-aeneas/lake-manifest.json') }}
 
       - name: Install elan & Lean 4 toolchain
         run: |
