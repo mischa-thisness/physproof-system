@@ -8,7 +8,9 @@ Strictly pure Calculus of Inductive Constructions (`CIC_0`):
 - ZERO `propext`, ZERO `Classical.choice`, ZERO `Quot.sound`, ZERO `Quot.lift`, ZERO `opaque`, ZERO `sorry`
 - ZERO `BitVec`, ZERO `String`, ZERO `ofReduceBool`, ZERO `native_decide`, ZERO `bv_decide`
 
-Formalizes the `SOC-015` widened saturating `Q4.11 -> Int64` neural MAC tile (`pp_q411_mac_tile`):
+Specification of the `SOC-015` `Q4.11 -> Int64` neural MAC tile (`pp_q411_mac_tile`). The theorems here
+are about integers, not about the circuit. `PhysProofSoC.Q411Ir` proves that the printed multiplier and
+accumulator compute `macSplitK1`. Scaling and saturation (`finalizeQ411`) have no circuit.
 1. **Exact Widened Integer Associativity (`0-ULP` Batch / Split-K Invariance):**
    Proves universally over ALL input lists `xs` and ALL split-K partitions (`splitK_1 == splitK_2 == splitK_8`)
    that widening signed `Q4.11` operands (`[-32768, 32767]`, LSB `= 1/2048`) into exact `Int64` accumulators
