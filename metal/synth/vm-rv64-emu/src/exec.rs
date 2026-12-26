@@ -9,25 +9,10 @@ use crate::kernel::{
     UMODE_ARENA_SIZE, UMODE_CODE_BASE, UMODE_CODE_SIZE,
 };
 
-/// PMP configuration bit: Read permission.
-pub const PMP_R: u8 = 1 << 0;
-/// PMP configuration bit: Write permission.
-pub const PMP_W: u8 = 1 << 1;
-/// PMP configuration bit: Execute permission.
-pub const PMP_X: u8 = 1 << 2;
-/// PMP address-matching mode: disabled (`OFF`).
-pub const PMP_A_OFF: u8 = 0b00 << 3;
-/// PMP address-matching mode: Top-of-Range (`TOR`).
-pub const PMP_A_TOR: u8 = 0b01 << 3;
-/// PMP address-matching mode: Naturally aligned 4-byte (`NA4`).
-pub const PMP_A_NA4: u8 = 0b10 << 3;
-/// PMP address-matching mode: Naturally aligned power-of-two (`NAPOT`, >= 8 bytes).
-pub const PMP_A_NAPOT: u8 = 0b11 << 3;
-/// PMP lock bit: locks entry immutable until reset and enforces `R`/`W`/`X` in M-mode.
-pub const PMP_L: u8 = 1 << 7;
-
-/// Catch-all 56-bit physical address space NAPOT mask (`pmpaddr` covering all physical RAM/MMIO).
-pub const PMP_NAPOT_ALL: u64 = 0x003F_FFFF_FFFF_FFFF;
+pub use vm_isa_rv64::pmp::{
+    PMP_A_NA4, PMP_A_NAPOT, PMP_A_OFF, PMP_A_TOR, PMP_L, PMP_NAPOT_ALL, PMP_R, PMP_W, PMP_X,
+    pmp_napot_addr,
+};
 
 /// Bits of a `pmpaddr` CSR that exist: bits 55..2 of an address.
 const PMPADDR_BITS: u64 = (1 << 54) - 1;
@@ -39,14 +24,6 @@ const MSTATUS_MPRV: u64 = 1 << 17;
 
 /// Default static RAM span starting at `0x8000_0000` (256 KiB covering Monitor + Code + Arena).
 pub const DEFAULT_RAM_SIZE: usize = 256 * 1024;
-
-/// Encode a naturally aligned power-of-two region `[base, base + size)` into a RISC-V NAPOT `pmpaddr`.
-pub const fn pmp_napot_addr(base: u64, size: u64) -> u64 {
-    assert!(size >= 8, "NAPOT PMP region size must be >= 8 bytes");
-    assert!(size.is_power_of_two(), "NAPOT PMP region size must be a power of two");
-    assert!((base & (size - 1)) == 0, "NAPOT PMP base must be aligned to size");
-    (base >> 2) | ((size >> 3) - 1)
-}
 
 /// RISC-V privilege modes modeled by the bare-metal emulator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -760,11 +737,7 @@ impl Rv64Emulator {
                     return true;
                 }
                 let size = 1u64 << (trailing + 3);
-                let mask = if trailing == 0 {
-                    !0u64
-                } else {
-                    !((1u64 << trailing) - 1)
-                };
+                let mask = !((1u64 << trailing) - 1);
                 let base = (addr_reg & mask).wrapping_shl(2);
                 byte_addr >= base && byte_addr < base.saturating_add(size)
             }

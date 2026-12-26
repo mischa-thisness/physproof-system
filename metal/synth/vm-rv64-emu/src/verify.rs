@@ -473,20 +473,12 @@ impl RegionLayout {
         let ea_end_excl = ea_last_max.saturating_add(1);
 
         // 1. Explicit Stage-0 Monitor Vault exclusion check.
-        //    Use inclusive/exclusive overlap safely even if ea_last_max == u64::MAX.
-        if self.monitor_base < self.monitor_end
-            && ea_min < self.monitor_end
-            && ea_last_max >= self.monitor_base
-        {
-            // If interval is completely unbounded [0, u64::MAX], prefer ArenaOutOfBounds if
-            // it came from Arena, otherwise if specifically targeting Monitor RAM report vault violation!
-            if ea_min >= self.monitor_base && ea_min < self.monitor_end {
-                return Err(VerifyError::MonitorVaultViolation {
-                    pc,
-                    addr_min: ea_min,
-                    addr_max: ea_last_max,
-                });
-            }
+        if ea_min >= self.monitor_base && ea_min < self.monitor_end {
+            return Err(VerifyError::MonitorVaultViolation {
+                pc,
+                addr_min: ea_min,
+                addr_max: ea_last_max,
+            });
         }
 
         // 2. Strict containment in Authorized Arena [arena_base, arena_end).

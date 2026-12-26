@@ -1,7 +1,7 @@
 //! Canonical `.hcd` (Hardware Contract Descriptor) data model and deterministic
 //! TOML, JSON, and `QF_ABV` SMT-LIB2 assertion exporters.
 
-use alloc::string::String;
+use alloc::{format, string::String};
 use alloc::vec::Vec;
 use core::fmt::Write;
 
@@ -454,6 +454,35 @@ fn sanitize_smt_symbol(raw: &str) -> String {
     }
 }
 
+/// Predicate `name s a ns`: one of `transitions` goes from `s` to `ns` on action `a`.
+fn push_step_predicate(out: &mut String, name: &str, transitions: &[&HcdTransition]) {
+    let _ = write!(
+        out,
+        "(define-fun {name} ((s (_ BitVec 32)) (a (_ BitVec 32)) (ns (_ BitVec 32))) Bool\n  "
+    );
+    let step = |tr: &HcdTransition| {
+        format!(
+            "(and (= s #x{:08x}) (= a ACT_{}) (= ns #x{:08x}))",
+            tr.from_state,
+            sanitize_smt_symbol(&tr.input_symbol),
+            tr.to_state
+        )
+    };
+    match transitions {
+        [] => out.push_str("false)\n\n"),
+        [tr] => {
+            let _ = writeln!(out, "{})\n", step(tr));
+        }
+        _ => {
+            out.push_str("(or\n");
+            for tr in transitions {
+                let _ = writeln!(out, "    {}", step(tr));
+            }
+            out.push_str("  ))\n\n");
+        }
+    }
+}
+
 /// Deterministic `QF_ABV` SMT-LIB2 exporter compiling an [`HcdContract`] directly into
 /// bitvector-and-array formal constraints for `metal-smt` or Z3.
 pub fn export_hcd_smtlib(contract: &HcdContract) -> String {
@@ -598,57 +627,8 @@ pub fn export_hcd_smtlib(contract: &HcdContract) -> String {
     let fault_transitions: Vec<&HcdTransition> =
         contract.transitions.iter().filter(|t| t.is_fault).collect();
 
-    out.push_str(
-        "(define-fun learned_safe_step ((s (_ BitVec 32)) (a (_ BitVec 32)) (ns (_ BitVec 32))) Bool\n  ",
-    );
-    if safe_transitions.is_empty() {
-        out.push_str("false)\n\n");
-    } else if safe_transitions.len() == 1 {
-        let tr = safe_transitions[0];
-        let act_sym = sanitize_smt_symbol(&tr.input_symbol);
-        let _ = writeln!(
-            out,
-            "(and (= s #x{:08x}) (= a ACT_{}) (= ns #x{:08x})))\n",
-            tr.from_state, act_sym, tr.to_state
-        );
-    } else {
-        out.push_str("(or\n");
-        for tr in &safe_transitions {
-            let act_sym = sanitize_smt_symbol(&tr.input_symbol);
-            let _ = writeln!(
-                out,
-                "    (and (= s #x{:08x}) (= a ACT_{}) (= ns #x{:08x}))",
-                tr.from_state, act_sym, tr.to_state
-            );
-        }
-        out.push_str("  ))\n\n");
-    }
-
-    out.push_str(
-        "(define-fun learned_fault_step ((s (_ BitVec 32)) (a (_ BitVec 32)) (ns (_ BitVec 32))) Bool\n  ",
-    );
-    if fault_transitions.is_empty() {
-        out.push_str("false)\n\n");
-    } else if fault_transitions.len() == 1 {
-        let tr = fault_transitions[0];
-        let act_sym = sanitize_smt_symbol(&tr.input_symbol);
-        let _ = writeln!(
-            out,
-            "(and (= s #x{:08x}) (= a ACT_{}) (= ns #x{:08x})))\n",
-            tr.from_state, act_sym, tr.to_state
-        );
-    } else {
-        out.push_str("(or\n");
-        for tr in &fault_transitions {
-            let act_sym = sanitize_smt_symbol(&tr.input_symbol);
-            let _ = writeln!(
-                out,
-                "    (and (= s #x{:08x}) (= a ACT_{}) (= ns #x{:08x}))",
-                tr.from_state, act_sym, tr.to_state
-            );
-        }
-        out.push_str("  ))\n\n");
-    }
+    push_step_predicate(&mut out, "learned_safe_step", &safe_transitions);
+    push_step_predicate(&mut out, "learned_fault_step", &fault_transitions);
 
     // 7. Classified register address whitelist predicate
     out.push_str("(define-fun is_classified_reg ((addr (_ BitVec 64))) Bool\n  ");

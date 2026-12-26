@@ -159,11 +159,7 @@ impl ArrayTheory {
                         let entry = base_reads.entry((curr, addr)).or_default();
                         for (prev_idx, prev_got, prev_bypassed) in entry.iter() {
                             if *prev_got != got {
-                                let pair = if *prev_idx < sel_idx {
-                                    (*prev_idx, sel_idx)
-                                } else {
-                                    (sel_idx, *prev_idx)
-                                };
+                                let pair = (*prev_idx, sel_idx);
                                 if self.emitted_ack.insert(pair) {
                                     // Path-Ackermann lemma on shared base region `curr`:
                                     // (AND prev_bypassed != prev_idx_expr)

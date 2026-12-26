@@ -28,6 +28,7 @@ use vm_isa_x86_64::kernel as x86_kern;
 use vm_isa_x86_64::stage0_vcg as x86_vcg;
 use vm_pcbm_format::{PCBM_HEADER_CRC_LEN, PcbmBundle, crc32_ieee};
 use vm_trace_learn::{
+    BbcHcdBundle, EquivalenceReport,
     BbcConfig, BbcProperty, BuggyDeviceMutant, BuggyMutantKind, InterleavedBbcLearner,
     LearnHcdConfig, NvmeQueueOracle, Smmuv3VtdOracle, VirtioBlkOracle, VirtioNetOracle,
     learn_and_emit_hcd_bbc, verify_equivalence, verify_hcd1_binary,
@@ -731,6 +732,23 @@ fn run_isa_structural_batch(
     (lrat_steps_total, vcg_ok_total)
 }
 
+fn twin_json(device: &str, b: &BbcHcdBundle, eq: &EquivalenceReport) -> String {
+    format!(
+        "{{\"device\":\"{device}\",\"states\":{},\"minimal\":{},\"rounds\":{},\"smt_unsat\":{},\"lrat_steps\":{},\"spurious_cex\":{},\"hcd1_bytes\":{},\"hcd1_crc32\":\"0x{:08x}\",\"walks\":{},\"steps\":{},\"mismatches\":{}}}",
+        b.hcd.machine.num_states(),
+        b.hcd.machine.is_minimal(),
+        b.bbc_telemetry.lstar.rounds,
+        b.bbc_telemetry.smt_unsat_proofs_verified,
+        b.bbc_telemetry.total_lrat_steps,
+        b.bbc_telemetry.bbc_spurious_cex_refined,
+        b.hcd1_binary.len(),
+        b.hcd1_crc32,
+        eq.traces_checked,
+        eq.total_steps_checked,
+        eq.mismatches,
+    )
+}
+
 fn main() {
     let mut qf_abv_total: usize = 100_000;
     let mut isa_checks_total: usize = 1_000_000;
@@ -925,20 +943,7 @@ fn main() {
             assert_eq!(verify_hcd1_binary(&b.hcd1_binary).unwrap().0, 7);
             let eq = verify_equivalence(&mut o, &b.hcd.machine, walks_per_twin, 32, 0xBBC1_0001)
                 .expect("VirtIO-Net 0 mismatches");
-            format!(
-                "{{\"device\":\"VirtioNet\",\"states\":{},\"minimal\":{},\"rounds\":{},\"smt_unsat\":{},\"lrat_steps\":{},\"spurious_cex\":{},\"hcd1_bytes\":{},\"hcd1_crc32\":\"0x{:08x}\",\"walks\":{},\"steps\":{},\"mismatches\":{}}}",
-                b.hcd.machine.num_states(),
-                b.hcd.machine.is_minimal(),
-                b.bbc_telemetry.lstar.rounds,
-                b.bbc_telemetry.smt_unsat_proofs_verified,
-                b.bbc_telemetry.total_lrat_steps,
-                b.bbc_telemetry.bbc_spurious_cex_refined,
-                b.hcd1_binary.len(),
-                b.hcd1_crc32,
-                eq.traces_checked,
-                eq.total_steps_checked,
-                eq.mismatches,
-            )
+            twin_json("VirtioNet", &b, &eq)
         });
         let h2 = s.spawn(move || {
             let mut o = VirtioBlkOracle::new();
@@ -952,20 +957,7 @@ fn main() {
             assert_eq!(verify_hcd1_binary(&b.hcd1_binary).unwrap().0, 8);
             let eq = verify_equivalence(&mut o, &b.hcd.machine, walks_per_twin, 32, 0xBBC2_0002)
                 .expect("VirtIO-Blk 0 mismatches");
-            format!(
-                "{{\"device\":\"VirtioBlk\",\"states\":{},\"minimal\":{},\"rounds\":{},\"smt_unsat\":{},\"lrat_steps\":{},\"spurious_cex\":{},\"hcd1_bytes\":{},\"hcd1_crc32\":\"0x{:08x}\",\"walks\":{},\"steps\":{},\"mismatches\":{}}}",
-                b.hcd.machine.num_states(),
-                b.hcd.machine.is_minimal(),
-                b.bbc_telemetry.lstar.rounds,
-                b.bbc_telemetry.smt_unsat_proofs_verified,
-                b.bbc_telemetry.total_lrat_steps,
-                b.bbc_telemetry.bbc_spurious_cex_refined,
-                b.hcd1_binary.len(),
-                b.hcd1_crc32,
-                eq.traces_checked,
-                eq.total_steps_checked,
-                eq.mismatches,
-            )
+            twin_json("VirtioBlk", &b, &eq)
         });
         let h3 = s.spawn(move || {
             let mut o = NvmeQueueOracle::new();
@@ -979,20 +971,7 @@ fn main() {
             assert_eq!(verify_hcd1_binary(&b.hcd1_binary).unwrap().0, 8);
             let eq = verify_equivalence(&mut o, &b.hcd.machine, walks_per_twin, 32, 0xBBC3_0003)
                 .expect("NVMe 0 mismatches");
-            format!(
-                "{{\"device\":\"NvmeQueue\",\"states\":{},\"minimal\":{},\"rounds\":{},\"smt_unsat\":{},\"lrat_steps\":{},\"spurious_cex\":{},\"hcd1_bytes\":{},\"hcd1_crc32\":\"0x{:08x}\",\"walks\":{},\"steps\":{},\"mismatches\":{}}}",
-                b.hcd.machine.num_states(),
-                b.hcd.machine.is_minimal(),
-                b.bbc_telemetry.lstar.rounds,
-                b.bbc_telemetry.smt_unsat_proofs_verified,
-                b.bbc_telemetry.total_lrat_steps,
-                b.bbc_telemetry.bbc_spurious_cex_refined,
-                b.hcd1_binary.len(),
-                b.hcd1_crc32,
-                eq.traces_checked,
-                eq.total_steps_checked,
-                eq.mismatches,
-            )
+            twin_json("NvmeQueue", &b, &eq)
         });
         let h4 = s.spawn(move || {
             let mut o = Smmuv3VtdOracle::new();
@@ -1007,20 +986,7 @@ fn main() {
             assert_eq!(verify_hcd1_binary(&b.hcd1_binary).unwrap().0, 8);
             let eq = verify_equivalence(&mut o, &b.hcd.machine, walks_per_twin, 32, 0xBBC4_0004)
                 .expect("SMMUv3/VT-d 0 mismatches");
-            format!(
-                "{{\"device\":\"Smmuv3Vtd\",\"states\":{},\"minimal\":{},\"rounds\":{},\"smt_unsat\":{},\"lrat_steps\":{},\"spurious_cex\":{},\"hcd1_bytes\":{},\"hcd1_crc32\":\"0x{:08x}\",\"walks\":{},\"steps\":{},\"mismatches\":{}}}",
-                b.hcd.machine.num_states(),
-                b.hcd.machine.is_minimal(),
-                b.bbc_telemetry.lstar.rounds,
-                b.bbc_telemetry.smt_unsat_proofs_verified,
-                b.bbc_telemetry.total_lrat_steps,
-                b.bbc_telemetry.bbc_spurious_cex_refined,
-                b.hcd1_binary.len(),
-                b.hcd1_crc32,
-                eq.traces_checked,
-                eq.total_steps_checked,
-                eq.mismatches,
-            )
+            twin_json("Smmuv3Vtd", &b, &eq)
         });
         vec![h1.join().unwrap(), h2.join().unwrap(), h3.join().unwrap(), h4.join().unwrap()]
     });

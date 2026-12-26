@@ -102,11 +102,9 @@ pub fn verify_conv_cert_stream(
         let off = (i as usize) * CONV_OP_BYTES;
         let mut cur = Cursor::new(&ops_bytes[off..off + CONV_OP_BYTES], 0);
         let cop = ConvOp::parse(&mut cur)?;
+        let bad = BdagError::ConvCertFailed { op_index: i, op: cop.op };
         if cop.lhs >= num_exprs || cop.rhs >= num_exprs {
-            return Err(BdagError::ConvCertFailed {
-                op_index: i,
-                op: cop.op,
-            });
+            return Err(bad);
         }
         let m_lhs = expr_meta.get(cop.lhs as usize);
         let m_rhs = expr_meta.get(cop.rhs as usize);
@@ -114,140 +112,92 @@ pub fn verify_conv_cert_stream(
         match cop.op {
             OP_REFL => {
                 if cop.lhs != cop.rhs {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
             }
             OP_SYM => {
                 if cop.witness >= i {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
                 let w_off = (cop.witness as usize) * CONV_OP_BYTES;
                 let mut wcur = Cursor::new(&ops_bytes[w_off..w_off + CONV_OP_BYTES], 0);
                 let w = ConvOp::parse(&mut wcur)?;
                 if w.lhs != cop.rhs || w.rhs != cop.lhs {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
             }
             OP_TRANS => {
                 let left_idx = cop.witness;
                 let right_idx = cop.aux as u32;
                 if left_idx >= i || right_idx >= i {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
                 let l_off = (left_idx as usize) * CONV_OP_BYTES;
                 let r_off = (right_idx as usize) * CONV_OP_BYTES;
                 let wl = ConvOp::parse(&mut Cursor::new(&ops_bytes[l_off..l_off + CONV_OP_BYTES], 0))?;
                 let wr = ConvOp::parse(&mut Cursor::new(&ops_bytes[r_off..r_off + CONV_OP_BYTES], 0))?;
                 if wl.lhs != cop.lhs || wl.rhs != wr.lhs || wr.rhs != cop.rhs {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
             }
             OP_CONGR_APP => {
                 if let (Some(ml), Some(mr)) = (m_lhs, m_rhs) {
                     if ml.tag != EXPR_APP || mr.tag != EXPR_APP {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                 }
                 if cop.witness >= i || (cop.aux as u32) >= i {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
             }
             OP_CONGR_LAM => {
                 if let (Some(ml), Some(mr)) = (m_lhs, m_rhs) {
                     if ml.tag != EXPR_LAM || mr.tag != EXPR_LAM {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                 }
                 if cop.witness >= i {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
             }
             OP_CONGR_FORALL => {
                 if let (Some(ml), Some(mr)) = (m_lhs, m_rhs) {
                     if ml.tag != EXPR_FORALL || mr.tag != EXPR_FORALL {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                 }
                 if cop.witness >= i {
-                    return Err(BdagError::ConvCertFailed {
-                        op_index: i,
-                        op: cop.op,
-                    });
+                    return Err(bad);
                 }
             }
             OP_BETA => {
                 if let Some(ml) = m_lhs {
                     if ml.tag != EXPR_APP {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                     if (ml.a as usize) < expr_meta.len() && expr_meta[ml.a as usize].tag != EXPR_LAM {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                 }
             }
             OP_ZETA => {
                 if let Some(ml) = m_lhs {
                     if ml.tag != EXPR_LET {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                 }
             }
             OP_DELTA => {
                 if let Some(ml) = m_lhs {
                     if ml.tag != EXPR_CONST {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                 }
             }
             OP_IOTA => {
                 if let Some(ml) = m_lhs {
                     if ml.tag != EXPR_PROJ && ml.tag != EXPR_APP {
-                        return Err(BdagError::ConvCertFailed {
-                            op_index: i,
-                            op: cop.op,
-                        });
+                        return Err(bad);
                     }
                 }
             }
@@ -265,10 +215,7 @@ pub fn verify_conv_cert_stream(
                 compat_flags |= FLAG_LEAN_COMPAT;
             }
             _ => {
-                return Err(BdagError::ConvCertFailed {
-                    op_index: i,
-                    op: cop.op,
-                });
+                return Err(bad);
             }
         }
         i += 1;

@@ -25,9 +25,22 @@ use vm_integration::flight::{
     verify_rv64_controller_stage0,
 };
 use vm_pcbm_format::{
-    PCBM_HEADER_CRC_LEN, PCBM_HEADER_SIZE, PcbmBundle, PcbmError, PcbmSpec, crc32_ieee,
+    PCBM_HEADER_CRC_LEN, PCBM_HEADER_SIZE, PcbmBundle, PcbmError, PcbmHeader, PcbmSpec, crc32_ieee,
     encode_pcbm,
 };
+
+fn spec_of(header: &PcbmHeader) -> PcbmSpec {
+    PcbmSpec {
+        isa_id: header.isa_id,
+        entry_offset: header.entry_offset,
+        wcet_cycles: header.wcet_cycles,
+        cap_flags: header.cap_flags,
+        arena_base: header.arena_base,
+        arena_size: header.arena_size,
+        mmio_base: header.mmio_base,
+        mmio_size: header.mmio_size,
+    }
+}
 
 fn patch_text_word(raw_pcbm: &[u8], word_idx: usize, new_word: u32) -> (Vec<u8>, Vec<u8>) {
     let mut raw_corrupt = raw_pcbm.to_vec();
@@ -37,16 +50,7 @@ fn patch_text_word(raw_pcbm: &[u8], word_idx: usize, new_word: u32) -> (Vec<u8>,
     let orig = PcbmBundle::parse(raw_pcbm).expect("orig parses");
     let mut new_text = orig.text.to_vec();
     new_text[word_idx * 4..word_idx * 4 + 4].copy_from_slice(&new_word.to_le_bytes());
-    let spec = PcbmSpec {
-        isa_id: orig.header.isa_id,
-        entry_offset: orig.header.entry_offset,
-        wcet_cycles: orig.header.wcet_cycles,
-        cap_flags: orig.header.cap_flags,
-        arena_base: orig.header.arena_base,
-        arena_size: orig.header.arena_size,
-        mmio_base: orig.header.mmio_base,
-        mmio_size: orig.header.mmio_size,
-    };
+    let spec = spec_of(&orig.header);
     // Re-wrap tampered .text with original VMP1 proof (bypassing header payload_crc check, hitting VMP1 TextBindingMismatch!)
     let rewrapped_old_proof = encode_pcbm(&spec, &new_text, orig.proof).expect("re-encode");
     (raw_corrupt, rewrapped_old_proof)
@@ -60,16 +64,7 @@ fn forge_dummy_cnf_pcbm(raw_pcbm: &[u8], word_idx: usize, new_word: u32) -> Vec<
     let dummy_clauses: [&[i32]; 2] = [&[1], &[-1]];
     let dummy_lrat: [u8; 6] = [b'a', 3, 0, 1, 2, 0];
 
-    let spec = PcbmSpec {
-        isa_id: orig.header.isa_id,
-        entry_offset: orig.header.entry_offset,
-        wcet_cycles: orig.header.wcet_cycles,
-        cap_flags: orig.header.cap_flags,
-        arena_base: orig.header.arena_base,
-        arena_size: orig.header.arena_size,
-        mmio_base: orig.header.mmio_base,
-        mmio_size: orig.header.mmio_size,
-    };
+    let spec = spec_of(&orig.header);
     // Build dummy VMP1 bound to the tampered .text and header CRC (valid LRAT of [[1], [-1]], wrong VCG CNF!)
     let probe_len = {
         let mut tmp = [0u8; 96];

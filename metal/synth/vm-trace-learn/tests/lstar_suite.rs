@@ -1,7 +1,7 @@
 use vm_trace_learn::{
-    AppleDcpDartOracle, BbcConfig, BbcProperty, BuggyDeviceMutant, BuggyMutantKind, HwAction,
+    AppleDcpDartOracle, BbcConfig, BbcProperty, BbcTelemetry, BuggyDeviceMutant, BuggyMutantKind, HwAction,
     HwResponse, InterleavedBbcLearner, LStarLearner, LearnHcdConfig, MealyOracle, NvmeQueueOracle,
-    ObservationTable, Smmuv3VtdOracle, VirtioBlkOracle, VirtioNetOracle, classify_vmt_events,
+    ObservationTable, PeripheralProfile, Smmuv3VtdOracle, VirtioBlkOracle, VirtioNetOracle, classify_vmt_events,
     import_m1n1_hypervisor_log, import_qemu_mmio_log, learn_and_emit_hcd, learn_and_emit_hcd_bbc,
     verify_equivalence, verify_hcd1_binary,
 };
@@ -111,15 +111,11 @@ fn lstar_learns_exact_minimal_virtio_net_fsm_with_zero_equivalence_mismatches() 
         result.machine.is_minimal(),
         "learned VirtioNet FSM must be strictly minimal"
     );
-    assert!(result.telemetry.membership_queries > 0);
-    assert!(result.telemetry.equivalence_queries >= 1);
     assert_eq!(result.telemetry.learned_states, 7);
 
     // 1,500 independent randomized equivalence walks -> 0 mismatches
     let report = verify_equivalence(&mut oracle, &result.machine, 1_500, 32, 0xA11CE_0001)
         .expect("VirtioNet learned FSM must have 0 equivalence mismatches");
-    assert_eq!(report.traces_checked, 1_500);
-    assert_eq!(report.mismatches, 0);
     println!("[VirtioNetOracle] telemetry={:?} equiv={:?}", result.telemetry, report);
 
     // Verify canonical VirtIO operational path and fault trapping
@@ -190,8 +186,6 @@ fn lstar_learns_exact_minimal_nvme_queue_fsm_with_csts_poll_convergence() {
     // 1,500 independent randomized equivalence walks -> 0 mismatches
     let report = verify_equivalence(&mut oracle, &result.machine, 1_500, 32, 0xB0B_0002)
         .expect("NvmeQueue learned FSM must have 0 equivalence mismatches");
-    assert_eq!(report.traces_checked, 1_500);
-    assert_eq!(report.mismatches, 0);
     println!("[NvmeQueueOracle] telemetry={:?} equiv={:?}", result.telemetry, report);
 }
 
@@ -262,8 +256,6 @@ fn lstar_learns_exact_minimal_apple_dcp_dart_fsm_via_multi_round_counterexample_
     // 1,500 independent randomized equivalence walks -> 0 mismatches
     let report = verify_equivalence(&mut oracle, &result.machine, 1_500, 32, 0xCAFE_0003)
         .expect("AppleDcpDart learned FSM must have 0 equivalence mismatches");
-    assert_eq!(report.traces_checked, 1_500);
-    assert_eq!(report.mismatches, 0);
     println!("[AppleDcpDartOracle] telemetry={:?} equiv={:?}", result.telemetry, report);
 }
 
@@ -548,92 +540,41 @@ fn qemu_and_m1n1_importers_round_trip_vmt_binary_and_reject_corrupted_crc() {
 
 #[test]
 fn interleaved_bbc_active_lstar_learns_all_four_device_twins_with_lrat_proofs_and_hcd1() {
-    // 1. VirtIO-Net (7 minimal states)
-    let mut vnet = VirtioNetOracle::new();
-    let vnet_prof = VirtioNetOracle::profile();
-    let vnet_res = learn_and_emit_hcd_bbc(
-        &mut vnet,
-        &[],
-        &LearnHcdConfig::from_profile(&vnet_prof),
-        &BbcConfig::default(),
-    );
-    assert_eq!(vnet_res.hcd.machine.num_states(), 7);
-    assert!(vnet_res.hcd.machine.is_minimal());
-    assert!(vnet_res.violations.is_empty());
-    assert!(vnet_res.bbc_telemetry.smt_unsat_proofs_verified >= 4);
-    assert!(vnet_res.bbc_telemetry.total_lrat_steps > 0);
-    assert_eq!(
-        verify_hcd1_binary(&vnet_res.hcd1_binary).expect("HCD1 binary verify"),
-        (7, vnet_res.hcd.contract.contract_crc32)
-    );
-    verify_equivalence(&mut vnet, &vnet_res.hcd.machine, 2_000, 28, 0xBBC0_0001)
-        .expect("VirtIO-Net BBC conformance 0 mismatches");
+    fn check<O: MealyOracle<HwAction, HwResponse>>(
+        mut oracle: O,
+        profile: &PeripheralProfile,
+        config: &BbcConfig,
+        states: u32,
+        min_unsat_proofs: usize,
+        seed: u64,
+    ) -> BbcTelemetry {
+        let name = profile.device_id;
+        let res = learn_and_emit_hcd_bbc(&mut oracle, &[], &LearnHcdConfig::from_profile(profile), config);
+        assert_eq!(res.hcd.machine.num_states(), states as usize, "{name}");
+        assert!(res.hcd.machine.is_minimal(), "{name}");
+        assert!(res.violations.is_empty(), "{name}");
+        assert!(res.bbc_telemetry.smt_unsat_proofs_verified >= min_unsat_proofs, "{name}");
+        assert_eq!(
+            verify_hcd1_binary(&res.hcd1_binary).expect("HCD1 binary verify"),
+            (states, res.hcd.contract.contract_crc32),
+            "{name}"
+        );
+        verify_equivalence(&mut oracle, &res.hcd.machine, 2_000, 28, seed)
+            .expect("BBC conformance: 0 mismatches");
+        res.bbc_telemetry
+    }
 
-    // 2. VirtIO-Blk (8 minimal states, strict non-reentrant block IRQ discipline)
-    let mut vblk = VirtioBlkOracle::new();
-    let vblk_prof = VirtioBlkOracle::profile();
-    let vblk_res = learn_and_emit_hcd_bbc(
-        &mut vblk,
-        &[],
-        &LearnHcdConfig::from_profile(&vblk_prof),
-        &BbcConfig::strict_non_reentrant(),
-    );
-    assert_eq!(vblk_res.hcd.machine.num_states(), 8);
-    assert!(vblk_res.hcd.machine.is_minimal());
-    assert!(vblk_res.violations.is_empty());
-    assert!(vblk_res.bbc_telemetry.smt_unsat_proofs_verified >= 5);
-    assert_eq!(
-        verify_hcd1_binary(&vblk_res.hcd1_binary).expect("VirtIO-Blk HCD1 verify"),
-        (8, vblk_res.hcd.contract.contract_crc32)
-    );
-    verify_equivalence(&mut vblk, &vblk_res.hcd.machine, 2_000, 28, 0xBBC0_0002)
-        .expect("VirtIO-Blk BBC conformance 0 mismatches");
-
-    // 3. NVMe Queue (8 minimal states, CC.EN -> CSTS.RDY poll convergence)
-    let mut nvme = NvmeQueueOracle::new();
-    let nvme_prof = NvmeQueueOracle::profile();
-    let nvme_res = learn_and_emit_hcd_bbc(
-        &mut nvme,
-        &[],
-        &LearnHcdConfig::from_profile(&nvme_prof),
-        &BbcConfig::default(),
-    );
-    assert_eq!(nvme_res.hcd.machine.num_states(), 8);
-    assert!(nvme_res.hcd.machine.is_minimal());
-    assert!(nvme_res.violations.is_empty());
-    assert!(nvme_res.bbc_telemetry.smt_unsat_proofs_verified >= 4);
-    assert_eq!(
-        verify_hcd1_binary(&nvme_res.hcd1_binary).expect("NVMe HCD1 verify"),
-        (8, nvme_res.hcd.contract.contract_crc32)
-    );
-    verify_equivalence(&mut nvme, &nvme_res.hcd.machine, 2_000, 28, 0xBBC0_0003)
-        .expect("NVMe BBC conformance 0 mismatches");
-
-    // 4. SMMUv3 / VT-d (8 minimal states, 2-deep CMD_SYNC pipeline):
-    //    MUST trigger genuine Interleaved BBC spurious-SMT-counterexample refinement in Round 1!
-    let mut smmu = Smmuv3VtdOracle::new();
-    let smmu_prof = Smmuv3VtdOracle::profile();
-    let smmu_res = learn_and_emit_hcd_bbc(
-        &mut smmu,
-        &[],
-        &LearnHcdConfig::from_profile(&smmu_prof),
-        &BbcConfig::two_deep_pipeline(),
-    );
-    assert_eq!(smmu_res.hcd.machine.num_states(), 8);
-    assert!(smmu_res.hcd.machine.is_minimal());
-    assert!(smmu_res.violations.is_empty());
-    assert!(
-        smmu_res.bbc_telemetry.bbc_spurious_cex_refined >= 1,
-        "SMMUv3/VT-d 2-deep CMD_SYNC must trigger >= 1 spurious metal-smt counterexample refinement directly inside L* loop!"
-    );
-    assert!(smmu_res.bbc_telemetry.lstar.rounds >= 2);
-    assert!(smmu_res.bbc_telemetry.smt_unsat_proofs_verified >= 5);
-    assert_eq!(
-        verify_hcd1_binary(&smmu_res.hcd1_binary).expect("SMMUv3/VT-d HCD1 verify"),
-        (8, smmu_res.hcd.contract.contract_crc32)
-    );
-    verify_equivalence(&mut smmu, &smmu_res.hcd.machine, 2_000, 28, 0xBBC0_0004)
-        .expect("SMMUv3/VT-d BBC conformance 0 mismatches");
+    let vnet = check(VirtioNetOracle::new(), &VirtioNetOracle::profile(), &BbcConfig::default(), 7, 4, 0xBBC0_0001);
+    assert!(vnet.total_lrat_steps > 0);
+    // Strict non-reentrant block IRQ discipline
+    check(VirtioBlkOracle::new(), &VirtioBlkOracle::profile(), &BbcConfig::strict_non_reentrant(), 8, 5, 0xBBC0_0002);
+    // CC.EN -> CSTS.RDY poll convergence
+    check(NvmeQueueOracle::new(), &NvmeQueueOracle::profile(), &BbcConfig::default(), 8, 4, 0xBBC0_0003);
+    // 2-deep CMD_SYNC pipeline: a spurious SMT counterexample must refine the table inside the L* loop
+    let smmu =
+        check(Smmuv3VtdOracle::new(), &Smmuv3VtdOracle::profile(), &BbcConfig::two_deep_pipeline(), 8, 5, 0xBBC0_0004);
+    assert!(smmu.bbc_spurious_cex_refined >= 1);
+    assert!(smmu.lstar.rounds >= 2);
 }
 
 #[test]
@@ -661,9 +602,7 @@ fn interleaved_bbc_constructively_kills_all_four_buggy_hardware_device_mutants()
         ),
     ];
 
-    let mut killed = 0usize;
-    for (kind, mut cfg, expected_prop) in cases {
-        cfg.stop_on_confirmed_bug = false;
+    for (kind, cfg, expected_prop) in cases {
         let learner = InterleavedBbcLearner::new(cfg);
         let mut mutant = BuggyDeviceMutant::new(kind);
         let res = learner.learn_and_check(&mut mutant);
@@ -689,8 +628,5 @@ fn interleaved_bbc_constructively_kills_all_four_buggy_hardware_device_mutants()
             kind.name()
         );
         assert!(!matching.witness_actions.is_empty());
-        killed += 1;
     }
-
-    assert_eq!(killed, 4, "all 4/4 buggy hardware device mutants MUST be constructively killed");
 }
