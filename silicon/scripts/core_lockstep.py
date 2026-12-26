@@ -41,6 +41,7 @@ CSR_OPS = [n for n in rv64.TABLE if n.startswith("csr")]
 MULDIV = [n for n in BASE if n.startswith(("mul", "div", "rem"))]
 ALU = [n for n in BASE if n not in rv64.LOADS and n not in rv64.STORES and n not in rv64.BRANCHES and n not in ("jal", "jalr")]
 # (name, text in the Verilog, wrong text). Each is a mistake that a printer or a synthesis tool could make.
+ACC_PRIV = "assign acc_priv = (in_walk ? 2'h1 : (data_side ? (((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv) : priv));"
 FAULTS = [
     ("arithmetic shift without sign", "$unsigned($signed(a) >>> shamt)", "(a >> shamt)"),
     ("signed comparison without sign", "($signed(a) < $signed(op_b))", "(a < op_b)"),
@@ -66,17 +67,16 @@ FAULTS = [
      "((csr_no == 12'h3b2) & (~pmp_locked2)) ? csr_new"),
     ("previous mode 2", "((mstatus_new[12:11] == 2'h2) ? (mstatus_new & 64'hffffffffffffe7ff) : mstatus_new)", "mstatus_new"),
     ("instruction with an exception is counted", "(in_trap ? (minstret - 64'h0000000000000001)", "(in_trap ? minstret"),
-    ("goes on in a mode it lacks", "assign unsupported = ((~(satp[63:60] == 4'h0)) & ", "assign unsupported = (1'b0 & "),
     ("sstatus shows all of mstatus", "(csr_no == 12'h100) ? (mstatus & 64'h00000002000de122)", "(csr_no == 12'h100) ? mstatus"),
-    ("memory protection off for instructions", "((permitted & in_ram) ? 3'h1 : 3'h6)", "(in_ram ? 3'h1 : 3'h6)"),
+    ("memory protection off for instructions", "((permitted & in_ram) ? 4'h1 : 4'h6)", "(in_ram ? 4'h1 : 4'h6)"),
     ("memory protection off for stores", "assign store = ((in_exec & is_store) & (permitted & in_ram));", "assign store = ((in_exec & is_store) & in_ram);"),
-    ("right to run is the right to read", "(is_store ? pmp_cfg0[1] : pmp_cfg0[0]) : pmp_cfg0[2]", "(is_store ? pmp_cfg0[1] : pmp_cfg0[0]) : pmp_cfg0[0]"),
-    ("right to write is the right to read", "(is_store ? pmp_cfg0[1] : pmp_cfg0[0])", "pmp_cfg0[0]"),
+    ("right to run is the right to read", "(in_fetch ? pmp_cfg0[2] : ", "(in_fetch ? pmp_cfg0[0] : "),
+    ("right to write is the right to read", "((in_exec & is_store) ? pmp_cfg0[1] : pmp_cfg0[0])", "pmp_cfg0[0]"),
     ("locked entry spares machine mode", "((acc_priv == 2'h3) & ((pmp_cfg0 & 8'h80) == 8'h00))", "(acc_priv == 2'h3)"),
     ("memory without an entry is open to all", "(pmp_first0 == 4'h8) ? (acc_priv == 2'h3)", "(pmp_first0 == 4'h8) ? 1'b1"),
-    ("MPRV ignored", "assign acc_priv = (in_exec ? (((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv) : priv);", "assign acc_priv = priv;"),
-    ("MPRV for instructions too", "assign acc_priv = (in_exec ? (((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv) : priv);",
-     "assign acc_priv = ((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv;"),
+    ("MPRV ignored", ACC_PRIV, "assign acc_priv = (in_walk ? 2'h1 : priv);"),
+    ("MPRV for instructions too", ACC_PRIV,
+     "assign acc_priv = (in_walk ? 2'h1 : (((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv));"),
     ("second word not checked", "(pmp_span[2] | pmp_span[3])) | pmp_ok1)", "(pmp_span[2] | pmp_span[3])) | 1'b1)"),
     ("third word not checked", "((~pmp_span[3]) | pmp_ok2)", "1'b1"),
     ("doubleword in two entries", "(aligned & (size == 3'h7))", "(aligned & 1'b0)"),
@@ -86,7 +86,36 @@ FAULTS = [
     ("entries in the wrong order", "assign pmp_cfg0 = (pmp_match0_0 ? pmpcfg0[7:0] : (pmp_match0_1 ? pmpcfg0[15:8] :",
      "assign pmp_cfg0 = (pmp_match0_1 ? pmpcfg0[15:8] : (pmp_match0_0 ? pmpcfg0[7:0] :"),
     ("address of the access instead of the refused byte", "(~pmp_ok1)) ? pmp_at1 :", "(~pmp_ok1)) ? addr :"),
-    ("refused byte for an aligned access", "assign fault_addr = ((((~in_ram) | aligned) |", "assign fault_addr = (((~in_ram) |"),
+    ("refused byte for an aligned access", "(~in_ram)) | aligned) |", "(~in_ram))) |"),
+    ("translation in machine mode", "satp[63]) & (~(acc_priv == 2'h3)))", "satp[63]) & 1'b1)"),
+    ("no translation for loads and stores", "(in_fetch | (in_exec & (is_load | is_store)))", "in_fetch"),
+    ("address with wrong upper bits accepted", " | (vaddr[63:38] == 26'h3ffffff)));", " | 1'b1));"),
+    ("upper half of the address space refused", " | (vaddr[63:38] == 26'h3ffffff)));", " | 1'b0));"),
+    ("page tables read with the rights of the program", ACC_PRIV, ACC_PRIV.replace("in_walk ? 2'h1", "in_walk ? priv")),
+    ("page tables read without memory protection", "(in_walk ? ((permitted & in_ram) ? 4'h8 : 4'h6)", "(in_walk ? (in_ram ? 4'h8 : 4'h6)"),
+    ("second level with the index of the third", "{(level[1] ? vaddr[29:21] : vaddr[20:12]), 3'h0}", "{vaddr[20:12], 3'h0}"),
+    ("large page without its lower page number", "((pte_leaf & (~(level == 2'h0))) ? vaddr[20:12] : pte[18:10])", "pte[18:10]"),
+    ("huge page without its middle page number", "((pte_leaf & level[1]) ? vaddr[29:21] : pte[27:19])", "pte[27:19]"),
+    ("misaligned large page", "((~(level == 2'h0)) & (~(pte[18:10] == 9'h000)))", "1'b0"),
+    ("misaligned huge page", "(level[1] & (~(pte[27:19] == 9'h000)))", "1'b0"),
+    ("table where a page must be", "(((level == 2'h0) | pte[4]) | pte[6])", "((1'b0 | pte[4]) | pte[6])"),
+    ("table with the bit for user pages", "(((level == 2'h0) | pte[4]) | pte[6])", "((level == 2'h0) | pte[6])"),
+    ("entry that is not valid", "((~pte[0]) | ((~pte[1]) & pte[2]))", "((~pte[1]) & pte[2])"),
+    ("page to write but not to read", "((~pte[0]) | ((~pte[1]) & pte[2]))", "(~pte[0])"),
+    ("reserved bits of an entry", "(~(pte[63:54] == 10'h000))", "1'b0"),
+    ("page never used before", "assign pte_allows = ((pte[6] & ", "assign pte_allows = ((1'b1 & "),
+    ("page never written before", "(pte[2] & pte[7])", "pte[2]"),
+    ("MXR ignored", "(pte[1] | (mstatus[19] & pte[3]))", "pte[1]"),
+    ("right to run a page is the right to read it", "(mstatus[19] & pte[3]))) : pte[3]))", "(mstatus[19] & pte[3]))) : pte[1]))"),
+    ("user program in a page of the system", "((acc_priv == 2'h0) ? pte[4] : ", "((acc_priv == 2'h0) ? 1'b1 : "),
+    ("system reads a user page without SUM", "((~pte[4]) | (data_side & mstatus[18]))", "((~pte[4]) | data_side)"),
+    ("system runs a user page with SUM", "((~pte[4]) | (data_side & mstatus[18]))", "((~pte[4]) | mstatus[18])"),
+    ("access goes on behind the page", "assign crosses = (physical & (addr[12] ^ last[12]));", "assign crosses = 1'b0;"),
+    ("page fault with the cause of an access fault", "assign acc_cause = ((need_walk | in_entry) ?", "assign acc_cause = (1'b0 ?"),
+    ("physical address in mtval", "{(physical ? vaddr[63:12] : fault_addr[63:12]), fault_addr[11:0]}", "fault_addr"),
+    ("load goes on as a fetch after the translation", "(data ? 4'h2 : 4'h0)", "4'h0"),
+    ("address stays translated", "physical <= ((start_walk | in_walk) | in_entry);", "physical <= (physical | ((start_walk | in_walk) | in_entry));"),
+    ("translation counted as an instruction", "assign begins = (in_fetch & (~physical));", "assign begins = in_fetch;"),
 ]
 CORNERS = [0, 1, 2, 7, 8, 31, 32, 63, 64, 0x800, 0x1000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 1 << 63, (1 << 64) - 1]
 
@@ -303,6 +332,60 @@ def pmp_programs() -> list[generate.Program]:
     return programs
 
 
+def page_programs() -> list[generate.Program]:
+    """Page table entries of every kind at every level, for loads, stores and instructions in U- and S-mode. `flags`: all 256 values
+    of the lowest byte. `bits`: a usable entry with one other bit changed, or two, and accesses farther into its page."""
+    data, tables, page = DRAM + 0x4000, DRAM + 0x5000, DRAM + 0x8000
+    ld, add = (lambda rd, slot: rv64.encode("ld", rd=rd, rs1=31, imm=8 * slot)), (lambda rd, rs1, rs2: rv64.encode("add", rd=rd, rs1=rs1, rs2=rs2))
+    write = lambda csr, rs1: rv64.encode("csrrw", rs1=rs1, csr=rv64.CSRS[csr])  # noqa: E731
+    programs = []
+    for level, mode, kind in ((x, m, k) for x in range(3) for m in (0, 1) for k in ("flags", "flags-sum-mxr", "bits", "fetch", "fetch-sum")):
+        rng = random.Random(f"pages {level} {mode} {kind}")
+        good, first, shift = 0xCF | (0 if mode else 0x10), 256 if kind == "bits" else 0, 12 + 9 * level
+        target = page if level == 0 else DRAM
+        words: dict[int, int] = {page: rv64.encode("ecall")}
+
+        def put(address: int, value: int, words: dict[int, int] = words) -> None:
+            words[address], words[address + 4] = value & 0xFFFFFFFF, value >> 32 & 0xFFFFFFFF
+
+        for upper in range(2, level, -1):
+            put(tables + 0x1000 * (2 - upper), (tables + 0x1000 * (3 - upper)) >> 2 | 1)
+        for n in range(256):
+            entry = target >> 2 | n
+            if kind == "bits":
+                entry = target >> 2 | good
+                entry ^= 1 << (54 + n if n < 10 else n) if n < 54 else 1 << rng.randrange(8) | 1 << rng.randrange(64)
+            put(tables + 0x1000 * (2 - level) + 8 * (first + n), entry)
+        status = mode << 11 | (0 if "fetch" in kind else 1 << 17) | (1 << 18 if "sum" in kind else 0) | (1 << 19 if "mxr" in kind else 0)
+        start = (first << shift) - (1 << 39 if level == 2 and first else 0) + page - target
+        constants = [8 << 60 | tables >> 12, (1 << 54) - 1, 0x1F << 56, status, start, 1 << shift, 1 << 12, 1 << 21]
+        for i, value in enumerate(constants):
+            put(data + 8 * i, value)
+        code = [rv64.encode("auipc", rd=30, imm=0), *set_handler(words, 27, 28)]
+        if "fetch" in kind:  # The handler goes on at x18.
+            words[HANDLER] = rv64.encode("jalr", rs1=18)
+        code += [rv64.encode("addi", rd=27, rs1=27, imm=-8), write("mtvec", 27), rv64.encode("lui", rd=31, imm=0x4000), add(31, 31, 30)]
+        code += [ld(1, 0), write("satp", 1), ld(1, 1), write("pmpaddr7", 1), ld(1, 2), write("pmpcfg0", 1)]
+        code += [ld(22, 3), ld(26, 4), ld(25, 5), ld(21, 6), ld(20, 7)]
+        for _ in range(256):
+            if "fetch" in kind:
+                code += [rv64.encode("auipc", rd=18, imm=0), rv64.encode("addi", rd=18, rs1=18, imm=20), write("mepc", 26), write("mstatus", 22),
+                         rv64.encode("mret")]  # fmt: skip
+            else:
+                code += [write("mstatus", 22), rv64.encode("ld", rd=2, rs1=26)]
+            if "flags" in kind:
+                code += [write("mstatus", 22), rv64.encode("sd", rs1=26, rs2=25, imm=8)]
+            if kind == "bits":
+                for step in (21, 20):
+                    code += [add(23, 26, step), write("mstatus", 22), rv64.encode("ld", rd=2, rs1=23)]
+            code.append(add(26, 26, 25))
+        code.append(rv64.encode("wfi"))
+        assert len(code) < (HANDLER - DRAM) // 4
+        words |= {DRAM + 4 * n: word for n, word in enumerate(code)}
+        programs.append(generate.Program(f"page-{'US'[mode]}{level}-{kind}", 8 * len(code), words))
+    return programs
+
+
 def lean_programs() -> bool:
     """Builds the Lean programs. True if the committed Verilog is what the printer prints."""
     OUT.mkdir(parents=True, exist_ok=True)
@@ -340,18 +423,10 @@ def compare(core: str, isa: str, seen: collections.Counter) -> tuple[int, list[s
     steps, errors = 0, []
     for (name, mine, end), (other, theirs, _) in zip(traces(core), traces(isa), strict=True):
         assert name == other
-        # What decides whether the core has the mode: the values at reset, then those of the model.
-        mode = {"priv": 3, "satp": 0, "mstatus": 0xA00001800}
+        mode = {"priv": 3}
         for i, line in enumerate(mine):
-            data = mode["mstatus"] >> 11 & 3 if mode["priv"] == 3 and mode["mstatus"] >> 17 & 1 else mode["priv"]
-            supported = data == 3 or mode["satp"] >> 60 == 0
-            if line.startswith("unsupported "):
-                if supported or i >= len(theirs) or theirs[i].split()[0] != line.split()[1]:
-                    errors.append(f"{name}: {line} | {theirs[i : i + 1]}")
-                seen["unsupported"] += 1
-                break
             steps += 1
-            if not supported or i >= len(theirs) or fields(line) != fields(theirs[i]):
+            if i >= len(theirs) or fields(line) != fields(theirs[i]):
                 errors.append(f"{name}, step {i}:\n  core  {line}\n  model {theirs[i] if i < len(theirs) else '-'}")
                 break
             for field in line.split()[3:]:
@@ -380,7 +455,9 @@ def core_trace(core: Path, path: Path) -> str:
 
 def write_programs(seed: int, count: int) -> Path:
     path = OUT / f"programs-{seed}-{count}.txt"
-    programs = [random_program(seed, n) for n in range(count)] + [corner_program(), *csr_programs(), *pmp_programs()] + generate.directed_programs()
+    # Every third random program is from the test of the ISA model. These use page tables, and all three modes with them.
+    others = (p for p in generate.random_programs(seed, range(5 * count)) if p.name.startswith("isa-"))
+    programs = [next(others) if n % 3 == 0 else random_program(seed, n) for n in range(count)] + [corner_program(), *csr_programs(), *pmp_programs(), *page_programs()] + generate.directed_programs()
     path.write_text("".join(p.text() for p in programs))
     return path
 
@@ -426,7 +503,7 @@ def main() -> int:
     for error in errors[:10]:
         print(error)
     if not args.file:
-        wanted = set(BASE) | set(CSR_OPS) | {"unsupported"} | {f"trap={c}" for c in (0, 1, 2, 3, 5, 7, 8, 9, 11)} | {f"mode {m}" for m in (0, 1, 3)}
+        wanted = set(BASE) | set(CSR_OPS) | {f"trap={c}" for c in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15)} | {f"mode {m}" for m in (0, 1, 3)}
         missing = wanted - set(seen)
         if missing:
             errors.append(f"never happened: {sorted(missing)}")
@@ -436,7 +513,7 @@ def main() -> int:
         record["compared"] = {"programs": sum(1 for _ in traces(theirs.result())), "instructions": steps, "differences": 0}
         args.wasm.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"{'FAIL' if errors else 'PASS'}: {steps} equal steps, {len(errors)} differences, {len(seen)} kinds of steps")
-    print("steps in modes U, S and M: " + ", ".join(str(seen[f"mode {m}"]) for m in (0, 1, 3)) + f"; stopped before address translation: {seen['unsupported']}")
+    print("steps in modes U, S and M: " + ", ".join(str(seen[f"mode {m}"]) for m in (0, 1, 3)))
     return 1 if errors else 0
 
 

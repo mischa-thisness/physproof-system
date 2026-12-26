@@ -36,15 +36,24 @@ inductive Outcome (s : State R M) (st st' : Stage3State) : Prop where
   | halted (h : (core.step s).reg .phase = Phase.halted) (hr : Rel (core.step s) st') (hh : st'.halted = true)
       (hu : st'.uartTx = st.uartTx) (t : tx s = [])
   /-- An exception. The next cycle leads to the handler (`trap_cycle`). -/
-  | trapped (h : Trapped (core.step s) st st') (t : tx s = [])
+  | trapped {st0 : Stage3State} (h : Trapped (core.step s) st0 st') (t : tx s = [])
+      (hu : st0.uartTx = st.uartTx := by rfl) (hp : st0.halted = st.halted := by rfl)
 
-/-- The result of the phase `exec`. -/
+/-- The result of the phase `exec`. For a load or store the translation of its address can come first. -/
 def Result (s : State R M) (st st' : Stage3State) : Support → Prop
-  | .quick   => Outcome s st st'
-  | .mulDiv  => (core.run 66 s).reg .phase = Phase.fetch ∧ Rel (core.run 66 s) st' ∧ sent 66 s = [] ∧
+  | .quick   => ∃ k, k ≤ 7 ∧ sent k s = [] ∧ Outcome (core.run k s) st st'
+  | .mulDiv  => (core.run 66 s).reg .phase = Phase.fetch ∧ (core.run 66 s).reg .physical = 0#1 ∧ Rel (core.run 66 s) st' ∧ sent 66 s = [] ∧
       st'.uartTx = st.uartTx ∧ st'.halted = false
 
 variable {s : State R M}
+
+theorem Outcome.now {st st' : Stage3State} (h : Outcome s st st') : Result s st st' .quick := ⟨0, by decide, rfl, h⟩
+
+theorem Result.went {st st' : Stage3State} (h : Went s (core.step s) st st') (hp : st'.halted = false) :
+    Result s st st' .quick := (Outcome.went h hp).now
+
+theorem Result.trapped {st st' : Stage3State} (h : Trapped (core.step s) st st') (t : tx s = []) :
+    Result s st st' .quick := (Outcome.trapped h t).now
 
 theorem runs_write {st : Stage3State} (h : st.halted = false) (rd : BitVec 5) (v p : BitVec 64) :
     ({ writeReg3 st rd v with pc := p } : Stage3State).halted = false := (halted_writeReg st rd v).trans h
@@ -115,12 +124,12 @@ theorem shamt_eq : val s .shamt =
 /-- The program counter, the word and the operands that the phase `decode` leaves behind. -/
 structure Ready (s : State R M) (st : Stage3State) (w : BitVec 32) : Prop where
   phase : s.reg .phase = Phase.exec
+  phys  : s.reg .physical = 0#1
   runs  : st.halted = false
   rel   : Rel s st
   ir    : s.reg .ir = w
   a     : s.reg .a = readReg3 st (w.extractLsb' 15 5)
   b     : s.reg .b = readReg3 st (w.extractLsb' 20 5)
-  direct : Direct st
 
 variable {st : Stage3State} {w : BitVec 32}
 
@@ -151,26 +160,30 @@ theorem alu_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr 
   compute_result h hp hr f (by rcases hk with rfl | rfl <;> decide) rfl (by
     rw [result_eq h f (by rcases hk with rfl | rfl <;> decide), f.lui, f.auipc, f.jal, f.jalr, f.immW, f.regW, f.load, hv]; rcases hk with rfl | rfl <;> rfl)
 
-/-- Closes `Flags` or `unsupported` goals. -/
+/-- Closes goals about a wire that depends on the instruction word. -/
 macro "wire_simp" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| (rw [val_eq]; simp [wire, oneOf, Expr.eval, Ref.val, op_val, f3_val, f7_val, rd_val,
       or_one, one_or, $ls,*]))
 
 theorem runs_illegal (r : Ready s st w) (f : Flags s .illegal) : Runs s st (.base (.illegal w)) := by
-  obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  obtain ⟨h, _, hp, hr, rfl, ha, hb⟩ := r
   exact .trapped (trapped_system h hr f (.inr (.inr ⟨rfl, rfl, rfl⟩))) (tx_nil h f (by decide))
 
 theorem muldiv_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr : Rel s st) (f : Flags s .mulDiv)
     {f3 : BitVec 3} {w : Bool} (g : Fields s f3 w) (hw : w = true → f3 ≠ 1#3 ∧ f3 ≠ 2#3 ∧ f3 ≠ 3#3) {v : BitVec 64}
     (hv : MulDiv.model f3 w (s.reg .a) (s.reg .b) = v) :
     Result s st { writeReg3 st ((s.reg .ir).extractLsb' 7 5) v with pc := st.pc + 4#64 } .mulDiv := by
-  obtain ⟨_, h1, h2, h3⟩ := muldiv_run h hr f g hw rfl
+  obtain ⟨h0, h1, h2, h3⟩ := muldiv_run h hr f g hw rfl
   rw [hv] at h2
-  exact ⟨h1, h2, h3, writeReg3_uart _ _ _, runs_write hp _ _ _⟩
+  have h65 := h0 65 (by decide) (by decide)
+  have h4 : (core.run 66 s).reg .physical = 0#1 := by
+    rw [run_add 65 1] at h1 ⊢
+    exact phys_fetch (by rw [h65]; decide) (by rw [h65]; decide) h1
+  exact ⟨h1, h4, h2, h3, writeReg3_uart _ _ _, runs_write hp _ _ _⟩
 
 theorem exec_reg (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0110011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
-  obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  obtain ⟨h, _, hp, hr, rfl, ha, hb⟩ := r
   obtain ⟨n1, n2, n3, n4, n5, n6⟩ := not_system hop (by decide)
   unfold decodeStage3 decode
   simp only [hop, n1, n2, n3, n5, BitVec.reduceBEq, Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
@@ -203,7 +216,7 @@ theorem exec_reg (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0110011#7) : Ru
 
 theorem exec_imm (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0010011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
-  obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  obtain ⟨h, _, hp, hr, rfl, ha, hb⟩ := r
   obtain ⟨n1, n2, n3, n4, n5, n6⟩ := not_system hop (by decide)
   unfold decodeStage3 decode
   simp only [hop, n1, n2, n3, n5, BitVec.reduceBEq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -267,7 +280,7 @@ theorem aluw_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (hr
 
 theorem exec_immW (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0011011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
-  obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  obtain ⟨h, _, hp, hr, rfl, ha, hb⟩ := r
   obtain ⟨n1, n2, n3, n4, n5, n6⟩ := not_system hop (by decide)
   unfold decodeStage3
   simp only [hop, n5, BitVec.reduceBEq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -304,7 +317,7 @@ theorem exec_immW (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0011011#7) : R
 
 theorem exec_regW (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0111011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
-  obtain ⟨h, hp, hr, rfl, ha, hb⟩ := r
+  obtain ⟨h, _, hp, hr, rfl, ha, hb⟩ := r
   obtain ⟨n1, n2, n3, n4, n5, n6⟩ := not_system hop (by decide)
   unfold decodeStage3
   simp only [hop, n5, BitVec.reduceBEq, Bool.false_and, Bool.false_eq_true, ↓reduceIte]

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the operating system boots on the processor)
+- **Address translation in `Core64` (`silicon/PhysProofSoC/{Core64Walk,Core64Mmu,Core64Access}.lean` and the other `Core64*.lean`, 2026-12-26):**
+  - The core translates addresses with Sv39 page tables: pages of 4 KB, 2 MB and 1 GB, `SUM`, `MXR`, accessed and dirty bits, `MPRV`, and memory protection for the page tables too. It reads the tables again for every access and keeps no translations.
+  - `core64_correct` no longer has a second case in which the core stops early: for every program and every number `n` of instructions, the core has the state of the model after `n` steps within `75 * n` cycles. The type `Stopped`, `supported` and the phase `unsupported` are gone.
+  - In the tests a translated address takes 3, 5 or 7 cycles more, for the three page sizes from large to small. The proof gives at most 75 cycles for any instruction. `core_muldiv` still gives the exact time of a multiplication or division: 68 cycles, plus the translation of its own address. The operands have no influence on it.
+  - With Yosys 0.33 the core grows from about 16,500 to 18,300 LUT4 of an ECP5. It has not run on an FPGA.
+- **The kernel on the circuit (`integration/PhysProofSystem/CoreBoot.lean`, 2026-12-26):** `baseline_boots` and `superopt_boots`. If the memory of the core holds the Stage-3 kernel with its two test programs and otherwise zeros, and the registers `x1` to `x31` are 0, the core sends the expected text after a reset, stops at `wfi` and stays there, and the protected memory still holds its mark. A reset does not set the memory or these registers to 0 by itself. In the tests the longer kernel needs 353 instructions and 1,625 cycles. The theorems are about these images; there are still no interrupts.
+- **`silicon/scripts/core_lockstep.py` (2026-12-26):** a third of the random programs use page tables. 30 new programs try all 256 values of the lowest byte of a page table entry at every level, for loads, stores and instructions in user and supervisor mode, and entries with single wrong bits. `--faults` plants 67 mistakes, 29 of them in address translation, and the test finds each one. One of them was missed at first, a page of 1 GB without its middle page number, which is why the new programs exist.
+
 ### Added (the processor has user mode and memory protection)
 - **Modes and PMP in `Core64` (`silicon/PhysProofSoC/{Core64Unit,Core64Pmp}.lean` and the other `Core64*.lean`, 2026-12-26):**
   - The core runs in machine, supervisor and user mode, and checks every fetch, load and store against the eight PMP entries, with locks and `mstatus.MPRV`, as `stepStage3` does. `mtval` has the address of the first refused byte.

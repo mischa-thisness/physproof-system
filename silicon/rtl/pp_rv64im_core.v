@@ -1,16 +1,17 @@
-// RV64IM processor with three modes, memory protection, exceptions, 64 KB of memory and a transmit-only UART.
+// RV64IM processor with three modes, address translation, memory protection, exceptions, 64 KB of memory and a transmit-only UART.
 // Printed from PhysProofSoC.Core64.core (Lean). Do not edit.
 module pp_rv64im_core (
     input  wire clk,
     input  wire rst,
-    output wire [2:0] phase_o,
+    output wire [3:0] phase_o,
+    output wire begins_o,
     output wire [63:0] pc_o,
     output wire [3:0] cause_o,
     output wire [63:0] tval_o,
     output wire uart_valid,
     output wire [7:0] uart_byte
 );
-    reg  [2:0] phase;
+    reg  [3:0] phase;
     reg  [63:0] pc;
     reg  [31:0] ir;
     reg  [63:0] a;
@@ -27,6 +28,10 @@ module pp_rv64im_core (
     reg  [7:0] q6;
     reg  [7:0] q7;
     reg  [2:0] load_off;
+    reg  physical;
+    reg  [55:0] pa;
+    reg  [1:0] level;
+    reg  data;
     reg  [3:0] cause;
     reg  [63:0] tval;
     reg  [1:0] priv;
@@ -69,9 +74,19 @@ module pp_rv64im_core (
     wire in_mem;
     wire in_mul_div;
     wire in_trap;
-    wire unsupported;
+    wire in_walk;
+    wire in_entry;
     wire begins;
     wire late;
+    wire data_side;
+    wire [63:0] vaddr;
+    wire need_walk;
+    wire start_walk;
+    wire [63:0] pte;
+    wire pte_leaf;
+    wire pte_allows;
+    wire pte_fault;
+    wire crosses;
     wire [63:0] addr;
     wire [63:0] last;
     wire [2:0] size;
@@ -158,6 +173,8 @@ module pp_rv64im_core (
     wire aligned;
     wire permitted;
     wire [63:0] fault_addr;
+    wire [63:0] fault_va;
+    wire [3:0] acc_cause;
     wire [15:0] row0;
     wire [15:0] row1;
     wire [15:0] row2;
@@ -174,7 +191,6 @@ module pp_rv64im_core (
     wire [2:0] lane5;
     wire [2:0] lane6;
     wire [2:0] lane7;
-    wire [2:0] off;
     wire [7:0] rbyte0;
     wire [7:0] rbyte1;
     wire [7:0] rbyte2;
@@ -284,20 +300,30 @@ module pp_rv64im_core (
     wire uart_we;
     wire [7:0] uart_data;
 
-    assign in_fetch = (phase == 3'h0);
-    assign in_exec = (phase == 3'h2);
-    assign in_mem = (phase == 3'h3);
-    assign in_mul_div = (phase == 3'h4);
-    assign in_trap = (phase == 3'h6);
-    assign unsupported = ((~(satp[63:60] == 4'h0)) & (~((((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv) == 2'h3)));
-    assign begins = (in_fetch & (~unsupported));
+    assign in_fetch = (phase == 4'h0);
+    assign in_exec = (phase == 4'h2);
+    assign in_mem = (phase == 4'h3);
+    assign in_mul_div = (phase == 4'h4);
+    assign in_trap = (phase == 4'h6);
+    assign in_walk = (phase == 4'h7);
+    assign in_entry = (phase == 4'h8);
+    assign begins = (in_fetch & (~physical));
     assign late = (in_mem | md_done);
-    assign addr = (in_exec ? (a + (is_store ? imm_sx : imm_ix)) : pc);
+    assign data_side = (in_exec | ((in_walk | in_entry) & data));
+    assign vaddr = (data_side ? (a + (is_store ? imm_sx : imm_ix)) : pc);
+    assign need_walk = ((((in_fetch | (in_exec & (is_load | is_store))) & (~physical)) & satp[63]) & (~(acc_priv == 2'h3)));
+    assign start_walk = (need_walk & ((vaddr[63:38] == 26'h0000000) | (vaddr[63:38] == 26'h3ffffff)));
+    assign pte = {{{{{{{rbyte7, rbyte6}, rbyte5}, rbyte4}, rbyte3}, rbyte2}, rbyte1}, rbyte0};
+    assign pte_leaf = (pte[1] | pte[3]);
+    assign pte_allows = ((pte[6] & (data_side ? (is_store ? (pte[2] & pte[7]) : (pte[1] | (mstatus[19] & pte[3]))) : pte[3])) & ((acc_priv == 2'h0) ? pte[4] : ((~pte[4]) | (data_side & mstatus[18]))));
+    assign pte_fault = ((((~pte[0]) | ((~pte[1]) & pte[2])) | (~(pte[63:54] == 10'h000))) | (pte_leaf ? (((~pte_allows) | ((~(level == 2'h0)) & (~(pte[18:10] == 9'h000)))) | (level[1] & (~(pte[27:19] == 9'h000)))) : ((((level == 2'h0) | pte[4]) | pte[6]) | pte[7])));
+    assign crosses = (physical & (addr[12] ^ last[12]));
+    assign addr = (physical ? {8'd0, pa} : vaddr);
     assign last = (addr + {61'd0, size});
-    assign size = (in_exec ? {{(f3[0] & f3[1]), f3[1]}, (f3[0] | f3[1])} : 3'h3);
+    assign size = (in_walk ? 3'h7 : (in_exec ? {{(f3[0] & f3[1]), f3[1]}, (f3[0] | f3[1])} : 3'h3));
     assign in_ram = ((addr[63:16] == 48'h000000008000) & (last[63:16] == 48'h000000008000));
     assign is_uart = (addr[63:3] == 61'h0000000002000000);
-    assign acc_priv = (in_exec ? (((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv) : priv);
+    assign acc_priv = (in_walk ? 2'h1 : (data_side ? (((priv == 2'h3) & mstatus[17]) ? mstatus[12:11] : priv) : priv));
     assign pmp_span = ({1'd0, size} + {2'h0, addr[1:0]});
     assign pmp_at0 = {(addr[63:2] + 62'h0000000000000000), 2'h0};
     assign pmp_at1 = {(addr[63:2] + 62'h0000000000000001), 2'h0};
@@ -372,12 +398,14 @@ module pp_rv64im_core (
     assign pmp_cfg0 = (pmp_match0_0 ? pmpcfg0[7:0] : (pmp_match0_1 ? pmpcfg0[15:8] : (pmp_match0_2 ? pmpcfg0[23:16] : (pmp_match0_3 ? pmpcfg0[31:24] : (pmp_match0_4 ? pmpcfg0[39:32] : (pmp_match0_5 ? pmpcfg0[47:40] : (pmp_match0_6 ? pmpcfg0[55:48] : (pmp_match0_7 ? pmpcfg0[63:56] : 8'h00))))))));
     assign pmp_cfg1 = (pmp_match1_0 ? pmpcfg0[7:0] : (pmp_match1_1 ? pmpcfg0[15:8] : (pmp_match1_2 ? pmpcfg0[23:16] : (pmp_match1_3 ? pmpcfg0[31:24] : (pmp_match1_4 ? pmpcfg0[39:32] : (pmp_match1_5 ? pmpcfg0[47:40] : (pmp_match1_6 ? pmpcfg0[55:48] : (pmp_match1_7 ? pmpcfg0[63:56] : 8'h00))))))));
     assign pmp_cfg2 = (pmp_match2_0 ? pmpcfg0[7:0] : (pmp_match2_1 ? pmpcfg0[15:8] : (pmp_match2_2 ? pmpcfg0[23:16] : (pmp_match2_3 ? pmpcfg0[31:24] : (pmp_match2_4 ? pmpcfg0[39:32] : (pmp_match2_5 ? pmpcfg0[47:40] : (pmp_match2_6 ? pmpcfg0[55:48] : (pmp_match2_7 ? pmpcfg0[63:56] : 8'h00))))))));
-    assign pmp_ok0 = ((pmp_first0 == 4'h8) ? (acc_priv == 2'h3) : (((acc_priv == 2'h3) & ((pmp_cfg0 & 8'h80) == 8'h00)) | (in_exec ? (is_store ? pmp_cfg0[1] : pmp_cfg0[0]) : pmp_cfg0[2])));
-    assign pmp_ok1 = ((pmp_first1 == 4'h8) ? (acc_priv == 2'h3) : (((acc_priv == 2'h3) & ((pmp_cfg1 & 8'h80) == 8'h00)) | (in_exec ? (is_store ? pmp_cfg1[1] : pmp_cfg1[0]) : pmp_cfg1[2])));
-    assign pmp_ok2 = ((pmp_first2 == 4'h8) ? (acc_priv == 2'h3) : (((acc_priv == 2'h3) & ((pmp_cfg2 & 8'h80) == 8'h00)) | (in_exec ? (is_store ? pmp_cfg2[1] : pmp_cfg2[0]) : pmp_cfg2[2])));
+    assign pmp_ok0 = ((pmp_first0 == 4'h8) ? (acc_priv == 2'h3) : (((acc_priv == 2'h3) & ((pmp_cfg0 & 8'h80) == 8'h00)) | (in_fetch ? pmp_cfg0[2] : ((in_exec & is_store) ? pmp_cfg0[1] : pmp_cfg0[0]))));
+    assign pmp_ok1 = ((pmp_first1 == 4'h8) ? (acc_priv == 2'h3) : (((acc_priv == 2'h3) & ((pmp_cfg1 & 8'h80) == 8'h00)) | (in_fetch ? pmp_cfg1[2] : ((in_exec & is_store) ? pmp_cfg1[1] : pmp_cfg1[0]))));
+    assign pmp_ok2 = ((pmp_first2 == 4'h8) ? (acc_priv == 2'h3) : (((acc_priv == 2'h3) & ((pmp_cfg2 & 8'h80) == 8'h00)) | (in_fetch ? pmp_cfg2[2] : ((in_exec & is_store) ? pmp_cfg2[1] : pmp_cfg2[0]))));
     assign aligned = ((addr[2:0] & size) == 3'h0);
-    assign permitted = (((pmp_ok0 & ((~(pmp_span[2] | pmp_span[3])) | pmp_ok1)) & ((~pmp_span[3]) | pmp_ok2)) & (~((aligned & (size == 3'h7)) & (~(pmp_first0 == pmp_first1)))));
-    assign fault_addr = ((((~in_ram) | aligned) | (~pmp_ok0)) ? addr : (((pmp_span[2] | pmp_span[3]) & (~pmp_ok1)) ? pmp_at1 : ((pmp_span[3] & (~pmp_ok2)) ? pmp_at2 : addr)));
+    assign permitted = ((((pmp_ok0 & ((~(pmp_span[2] | pmp_span[3])) | pmp_ok1)) & ((~pmp_span[3]) | pmp_ok2)) & (~((aligned & (size == 3'h7)) & (~(pmp_first0 == pmp_first1))))) & (~(crosses | need_walk)));
+    assign fault_addr = (((((crosses | need_walk) | (~in_ram)) | aligned) | (~pmp_ok0)) ? addr : (((pmp_span[2] | pmp_span[3]) & (~pmp_ok1)) ? pmp_at1 : ((pmp_span[3] & (~pmp_ok2)) ? pmp_at2 : addr)));
+    assign fault_va = {(physical ? vaddr[63:12] : fault_addr[63:12]), fault_addr[11:0]};
+    assign acc_cause = ((need_walk | in_entry) ? {{2'h3, (data_side & is_store)}, data_side} : ((crosses & pmp_ok0) ? {{2'h1, is_store}, 1'h0} : (data_side ? {{2'h1, is_store}, 1'h1} : 4'h1)));
     assign row0 = (addr[15:0] + 16'h0007);
     assign row1 = (addr[15:0] + 16'h0006);
     assign row2 = (addr[15:0] + 16'h0005);
@@ -394,15 +422,14 @@ module pp_rv64im_core (
     assign lane5 = (3'h5 - addr[2:0]);
     assign lane6 = (3'h6 - addr[2:0]);
     assign lane7 = (3'h7 - addr[2:0]);
-    assign off = (in_mem ? load_off : pc[2:0]);
-    assign rbyte0 = (off[2] ? (off[1] ? (off[0] ? q7 : q6) : (off[0] ? q5 : q4)) : (off[1] ? (off[0] ? q3 : q2) : (off[0] ? q1 : q0)));
-    assign rbyte1 = (off[2] ? (off[1] ? (off[0] ? q0 : q7) : (off[0] ? q6 : q5)) : (off[1] ? (off[0] ? q4 : q3) : (off[0] ? q2 : q1)));
-    assign rbyte2 = (off[2] ? (off[1] ? (off[0] ? q1 : q0) : (off[0] ? q7 : q6)) : (off[1] ? (off[0] ? q5 : q4) : (off[0] ? q3 : q2)));
-    assign rbyte3 = (off[2] ? (off[1] ? (off[0] ? q2 : q1) : (off[0] ? q0 : q7)) : (off[1] ? (off[0] ? q6 : q5) : (off[0] ? q4 : q3)));
-    assign rbyte4 = (off[2] ? (off[1] ? (off[0] ? q3 : q2) : (off[0] ? q1 : q0)) : (off[1] ? (off[0] ? q7 : q6) : (off[0] ? q5 : q4)));
-    assign rbyte5 = (off[2] ? (off[1] ? (off[0] ? q4 : q3) : (off[0] ? q2 : q1)) : (off[1] ? (off[0] ? q0 : q7) : (off[0] ? q6 : q5)));
-    assign rbyte6 = (off[2] ? (off[1] ? (off[0] ? q5 : q4) : (off[0] ? q3 : q2)) : (off[1] ? (off[0] ? q1 : q0) : (off[0] ? q7 : q6)));
-    assign rbyte7 = (off[2] ? (off[1] ? (off[0] ? q6 : q5) : (off[0] ? q4 : q3)) : (off[1] ? (off[0] ? q2 : q1) : (off[0] ? q0 : q7)));
+    assign rbyte0 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q7 : q6) : (load_off[0] ? q5 : q4)) : (load_off[1] ? (load_off[0] ? q3 : q2) : (load_off[0] ? q1 : q0)));
+    assign rbyte1 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q0 : q7) : (load_off[0] ? q6 : q5)) : (load_off[1] ? (load_off[0] ? q4 : q3) : (load_off[0] ? q2 : q1)));
+    assign rbyte2 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q1 : q0) : (load_off[0] ? q7 : q6)) : (load_off[1] ? (load_off[0] ? q5 : q4) : (load_off[0] ? q3 : q2)));
+    assign rbyte3 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q2 : q1) : (load_off[0] ? q0 : q7)) : (load_off[1] ? (load_off[0] ? q6 : q5) : (load_off[0] ? q4 : q3)));
+    assign rbyte4 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q3 : q2) : (load_off[0] ? q1 : q0)) : (load_off[1] ? (load_off[0] ? q7 : q6) : (load_off[0] ? q5 : q4)));
+    assign rbyte5 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q4 : q3) : (load_off[0] ? q2 : q1)) : (load_off[1] ? (load_off[0] ? q0 : q7) : (load_off[0] ? q6 : q5)));
+    assign rbyte6 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q5 : q4) : (load_off[0] ? q3 : q2)) : (load_off[1] ? (load_off[0] ? q1 : q0) : (load_off[0] ? q7 : q6)));
+    assign rbyte7 = (load_off[2] ? (load_off[1] ? (load_off[0] ? q6 : q5) : (load_off[0] ? q4 : q3)) : (load_off[1] ? (load_off[0] ? q2 : q1) : (load_off[0] ? q0 : q7)));
     assign op = ir[6:0];
     assign f3 = ir[14:12];
     assign f7 = ir[31:25];
@@ -497,7 +524,7 @@ module pp_rv64im_core (
     assign store = ((in_exec & is_store) & (permitted & in_ram));
     assign half = {rbyte1, rbyte0};
     assign word = {{{rbyte3, rbyte2}, rbyte1}, rbyte0};
-    assign loaded = (f3[2] ? (f3[1] ? (f3[0] ? {{{{{{{rbyte7, rbyte6}, rbyte5}, rbyte4}, rbyte3}, rbyte2}, rbyte1}, rbyte0} : {32'd0, word}) : (f3[0] ? {48'd0, half} : {56'd0, rbyte0})) : (f3[1] ? (f3[0] ? {{{{{{{rbyte7, rbyte6}, rbyte5}, rbyte4}, rbyte3}, rbyte2}, rbyte1}, rbyte0} : {{32{word[31]}}, word}) : (f3[0] ? {{48{half[15]}}, half} : {{56{rbyte0[7]}}, rbyte0})));
+    assign loaded = (f3[2] ? (f3[1] ? (f3[0] ? pte : {32'd0, word}) : (f3[0] ? {48'd0, half} : {56'd0, rbyte0})) : (f3[1] ? (f3[0] ? pte : {{32{word[31]}}, word}) : (f3[0] ? {{48{half[15]}}, half} : {{56{rbyte0[7]}}, rbyte0})));
     assign trap = ((((illegal | is_ecall) | is_ebreak) | misaligned) | mem_fault);
     assign result = (in_mem ? loaded : (in_mul_div ? md_val : (is_csr ? csr_rd : (is_lui ? imm_ux : (is_auipc ? (pc + imm_ux) : ((is_jal | is_jalr) ? pc4 : ((is_imm_w | is_reg_w) ? alu_wx : (is_load ? ((addr[2:0] == 3'h5) ? 64'h0000000000000060 : 64'h0000000000000000) : alu))))))));
     assign write_rd = ((~(rd == 5'h00)) & (late | ((in_exec & (~trap)) & (((((((((is_lui | is_auipc) | is_jal) | is_jalr) | is_imm) | is_reg) | is_imm_w) | is_reg_w) | load_uart) | is_csr))));
@@ -505,6 +532,7 @@ module pp_rv64im_core (
     assign uart_data = b[7:0];
 
     assign phase_o = phase;
+    assign begins_o = begins;
     assign pc_o = pc;
     assign cause_o = cause;
     assign tval_o = tval;
@@ -513,7 +541,7 @@ module pp_rv64im_core (
 
     always @(posedge clk) begin
         if (rst) begin
-            phase <= 3'h0;
+            phase <= 4'h0;
             pc <= 64'h0000000080000000;
             ir <= 32'h00000000;
             a <= 64'h0000000000000000;
@@ -530,6 +558,10 @@ module pp_rv64im_core (
             q6 <= 8'h00;
             q7 <= 8'h00;
             load_off <= 3'h0;
+            physical <= 1'h0;
+            pa <= 56'h00000000000000;
+            level <= 2'h0;
+            data <= 1'h0;
             cause <= 4'h0;
             tval <= 64'h0000000000000000;
             priv <= 2'h3;
@@ -559,11 +591,11 @@ module pp_rv64im_core (
             mcycle <= 64'h0000000000000000;
             minstret <= 64'h0000000000000000;
         end else begin
-            phase <= (in_fetch ? (unsupported ? 3'h7 : ((permitted & in_ram) ? 3'h1 : 3'h6)) : ((phase == 3'h1) ? 3'h2 : (in_exec ? (trap ? 3'h6 : (is_wfi ? 3'h5 : (start_load ? 3'h3 : (md_start ? 3'h4 : 3'h0)))) : ((late | in_trap) ? 3'h0 : phase))));
+            phase <= (start_walk ? 4'h7 : (in_fetch ? ((permitted & in_ram) ? 4'h1 : 4'h6) : (in_walk ? ((permitted & in_ram) ? 4'h8 : 4'h6) : (in_entry ? (pte_fault ? 4'h6 : (pte_leaf ? (data ? 4'h2 : 4'h0) : 4'h7)) : ((phase == 4'h1) ? 4'h2 : (in_exec ? (trap ? 4'h6 : (is_wfi ? 4'h5 : (start_load ? 4'h3 : (md_start ? 4'h4 : 4'h0)))) : ((late | in_trap) ? 4'h0 : phase)))))));
             pc <= (late ? pc4 : (in_trap ? (mtvec & 64'hfffffffffffffffc) : ((in_exec & (~((trap | start_load) | md_start))) ? npc : pc)));
-            ir <= ((phase == 3'h1) ? word : ir);
-            a <= ((phase == 3'h1) ? ((word[19:15] == 5'h00) ? 64'h0000000000000000 : regs[word[19:15]]) : (md_start ? (md_neg_a ? (64'h0000000000000000 - md_a) : md_a) : (in_mul_div ? (f3[2] ? {a[62:0], md_fits} : {md_sum[0], a[63:1]}) : a)));
-            b <= ((phase == 3'h1) ? ((word[24:20] == 5'h00) ? 64'h0000000000000000 : regs[word[24:20]]) : (md_start ? (md_neg_b ? (64'h0000000000000000 - md_b) : md_b) : b));
+            ir <= ((phase == 4'h1) ? word : ir);
+            a <= ((phase == 4'h1) ? ((word[19:15] == 5'h00) ? 64'h0000000000000000 : regs[word[19:15]]) : (md_start ? (md_neg_a ? (64'h0000000000000000 - md_a) : md_a) : (in_mul_div ? (f3[2] ? {a[62:0], md_fits} : {md_sum[0], a[63:1]}) : a)));
+            b <= ((phase == 4'h1) ? ((word[24:20] == 5'h00) ? 64'h0000000000000000 : regs[word[24:20]]) : (md_start ? (md_neg_b ? (64'h0000000000000000 - md_b) : md_b) : b));
             hi <= (in_mul_div ? (f3[2] ? (md_fits ? md_diff[63:0] : md_rest[63:0]) : md_sum[64:1]) : 64'h0000000000000000);
             cnt <= (in_mul_div ? (cnt - 7'h01) : 7'h40);
             neg <= (in_exec ? md_neg : neg);
@@ -576,8 +608,12 @@ module pp_rv64im_core (
             q6 <= bank6[row6[15:3]];
             q7 <= bank7[row7[15:3]];
             load_off <= addr[2:0];
-            cause <= (in_fetch ? 4'h1 : (in_exec ? (is_ecall ? ((priv == 2'h0) ? 4'h8 : ((priv == 2'h1) ? 4'h9 : 4'hb)) : (is_ebreak ? 4'h3 : (illegal ? 4'h2 : (jump ? 4'h0 : (is_load ? 4'h5 : 4'h7))))) : cause));
-            tval <= (in_fetch ? pc : (in_exec ? ((is_ecall | is_ebreak) ? 64'h0000000000000000 : (illegal ? {32'd0, ir} : (jump ? target : fault_addr))) : tval));
+            physical <= ((start_walk | in_walk) | in_entry);
+            pa <= (in_entry ? {{{pte[53:28], ((pte_leaf & level[1]) ? vaddr[29:21] : pte[27:19])}, ((pte_leaf & (~(level == 2'h0))) ? vaddr[20:12] : pte[18:10])}, (pte_leaf ? vaddr[11:0] : {(level[1] ? vaddr[29:21] : vaddr[20:12]), 3'h0})} : {{satp[43:0], vaddr[38:30]}, 3'h0});
+            level <= (in_entry ? (level - 2'h1) : (in_walk ? level : 2'h2));
+            data <= data_side;
+            cause <= (in_exec ? (is_ecall ? ((priv == 2'h0) ? 4'h8 : ((priv == 2'h1) ? 4'h9 : 4'hb)) : (is_ebreak ? 4'h3 : (illegal ? 4'h2 : (jump ? 4'h0 : acc_cause)))) : acc_cause);
+            tval <= (in_exec ? ((is_ecall | is_ebreak) ? 64'h0000000000000000 : (illegal ? {32'd0, ir} : (jump ? target : fault_va))) : vaddr);
             priv <= (in_trap ? 2'h3 : ((in_exec & is_mret) ? mstatus[12:11] : ((in_exec & is_sret) ? (mstatus[8] ? 2'h1 : 2'h0) : priv)));
             mstatus <= (begins ? mstatus : (in_trap ? (((mstatus & 64'hffffffffffffe777) | ({62'd0, priv} << 4'hb)) | ((mstatus & 64'h0000000000000008) << 3'h4)) : (csr_we ? (((csr_no == 12'h300) | (csr_no == 12'h100)) ? ((mstatus_new[12:11] == 2'h2) ? (mstatus_new & 64'hffffffffffffe7ff) : mstatus_new) : mstatus) : ((in_exec & returns) ? (is_mret ? ((mstatus[12:11] == 2'h3) ? (((mstatus & 64'hffffffffffffe777) | 64'h0000000000000080) | ((mstatus & 64'h0000000000000080) >> 3'h4)) : ((((mstatus & 64'hffffffffffffe777) | 64'h0000000000000080) | ((mstatus & 64'h0000000000000080) >> 3'h4)) & 64'hfffffffffffdffff)) : (((mstatus & 64'hfffffffffffdfedd) | 64'h0000000000000020) | ((mstatus & 64'h0000000000000020) >> 3'h4))) : mstatus))));
             mtvec <= (begins ? mtvec : (in_trap ? mtvec : (csr_we ? ((csr_no == 12'h305) ? (csr_new[1] ? ((csr_new & 64'hfffffffffffffffc) | (mtvec & 64'h0000000000000003)) : csr_new) : mtvec) : ((in_exec & returns) ? mtvec : mtvec))));

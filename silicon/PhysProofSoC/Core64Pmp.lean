@@ -90,7 +90,7 @@ theorem pmpMatch_eq (hr : Rel s st) (k : Fin 3) (i : Fin 8) : val s (.pmpMatch k
   · unfold napotMatch; dsimp only
     cases addrOf st i &&& 0x001FFFFFFFFFFFFF#64 == 0x001FFFFFFFFFFFFF#64
     · simp
-    · simp only [↓reduceIte, beq_self_eq_true]; exact one_or _
+    · simp only [↓reduceIte]; exact one_or _
 
 /-! ### One word -/
 
@@ -159,8 +159,8 @@ theorem pmpAllow8_view (p : BitVec 2) (a : BitVec 64) (m : BitVec 8) : pmpAllow8
 /-- The bit that the access needs. -/
 structure Wants (s : State R M) (p : BitVec 2) (m : BitVec 8) : Prop where
   priv : val s .accPriv = p
-  mask : ∀ c : BitVec 8, (if val s .inExec = 1#1 then (if val s .isStore = 1#1 then c.extractLsb' 1 1 else c.extractLsb' 0 1)
-    else c.extractLsb' 2 1) = BitVec.ofBool (c &&& m == m)
+  mask : ∀ c : BitVec 8, (if val s .inFetch = 1#1 then c.extractLsb' 2 1 else
+    if val s .inExec &&& val s .isStore = 1#1 then c.extractLsb' 1 1 else c.extractLsb' 0 1) = BitVec.ofBool (c &&& m == m)
 
 theorem pmpOk_eq (hr : Rel s st) {p : BitVec 2} {m : BitVec 8} (hw : Wants s p m) (k : Fin 3) :
     val s (.pmpOk k) = BitVec.ofBool (pmpAllow8 st p (unitAt (val s .addr) k.val) m) := by
@@ -172,8 +172,9 @@ theorem pmpOk_eq (hr : Rel s st) {p : BitVec 2} {m : BitVec 8} (hw : Wants s p m
   rw [val_eq]
   change (if BitVec.ofBool (val s (.pmpFirst k) == 8#4) = 1#1 then BitVec.ofBool (val s .accPriv == PRIV_M) else
     (BitVec.ofBool (val s .accPriv == PRIV_M) &&& BitVec.ofBool (val s (.pmpCfg k) &&& PMP_L == 0#8)) |||
-      (if val s .inExec = 1#1 then (if val s .isStore = 1#1 then (val s (.pmpCfg k)).extractLsb' 1 1 else
-        (val s (.pmpCfg k)).extractLsb' 0 1) else (val s (.pmpCfg k)).extractLsb' 2 1)) = _
+      (if val s .inFetch = 1#1 then (val s (.pmpCfg k)).extractLsb' 2 1 else
+        if val s .inExec &&& val s .isStore = 1#1 then (val s (.pmpCfg k)).extractLsb' 1 1 else
+        (val s (.pmpCfg k)).extractLsb' 0 1)) = _
   rw [hm, hw.priv, BitVec.ofBool_and_ofBool, BitVec.ofBool_or_ofBool, hf, hc]
   have hcfg (i : Fin 8) : (Expr.bits (re (.csr .pmpcfg0)) (8 * i.val) 8 : E 8).eval s (core.settle s) = cfgOf st i := by
     change (s.reg (.csr .pmpcfg0)).extractLsb' _ 8 = _; rw [hr.csr]; rfl
@@ -266,7 +267,7 @@ theorem or_not (a b : Bool) : ~~~BitVec.ofBool (!a) ||| BitVec.ofBool b = BitVec
 theorem ne_seven {n : BitVec 3} : n.toNat ≠ 7 → (n == 7#3) = false := by revert n; decide
 
 /-- **`permitted`** is the answer of the model for all bytes of the access. -/
-theorem permitted_eq (hr : Rel s st) {p : BitVec 2} {m : BitVec 8} (hw : Wants s p m) {a : BitVec 64} {n : BitVec 3}
+theorem permitted_eq (hr : Rel s st) (hx : val s .crosses = 0#1) (hy : val s .needWalk = 0#1) {p : BitVec 2} {m : BitVec 8} (hw : Wants s p m) {a : BitVec 64} {n : BitVec 3}
     (ha : val s .addr = a) (hn : val s .size = n) (hs : n.toNat = 0 ∨ n.toNat = 1 ∨ n.toNat = 3 ∨ n.toNat = 7) :
     val s .permitted = BitVec.ofBool (pmpAllow8Range st p a (n.toNat + 1) m) := by
   obtain ⟨b0, b1, b3, b7⟩ := bytes_units (f := fun x => pmpAllow8 st p x m) (fun x => pmpAllow8_unit st p x m) a
@@ -280,10 +281,10 @@ theorem permitted_eq (hr : Rel s st) {p : BitVec 2} {m : BitVec 8} (hw : Wants s
     change val s (.pmpOk 0) &&& (~~~wire.second.eval s (core.settle s) ||| val s (.pmpOk 1)) &&&
       (~~~wire.third.eval s (core.settle s) ||| val s (.pmpOk 2)) &&&
       ~~~(val s .aligned &&& BitVec.ofBool (val s .size == 7#3) &&&
-        ~~~BitVec.ofBool (val s (.pmpFirst 0) == val s (.pmpFirst 1))) = _
-    rw [second_eq ha hn, third_eq ha hn, aligned_eq ha hn, hc, hn, pmpOk_eq hr hw, pmpOk_eq hr hw, pmpOk_eq hr hw, ha,
+        ~~~BitVec.ofBool (val s (.pmpFirst 0) == val s (.pmpFirst 1))) &&& ~~~(val s .crosses ||| val s .needWalk) = _
+    rw [hx, hy, show ~~~(0#1 ||| 0#1) = BitVec.ofBool true from rfl, second_eq ha hn, third_eq ha hn, aligned_eq ha hn, hc, hn, pmpOk_eq hr hw, pmpOk_eq hr hw, pmpOk_eq hr hw, ha,
       or_not, or_not]
-    simp only [not_bool, BitVec.ofBool_and_ofBool]; rfl
+    simp only [not_bool, BitVec.ofBool_and_ofBool, Bool.and_true]; rfl
   rw [hu]
   rcases hs with h | h | h | h
   · rw [ne_seven (by omega), h, ← b0]; simp [pmpAllow8Range]
@@ -294,13 +295,13 @@ theorem permitted_eq (hr : Rel s st) {p : BitVec 2} {m : BitVec 8} (hw : Wants s
     rw [← b7, Bool.and_true, ← splits_units]; rfl
 
 theorem faultAddr_view : val s .faultAddr =
-    if ~~~val s .inRam ||| val s .aligned ||| ~~~val s (.pmpOk 0) = 1#1 then val s .addr else
+    if val s .crosses ||| val s .needWalk ||| ~~~val s .inRam ||| val s .aligned ||| ~~~val s (.pmpOk 0) = 1#1 then val s .addr else
     if wire.second.eval s (core.settle s) &&& ~~~val s (.pmpOk 1) = 1#1 then val s (.pmpAt 1) else
     if wire.third.eval s (core.settle s) &&& ~~~val s (.pmpOk 2) = 1#1 then val s (.pmpAt 2) else val s .addr := by
   rw [val_eq]; simp only [wire, Expr.eval, Ref.val, val]; congr
 
 /-- **`faultAddr`** is `mtval` for an access that the entries refuse, and the address of the access otherwise. -/
-theorem faultAddr_eq (hr : Rel s st) {p : BitVec 2} {m : BitVec 8} (hw : Wants s p m) {a : BitVec 64} {n : BitVec 3}
+theorem faultAddr_eq (hr : Rel s st) (hx : val s .crosses = 0#1) (hy : val s .needWalk = 0#1) {p : BitVec 2} {m : BitVec 8} (hw : Wants s p m) {a : BitVec 64} {n : BitVec 3}
     (ha : val s .addr = a) (hn : val s .size = n) (hs : n.toNat = 0 ∨ n.toNat = 1 ∨ n.toNat = 3 ∨ n.toNat = 7) :
     val s .faultAddr = accessFaultAddr (pmpAllow8 st p · m) a a (n.toNat + 1) := by
   have hin : val s .inRam = BitVec.ofBool (inDramRange a (n.toNat + 1)) := by
@@ -309,7 +310,7 @@ theorem faultAddr_eq (hr : Rel s st) {p : BitVec 2} {m : BitVec 8} (hw : Wants s
       if (a &&& BitVec.ofNat 64 n.toNat == 0#64 || !inDramRange a (n.toNat + 1)) = true then a else
         unitsFault (pmpAllow8 st p · m) a n.toNat := by
     rw [← fault_units (f := fun x => pmpAllow8 st p x m) (fun x => pmpAllow8_unit st p x m) a hs]; rfl
-  rw [fu, faultAddr_view]
+  rw [fu, faultAddr_view, hx, hy, show 0#1 ||| 0#1 = BitVec.ofBool false from rfl]
   rw [second_eq ha hn, third_eq ha hn, aligned_eq ha hn, hin, pmpOk_eq hr hw, pmpOk_eq hr hw, pmpOk_eq hr hw, pmpAt_eq,
     pmpAt_eq, ha]
   simp only [not_bool, BitVec.ofBool_and_ofBool, BitVec.ofBool_or_ofBool, ofBool_ite, unitsFault]

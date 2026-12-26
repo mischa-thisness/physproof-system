@@ -332,7 +332,7 @@ theorem control_cycle (h : s.reg .phase = Phase.exec) {k : Kind} (f : Flags s k)
   have hm := start0 h f (by rcases hk with rfl | rfl | rfl <;> decide)
   refine ⟨?_, exec_pc h ht hsl hm, hj, by rw [store_eq h, hs, BitVec.zero_and],
     tx_nil h f (by rcases hk with rfl | rfl | rfl <;> decide), ?_⟩
-  · rw [exec_phase h, ht, hsl, hm, f.wfi]; rcases hk with rfl | rfl | rfl <;> rfl
+  · rw [exec_phase h (f.stays h (by rcases hk with rfl | rfl | rfl <;> decide)), ht, hsl, hm, f.wfi]; rcases hk with rfl | rfl | rfl <;> rfl
   · rw [writeRd_eq h f ht, f.lui, f.auipc, f.jal, f.jalr, f.imm, f.reg, f.immW, f.regW, loadUart_eq, hl]
     rcases hk with rfl | rfl | rfl <;> simp
 
@@ -361,7 +361,7 @@ theorem went_csr (h : s.reg .phase = Phase.exec) (hr : Rel s st) (f : Flags s .c
       val s .csrRd else _) = _
     rw [(phase_exec h).2.2, (exec_not_late h).1, f.csr, csrRd_eq hr.csr hn]; rfl
   obtain ⟨w1, w2, w3, w4, _⟩ := writeCsr3_rest (st := writeReg3 st rd (readCsr3 st csr)) csr v
-  refine ⟨h1, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, ?_⟩
+  refine ⟨h, h1, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, ?_⟩
   · rw [h2, npc_all, hret, h3, hr.pc]; rfl
   · have : (core.step s).mem .regs r = (writeReg3 st rd (readCsr3 st csr)).regs r := by
       rw [step_regs, h6, hrd, hres, writeReg3_regs, hr.regs r hr0]
@@ -407,7 +407,7 @@ theorem went_mret (h : s.reg .phase = Phase.exec) (hr : Rel s st) (f : Flags s .
   have hwe : val s .csrWe = 0#1 := by rw [csrWe_eq, f.csr]; simp
   have hm : val s .isMret = 1#1 := f.mret
   have ms := hr.csr .mstatus
-  refine ⟨h1, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, ?_⟩
+  refine ⟨h, h1, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, ?_⟩
   · rw [h2, npc_all, hret, hm, hr.csr]; rfl
   · rw [step_regs, h6, hr.regs r hr0]; simp
   · rw [step_ram_same h4, hr.ram a ha]
@@ -438,7 +438,7 @@ theorem went_sret (h : s.reg .phase = Phase.exec) (hr : Rel s st) (f : Flags s .
   have hm : val s .isMret = 0#1 := f.mret
   have hs : val s .isSret = 1#1 := f.sret
   have ms := hr.csr .mstatus
-  refine ⟨h1, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, ?_⟩
+  refine ⟨h, h1, ⟨?_, fun r hr0 => ?_, fun a ha => ?_, fun c => ?_, ?_⟩, ?_⟩
   · rw [h2, npc_all, hret, hm, hr.csr .sepc]; rfl
   · rw [step_regs, h6, hr.regs r hr0]; simp
   · rw [step_ram_same h4, hr.ram a ha]

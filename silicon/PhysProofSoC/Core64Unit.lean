@@ -26,7 +26,7 @@ theorem unitAt_bit (a : BitVec 64) {i : Nat} (h : 2 ≤ i) : (unitAt a 0).getLsb
     unfold unitAt; rw [show BitVec.ofNat 62 0 = 0#62 from rfl, BitVec.add_zero]
   rw [e, BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
   have h1 : ¬ i < 2 := by omega
-  simp only [h1, ↓reduceIte, decide_false, Bool.cond_false]
+  simp only [h1, ↓reduceIte]
   by_cases h2 : i - 2 < 62
   · simp only [h2, decide_true, Bool.true_and]; rw [show 2 + (i - 2) = i from by omega]
   · simp only [h2, decide_false, Bool.false_and]

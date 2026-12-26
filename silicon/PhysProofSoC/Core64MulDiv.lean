@@ -138,7 +138,7 @@ theorem muldiv_start (h : s.reg .phase = Phase.exec) (hr : Rel s st) (f : Flags 
     rw [hdec]; rfl
   refine ⟨⟨?_, hd, (exec_pc_stay h (.inr (.inr hm))).trans hr.pc, hir, g.next hir, ?_, ?_, ?_, ?_⟩,
     tx_nil h f (by decide)⟩
-  · rw [exec_phase h, ht, f.wfi, hsl, hm]; rfl
+  · rw [exec_phase h (f.stays h (by decide)), ht, f.wfi, hsl, hm]; rfl
   · change (if val s .inMulDiv = 1#1 then _ else 64#7) = _
     rw [(exec_not_late h).1]; rfl
   · change (if val s .inExec = 1#1 then val s .mdNeg else _) = _
@@ -171,9 +171,7 @@ theorem muldiv_round {ir : BitVec 32} {k : Nat} (h : Rounds s st ir f3 w a b k) 
     change (if BitVec.ofBool (s.reg .phase == Phase.decode) = 1#1 then _ else s.reg .ir) = _
     rw [hdec]; rfl
   refine ⟨⟨?_, data_same h.data (quiet_idle p0 p1 pt) i1 i2, i4.trans h.pc, hir.trans h.ir, h.fields.next hir, ?_, ?_, ?_, ?_⟩, i3⟩
-  · change (if val s .inFetch = 1#1 then _ else if BitVec.ofBool (s.reg .phase == Phase.decode) = 1#1 then _ else
-      if val s .inExec = 1#1 then _ else if val s .late ||| val s .inTrap = 1#1 then _ else s.reg .phase) = _
-    rw [p0, hdec, p1, hl, pt, h.phase]; rfl
+  · rw [idle_phase p0 p1 (by rw [h.phase]; decide), hdec, hl, pt, h.phase]; rfl
   · change (if val s .inMulDiv = 1#1 then s.reg .cnt - 1#7 else _) = _
     rw [p3, h.cnt]
     apply BitVec.eq_of_toNat_eq
@@ -219,7 +217,7 @@ theorem muldiv_finish {ir : BitVec 32} (h : Rounds s st ir f3 w a b 64) {rd : Bi
       tx s = [] := by
   obtain ⟨p0, p1, p2, p3⟩ := phase_mulDiv h.phase
   refine last_cycle p0 p1 (by rw [late_eq, p2, p3, h.cnt]; rfl)
-    (by rw [inTrap_eq, h.phase]; rfl) (by rw [h.phase]; decide) h.data h.pc (by rw [val_eq]; change (s.reg .ir).extractLsb' 7 5 = _; rw [h.ir, hrd]) ?_
+    (by rw [inTrap_eq, h.phase]; rfl) (by rw [h.phase]; decide) (by rw [h.phase]; decide) h.data h.pc (by rw [val_eq]; change (s.reg .ir).extractLsb' 7 5 = _; rw [h.ir, hrd]) ?_
   rw [← h.pair]
   have hsel : val s .mdSel = if fromLo f3 then s.reg .a else s.reg .hi := by
     rw [val_eq]
