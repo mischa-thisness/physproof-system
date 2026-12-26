@@ -51,22 +51,7 @@ private theorem p61_bv64_toNat : P61_BV64.toNat = P61 := by
   decide
 
 private theorem and_p61_toNat (v : BitVec 64) : (v &&& P61_BV64).toNat = v.toNat % 2 ^ 61 := by
-  have hEq : v &&& P61_BV64 = BitVec.ofNat 64 (v.toNat % 2 ^ 61) := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    rw [BitVec.getLsbD_and, BitVec.getLsbD_ofNat]
-    have hlt64 : v.toNat % 2 ^ 61 < 2 ^ 64 := Nat.lt_trans (Nat.mod_lt _ (by decide)) (by decide)
-    rw [Nat.testBit_mod_two_pow]
-    have hvbit : v.getLsbD i = v.toNat.testBit i := by
-      rw [BitVec.getLsbD_eq_getElem hi, BitVec.getElem_eq_testBit_toNat]
-    have hm : P61_BV64.getLsbD i = decide (i < 61) := by
-      rw [BitVec.getLsbD_eq_getElem hi, BitVec.getElem_eq_testBit_toNat, p61_bv64_toNat, p61_val]
-      exact Nat.testBit_two_pow_sub_one 61 i
-    rw [hvbit, hm]
-    by_cases hlt : i < 61 <;> simp [hlt, hi]
-  rw [hEq, BitVec.toNat_ofNat]
-  have : v.toNat % 2 ^ 61 < 2 ^ 64 := Nat.lt_trans (Nat.mod_lt _ (by decide)) (by decide)
-  exact Nat.mod_eq_of_lt this
+  rw [BitVec.toNat_and, p61_bv64_toNat, p61_val, Nat.and_two_pow_sub_one_eq_mod]
 
 private theorem mersenne_fold_mod (n : Nat) :
     (n % 2 ^ 61 + n / 2 ^ 61) % P61 = n % P61 := by

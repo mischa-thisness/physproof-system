@@ -56,6 +56,13 @@ private theorem bv1_eq_bit1OfBool (x : BitVec 128) (h1 : x &&& widthMask 1 = x) 
   have hm : widthMask 1 = 1#128 := by decide
   rw [hm] at h1
   unfold bit1OfBool
+  have h1k (k : Nat) : (1#128 : BitVec 128).getLsbD (k + 1) = false := by
+    simp only [BitVec.getLsbD]
+    have h1val : (1#128 : BitVec 128).toNat = 1 := rfl
+    rw [h1val]
+    apply testBit_eq_false_of_lt
+    have : 2 ^ 1 ≤ 2 ^ (k + 1) := Nat.pow_le_pow_right (by omega) (by omega)
+    omega
   cases hx : x.getLsbD 0
   · simp only [Bool.false_eq_true, ↓reduceIte]
     apply BitVec.eq_of_getLsbD_eq
@@ -64,13 +71,6 @@ private theorem bv1_eq_bit1OfBool (x : BitVec 128) (h1 : x &&& widthMask 1 = x) 
     cases i with
     | zero => rw [hx]; rfl
     | succ k =>
-      have h1k : (1#128 : BitVec 128).getLsbD (k + 1) = false := by
-        simp only [BitVec.getLsbD]
-        have h1val : (1#128 : BitVec 128).toNat = 1 := rfl
-        rw [h1val]
-        apply testBit_eq_false_of_lt
-        have : 2 ^ 1 ≤ 2 ^ (k + 1) := Nat.pow_le_pow_right (by omega) (by omega)
-        omega
       rw [h1k, Bool.and_false]
   · simp only [↓reduceIte]
     apply BitVec.eq_of_getLsbD_eq
@@ -79,13 +79,6 @@ private theorem bv1_eq_bit1OfBool (x : BitVec 128) (h1 : x &&& widthMask 1 = x) 
     cases i with
     | zero => rw [hx]; rfl
     | succ k =>
-      have h1k : (1#128 : BitVec 128).getLsbD (k + 1) = false := by
-        simp only [BitVec.getLsbD]
-        have h1val : (1#128 : BitVec 128).toNat = 1 := rfl
-        rw [h1val]
-        apply testBit_eq_false_of_lt
-        have : 2 ^ 1 ≤ 2 ^ (k + 1) := Nat.pow_le_pow_right (by omega) (by omega)
-        omega
       rw [h1k, Bool.and_false]
 
 private theorem bv2_eq_3_iff (x : BitVec 128) (h2 : x &&& widthMask 2 = x) :

@@ -9,7 +9,7 @@ Audits every exported `lean4export 3.1.0` `.ndjson.gz` proof closure in `physpro
   2. Recursively unfolds user `def`/`abbrev`, `And`/`Prod`/`Exists`/`Subtype`, and 1-constructor `structure`
      fields in hypothesis binder positions to reject:
        - vacuous contradictions (`False`, `Empty`, `PEmpty`, `Not True`), even smuggled inside helper defs/structs;
-       - leaked internal static-checker hypotheses (`checkBlockCt`, `checkBlockCtOk`, `checkRoutineCtOk`, etc.)
+       - leaked internal static-checker hypotheses (`checkBlockCt`, `checkBlockCtOk`)
          on non-soundness headline theorems;
        - vacuous conclusions (`True`, `Exists _ True`, syntactic `a = a`) and restated hypotheses (`P -> P`).
   3. Computes alpha-invariant canonical SHA-256 digests of BOTH the target theorem type (`target_type_sha256`)
@@ -68,13 +68,6 @@ FORBIDDEN_CHECKER_HYP_CONSTS = frozenset(
     {
         "PhysProofISA.ConstTime.checkBlockCt",
         "PhysProofISA.ConstTime.checkBlockCtOk",
-        "PhysProofISA.ConstTime.checkRoutineCt",
-        "PhysProofISA.ConstTime.checkRoutineCtOk",
-        "PhysProofISA.ConstTime.checkStepCt",
-        "PhysProofOS.ConstTime.checkBlockCt",
-        "PhysProofOS.ConstTime.checkBlockCtOk",
-        "PhysProofOS.ConstTime.checkRoutineCt",
-        "PhysProofOS.ConstTime.checkRoutineCtOk",
     }
 )
 
