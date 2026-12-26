@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,9 @@ def main() -> None:
             cwd=folder, check=True)  # fmt: skip
     wasm = out.read_bytes()
     clang = subprocess.run(["clang++-18", "--version"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    # clang runs Binaryen's wasm-opt if it is installed.
+    has_optimizer = shutil.which("wasm-opt")
+    optimizer = subprocess.run(["wasm-opt", "--version"], stdout=subprocess.PIPE, text=True).stdout.strip() if has_optimizer else None
     record = {
         "verilog": str(RTL.relative_to(SILICON.parent)),
         "verilog_sha256": hashlib.sha256(RTL.read_bytes()).hexdigest(),
@@ -56,6 +60,7 @@ def main() -> None:
         "wasm_bytes": len(wasm),
         "yosys": f"yowasp-yosys {YOWASP}",
         "clang": clang.splitlines()[0],
+        "wasm_opt": optimizer,
     }
     out.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"{out}: {len(wasm)} bytes")

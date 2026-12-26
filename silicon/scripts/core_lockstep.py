@@ -4,7 +4,8 @@
     python3 silicon/scripts/core_lockstep.py [--seed N] [--programs N]     random programs and the fixed ones
     python3 silicon/scripts/core_lockstep.py --file PROGRAMS               programs in the format of scripts/lockstep/README.md
     python3 silicon/scripts/core_lockstep.py --faults                      does the test find known faults in the Verilog?
-    python3 silicon/scripts/core_lockstep.py --wasm FILE                   the WebAssembly version from core_wasm.py
+    python3 silicon/scripts/core_lockstep.py --wasm FILE                   the WebAssembly version from core_wasm.py;
+                                                                           a pass is recorded in the .json file next to it
 
 The theorem about the core (`PhysProofSoC.Core64Correct`) is about its Lean source. It says nothing about the printer and the
 tools behind it, and this test does: it checks that the committed Verilog is the printed one, builds it with Verilator and
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import json
 import os
 import random
 import subprocess
@@ -243,6 +245,10 @@ def main() -> int:
         if missing:
             errors.append(f"never happened: {sorted(missing)}")
             print(errors[-1])
+    if args.wasm and not errors and args.wasm.with_suffix(".json").exists():
+        record = json.loads(args.wasm.with_suffix(".json").read_text())
+        record["compared"] = {"programs": sum(1 for _ in traces(theirs.result())), "instructions": steps, "differences": 0}
+        args.wasm.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"{'FAIL' if errors else 'PASS'}: {steps} equal steps, {len(errors)} differences, {len(seen)} kinds of steps")
     return 1 if errors else 0
 
