@@ -10,8 +10,9 @@ What this does not say:
 
 * The theorem is about the Lean description of the circuit. The Verilog is printed from it by `Module.verilog`, which is not
   verified; `silicon/scripts/core_lockstep.py` tests the result on programs.
-* The processor runs only in M-mode without PMP. A program can leave that state with the control registers. The processor then
-  stops before the next instruction (`supported`), and the theorem says nothing about what the model does after that.
+* The processor has the three modes M, S and U and the memory protection of the model, but no address translation. If a
+  program turns translation on for itself or for its data, the processor stops before the next instruction (`supported`), and
+  the theorem says nothing about what the model does after that.
 * The model has no interrupts, and its counters count instructions, so the processor has the same.
 * Nothing is said about time below the level of a clock cycle, or about a chip. None has been made.
 -/
@@ -55,27 +56,44 @@ theorem fetch_inRam (h : s.reg .phase = Phase.fetch) : val s .inRam = BitVec.ofB
 theorem no_trap_phase (h : s.reg .phase ≠ Phase.trap) : val s .inTrap = 0#1 := by
   rw [inTrap_eq, beq_eq_false_iff_ne.mpr h]; rfl
 
-/-- The processor implements the mode of `st`, see `Plain`. -/
+/-- The processor implements the mode of `st`, see `Direct`. -/
 def supported (st : Stage3State) : Bool :=
-  st.privMode == PRIV_M && st.pmpcfg0 == 0#64 && !st.mstatus.getLsbD 17
+  satpMode st.satp == SATP_MODE_BARE || effectivePriv st.privMode st.mstatus == PRIV_M
 
-theorem supported_iff : supported st = true ↔ Plain st := by
-  simp only [supported, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true']
-  exact ⟨fun h => ⟨h.1.1, h.1.2, h.2⟩, fun h => ⟨⟨h.priv, h.pmp⟩, h.mprv⟩⟩
+theorem supported_iff : supported st = true ↔ Direct st := by
+  simp only [supported, Bool.or_eq_true, beq_iff_eq]; exact Iff.rfl
 
 theorem unsupported_eq (hr : Rel s st) : val s .unsupported = BitVec.ofBool (!supported st) := by
   rw [val_eq]
-  change ~~~BitVec.ofBool (s.reg .priv == PRIV_M) ||| ~~~BitVec.ofBool (s.reg (.csr .pmpcfg0) == 0#64) |||
-    (s.reg (.csr .mstatus)).extractLsb' 17 1 = _
-  rw [hr.priv, hr.csr, hr.csr, bit_eq, not_bool, not_bool, BitVec.ofBool_or_ofBool, BitVec.ofBool_or_ofBool]
-  simp only [supported, Bool.not_and, Bool.not_not]; rfl
+  change ~~~BitVec.ofBool ((s.reg (.csr .satp)).extractLsb' 60 4 == 0#4) &&&
+    ~~~BitVec.ofBool (wire.dataPriv.eval s (core.settle s) == PRIV_M) = _
+  rw [hr.csr, dataPriv_eq hr, not_bool, not_bool, BitVec.ofBool_and_ofBool, ← Bool.not_or]; rfl
+
+/-- The instruction can be fetched: PMP allows it and it lies in the memory. -/
+def fetchable (st : Stage3State) : Bool :=
+  pmpAllow8Range st st.privMode st.pc 4 (accessToPmpMask .exec) && inDramRange st.pc 4
+
+theorem fetch_permitted (h : s.reg .phase = Phase.fetch) (hr : Rel s st) :
+    val s .permitted &&& val s .inRam = BitVec.ofBool (fetchable st) := by
+  have p2 := (phase_fetch h).2.1
+  have hw : Wants s st.privMode (accessToPmpMask .exec) := by
+    constructor
+    · rw [val_eq]; change (if val s .inExec = 1#1 then _ else s.reg .priv) = _; rw [p2]; exact hr.priv
+    · intro c
+      rw [p2]
+      change c.extractLsb' 2 1 = _
+      revert c; decide
+  have hs : val s .size = 3#3 := by
+    rw [val_eq]; change (if val s .inExec = 1#1 then _ else 3#3) = _; rw [p2]; rfl
+  rw [fetch_inRam h, permitted_eq hr hw ((fetch_addr h).trans hr.pc) hs (by decide), hr.pc, BitVec.ofBool_and_ofBool]
+  rfl
 
 theorem fetch_phase (h : s.reg .phase = Phase.fetch) (hr : Rel s st) : (core.step s).reg .phase =
-    if supported st then (if inDramRange st.pc 4 then Phase.decode else Phase.trap) else Phase.unsupported := by
+    if supported st then (if fetchable st then Phase.decode else Phase.trap) else Phase.unsupported := by
   change (if val s .inFetch = 1#1 then (if val s .unsupported = 1#1 then Phase.unsupported else
-    if val s .inRam = 1#1 then Phase.decode else Phase.trap) else _) = _
-  rw [(phase_fetch h).1, fetch_inRam h, unsupported_eq hr, hr.pc]
-  cases supported st <;> cases inDramRange st.pc 4 <;> rfl
+    if val s .permitted &&& val s .inRam = 1#1 then Phase.decode else Phase.trap) else _) = _
+  rw [(phase_fetch h).1, fetch_permitted h hr, unsupported_eq hr]
+  cases supported st <;> cases fetchable st <;> rfl
 
 /-- The model with the counters of one more step. -/
 abbrev counted (st : Stage3State) : Stage3State := { st with mcycle := st.mcycle + 1 }
@@ -108,7 +126,7 @@ theorem fetch_rel (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs : support
       else s.reg .priv) = _
     rw [pt, p2, BitVec.zero_and, BitVec.zero_and]; exact hr.priv
 
-/-- In a mode that the processor lacks it stops before the instruction. -/
+/-- With address translation, which the processor lacks, it stops before the instruction. -/
 theorem fetch_unsupported (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs : supported st = false) :
     (core.step s).reg .phase = Phase.unsupported ∧ Rel (core.step s) st ∧ tx s = [] := by
   obtain ⟨p1, p2, p3⟩ := phase_fetch h
@@ -122,7 +140,7 @@ theorem fetch_unsupported (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs :
   exact ⟨by rw [fetch_phase h hr, hs]; rfl, (data_same hr.data q i1 i2).rel (i4.trans hr.pc), i3⟩
 
 theorem fetch_fault (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs : supported st = true)
-    (hd : inDramRange st.pc 4 = false) :
+    (hd : fetchable st = false) :
     Trapped (core.step s) (counted st) (trap3 (counted st) CAUSE_FETCH_FAULT st.pc) := by
   obtain ⟨p1, _, _⟩ := phase_fetch h
   refine ⟨by rw [fetch_phase h hr, hs, hd]; rfl, (fetch_rel h hr hs).1, ?_⟩
@@ -133,7 +151,7 @@ theorem fetch_fault (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs : suppo
   rw [h1, h2]; rfl
 
 theorem fetched_word (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs : supported st = true)
-    (hd : inDramRange st.pc 4 = true) : val (core.step s) .word = readU32 st.mem st.pc := by
+    (hd : fetchable st = true) : val (core.step s) .word = readU32 st.mem st.pc := by
   have h' : (core.step s).reg .phase = Phase.decode := by rw [fetch_phase h hr, hs, hd]; rfl
   obtain ⟨p1, p2, p3⟩ := phase_fetch h
   have hpc := (idle p2 (not_late p3 (by rw [h]; decide)) (no_trap_phase (by rw [h]; decide))).2.2.2
@@ -142,6 +160,7 @@ theorem fetched_word (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs : supp
       rw [val_eq]
       change (if val (core.step s) .inMem = 1#1 then _ else ((core.step s).reg .pc).extractLsb' 0 3) = _
       rw [(phase_decode h').2.2, hpc, hr.pc]; rfl)
+  replace hd := (Bool.and_eq_true _ _ ▸ hd : _ ∧ _).2
   rw [inDramRange_eq (n := 3) (by decide), Bool.and_eq_true] at hd
   have hm (k : Fin 8) (hk : k.val ≤ 3) : val (core.step s) (.rbyte k) = st.mem (st.pc + BitVec.ofNat 64 k.val) := by
     rw [hb k]; exact hr.ram _ (inDram_between (by decide) hk hd.1 hd.2)
@@ -154,7 +173,7 @@ theorem fetched_word (h : s.reg .phase = Phase.fetch) (hr : Rel s st) (hs : supp
 
 /-- After fetch and decode the word and its operands are in place. -/
 theorem ready_of_fetch (h : s.reg .phase = Phase.fetch) (hs : supported st = true) (hh : st.halted = false) (hr : Rel s st)
-    (hd : inDramRange st.pc 4 = true) :
+    (hd : fetchable st = true) :
     Ready (core.step (core.step s)) (counted st) (readU32 st.mem st.pc) ∧ tx s = [] ∧ tx (core.step s) = [] := by
   have h' : (core.step s).reg .phase = Phase.decode := by rw [fetch_phase h hr, hs, hd]; rfl
   have hw := fetched_word h hr hs hd
@@ -172,7 +191,7 @@ theorem ready_of_fetch (h : s.reg .phase = Phase.fetch) (hs : supported st = tru
     cases hz : (val s1 .word).extractLsb' lo 5 == 0#5
     · exact hr'.regs _ (beq_eq_false_iff_ne.mp hz)
     · rfl
-  refine ⟨⟨?_, hh, rel_idle q1 q2 q3 qt hr', ?_, ?_, ?_, ⟨hp.priv, hp.pmp, hp.mprv⟩⟩, t, (idle q2 q3 qt).2.2.1⟩
+  refine ⟨⟨?_, hh, rel_idle q1 q2 q3 qt hr', ?_, ?_, ?_, hp⟩, t, (idle q2 q3 qt).2.2.1⟩
   · change (if val s1 .inFetch = 1#1 then _ else
       if BitVec.ofBool (s1.reg .phase == Phase.decode) = 1#1 then Phase.exec else _) = _
     rw [q1, hdec]; rfl
@@ -198,27 +217,35 @@ structure Sync (s : State R M) (st : Stage3State) : Prop where
 inductive Stopped (s' : State R M) (st st' : Stage3State) : Prop where
   /-- After `wfi`. The model has halted, too. -/
   | halted (h : s'.reg .phase = Phase.halted) (hr : Rel s' st') (hh : st'.halted = true) (hu : st'.uartTx = st.uartTx)
-  /-- Before an instruction in a mode that the processor lacks. -/
+  /-- Before an instruction with address translation, which the processor lacks. -/
   | unsupported (h : s'.reg .phase = Phase.unsupported) (hr : Rel s' st) (hi : supported st = false)
 
-theorem counted_plain (hp : Plain st) : Plain (counted st) := ⟨hp.priv, hp.pmp, hp.mprv⟩
-
-theorem step_eq (hp : Plain st) (hh : st.halted = false) (hd : inDramRange st.pc 4 = true) :
+theorem step_eq (hp : Direct st) (hh : st.halted = false) (hd : fetchable st = true) :
     stepStage3 st = s3ExecBody (counted st) (counted st) (readU32 st.mem st.pc)
-      (decodeStage3 (readU32 st.mem st.pc)) :=
-  stepStage3_eq_execBody st _ st.pc _ hh (counted_plain hp).bumpWalk
-    ((counted_plain hp).translate _ _ (n := 3) (by decide)) hd rfl
+      (decodeStage3 (readU32 st.mem st.pc)) := by
+  rw [fetchable, Bool.and_eq_true] at hd
+  have hp' : Direct (counted st) := hp
+  refine stepStage3_eq_execBody st _ st.pc _ hh hp'.bumpWalk ?_ hd.2 rfl
+  rw [translate_direct hp'.priv]
+  change (if pmpAllow8Range st st.privMode st.pc 4 (accessToPmpMask .exec) = true then _ else _) = _
+  rw [hd.1]; rfl
 
-theorem step_fault (hp : Plain st) (hh : st.halted = false) (hd : inDramRange st.pc 4 = false) :
+theorem step_fault (hp : Direct st) (hh : st.halted = false) (hd : fetchable st = false) :
     stepStage3 st = trap3 (counted st) CAUSE_FETCH_FAULT st.pc := by
-  have hp' := counted_plain hp
+  have hp' : Direct (counted st) := hp
   have hs : st.stopped = false := hh
+  have ht := translate_direct hp'.priv st.pc 4 .exec
+  change _ = if pmpAllow8Range st st.privMode st.pc 4 (accessToPmpMask .exec) = true then _ else _ at ht
   unfold stepStage3
-  simp only [hs, hp'.bumpWalk, hp'.translate st.pc .exec (n := 3) (by decide), hd, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_false]
+  simp only [hs, hp'.bumpWalk, ht, Bool.false_eq_true, ↓reduceIte]
+  unfold fetchable at hd
+  cases hx : pmpAllow8Range st st.privMode st.pc 4 (accessToPmpMask .exec)
+  · rfl
+  · rw [hx, Bool.true_and] at hd
+    simp only [hd, ↓reduceIte, Bool.not_false]
 
 /-- The result of the phase `exec` after a fetch. -/
-theorem exec_of_fetch (h : Sync s st) (hs : supported st = true) (hd : inDramRange st.pc 4 = true) :
+theorem exec_of_fetch (h : Sync s st) (hs : supported st = true) (hd : fetchable st = true) :
     Result (core.step (core.step s)) (counted st) (stepStage3 st) (support (decodeStage3 (readU32 st.mem st.pc))) ∧
       tx s = [] ∧ tx (core.step s) = [] := by
   obtain ⟨h, hh, hr⟩ := h
@@ -233,7 +260,7 @@ theorem exec_of_fetch (h : Sync s st) (hs : supported st = true) (hd : inDramRan
     extension, and only for them, so the time that a multiplication or division takes says nothing about its operands. -/
 theorem core_step (h : Sync s st) :
     (∃ c, (c = 2 ∨ c = 3 ∨ c = 4 ∨ c = 68) ∧
-      (c = 68 ↔ inDramRange st.pc 4 = true ∧ support (decodeStage3 (readU32 st.mem st.pc)) = .mulDiv) ∧
+      (c = 68 ↔ fetchable st = true ∧ support (decodeStage3 (readU32 st.mem st.pc)) = .mulDiv) ∧
       Sync (core.run c s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ++ sent c s) ∨
     (∃ c, (c = 1 ∨ c = 3) ∧ Stopped (core.run c s) st (stepStage3 st) ∧ sent c s = []) := by
   have h0 := h
@@ -241,7 +268,7 @@ theorem core_step (h : Sync s st) :
   cases hs : supported st
   · obtain ⟨u1, u2, u3⟩ := fetch_unsupported h hr hs
     exact .inr ⟨1, .inl rfl, .unsupported u1 u2 hs, by rw [sent, sent, u3]; rfl⟩
-  cases hd : inDramRange st.pc 4
+  cases hd : fetchable st
   · have ht := fetch_fault h hr hs hd
     obtain ⟨c1, c2, c3⟩ := trap_cycle ht
     rw [step_fault (supported_iff.mp hs) hh hd]
@@ -275,7 +302,7 @@ theorem core_step (h : Sync s st) :
 /-- **A multiplication or division always finishes.** From the same state, with one of these instructions at the program
     counter, the processor needs exactly 68 cycles for the step of the model. It can neither stop nor trap there, and it
     sends nothing. -/
-theorem core_muldiv (h : Sync s st) (hs : supported st = true) (hd : inDramRange st.pc 4 = true)
+theorem core_muldiv (h : Sync s st) (hs : supported st = true) (hd : fetchable st = true)
     (hm : support (decodeStage3 (readU32 st.mem st.pc)) = .mulDiv) :
     Sync (core.run 68 s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ∧ sent 68 s = [] := by
   obtain ⟨hx, t1, t2⟩ := exec_of_fetch h hs hd
@@ -342,8 +369,8 @@ theorem reset_sync (h : ∀ {w} (r : R w), s.reg r = core.init r) : Sync s (mode
 
     1. At most `68 * n` cycles later the processor has the program counter, registers, memory, control registers and mode of
        the model after `n` steps, and has sent the same bytes to the UART. An exception with the jump to its handler is a step.
-    2. It has stopped at an earlier step: after `wfi`, or before the first instruction in a mode that it does not implement
-       (`supported`). Until then it agreed with the model. -/
+    2. It has stopped at an earlier step: after `wfi`, or before the first instruction with address translation, which it does not
+       implement (`supported`). Until then it agreed with the model. -/
 theorem core64_correct (h : ∀ {w} (r : R w), s.reg r = core.init r) (n : Nat) :
     (∃ c, 2 * n ≤ c ∧ c ≤ 68 * n ∧ Sync (core.run c s) (runStage3 n (modelOf s)) ∧
       (runStage3 n (modelOf s)).uartTx = sent c s) ∨

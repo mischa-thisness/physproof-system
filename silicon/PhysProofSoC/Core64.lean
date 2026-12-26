@@ -13,9 +13,9 @@ import PhysProofISA.Stage3Isa
   `sfence.vma` (do nothing) and `wfi` (stops the processor).
 * **Exceptions** go to the handler at `mtvec` in machine mode, with cause, value and address in `mcause`, `mtval` and `mepc`.
   There are no interrupts, as in the model.
-* **Modes:** the CSRs for user mode, supervisor mode, memory protection and address translation exist, but only machine mode
-  without memory protection runs. Before the first instruction in another mode, with a PMP entry in use or with `mstatus.MPRV`
-  set, the processor stops in the phase `unsupported`.
+* **Modes:** machine, supervisor and user mode, with physical memory protection (PMP) by eight entries. `satp` exists, but
+  address translation does not: before the first instruction that would need it, the processor stops in the phase
+  `unsupported`.
 * **Counters:** `mcycle` and `minstret` count instructions, not clock cycles, as in the model.
 * **Time:** 3 cycles per instruction, 4 for a load from memory or an exception, 2 for an instruction that cannot be fetched, 68
   for an instruction of the M extension.
@@ -72,7 +72,7 @@ inductive W : Nat → Type where
   | inMem : W 1
   | inMulDiv : W 1
   | inTrap : W 1
-  /-- The machine is in a mode that the processor does not implement. -/
+  /-- An instruction or its data would need address translation, which the processor does not have. -/
   | unsupported : W 1
   /-- First cycle of an instruction. -/
   | begins : W 1
@@ -84,6 +84,28 @@ inductive W : Nat → Type where
   | size : W 3
   | inRam : W 1
   | isUart : W 1
+  -- memory protection (PMP)
+  /-- The mode that the access is checked for. -/
+  | accPriv : W 2
+  /-- The words that the access can touch, and the position of its last byte in them. -/
+  | pmpAt (k : Fin 3) : W 64
+  | pmpSpan : W 4
+  /-- Upper end of the range, or address in the block, of an entry. -/
+  | pmpTop (i : Fin 8) : W 64
+  /-- Address bits that count for an entry that is a block. -/
+  | pmpKeep (i : Fin 8) : W 64
+  | pmpBelow (k : Fin 3) (i : Fin 8) : W 1
+  | pmpMatch (k : Fin 3) (i : Fin 8) : W 1
+  /-- Number of the entry that decides, 8 if there is none, and its configuration. -/
+  | pmpFirst (k : Fin 3) : W 4
+  | pmpCfg (k : Fin 3) : W 8
+  | pmpOk (k : Fin 3) : W 1
+  /-- The address is a multiple of the size. -/
+  | aligned : W 1
+  /-- The PMP entries allow the access. -/
+  | permitted : W 1
+  /-- `mtval` if the access is refused. -/
+  | faultAddr : W 64
   | row (bank : Fin 8) : W 16
   | lane (bank : Fin 8) : W 3
   | off : W 3
@@ -210,7 +232,7 @@ abbrev Phase.mulDiv : BitVec 3 := 4#3
 abbrev Phase.halted : BitVec 3 := 5#3
 /-- An exception goes to its handler. -/
 abbrev Phase.trap : BitVec 3 := 6#3
-/-- Before an instruction in a mode that the processor does not implement. -/
+/-- Before an instruction that needs address translation, which the processor does not have. -/
 abbrev Phase.unsupported : BitVec 3 := 7#3
 
 /-! ### Notation -/
@@ -261,7 +283,7 @@ def wire : {w : Nat} → W w → E w
   | _, .inMulDiv => .ref (re .phase) =. .lit Phase.mulDiv
   | _, .inTrap  => .ref (re .phase) =. .lit Phase.trap
   | _, .late    => W.inMem |. W.mdDone
-  | _, .unsupported => .not (R.priv =. .lit PRIV_M) |. .not (csr .pmpcfg0 =. .lit 0#64) |. .bits (re (.csr .mstatus)) 17 1
+  | _, .unsupported => .not (.bits (re (.csr .satp)) 60 4 =. .lit 0#4) &. .not (dataPriv =. .lit PRIV_M)
   | _, .begins  => W.inFetch &. .not W.unsupported
 
   -- The memory serves the next instruction in the phase `fetch` and loads and stores in `exec`.
@@ -274,6 +296,35 @@ def wire : {w : Nat} → W w → E w
   | _, .last => W.addr +. .zext (wi .size) 64
   | _, .inRam => (.bits (wi .addr) 16 48 =. .lit 0x8000#48) &. (.bits (wi .last) 16 48 =. .lit 0x8000#48)
   | _, .isUart => .bits (wi .addr) 3 61 =. .lit 0x2000000#61
+
+  | _, .accPriv => .mux W.inExec dataPriv R.priv
+  -- No entry can tell the bytes of an aligned word apart (`Core64Unit`), so three words are enough for any access.
+  | _, .pmpAt k => .cat (.bits (wi .addr) 2 62 +. .lit (BitVec.ofNat 62 k.val)) (.lit 0#2)
+  | _, .pmpSpan => .zext (wi .size) 4 +. .cat (.lit 0#2) (.bits (wi .addr) 0 2)
+  | _, .pmpTop i => .shl (csr (.pmpaddr i)) (.lit 2#2)
+  | _, .pmpKeep i => .not (.mux (.bits (re (.csr .pmpcfg0)) (8 * i.val + 3) 1)
+      (.shl (csr (.pmpaddr i) ^. (csr (.pmpaddr i) +. .lit 1#64)) (.lit 2#2) |. .lit 3#64) (.lit 3#64))
+  | _, .pmpBelow k i => .ult (w := 64) (W.pmpAt k) (W.pmpTop i)
+  -- The two bits of the mode: off, range up to this address, block of 4 bytes, larger block.
+  | _, .pmpMatch k i =>
+      let large : E 1 := .bits (re (.csr .pmpcfg0)) (8 * i.val + 3) 1
+      let everything : E 1 := (csr (.pmpaddr i) &. .lit 0x001FFFFFFFFFFFFF#64) =. .lit 0x001FFFFFFFFFFFFF#64
+      .mux (.bits (re (.csr .pmpcfg0)) (8 * i.val + 4) 1)
+        ((large &. everything) |. (((W.pmpAt k ^. W.pmpTop i) &. W.pmpKeep i) =. .lit 0#64))
+        (large &. (if i.val = 0 then .lit 1#1 else .not (W.pmpBelow k (i - 1))) &. W.pmpBelow k i)
+  | _, .pmpFirst k => first k (fun i => .lit (BitVec.ofNat 4 i.val)) (.lit 8#4)
+  | _, .pmpCfg k => first k (fun i => .bits (re (.csr .pmpcfg0)) (8 * i.val) 8) (.lit 0#8)
+  -- Machine mode is free unless an entry with the lock bit decides.
+  | _, .pmpOk k => .mux (W.pmpFirst k =. .lit 8#4) (W.accPriv =. .lit PRIV_M)
+      (((W.accPriv =. .lit PRIV_M) &. ((W.pmpCfg k &. .lit PMP_L) =. .lit 0#8)) |.
+        .mux W.inExec (.mux W.isStore (.bits (wi (.pmpCfg k)) 1 1) (.bits (wi (.pmpCfg k)) 0 1)) (.bits (wi (.pmpCfg k)) 2 1))
+  | _, .aligned => (.bits (wi .addr) 0 3 &. W.size) =. .lit 0#3
+  -- One entry must decide about all of an aligned doubleword.
+  | _, .permitted => W.pmpOk 0 &. (.not second |. W.pmpOk 1) &. (.not third |. W.pmpOk 2) &.
+      .not (W.aligned &. (W.size =. .lit 7#3) &. .not (.eq (w := 4) (W.pmpFirst 0) (W.pmpFirst 1)))
+  | _, .faultAddr => .mux (.not W.inRam |. W.aligned |. .not (W.pmpOk 0)) W.addr <|
+      .mux (second &. .not (W.pmpOk 1)) (W.pmpAt 1) <| .mux (third &. .not (W.pmpOk 2)) (W.pmpAt 2) W.addr
+
   -- The bytes of the access start at `addr`. Bank `i` holds one of them, in the row of `addr + (7 - i)`.
   | _, .row i => .bits (wi .addr) 0 16 +. .lit (BitVec.ofNat 16 (7 - i.val))
 
@@ -448,10 +499,10 @@ def wire : {w : Nat} → W w → E w
 
   | _, .isByte    => .bits (wi .f3) 0 2 =. .lit 0#2
   | _, .loadUart  => W.isLoad &. W.isByte &. W.isUart
-  | _, .storeUart => W.isStore &. W.isByte &. W.isUart
-  | _, .memFault  => (W.isLoad |. W.isStore) &. .not (W.inRam |. (W.isByte &. W.isUart))
-  | _, .startLoad => W.inExec &. W.isLoad &. W.inRam
-  | _, .store     => W.inExec &. W.isStore &. W.inRam
+  | _, .storeUart => W.isStore &. W.isByte &. (W.permitted &. W.isUart)
+  | _, .memFault  => (W.isLoad |. W.isStore) &. .not (W.permitted &. (W.inRam |. (W.isByte &. W.isUart)))
+  | _, .startLoad => W.inExec &. W.isLoad &. (W.permitted &. W.inRam)
+  | _, .store     => W.inExec &. W.isStore &. (W.permitted &. W.inRam)
   | _, .half => .cat (.ref (wi (.rbyte 1))) (.ref (wi (.rbyte 0)))
   | _, .word => word fun k => W.rbyte (k.castLE (by decide))
   | _, .loaded => sel8 (wi .f3) fun
@@ -478,6 +529,16 @@ def wire : {w : Nat} → W w → E w
   | _, .uartByte => .bits (re .b) 0 8
 where
   csr (c : Csr) : E 64 := .ref (re (.csr c))
+  /-- The mode of loads and stores. With `MPRV` machine mode uses the one in `MPP`. -/
+  dataPriv : E 2 := .mux ((R.priv =. .lit PRIV_M) &. .bits (re (.csr .mstatus)) 17 1) (.bits (re (.csr .mstatus)) 11 2) R.priv
+  /-- The access reaches the second or the third word. -/
+  second : E 1 := .bits (wi .pmpSpan) 2 1 |. .bits (wi .pmpSpan) 3 1
+  third : E 1 := .bits (wi .pmpSpan) 3 1
+  /-- The value of `f` for the first entry that matches the word `k`. -/
+  first {w : Nat} (k : Fin 3) (f : Fin 8 → E w) (none : E w) : E w :=
+    .mux (W.pmpMatch k 0) (f 0) <| .mux (W.pmpMatch k 1) (f 1) <| .mux (W.pmpMatch k 2) (f 2) <|
+    .mux (W.pmpMatch k 3) (f 3) <| .mux (W.pmpMatch k 4) (f 4) <| .mux (W.pmpMatch k 5) (f 5) <|
+    .mux (W.pmpMatch k 6) (f 6) <| .mux (W.pmpMatch k 7) (f 7) none
   /-- M-mode, or S-mode if the given bit of `mstatus` is 0. -/
   allowedWith (bit : Nat) : E 1 :=
     .not ((R.priv =. .lit PRIV_U) |. ((R.priv =. .lit PRIV_S) &. .bits (re (.csr .mstatus)) bit 1))
@@ -489,8 +550,8 @@ def depth : {w : Nat} → W w → Nat
   | _, .inFetch | _, .inExec | _, .inMem | _, .inMulDiv | _, .inTrap | _, .unsupported | _, .bw | _, .mdSum | _, .mdRest
   | _, .op | _, .f3 | _, .f7 | _, .rd | _, .rs1 | _, .csrNo | _, .immI | _, .immS | _, .immB
   | _, .immJ | _, .immU | _, .isEcall | _, .isEbreak | _, .isWfi | _, .isMret | _, .isSret | _, .pmpLocked _
-  | _, .aw | _, .pc4 | _, .uartByte => 0
-  | _, .immIx | _, .immSx | _, .immBx | _, .immJx | _, .immUx | _, .immIw | _, .size | _, .off | _, .isByte
+  | _, .pmpTop _ | _, .pmpKeep _ | _, .aw | _, .pc4 | _, .uartByte => 0
+  | _, .immIx | _, .immSx | _, .immBx | _, .immJx | _, .immUx | _, .immIw | _, .size | _, .off | _, .isByte | _, .accPriv
   | _, .isLui | _, .isAuipc | _, .isJal | _, .isJalr | _, .isBranch | _, .isLoad | _, .isStore | _, .isImm | _, .isReg
   | _, .isImmW | _, .isRegW | _, .isFence | _, .isMulDiv | _, .taken | _, .begins | _, .returns
   | _, .csrExists | _, .csrWrites | _, .csrRd | _, .csrSrc
@@ -498,17 +559,23 @@ def depth : {w : Nat} → W w → Nat
   | _, .addr | _, .opB | _, .shamt | _, .opBw | _, .shamtw | _, .target | _, .jump | _, .csrOk | _, .csrNew
   | _, .rbyte _ | _, .mdNegA | _, .mdNegB | _, .mdStart | _, .late | _, .mdSigned => 2
   | _, .last | _, .isUart | _, .row _ | _, .lane _ | _, .alu | _, .aluw | _, .misaligned | _, .npc | _, .isCsr
+  | _, .pmpAt _ | _, .pmpSpan | _, .aligned
   | _, .mstatusIn | _, .half | _, .word | _, .mdNeg | _, .mdLow => 3
-  | _, .inRam | _, .loadUart | _, .storeUart | _, .aluwx | _, .loaded | _, .mdVal | _, .illegal | _, .csrWe
+  | _, .inRam | _, .loadUart | _, .aluwx | _, .loaded | _, .mdVal | _, .illegal | _, .csrWe | _, .pmpBelow _ _
   | _, .mstatusNew => 4
-  | _, .memFault | _, .startLoad | _, .store | _, .result | _, .uartValid => 5
-  | _, .trap => 6
-  | _, .writeRd => 7
+  | _, .pmpMatch _ _ | _, .result => 5
+  | _, .pmpFirst _ | _, .pmpCfg _ => 6
+  | _, .pmpOk _ => 7
+  | _, .permitted | _, .faultAddr => 8
+  | _, .memFault | _, .startLoad | _, .store | _, .storeUart => 9
+  | _, .trap | _, .uartValid => 10
+  | _, .writeRd => 11
 
 /-- Next value of each register. -/
 def next : {w : Nat} → R w → E w
   | _, .phase =>
-    .mux W.inFetch (.mux W.unsupported (.lit Phase.unsupported) <| .mux W.inRam (.lit Phase.decode) (.lit Phase.trap)) <|
+    .mux W.inFetch (.mux W.unsupported (.lit Phase.unsupported) <|
+        .mux (W.permitted &. W.inRam) (.lit Phase.decode) (.lit Phase.trap)) <|
     .mux (R.phase =. .lit Phase.decode) (.lit Phase.exec) <|
     .mux W.inExec
       (.mux W.trap (.lit Phase.trap) <|
@@ -544,7 +611,7 @@ def next : {w : Nat} → R w → E w
     .mux W.inFetch R.pc <|
     .mux W.inExec
       (.mux (W.isEcall |. W.isEbreak) (.lit 0#64) <| .mux W.illegal (.zext (re .ir) 64) <|
-        .mux W.jump W.target W.addr) R.tval
+        .mux W.jump W.target W.faultAddr) R.tval
   | _, .priv =>
     .mux W.inTrap (.lit PRIV_M) <|
     .mux (W.inExec &. W.isMret) (.bits (re (.csr .mstatus)) 11 2) <|
@@ -644,6 +711,14 @@ theorem core_acyclic : core.Acyclic := by
   case lane k => revert k; decide
   case rbyte k => revert k; decide
   case pmpLocked k => revert k; decide
+  case pmpAt k => revert k; decide
+  case pmpTop i => revert i; decide
+  case pmpKeep i => revert i; decide
+  case pmpBelow k i => revert k i; decide
+  case pmpMatch k i => revert k i; decide
+  case pmpFirst k => revert k; decide
+  case pmpCfg k => revert k; decide
+  case pmpOk k => revert k; decide
   all_goals rfl
 
 /-! ### Printing -/
@@ -651,11 +726,15 @@ theorem core_acyclic : core.Acyclic := by
 /-- The numbers of the banks. -/
 def banks : List (Fin 8) := [0, 1, 2, 3, 4, 5, 6, 7]
 
+def words : List (Fin 3) := [0, 1, 2]
+
 def csrs : List Csr :=
   [.mstatus, .mtvec, .mepc, .mcause, .mtval, .pmpcfg0] ++ banks.map .pmpaddr ++
   [.satp, .mscratch, .menvcfg, .senvcfg, .stvec, .sscratch, .sepc, .scause, .stval, .cycle, .instret]
 
 def bankName (s : String) (i : Fin 8) : String := s!"{s}{i.val}"
+
+def wordName (s : String) (k : Fin 3) : String := s!"{s}{k.val}"
 
 def csrName : Csr → String
   | .mstatus => "mstatus" | .mtvec => "mtvec" | .mepc => "mepc" | .mcause => "mcause" | .mtval => "mtval"
@@ -666,7 +745,7 @@ def csrName : Csr → String
 def names : Names R W M where
   module := "pp_rv64im_core"
   header :=
-    [ "RV64IM processor with control registers, exceptions, 64 KB of memory and a transmit-only UART."
+    [ "RV64IM processor with three modes, memory protection, exceptions, 64 KB of memory and a transmit-only UART."
     , "Printed from PhysProofSoC.Core64.core (Lean). Do not edit." ]
   reg := fun
     | .phase => "phase" | .pc => "pc" | .ir => "ir" | .a => "a" | .b => "b" | .hi => "hi" | .cnt => "cnt"
@@ -675,7 +754,12 @@ def names : Names R W M where
   wire := fun
     | .inFetch => "in_fetch" | .inExec => "in_exec" | .inMem => "in_mem" | .inMulDiv => "in_mul_div"
     | .inTrap => "in_trap" | .unsupported => "unsupported" | .begins => "begins" | .late => "late" | .addr => "addr" | .last => "last"
-    | .size => "size" | .inRam => "in_ram" | .isUart => "is_uart" | .row i => bankName "row" i | .off => "off"
+    | .size => "size" | .inRam => "in_ram" | .isUart => "is_uart" | .row i => bankName "row" i
+    | .accPriv => "acc_priv" | .pmpAt k => wordName "pmp_at" k | .pmpSpan => "pmp_span" | .pmpTop i => bankName "pmp_top" i
+    | .pmpKeep i => bankName "pmp_keep" i | .pmpBelow k i => bankName (wordName "pmp_below" k ++ "_") i
+    | .pmpMatch k i => bankName (wordName "pmp_match" k ++ "_") i | .pmpFirst k => wordName "pmp_first" k
+    | .pmpCfg k => wordName "pmp_cfg" k | .pmpOk k => wordName "pmp_ok" k | .aligned => "aligned"
+    | .permitted => "permitted" | .faultAddr => "fault_addr" | .off => "off"
     | .lane i => bankName "lane" i | .rbyte k => bankName "rbyte" k | .op => "op" | .f3 => "f3" | .f7 => "f7"
     | .rd => "rd" | .rs1 => "rs1" | .csrNo => "csr_no" | .immI => "imm_i" | .immS => "imm_s" | .immB => "imm_b" | .immJ => "imm_j" | .immU => "imm_u"
     | .immIx => "imm_ix" | .immSx => "imm_sx" | .immBx => "imm_bx" | .immJx => "imm_jx" | .immUx => "imm_ux"
@@ -706,7 +790,12 @@ def names : Names R W M where
   wires :=
     [⟨_, .inFetch⟩, ⟨_, .inExec⟩, ⟨_, .inMem⟩, ⟨_, .inMulDiv⟩, ⟨_, .inTrap⟩, ⟨_, .unsupported⟩,
      ⟨_, .begins⟩, ⟨_, .late⟩, ⟨_, .addr⟩, ⟨_, .last⟩,
-     ⟨_, .size⟩, ⟨_, .inRam⟩, ⟨_, .isUart⟩] ++
+     ⟨_, .size⟩, ⟨_, .inRam⟩, ⟨_, .isUart⟩, ⟨_, .accPriv⟩, ⟨_, .pmpSpan⟩] ++
+    words.map (fun k => ⟨_, .pmpAt k⟩) ++ banks.map (fun i => ⟨_, .pmpTop i⟩) ++ banks.map (fun i => ⟨_, .pmpKeep i⟩) ++
+    words.flatMap (fun k => banks.map fun i => ⟨_, .pmpBelow k i⟩) ++
+    words.flatMap (fun k => banks.map fun i => ⟨_, .pmpMatch k i⟩) ++
+    words.map (fun k => ⟨_, .pmpFirst k⟩) ++ words.map (fun k => ⟨_, .pmpCfg k⟩) ++ words.map (fun k => ⟨_, .pmpOk k⟩) ++
+    [⟨_, .aligned⟩, ⟨_, .permitted⟩, ⟨_, .faultAddr⟩] ++
     banks.map (fun i => ⟨_, .row i⟩) ++ banks.map (fun i => ⟨_, .lane i⟩) ++ [⟨_, .off⟩] ++
     banks.map (fun i => ⟨_, .rbyte i⟩) ++
     [⟨_, .op⟩, ⟨_, .f3⟩, ⟨_, .f7⟩, ⟨_, .rd⟩, ⟨_, .rs1⟩, ⟨_, .csrNo⟩, ⟨_, .immI⟩, ⟨_, .immS⟩, ⟨_, .immB⟩, ⟨_, .immJ⟩, ⟨_, .immU⟩, ⟨_, .immIx⟩,
@@ -733,6 +822,10 @@ theorem fin8 {p : Fin 8 → Prop} (h0 : p 0) (h1 : p 1) (h2 : p 2) (h3 : p 3) (h
   | 0 => exact h0 | 1 => exact h1 | 2 => exact h2 | 3 => exact h3
   | 4 => exact h4 | 5 => exact h5 | 6 => exact h6 | 7 => exact h7
 
+theorem fin3 {p : Fin 3 → Prop} (h0 : p 0) (h1 : p 1) (h2 : p 2) (k : Fin 3) : p k := by
+  match k with
+  | 0 => exact h0 | 1 => exact h1 | 2 => exact h2
+
 /-- The lists above are complete, so the printer leaves no signal out. -/
 theorem names_complete :
     (∀ {w} (r : R w), (⟨w, r⟩ : Σ w, R w) ∈ names.regs) ∧ (∀ {w} (x : W w), (⟨w, x⟩ : Σ w, W w) ∈ names.wires) ∧
@@ -750,6 +843,14 @@ theorem names_complete :
     case lane k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
     case rbyte k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
     case pmpLocked k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpAt k => revert k; apply fin3 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpTop i => revert i; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpKeep i => revert i; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpBelow k i => revert k; apply fin3 <;> revert i <;> apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpMatch k i => revert k; apply fin3 <;> revert i <;> apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpFirst k => revert k; apply fin3 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpCfg k => revert k; apply fin3 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpOk k => revert k; apply fin3 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
     all_goals repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
   · cases m
     case bank k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
@@ -767,6 +868,8 @@ theorem core_printable :
   · cases x
     case rbyte k => revert k; decide
     case pmpLocked k => revert k; decide
+    case pmpKeep i => revert i; decide
+    case pmpMatch k i => revert k i; decide
     all_goals rfl
   · cases m
     case bank k => revert k; decide

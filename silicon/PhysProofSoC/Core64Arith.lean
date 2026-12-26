@@ -120,7 +120,7 @@ structure Ready (s : State R M) (st : Stage3State) (w : BitVec 32) : Prop where
   ir    : s.reg .ir = w
   a     : s.reg .a = readReg3 st (w.extractLsb' 15 5)
   b     : s.reg .b = readReg3 st (w.extractLsb' 20 5)
-  plain : Plain st
+  direct : Direct st
 
 variable {st : Stage3State} {w : BitVec 32}
 
