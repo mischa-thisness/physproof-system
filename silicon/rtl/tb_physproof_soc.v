@@ -11,6 +11,7 @@
 //   7. pp_custom0_dec      -> custom-0 pp.mac61 & M-mode-only pp.zeroize trap gate
 //   8. tt_um_physproof_guard -> Tiny Tapeout SKY130/IHP wrapper integration
 //   9. pp_ct_mul_ctrl      -> fixed 4-cycle constant-time Zkt RV64M / pp.mac61 controller
+//  10. pp_q411_mac_tile    -> signed Q4.11 products and sums, with negative factors
 // =============================================================================
 
 module tb_physproof_soc;
@@ -124,6 +125,43 @@ module tb_physproof_soc;
         .early_exit_en(ct_early_exit_en),
         .next_cycle_cnt(ct_next_cycle_cnt)
     );
+
+    // 10. Q4.11 multiply-accumulate tile signals
+    reg         q_rst_n, q_op_valid;
+    reg  [1:0]  q_cycle_cnt;
+    reg  [15:0] q_w, q_x;
+    reg  [63:0] q_acc;
+    wire        q_busy, q_stall, q_done, q_early;
+    wire [1:0]  q_next_cycle;
+    wire [63:0] q_acc_next;
+    pp_q411_mac_tile u_q411 (
+        .rst_n(q_rst_n), .op_valid(q_op_valid), .cycle_cnt(q_cycle_cnt),
+        .w_q411(q_w), .x_q411(q_x), .acc_in(q_acc),
+        .mac_busy(q_busy), .mac_stall(q_stall), .mac_done(q_done),
+        .early_exit_en(q_early), .next_cycle_cnt(q_next_cycle), .acc_next(q_acc_next)
+    );
+
+    // One step of the tile, compared with the simulator's own signed arithmetic.
+    task check_q411;
+        input signed [15:0] w;
+        input signed [15:0] x;
+        input signed [63:0] acc;
+        reg signed [63:0] want;
+        begin
+            want = w * x;
+            want = want + acc;
+            q_w = w; q_x = x; q_acc = acc; #1;
+            if (q_acc_next !== want) begin
+                $display("FAIL Test 10: %0d * %0d + %0d gave %0d, expected %0d",
+                         w, x, acc, $signed(q_acc_next), want);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    integer q_i, q_j, q_seed;
+    reg signed [15:0] q_edge [0:8];
+    reg signed [63:0] q_sum;
 
     integer fail_count;
     integer ct_cyc;
@@ -342,8 +380,33 @@ module tb_physproof_soc;
             fail_count = fail_count + 1;
         end
 
+        // Test 10: signed Q4.11 products (pp_q411_mac_tile)
+        q_rst_n = 1'b1; q_op_valid = 1'b1; q_cycle_cnt = 2'd3;
+        q_edge[0] = -16'sd32768; q_edge[1] = -16'sd32767; q_edge[2] = -16'sd2048;
+        q_edge[3] = -16'sd1;     q_edge[4] = 16'sd0;      q_edge[5] = 16'sd1;
+        q_edge[6] = 16'sd2048;   q_edge[7] = 16'sd32766;  q_edge[8] = 16'sd32767;
+        // 10a: every pair of edge values, from a zero, a positive and a negative sum
+        for (q_i = 0; q_i < 9; q_i = q_i + 1)
+            for (q_j = 0; q_j < 9; q_j = q_j + 1) begin
+                check_q411(q_edge[q_i], q_edge[q_j], 64'sd0);
+                check_q411(q_edge[q_i], q_edge[q_j], 64'sd4398046511104);
+                check_q411(q_edge[q_i], q_edge[q_j], -64'sd4398046511104);
+            end
+        // 10b: a running sum of 4,096 pseudo-random products (fixed seed)
+        q_seed = 32'd411; q_sum = 64'sd0;
+        for (q_i = 0; q_i < 4096; q_i = q_i + 1) begin
+            check_q411($random(q_seed), $random(q_seed), q_sum);
+            q_sum = $signed(q_acc_next);
+        end
+        // 10c: the known answer that the unsigned multiplier missed: -1 * 1 = -1, not 65535
+        q_w = 16'hFFFF; q_x = 16'h0001; q_acc = 64'd0; #1;
+        if (q_acc_next !== 64'hFFFF_FFFF_FFFF_FFFF || q_done !== 1'b1 || q_early !== 1'b0) begin
+            $display("FAIL Test 10c: -1 * 1 gave %0d", $signed(q_acc_next));
+            fail_count = fail_count + 1;
+        end
+
         if (fail_count == 0) begin
-            $display("RTL_TB_OK: All 9 PhysProof-SoC Verilog hardware gates passed!");
+            $display("RTL_TB_OK: All 10 PhysProof-SoC Verilog hardware gates passed!");
         end else begin
             $display("RTL_TB_FAIL: %0d failures", fail_count);
             $fatal;

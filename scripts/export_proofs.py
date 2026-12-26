@@ -206,7 +206,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "wasm_profile": "mobile_instant",
         "module": "PhysProofSoC.Q411MacTile",
         "decl": "PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle",
-        "summary": "Tier-0 Pure CIC_0 (0/0/0) SOC-015 widened saturating Q4.11->Int64 systolic MAC tile: 0-ULP split-K=8 == split-K=1 & arbitrary tree associativity, universal saturation, 4,096-term Int64 headroom, SOC-012 constant-time data-oblivious 4-cycle schedule, and 4/4 hardware mutants refuted.",
+        "summary": "Tier-0 Pure CIC_0 (0/0/0) integer specification of the SOC-015 Q4.11->Int64 MAC tile (about integers; PhysProofSoC.Q411Ir connects it to the printed circuit): 0-ULP split-K=8 == split-K=1 & arbitrary tree associativity, universal saturation, 4,096-term Int64 headroom, SOC-012 constant-time data-oblivious 4-cycle schedule, and 4/4 hardware mutants refuted.",
     },
     {
         "key": "leanos_pcc_wire_gate_cic0",
