@@ -1,20 +1,24 @@
 import PhysProofSoC.Hdl
-import PhysProofISA.Rv64Isa
+import PhysProofISA.Stage3Isa
 
 /-!
-# PhysProofSoC.Core64 — an RV64IM processor as a circuit
+# PhysProofSoC.Core64 — an RV64IM processor with control registers as a circuit
 
 `core` is a multi-cycle processor with 64 KB of memory and a transmit-only UART, written in `PhysProofSoC.Hdl`.
 `lake exe emit_core64` prints it as Verilog. `PhysProofSoC.Core64Correct` proves that it runs programs as
 `PhysProofISA.Stage3Isa.stepStage3` does.
 
 * **Instructions:** RV64I with the `*w` instructions, the 13 instructions of the M extension (multiplication and
-  division), `fence` (does nothing) and `wfi` (stops the processor).
-* **Not implemented:** CSRs, `mret`, `sret` and `sfence.vma`. The processor stops at such an instruction in the phase
-  `unsupported` and changes nothing. There is one privilege level, no PMP and no address translation.
-* **Exceptions** stop the processor in the phase `trapped`, with cause and value in two registers. There is no handler,
-  because that needs CSRs.
-* **Time:** 3 cycles per instruction, 4 for a load from memory, 68 for an instruction of the M extension.
+  division), the six instructions on control and status registers (CSRs), `ecall`, `ebreak`, `mret`, `sret`, `fence` and
+  `sfence.vma` (do nothing) and `wfi` (stops the processor).
+* **Exceptions** go to the handler at `mtvec` in machine mode, with cause, value and address in `mcause`, `mtval` and `mepc`.
+  There are no interrupts, as in the model.
+* **Modes:** the CSRs for user mode, supervisor mode, memory protection and address translation exist, but only machine mode
+  without memory protection runs. Before the first instruction in another mode, with a PMP entry in use or with `mstatus.MPRV`
+  set, the processor stops in the phase `unsupported`.
+* **Counters:** `mcycle` and `minstret` count instructions, not clock cycles, as in the model.
+* **Time:** 3 cycles per instruction, 4 for a load from memory or an exception, 2 for an instruction that cannot be fetched, 68
+  for an instruction of the M extension.
 * **Multiplication and division** share one unit that does one bit per cycle on absolute values (`PhysProofSoC.MulDiv`).
   The registers `hi` and `a` hold the pair of numbers that the rounds work on, `b` the multiplicand or the divisor. The
   number of cycles does not depend on the operands.
@@ -25,9 +29,14 @@ import PhysProofISA.Rv64Isa
 namespace PhysProofSoC.Core64
 
 open PhysProofSoC.Hdl
-open PhysProofISA.Rv64
+open PhysProofISA.Rv64 PhysProofISA.Stage3Isa
 
 /-! ### Names -/
+
+/-- Control and status registers, named as in the specification. `cycle` and `instret` are `mcycle` and `minstret`. -/
+inductive Csr where
+  | mstatus | mtvec | mepc | mcause | mtval | pmpcfg0 | pmpaddr (i : Fin 8) | satp | mscratch | menvcfg | senvcfg
+  | stvec | sscratch | sepc | scause | stval | cycle | instret
 
 /-- Registers. -/
 inductive R : Nat → Type where
@@ -49,8 +58,12 @@ inductive R : Nat → Type where
   | q (bank : Fin 8) : R 8
   /-- Position in its doubleword of the address that a load reads. -/
   | loadOff : R 3
+  /-- Cause and value of an exception, for the phase `trap`. -/
   | cause : R 4
   | tval  : R 64
+  /-- The privilege mode. -/
+  | priv  : R 2
+  | csr (c : Csr) : R 64
 
 /-- Wires. -/
 inductive W : Nat → Type where
@@ -58,6 +71,11 @@ inductive W : Nat → Type where
   | inExec : W 1
   | inMem : W 1
   | inMulDiv : W 1
+  | inTrap : W 1
+  /-- The machine is in a mode that the processor does not implement. -/
+  | unsupported : W 1
+  /-- First cycle of an instruction. -/
+  | begins : W 1
   /-- Last cycle of an instruction that takes longer than `exec`. -/
   | late : W 1
   -- memory
@@ -75,6 +93,8 @@ inductive W : Nat → Type where
   | f3 : W 3
   | f7 : W 7
   | rd : W 5
+  | rs1 : W 5
+  | csrNo : W 12
   | immI : W 12
   | immS : W 12
   | immB : W 13
@@ -102,11 +122,25 @@ inductive W : Nat → Type where
   | isEcall : W 1
   | isEbreak : W 1
   | isWfi : W 1
-  | isCsr : W 1
-  | isPriv : W 1
   | isMulDiv : W 1
-  | unsupported : W 1
+  /-- An access to a CSR, `mret` or `sret` that is allowed in this mode. -/
+  | isCsr : W 1
+  | isMret : W 1
+  | isSret : W 1
   | illegal : W 1
+  -- control registers
+  | csrExists : W 1
+  /-- The instruction writes the CSR, even if the value stays the same. -/
+  | csrWrites : W 1
+  | csrOk : W 1
+  | csrRd : W 64
+  | csrSrc : W 64
+  | csrNew : W 64
+  | csrWe : W 1
+  | mstatusIn : W 64
+  | mstatusNew : W 64
+  | pmpLocked (i : Fin 8) : W 1
+  | returns : W 1
   -- arithmetic
   | opB : W 64
   | shamt : W 6
@@ -174,9 +208,9 @@ abbrev Phase.mem : BitVec 3 := 3#3
 abbrev Phase.mulDiv : BitVec 3 := 4#3
 /-- After `wfi`. -/
 abbrev Phase.halted : BitVec 3 := 5#3
-/-- After an exception. -/
-abbrev Phase.trapped : BitVec 3 := 6#3
-/-- Before an instruction that the processor does not implement. -/
+/-- An exception goes to its handler. -/
+abbrev Phase.trap : BitVec 3 := 6#3
+/-- Before an instruction in a mode that the processor does not implement. -/
 abbrev Phase.unsupported : BitVec 3 := 7#3
 
 /-! ### Notation -/
@@ -225,7 +259,10 @@ def wire : {w : Nat} → W w → E w
   | _, .inExec  => .ref (re .phase) =. .lit Phase.exec
   | _, .inMem   => .ref (re .phase) =. .lit Phase.mem
   | _, .inMulDiv => .ref (re .phase) =. .lit Phase.mulDiv
+  | _, .inTrap  => .ref (re .phase) =. .lit Phase.trap
   | _, .late    => W.inMem |. W.mdDone
+  | _, .unsupported => .not (R.priv =. .lit PRIV_M) |. .not (csr .pmpcfg0 =. .lit 0#64) |. .bits (re (.csr .mstatus)) 17 1
+  | _, .begins  => W.inFetch &. .not W.unsupported
 
   -- The memory serves the next instruction in the phase `fetch` and loads and stores in `exec`.
   | _, .addr => .mux W.inExec (R.a +. .mux W.isStore W.immSx W.immIx) R.pc
@@ -251,6 +288,8 @@ def wire : {w : Nat} → W w → E w
   | _, .f3 => .bits (re .ir) 12 3
   | _, .f7 => .bits (re .ir) 25 7
   | _, .rd => .bits (re .ir) 7 5
+  | _, .rs1 => .bits (re .ir) 15 5
+  | _, .csrNo => .bits (re .ir) 20 12
   | _, .immI => .bits (re .ir) 20 12
   | _, .immS => .cat (.bits (re .ir) 25 7) (.bits (re .ir) 7 5)
   | _, .immB => .cat (.cat (.cat (.cat (.bits (re .ir) 31 1) (.bits (re .ir) 7 1)) (.bits (re .ir) 25 6))
@@ -284,19 +323,74 @@ def wire : {w : Nat} → W w → E w
   | _, .isRegW   => (W.op =. .lit 0b0111011#7) &.
       (((W.f7 =. .lit 0#7) &. oneOf W.f3 [0#3, 1#3, 5#3]) |.
         ((W.f7 =. .lit 0b0100000#7) &. oneOf W.f3 [0#3, 5#3]))
-  | _, .isFence  => (W.op =. .lit 0b0001111#7) &. oneOf W.f3 [0#3, 1#3]
+  -- `sfence.vma` has nothing to do: every translation reads the page table.
+  | _, .isFence  => ((W.op =. .lit 0b0001111#7) &. oneOf W.f3 [0#3, 1#3]) |.
+      ((W.op =. .lit 0b1110011#7) &. (W.f3 =. .lit 0#3) &. (W.f7 =. .lit 0b0001001#7) &. (W.rd =. .lit 0#5) &.
+        allowedWith 20)
   | _, .isEcall  => R.ir =. .lit encEcall
   | _, .isEbreak => R.ir =. .lit encEbreak
-  | _, .isWfi    => R.ir =. .lit encWfi
-  | _, .isCsr    => (W.op =. .lit 0b1110011#7) &. oneOf W.f3 [1#3, 2#3, 3#3, 5#3, 6#3, 7#3]
-  | _, .isPriv   => oneOf R.ir [encMret, 0x10200073#32] |.
-      ((W.op =. .lit 0b1110011#7) &. (W.f3 =. .lit 0#3) &. (W.f7 =. .lit 0b0001001#7) &. (W.rd =. .lit 0#5))
+  | _, .isWfi    => (R.ir =. .lit encWfi) &. allowedWith 21
+  | _, .isMret   => (R.ir =. .lit encMret) &. (R.priv =. .lit PRIV_M)
+  | _, .isSret   => (R.ir =. .lit encSret) &. allowedWith 22
+  | _, .isCsr    => (W.op =. .lit 0b1110011#7) &. oneOf W.f3 [1#3, 2#3, 3#3, 5#3, 6#3, 7#3] &. W.csrOk
   | _, .isMulDiv => (W.f7 =. .lit 1#7) &.
       ((W.op =. .lit 0b0110011#7) |. ((W.op =. .lit 0b0111011#7) &. oneOf W.f3 [0#3, 4#3, 5#3, 6#3, 7#3]))
-  | _, .unsupported => W.isCsr |. W.isPriv
   | _, .illegal  => .not (W.isLui |. W.isAuipc |. W.isJal |. W.isJalr |. W.isBranch |. W.isLoad |. W.isStore |.
       W.isImm |. W.isReg |. W.isImmW |. W.isRegW |. W.isFence |. W.isEcall |. W.isEbreak |. W.isWfi |.
-      W.isMulDiv)
+      W.isMulDiv |. W.isCsr |. W.isMret |. W.isSret)
+
+  | _, .csrExists => between 0x300#12 0x306#12 |. between 0x340#12 0x344#12 |. between 0x3B0#12 0x3BF#12 |.
+      (W.csrNo =. .lit 0x3A0#12) |. (W.csrNo =. .lit 0x3A2#12) |. (W.csrNo =. .lit 0x180#12) |.
+      (W.csrNo =. .lit 0x100#12) |. between 0x104#12 0x106#12 |. (W.csrNo =. .lit 0x10A#12) |.
+      between 0x140#12 0x144#12 |. (W.csrNo =. .lit 0x30A#12) |. (W.csrNo =. .lit 0xB00#12) |.
+      between 0xB02#12 0xB1F#12 |. (W.csrNo =. .lit 0x320#12) |. between 0x323#12 0x33F#12 |. between 0xF11#12 0xF15#12
+  | _, .csrWrites => (.bits (wi .f3) 0 2 =. .lit 1#2) |. .not (W.rs1 =. .lit 0#5)
+  -- The number of a CSR has the least mode in bits 8 and 9, and ones in bits 10 and 11 if it is read-only.
+  | _, .csrOk => .not (.ult (w := 2) R.priv
+        (.mux ((W.csrNo =. .lit CSR_SATP) &. .bits (re (.csr .mstatus)) 20 1) (.lit PRIV_M) (.bits (wi .csrNo) 8 2))) &.
+      .not (W.csrWrites &. (.bits (wi .csrNo) 10 2 =. .lit 3#2)) &. W.csrExists
+  | _, .csrRd =>
+      .mux (W.csrNo =. .lit CSR_MSTATUS) (csr .mstatus) <|
+      .mux (W.csrNo =. .lit CSR_MISA) (.lit MISA_VALUE) <|
+      .mux (W.csrNo =. .lit CSR_MTVEC) (csr .mtvec) <|
+      .mux (W.csrNo =. .lit CSR_MEPC) (csr .mepc) <|
+      .mux (W.csrNo =. .lit CSR_MCAUSE) (csr .mcause) <|
+      .mux (W.csrNo =. .lit CSR_MTVAL) (csr .mtval) <|
+      .mux (W.csrNo =. .lit CSR_PMPCFG0) (csr .pmpcfg0) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR0) (csr (.pmpaddr 0)) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR1) (csr (.pmpaddr 1)) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR2) (csr (.pmpaddr 2)) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR3) (csr (.pmpaddr 3)) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR4) (csr (.pmpaddr 4)) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR5) (csr (.pmpaddr 5)) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR6) (csr (.pmpaddr 6)) <|
+      .mux (W.csrNo =. .lit CSR_PMPADDR7) (csr (.pmpaddr 7)) <|
+      .mux (W.csrNo =. .lit CSR_SATP) (csr .satp) <|
+      .mux (W.csrNo =. .lit CSR_MCYCLE) (csr .cycle) <|
+      .mux (W.csrNo =. .lit CSR_MINSTRET) (csr .instret) <|
+      .mux (W.csrNo =. .lit CSR_SSTATUS) (csr .mstatus &. .lit SSTATUS_MASK) <|
+      .mux (W.csrNo =. .lit CSR_MSCRATCH) (csr .mscratch) <|
+      .mux (W.csrNo =. .lit CSR_MENVCFG) (csr .menvcfg) <|
+      .mux (W.csrNo =. .lit CSR_SENVCFG) (csr .senvcfg) <|
+      .mux (W.csrNo =. .lit CSR_STVEC) (csr .stvec) <|
+      .mux (W.csrNo =. .lit CSR_SSCRATCH) (csr .sscratch) <|
+      .mux (W.csrNo =. .lit CSR_SEPC) (csr .sepc) <|
+      .mux (W.csrNo =. .lit CSR_SCAUSE) (csr .scause) <|
+      .mux (W.csrNo =. .lit CSR_STVAL) (csr .stval) (.lit 0#64)
+  | _, .csrSrc => .mux (.bits (wi .f3) 2 1) (.zext (wi .rs1) 64) R.a
+  | _, .csrNew => .mux (.bits (wi .f3) 1 1)
+      (.mux (.bits (wi .f3) 0 1) (W.csrRd &. .not W.csrSrc) (W.csrRd |. W.csrSrc)) W.csrSrc
+  | _, .csrWe => W.inExec &. W.isCsr &. W.csrWrites
+  | _, .mstatusIn => .mux (W.csrNo =. .lit CSR_MSTATUS) W.csrNew
+      ((csr .mstatus &. .lit (~~~SSTATUS_MASK)) |. (W.csrNew &. .lit SSTATUS_MASK))
+  | _, .mstatusNew => (csr .mstatus &. .lit (~~~MSTATUS_FIELDS)) |. (W.mstatusIn &. .lit MSTATUS_FIELDS)
+  -- `pmpaddr` is locked with its own entry, and by a locked top-of-range entry above it.
+  | _, .pmpLocked i =>
+      let own : E 1 := .not ((.bits (re (.csr .pmpcfg0)) (8 * i.val) 8 &. .lit PMP_L) =. .lit 0#8)
+      if i.val < 7 then
+        own |. ((.bits (re (.csr .pmpcfg0)) (8 * (i.val + 1)) 8 &. .lit 0x98#8) =. .lit 0x88#8)
+      else own
+  | _, .returns => W.isMret |. W.isSret
 
   | _, .opB   => .mux W.isReg R.b W.immIx
   | _, .shamt => .mux W.isReg (.bits (re .b) 0 6) (.bits (re .ir) 20 6)
@@ -350,7 +444,7 @@ def wire : {w : Nat} → W w → E w
       .bits (wi .f3) 0 1
   | _, .jump   => W.isJal |. W.isJalr |. (W.isBranch &. W.taken)
   | _, .misaligned => W.jump &. .not (.bits (wi .target) 0 2 =. .lit 0#2)
-  | _, .npc    => .mux W.jump W.target W.pc4
+  | _, .npc    => .mux W.returns (.mux W.isMret (csr .mepc) (csr .sepc) &. .lit (~~~3#64)) (.mux W.jump W.target W.pc4)
 
   | _, .isByte    => .bits (wi .f3) 0 2 =. .lit 0#2
   | _, .loadUart  => W.isLoad &. W.isByte &. W.isUart
@@ -372,30 +466,41 @@ def wire : {w : Nat} → W w → E w
   | _, .trap   => W.illegal |. W.isEcall |. W.isEbreak |. W.misaligned |. W.memFault
   | _, .result => .mux W.inMem W.loaded <|
       .mux W.inMulDiv W.mdVal <|
+      .mux W.isCsr W.csrRd <|
       .mux W.isLui W.immUx <|
       .mux W.isAuipc (R.pc +. W.immUx) <|
       .mux (W.isJal |. W.isJalr) W.pc4 <|
       .mux (W.isImmW |. W.isRegW) W.aluwx <|
       .mux W.isLoad (.mux (.bits (wi .addr) 0 3 =. .lit 5#3) (.lit 0x60#64) (.lit 0#64)) W.alu
-  | _, .writeRd => .not (W.rd =. .lit 0#5) &. (W.late |. (W.inExec &. .not W.unsupported &. .not W.trap &.
-      (W.isLui |. W.isAuipc |. W.isJal |. W.isJalr |. W.isImm |. W.isReg |. W.isImmW |. W.isRegW |. W.loadUart)))
+  | _, .writeRd => .not (W.rd =. .lit 0#5) &. (W.late |. (W.inExec &. .not W.trap &.
+      (W.isLui |. W.isAuipc |. W.isJal |. W.isJalr |. W.isImm |. W.isReg |. W.isImmW |. W.isRegW |. W.loadUart |. W.isCsr)))
   | _, .uartValid => W.inExec &. W.storeUart &. (.bits (wi .addr) 0 3 =. .lit 0#3)
   | _, .uartByte => .bits (re .b) 0 8
+where
+  csr (c : Csr) : E 64 := .ref (re (.csr c))
+  /-- M-mode, or S-mode if the given bit of `mstatus` is 0. -/
+  allowedWith (bit : Nat) : E 1 :=
+    .not ((R.priv =. .lit PRIV_U) |. ((R.priv =. .lit PRIV_S) &. .bits (re (.csr .mstatus)) bit 1))
+  /-- The number of the CSR is between `lo` and `hi`. -/
+  between (lo hi : BitVec 12) : E 1 := .not (.ult (w := 12) W.csrNo (.lit lo)) &. .not (.ult (w := 12) (.lit hi) W.csrNo)
 
 /-- Order in which the wires can be computed. -/
 def depth : {w : Nat} → W w → Nat
-  | _, .inFetch | _, .inExec | _, .inMem | _, .inMulDiv | _, .bw | _, .mdSum | _, .mdRest
-  | _, .op | _, .f3 | _, .f7 | _, .rd | _, .immI | _, .immS | _, .immB
-  | _, .immJ | _, .immU | _, .isEcall | _, .isEbreak | _, .isWfi | _, .aw | _, .pc4 | _, .uartByte => 0
+  | _, .inFetch | _, .inExec | _, .inMem | _, .inMulDiv | _, .inTrap | _, .unsupported | _, .bw | _, .mdSum | _, .mdRest
+  | _, .op | _, .f3 | _, .f7 | _, .rd | _, .rs1 | _, .csrNo | _, .immI | _, .immS | _, .immB
+  | _, .immJ | _, .immU | _, .isEcall | _, .isEbreak | _, .isWfi | _, .isMret | _, .isSret | _, .pmpLocked _
+  | _, .aw | _, .pc4 | _, .uartByte => 0
   | _, .immIx | _, .immSx | _, .immBx | _, .immJx | _, .immUx | _, .immIw | _, .size | _, .off | _, .isByte
   | _, .isLui | _, .isAuipc | _, .isJal | _, .isJalr | _, .isBranch | _, .isLoad | _, .isStore | _, .isImm | _, .isReg
-  | _, .isImmW | _, .isRegW | _, .isFence | _, .isCsr | _, .isPriv | _, .isMulDiv | _, .taken
+  | _, .isImmW | _, .isRegW | _, .isFence | _, .isMulDiv | _, .taken | _, .begins | _, .returns
+  | _, .csrExists | _, .csrWrites | _, .csrRd | _, .csrSrc
   | _, .mdA | _, .mdB | _, .mdDone | _, .mdDiff | _, .mdFits | _, .mdSel | _, .mdCarry => 1
-  | _, .addr | _, .unsupported | _, .illegal | _, .opB | _, .shamt | _, .opBw | _, .shamtw | _, .target | _, .jump
+  | _, .addr | _, .opB | _, .shamt | _, .opBw | _, .shamtw | _, .target | _, .jump | _, .csrOk | _, .csrNew
   | _, .rbyte _ | _, .mdNegA | _, .mdNegB | _, .mdStart | _, .late | _, .mdSigned => 2
-  | _, .last | _, .isUart | _, .row _ | _, .lane _ | _, .alu | _, .aluw | _, .misaligned | _, .npc
-  | _, .half | _, .word | _, .mdNeg | _, .mdLow => 3
-  | _, .inRam | _, .loadUart | _, .storeUart | _, .aluwx | _, .loaded | _, .mdVal => 4
+  | _, .last | _, .isUart | _, .row _ | _, .lane _ | _, .alu | _, .aluw | _, .misaligned | _, .npc | _, .isCsr
+  | _, .mstatusIn | _, .half | _, .word | _, .mdNeg | _, .mdLow => 3
+  | _, .inRam | _, .loadUart | _, .storeUart | _, .aluwx | _, .loaded | _, .mdVal | _, .illegal | _, .csrWe
+  | _, .mstatusNew => 4
   | _, .memFault | _, .startLoad | _, .store | _, .result | _, .uartValid => 5
   | _, .trap => 6
   | _, .writeRd => 7
@@ -403,15 +508,16 @@ def depth : {w : Nat} → W w → Nat
 /-- Next value of each register. -/
 def next : {w : Nat} → R w → E w
   | _, .phase =>
-    .mux W.inFetch (.mux W.inRam (.lit Phase.decode) (.lit Phase.trapped)) <|
+    .mux W.inFetch (.mux W.unsupported (.lit Phase.unsupported) <| .mux W.inRam (.lit Phase.decode) (.lit Phase.trap)) <|
     .mux (R.phase =. .lit Phase.decode) (.lit Phase.exec) <|
     .mux W.inExec
-      (.mux W.unsupported (.lit Phase.unsupported) <| .mux W.trap (.lit Phase.trapped) <|
+      (.mux W.trap (.lit Phase.trap) <|
         .mux W.isWfi (.lit Phase.halted) <| .mux W.startLoad (.lit Phase.mem) <|
         .mux W.mdStart (.lit Phase.mulDiv) (.lit Phase.fetch)) <|
-    .mux W.late (.lit Phase.fetch) R.phase
+    .mux (W.late |. W.inTrap) (.lit Phase.fetch) R.phase
   | _, .pc => .mux W.late W.pc4 <|
-      .mux (W.inExec &. .not (W.unsupported |. W.trap |. W.startLoad |. W.mdStart)) W.npc R.pc
+      .mux W.inTrap (csr .mtvec &. .lit (~~~3#64)) <|
+      .mux (W.inExec &. .not (W.trap |. W.startLoad |. W.mdStart)) W.npc R.pc
   | _, .ir => .mux (R.phase =. .lit Phase.decode) W.word R.ir
   | _, .a => .mux (R.phase =. .lit Phase.decode) (readReg 15) <|
       .mux W.mdStart (.mux W.mdNegA (.lit 0#64 -. W.mdA) W.mdA) <|
@@ -431,14 +537,80 @@ def next : {w : Nat} → R w → E w
   | _, .cause =>
     .mux W.inFetch (.lit 1#4) <|
     .mux W.inExec
-      (.mux W.isEcall (.lit 11#4) <| .mux W.isEbreak (.lit 3#4) <| .mux W.illegal (.lit 2#4) <|
+      (.mux W.isEcall (.mux (R.priv =. .lit PRIV_U) (.lit 8#4) <| .mux (R.priv =. .lit PRIV_S) (.lit 9#4) (.lit 11#4)) <|
+        .mux W.isEbreak (.lit 3#4) <| .mux W.illegal (.lit 2#4) <|
         .mux W.jump (.lit 0#4) <| .mux W.isLoad (.lit 5#4) (.lit 7#4)) R.cause
   | _, .tval =>
     .mux W.inFetch R.pc <|
     .mux W.inExec
       (.mux (W.isEcall |. W.isEbreak) (.lit 0#64) <| .mux W.illegal (.zext (re .ir) 64) <|
         .mux W.jump W.target W.addr) R.tval
+  | _, .priv =>
+    .mux W.inTrap (.lit PRIV_M) <|
+    .mux (W.inExec &. W.isMret) (.bits (re (.csr .mstatus)) 11 2) <|
+    .mux (W.inExec &. W.isSret) (.mux (.bits (re (.csr .mstatus)) 8 1) (.lit PRIV_S) (.lit PRIV_U)) R.priv
+  | _, .csr c =>
+    .mux W.begins (counted c) <|
+    .mux W.inTrap (trapped c) <|
+    .mux W.csrWe (written c) <|
+    .mux (W.inExec &. W.returns) (returned c) (csr c)
 where
+  csr (c : Csr) : E 64 := .ref (re (.csr c))
+  /-- At the start of an instruction. Both counters count instructions, `instret` without those that trap. -/
+  counted : Csr → E 64
+    | .cycle   => csr .cycle +. .lit 1#64
+    | .instret => csr .instret +. .lit 1#64
+    | c        => csr c
+  /-- At an exception. -/
+  trapped : Csr → E 64
+    | .mepc    => R.pc
+    | .mcause  => .zext (re .cause) 64
+    | .mtval   => R.tval
+    | .mstatus => (csr .mstatus &. .lit (~~~0x1888#64)) |. .shl (.zext (re .priv) 64) (.lit 11#4) |.
+        .shl (csr .mstatus &. .lit 8#64) (.lit 4#3)
+    | .instret => csr .instret -. .lit 1#64
+    | c        => csr c
+  /-- At `mret` or `sret`. -/
+  returned : Csr → E 64
+    | .mstatus =>
+      let mret : E 64 := (csr .mstatus &. .lit (~~~0x1888#64)) |. .lit 0x80#64 |.
+        .lshr (csr .mstatus &. .lit 0x80#64) (.lit 4#3)
+      .mux W.isMret (.mux (.bits (re (.csr .mstatus)) 11 2 =. .lit 3#2) mret (mret &. .lit (~~~0x20000#64)))
+        ((csr .mstatus &. .lit (~~~0x20122#64)) |. .lit 0x20#64 |. .lshr (csr .mstatus &. .lit 0x20#64) (.lit 4#3))
+    | c => csr c
+  /-- `v` if the instruction names the CSR `n`. -/
+  sel (n : BitVec 12) (v old : E 64) : E 64 := .mux (W.csrNo =. .lit n) v old
+  tvec (old : E 64) : E 64 :=
+    .mux (.bits (wi .csrNew) 1 1) ((W.csrNew &. .lit (~~~3#64)) |. (old &. .lit 3#64)) W.csrNew
+  /-- Byte `i` of `pmpcfg0`. A locked byte stays, and reserved combinations become legal ones. -/
+  cfgByte (i : Fin 8) : E 8 :=
+    let old : E 8 := .bits (re (.csr .pmpcfg0)) (8 * i.val) 8
+    let new : E 8 := .bits (wi .csrNew) (8 * i.val) 8
+    .mux (.not ((old &. .lit PMP_L) =. .lit 0#8)) old
+      (.mux ((new &. .lit 3#8) =. .lit 2#8) (new &. .lit 0x98#8) (new &. .lit 0x9F#8))
+  /-- At an instruction that writes a CSR. -/
+  written : Csr → E 64
+    | .mstatus   => .mux ((W.csrNo =. .lit CSR_MSTATUS) |. (W.csrNo =. .lit CSR_SSTATUS))
+        (.mux (.bits (wi .mstatusNew) 11 2 =. .lit 2#2) (W.mstatusNew &. .lit (~~~0x1800#64)) W.mstatusNew) (csr .mstatus)
+    | .mtvec     => sel CSR_MTVEC (tvec (csr .mtvec)) (csr .mtvec)
+    | .mepc      => sel CSR_MEPC (W.csrNew &. .lit (~~~3#64)) (csr .mepc)
+    | .mcause    => sel CSR_MCAUSE W.csrNew (csr .mcause)
+    | .mtval     => sel CSR_MTVAL W.csrNew (csr .mtval)
+    | .pmpcfg0   => sel CSR_PMPCFG0 (dword cfgByte) (csr .pmpcfg0)
+    | .pmpaddr i => .mux ((W.csrNo =. .lit (CSR_PMPADDR0 + BitVec.ofNat 12 i.val)) &. .not (W.pmpLocked i))
+        (W.csrNew &. .lit 0x003FFFFFFFFFFFFF#64) (csr (.pmpaddr i))
+    | .satp      => .mux ((W.csrNo =. .lit CSR_SATP) &. oneOf (.bits (wi .csrNew) 60 4) [0#4, 8#4]) W.csrNew (csr .satp)
+    | .mscratch  => sel CSR_MSCRATCH W.csrNew (csr .mscratch)
+    | .menvcfg   => sel CSR_MENVCFG (W.csrNew &. .lit ENVCFG_MASK) (csr .menvcfg)
+    | .senvcfg   => sel CSR_SENVCFG (W.csrNew &. .lit ENVCFG_MASK) (csr .senvcfg)
+    | .stvec     => sel CSR_STVEC (tvec (csr .stvec)) (csr .stvec)
+    | .sscratch  => sel CSR_SSCRATCH W.csrNew (csr .sscratch)
+    | .sepc      => sel CSR_SEPC (W.csrNew &. .lit (~~~3#64)) (csr .sepc)
+    | .scause    => sel CSR_SCAUSE W.csrNew (csr .scause)
+    | .stval     => sel CSR_STVAL W.csrNew (csr .stval)
+    | .cycle     => sel CSR_MCYCLE W.csrNew (csr .cycle)
+    -- The count of this instruction is already in the register.
+    | .instret   => sel CSR_MINSTRET (W.csrNew -. .lit 1#64) (csr .instret)
   /-- The register whose number is in the five bits from `lo` of the fetched word. `x0` is 0. -/
   readReg (lo : Nat) : E 64 :=
     .mux (.bits (wi .word) lo 5 =. .lit 0#5) (.lit 0#64) (.read .regs (.bits (wi .word) lo 5))
@@ -454,6 +626,8 @@ def write : {a d : Nat} → M a d → WritePort R W M a d
 /-- Value of each register at reset. -/
 def init : {w : Nat} → R w → BitVec w
   | _, .pc => RESET_PC
+  | _, .priv => PRIV_M
+  | _, .csr .mstatus => 0x0000000A00001800#64
   | _, _   => 0
 
 def core : Module R W M where
@@ -469,6 +643,7 @@ theorem core_acyclic : core.Acyclic := by
   case row k => revert k; decide
   case lane k => revert k; decide
   case rbyte k => revert k; decide
+  case pmpLocked k => revert k; decide
   all_goals rfl
 
 /-! ### Printing -/
@@ -476,29 +651,42 @@ theorem core_acyclic : core.Acyclic := by
 /-- The numbers of the banks. -/
 def banks : List (Fin 8) := [0, 1, 2, 3, 4, 5, 6, 7]
 
+def csrs : List Csr :=
+  [.mstatus, .mtvec, .mepc, .mcause, .mtval, .pmpcfg0] ++ banks.map .pmpaddr ++
+  [.satp, .mscratch, .menvcfg, .senvcfg, .stvec, .sscratch, .sepc, .scause, .stval, .cycle, .instret]
+
 def bankName (s : String) (i : Fin 8) : String := s!"{s}{i.val}"
+
+def csrName : Csr → String
+  | .mstatus => "mstatus" | .mtvec => "mtvec" | .mepc => "mepc" | .mcause => "mcause" | .mtval => "mtval"
+  | .pmpcfg0 => "pmpcfg0" | .pmpaddr i => bankName "pmpaddr" i | .satp => "satp" | .mscratch => "mscratch"
+  | .menvcfg => "menvcfg" | .senvcfg => "senvcfg" | .stvec => "stvec" | .sscratch => "sscratch" | .sepc => "sepc"
+  | .scause => "scause" | .stval => "stval" | .cycle => "mcycle" | .instret => "minstret"
 
 def names : Names R W M where
   module := "pp_rv64im_core"
   header :=
-    [ "RV64IM processor with 64 KB of memory and a transmit-only UART."
+    [ "RV64IM processor with control registers, exceptions, 64 KB of memory and a transmit-only UART."
     , "Printed from PhysProofSoC.Core64.core (Lean). Do not edit." ]
   reg := fun
     | .phase => "phase" | .pc => "pc" | .ir => "ir" | .a => "a" | .b => "b" | .hi => "hi" | .cnt => "cnt"
     | .neg => "neg" | .q i => bankName "q" i
-    | .loadOff => "load_off" | .cause => "cause" | .tval => "tval"
+    | .loadOff => "load_off" | .cause => "cause" | .tval => "tval" | .priv => "priv" | .csr c => csrName c
   wire := fun
     | .inFetch => "in_fetch" | .inExec => "in_exec" | .inMem => "in_mem" | .inMulDiv => "in_mul_div"
-    | .late => "late" | .addr => "addr" | .last => "last"
+    | .inTrap => "in_trap" | .unsupported => "unsupported" | .begins => "begins" | .late => "late" | .addr => "addr" | .last => "last"
     | .size => "size" | .inRam => "in_ram" | .isUart => "is_uart" | .row i => bankName "row" i | .off => "off"
     | .lane i => bankName "lane" i | .rbyte k => bankName "rbyte" k | .op => "op" | .f3 => "f3" | .f7 => "f7"
-    | .rd => "rd" | .immI => "imm_i" | .immS => "imm_s" | .immB => "imm_b" | .immJ => "imm_j" | .immU => "imm_u"
+    | .rd => "rd" | .rs1 => "rs1" | .csrNo => "csr_no" | .immI => "imm_i" | .immS => "imm_s" | .immB => "imm_b" | .immJ => "imm_j" | .immU => "imm_u"
     | .immIx => "imm_ix" | .immSx => "imm_sx" | .immBx => "imm_bx" | .immJx => "imm_jx" | .immUx => "imm_ux"
     | .immIw => "imm_iw" | .isLui => "is_lui" | .isAuipc => "is_auipc" | .isJal => "is_jal" | .isJalr => "is_jalr"
     | .isBranch => "is_branch" | .isLoad => "is_load" | .isStore => "is_store" | .isImm => "is_imm"
     | .isReg => "is_reg" | .isImmW => "is_imm_w" | .isRegW => "is_reg_w" | .isFence => "is_fence"
-    | .isEcall => "is_ecall" | .isEbreak => "is_ebreak" | .isWfi => "is_wfi" | .isCsr => "is_csr"
-    | .isPriv => "is_priv" | .isMulDiv => "is_mul_div" | .unsupported => "unsupported" | .illegal => "illegal"
+    | .isEcall => "is_ecall" | .isEbreak => "is_ebreak" | .isWfi => "is_wfi" | .isMulDiv => "is_mul_div"
+    | .isCsr => "is_csr" | .isMret => "is_mret" | .isSret => "is_sret" | .illegal => "illegal"
+    | .csrExists => "csr_exists" | .csrWrites => "csr_writes" | .csrOk => "csr_ok" | .csrRd => "csr_rd"
+    | .csrSrc => "csr_src" | .csrNew => "csr_new" | .csrWe => "csr_we" | .mstatusIn => "mstatus_in"
+    | .mstatusNew => "mstatus_new" | .pmpLocked i => bankName "pmp_locked" i | .returns => "returns"
     | .opB => "op_b" | .shamt => "shamt" | .alu => "alu" | .aw => "aw" | .opBw => "op_bw" | .shamtw => "shamtw"
     | .aluw => "alu_w" | .aluwx => "alu_wx" | .bw => "bw" | .mdA => "md_a" | .mdB => "md_b" | .mdNegA => "md_neg_a"
     | .mdNegB => "md_neg_b" | .mdNeg => "md_neg" | .mdStart => "md_start" | .mdDone => "md_done" | .mdSum => "md_sum"
@@ -514,17 +702,21 @@ def names : Names R W M where
     | .regs => "regs" | .bank i => bankName "bank" i
   regs := [⟨_, .phase⟩, ⟨_, .pc⟩, ⟨_, .ir⟩, ⟨_, .a⟩, ⟨_, .b⟩, ⟨_, .hi⟩, ⟨_, .cnt⟩, ⟨_, .neg⟩] ++
     banks.map (fun i => ⟨_, .q i⟩) ++
-    [⟨_, .loadOff⟩, ⟨_, .cause⟩, ⟨_, .tval⟩]
+    [⟨_, .loadOff⟩, ⟨_, .cause⟩, ⟨_, .tval⟩, ⟨_, .priv⟩] ++ csrs.map (fun c => ⟨_, .csr c⟩)
   wires :=
-    [⟨_, .inFetch⟩, ⟨_, .inExec⟩, ⟨_, .inMem⟩, ⟨_, .inMulDiv⟩, ⟨_, .late⟩, ⟨_, .addr⟩, ⟨_, .last⟩,
+    [⟨_, .inFetch⟩, ⟨_, .inExec⟩, ⟨_, .inMem⟩, ⟨_, .inMulDiv⟩, ⟨_, .inTrap⟩, ⟨_, .unsupported⟩,
+     ⟨_, .begins⟩, ⟨_, .late⟩, ⟨_, .addr⟩, ⟨_, .last⟩,
      ⟨_, .size⟩, ⟨_, .inRam⟩, ⟨_, .isUart⟩] ++
     banks.map (fun i => ⟨_, .row i⟩) ++ banks.map (fun i => ⟨_, .lane i⟩) ++ [⟨_, .off⟩] ++
     banks.map (fun i => ⟨_, .rbyte i⟩) ++
-    [⟨_, .op⟩, ⟨_, .f3⟩, ⟨_, .f7⟩, ⟨_, .rd⟩, ⟨_, .immI⟩, ⟨_, .immS⟩, ⟨_, .immB⟩, ⟨_, .immJ⟩, ⟨_, .immU⟩, ⟨_, .immIx⟩,
+    [⟨_, .op⟩, ⟨_, .f3⟩, ⟨_, .f7⟩, ⟨_, .rd⟩, ⟨_, .rs1⟩, ⟨_, .csrNo⟩, ⟨_, .immI⟩, ⟨_, .immS⟩, ⟨_, .immB⟩, ⟨_, .immJ⟩, ⟨_, .immU⟩, ⟨_, .immIx⟩,
      ⟨_, .immSx⟩, ⟨_, .immBx⟩, ⟨_, .immJx⟩, ⟨_, .immUx⟩, ⟨_, .immIw⟩, ⟨_, .isLui⟩, ⟨_, .isAuipc⟩, ⟨_, .isJal⟩,
      ⟨_, .isJalr⟩, ⟨_, .isBranch⟩, ⟨_, .isLoad⟩, ⟨_, .isStore⟩, ⟨_, .isImm⟩, ⟨_, .isReg⟩, ⟨_, .isImmW⟩, ⟨_, .isRegW⟩,
-     ⟨_, .isFence⟩, ⟨_, .isEcall⟩, ⟨_, .isEbreak⟩, ⟨_, .isWfi⟩, ⟨_, .isCsr⟩, ⟨_, .isPriv⟩, ⟨_, .isMulDiv⟩,
-     ⟨_, .unsupported⟩, ⟨_, .illegal⟩, ⟨_, .opB⟩, ⟨_, .shamt⟩, ⟨_, .alu⟩, ⟨_, .aw⟩, ⟨_, .opBw⟩, ⟨_, .shamtw⟩,
+     ⟨_, .isFence⟩, ⟨_, .isEcall⟩, ⟨_, .isEbreak⟩, ⟨_, .isWfi⟩, ⟨_, .isMulDiv⟩, ⟨_, .isCsr⟩,
+     ⟨_, .isMret⟩, ⟨_, .isSret⟩, ⟨_, .illegal⟩, ⟨_, .csrExists⟩, ⟨_, .csrWrites⟩, ⟨_, .csrOk⟩, ⟨_, .csrRd⟩,
+     ⟨_, .csrSrc⟩, ⟨_, .csrNew⟩, ⟨_, .csrWe⟩, ⟨_, .mstatusIn⟩, ⟨_, .mstatusNew⟩, ⟨_, .returns⟩] ++
+    banks.map (fun i => ⟨_, .pmpLocked i⟩) ++
+    [⟨_, .opB⟩, ⟨_, .shamt⟩, ⟨_, .alu⟩, ⟨_, .aw⟩, ⟨_, .opBw⟩, ⟨_, .shamtw⟩,
      ⟨_, .aluw⟩, ⟨_, .aluwx⟩, ⟨_, .bw⟩, ⟨_, .mdA⟩, ⟨_, .mdB⟩, ⟨_, .mdNegA⟩, ⟨_, .mdNegB⟩, ⟨_, .mdNeg⟩, ⟨_, .mdStart⟩,
      ⟨_, .mdDone⟩, ⟨_, .mdSum⟩, ⟨_, .mdRest⟩, ⟨_, .mdDiff⟩, ⟨_, .mdFits⟩, ⟨_, .mdSel⟩, ⟨_, .mdCarry⟩, ⟨_, .mdSigned⟩,
      ⟨_, .mdLow⟩, ⟨_, .mdVal⟩, ⟨_, .pc4⟩, ⟨_, .target⟩, ⟨_, .taken⟩, ⟨_, .jump⟩, ⟨_, .misaligned⟩, ⟨_, .npc⟩,
@@ -535,23 +727,29 @@ def names : Names R W M where
     [ ("phase_o", ⟨_, re .phase⟩), ("pc_o", ⟨_, re .pc⟩), ("cause_o", ⟨_, re .cause⟩), ("tval_o", ⟨_, re .tval⟩)
     , ("uart_valid", ⟨_, wi .uartValid⟩), ("uart_byte", ⟨_, .wire .uartByte⟩) ]
 
+theorem fin8 {p : Fin 8 → Prop} (h0 : p 0) (h1 : p 1) (h2 : p 2) (h3 : p 3) (h4 : p 4) (h5 : p 5) (h6 : p 6) (h7 : p 7)
+    (i : Fin 8) : p i := by
+  match i with
+  | 0 => exact h0 | 1 => exact h1 | 2 => exact h2 | 3 => exact h3
+  | 4 => exact h4 | 5 => exact h5 | 6 => exact h6 | 7 => exact h7
+
 /-- The lists above are complete, so the printer leaves no signal out. -/
 theorem names_complete :
     (∀ {w} (r : R w), (⟨w, r⟩ : Σ w, R w) ∈ names.regs) ∧ (∀ {w} (x : W w), (⟨w, x⟩ : Σ w, W w) ∈ names.wires) ∧
     (∀ {a d} (m : M a d), (⟨a, d, m⟩ : Σ a, Σ d, M a d) ∈ names.mems) := by
-  have fin8 : ∀ {p : Fin 8 → Prop}, p 0 → p 1 → p 2 → p 3 → p 4 → p 5 → p 6 → p 7 → ∀ i, p i := by
-    intro p h0 h1 h2 h3 h4 h5 h6 h7 i
-    match i with
-    | 0 => exact h0 | 1 => exact h1 | 2 => exact h2 | 3 => exact h3
-    | 4 => exact h4 | 5 => exact h5 | 6 => exact h6 | 7 => exact h7
   refine ⟨fun r => ?_, fun x => ?_, fun m => ?_⟩
   · cases r
     case q k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case csr c =>
+      cases c
+      case pmpaddr k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+      all_goals repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
     all_goals repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
   · cases x
     case row k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
     case lane k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
     case rbyte k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
+    case pmpLocked k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
     all_goals repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
   · cases m
     case bank k => revert k; apply fin8 <;> repeat (first | exact List.Mem.head _ | apply List.Mem.tail)
@@ -563,9 +761,12 @@ theorem core_printable :
     (∀ {a d} (m : M a d), ((core.write m).en.printable && (core.write m).addr.printable &&
       (core.write m).data.printable) = true) := by
   refine ⟨fun r => ?_, fun x => ?_, fun m => ?_⟩
-  · cases r <;> rfl
+  · cases r
+    case csr c => cases c <;> rfl
+    all_goals rfl
   · cases x
     case rbyte k => revert k; decide
+    case pmpLocked k => revert k; decide
     all_goals rfl
   · cases m
     case bank k => revert k; decide

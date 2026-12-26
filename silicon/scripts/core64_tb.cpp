@@ -15,8 +15,14 @@
 namespace {
 constexpr uint64_t DRAM = 0x80000000;
 constexpr int DWORDS = 8192;
-enum Phase { FETCH, DECODE, EXEC, MEM, MULDIV, HALTED, TRAPPED, UNSUPPORTED };
+enum Phase { FETCH, DECODE, EXEC, MEM, MULDIV, HALTED, TRAP, UNSUPPORTED };
 constexpr int MAX_CYCLES = 68;  // of one instruction; between 4 and this there is nothing
+bool stopped(int phase) { return phase == HALTED || phase == UNSUPPORTED; }
+
+constexpr const char* CSRS[] = {"mstatus",  "mtvec",    "mepc",     "mcause",   "mtval",    "satp",     "pmpcfg0", "pmpaddr0",
+                                "pmpaddr1", "pmpaddr2", "pmpaddr3", "pmpaddr4", "pmpaddr5", "pmpaddr6", "pmpaddr7", "stvec",
+                                "sscratch", "sepc",     "scause",   "stval",    "mscratch", "menvcfg",  "senvcfg"};
+constexpr int CSR_COUNT = sizeof CSRS / sizeof *CSRS;
 
 struct Core {
   std::unique_ptr<Vpp_rv64im_core> top = std::make_unique<Vpp_rv64im_core>();
@@ -30,6 +36,17 @@ struct Core {
     return banks[i];
   }
   uint64_t* regs() { return &top->rootp->pp_rv64im_core__DOT__regs[0]; }
+  uint64_t* csr(int i) {
+    auto* r = top->rootp;
+#define CSR(name) &r->pp_rv64im_core__DOT__##name
+    uint64_t* csrs[CSR_COUNT] = {CSR(mstatus),  CSR(mtvec),    CSR(mepc),     CSR(mcause),   CSR(mtval),    CSR(satp),
+                                 CSR(pmpcfg0),  CSR(pmpaddr0), CSR(pmpaddr1), CSR(pmpaddr2), CSR(pmpaddr3), CSR(pmpaddr4),
+                                 CSR(pmpaddr5), CSR(pmpaddr6), CSR(pmpaddr7), CSR(stvec),    CSR(sscratch), CSR(sepc),
+                                 CSR(scause),   CSR(stval),    CSR(mscratch), CSR(menvcfg),  CSR(senvcfg)};
+#undef CSR
+    return csrs[i];
+  }
+  int priv() { return top->rootp->pp_rv64im_core__DOT__priv; }
   uint64_t dword(int row) {
     uint64_t v = 0;
     for (int i = 0; i < 8; i++) v |= uint64_t(bank(i)[row]) << 8 * i;
@@ -62,19 +79,26 @@ void run(Core& core, const std::string& name, long steps, const uint8_t* image) 
   auto* r = core.top->rootp;
   for (long n = 0; n < steps; n++) {
     const uint64_t pc = core.top->pc_o;
-    uint64_t before[32];
+    const int priv = core.priv();
+    uint64_t before[32], csrs[CSR_COUNT];
     std::memcpy(before, core.regs(), sizeof before);
+    for (int i = 0; i < CSR_COUNT; i++) csrs[i] = *core.csr(i);
     std::string changes;
     char text[64];
     int first = 0, second = 0;
     uint64_t old[2];
-    bool stored = false, fetched = false;
+    bool stored = false, fetched = false, trapped = false;
     uint32_t word = 0;
     int cycle = 0;
     do {
       if (core.top->phase_o == EXEC) {
         fetched = true;
         word = r->pp_rv64im_core__DOT__ir;
+      }
+      if (core.top->phase_o == TRAP) {
+        trapped = true;
+        std::snprintf(text, sizeof text, " trap=%d:%llx", core.top->cause_o, (unsigned long long)core.top->tval_o);
+        changes += text;
       }
       if (core.top->uart_valid) {
         std::snprintf(text, sizeof text, " uart=%x", core.top->uart_byte);
@@ -93,21 +117,22 @@ void run(Core& core, const std::string& name, long steps, const uint8_t* image) 
         std::printf("end stuck\n");
         return;
       }
-    } while (core.top->phase_o != FETCH && core.top->phase_o < HALTED);
-    if (cycle > 4 && cycle != MAX_CYCLES) {
+    } while (core.top->phase_o != FETCH && !stopped(core.top->phase_o));
+    const int phase = core.top->phase_o;
+    if (cycle != (phase == UNSUPPORTED ? 1 : !fetched ? 2 : trapped ? 4 : 3) && (trapped || cycle != 4) && cycle != MAX_CYCLES) {
       std::printf("end stuck\n");
       return;
     }
-    const int phase = core.top->phase_o;
     if (phase == UNSUPPORTED) {
-      std::printf("unsupported %llx %08x\n", (unsigned long long)pc, word);
+      std::printf("unsupported %llx\n", (unsigned long long)pc);
       result = "unsupported";
-      break;
+    } else if (fetched) {
+      std::printf("%llx %08x %d", (unsigned long long)pc, word, priv);
+    } else {
+      std::printf("%llx - %d", (unsigned long long)pc, priv);
     }
-    if (fetched) std::printf("%llx %08x 3", (unsigned long long)pc, word);
-    else std::printf("%llx - 3", (unsigned long long)pc);
-    if (phase == TRAPPED) std::printf(" trap=%d:%llx", core.top->cause_o, (unsigned long long)core.top->tval_o);
-    else if (core.top->pc_o != pc + 4) std::printf(" pc=%llx", (unsigned long long)core.top->pc_o);
+    if (phase == UNSUPPORTED) break;
+    if (core.top->pc_o != pc + 4) std::printf(" pc=%llx", (unsigned long long)core.top->pc_o);
     for (int i = 0; i < 32; i++)
       if (core.regs()[i] != before[i]) std::printf(" x%d=%llx", i, (unsigned long long)core.regs()[i]);
     if (stored) {
@@ -115,9 +140,12 @@ void run(Core& core, const std::string& name, long steps, const uint8_t* image) 
       if (second != first && core.dword(second) != old[1])
         std::printf(" [%llx]=%llx", DRAM + 8ull * second, (unsigned long long)core.dword(second));
     }
+    if (core.priv() != priv) std::printf(" priv=%d", core.priv());
+    for (int i = 0; i < CSR_COUNT; i++)
+      if (*core.csr(i) != csrs[i]) std::printf(" %s=%llx", CSRS[i], (unsigned long long)*core.csr(i));
     std::printf("%s\n", changes.c_str());
-    if (phase >= HALTED) {
-      result = phase == HALTED ? "halt" : "trap";
+    if (phase == HALTED) {
+      result = "halt";
       // A stopped processor must stay as it is.
       const uint64_t at = core.top->pc_o;
       for (int i = 0; i < 3; i++) core.clock();

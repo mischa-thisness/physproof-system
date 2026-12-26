@@ -203,13 +203,12 @@ theorem writeU64_eq (mem : BitVec 64 → BitVec 8) (a v : BitVec 64) : writeU64 
 
 /-! ### The model in the configuration of this processor -/
 
-/-- M-mode without PMP, with no handler for traps: the state after reset, which only CSR instructions leave. -/
+/-- M-mode without PMP and with `MPRV = 0`: the mode after reset, and the one that this processor implements. A program
+    leaves it with a write to `pmpcfg0` or `mstatus`, or with `mret` or `sret` to a lower mode. -/
 structure Plain (st : Stage3State) : Prop where
   priv  : st.privMode = PRIV_M
   pmp   : st.pmpcfg0 = 0#64
   mprv  : st.mstatus.getLsbD 17 = false
-  mtvec : st.mtvec = 0#64
-  runs  : st.halted = false
 
 theorem Plain.pmpAllow {st : Stage3State} (h : Plain st) (a : BitVec 64) (acc : BitVec 8) :
     pmpAllow8 st PRIV_M a acc = true := by
@@ -244,10 +243,46 @@ theorem Plain.bumpDataWalk {st : Stage3State} (h : Plain st) : bumpDataWalk st =
 theorem Plain.bumpWalk {st : Stage3State} (h : Plain st) : bumpWalk st = st := by
   simp only [PhysProofISA.Stage3Isa.bumpWalk, h.priv, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
-theorem Plain.trap {st : Stage3State} (h : Plain st) (cause tval : BitVec 64) :
-    let st' := trap3 st cause tval
-    st'.regs = st.regs ∧ st'.mem = st.mem ∧ st'.uartTx = st.uartTx ∧ st'.trapped = true ∧ st'.mcause = cause ∧
-      st'.mtval = tval ∧ st'.mepc = st.pc := by
-  simp only [trap3, h.mtvec, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, and_self]
+/-! ### Control registers of the model -/
+
+/-- The value that the register `c` of the processor has in the state `st` of the model. The model keeps the number of
+    steps and, for each counter, the difference to it; the processor keeps the sums. -/
+def csrOf (st : Stage3State) : Csr → BitVec 64
+  | .mstatus => st.mstatus
+  | .mtvec => st.mtvec
+  | .mepc => st.mepc
+  | .mcause => st.mcause
+  | .mtval => st.mtval
+  | .pmpcfg0 => st.pmpcfg0
+  | .pmpaddr 0 => st.pmpaddr0
+  | .pmpaddr 1 => st.pmpaddr1
+  | .pmpaddr 2 => st.pmpaddr2
+  | .pmpaddr 3 => st.pmpaddr3
+  | .pmpaddr 4 => st.pmpaddr4
+  | .pmpaddr 5 => st.pmpaddr5
+  | .pmpaddr 6 => st.pmpaddr6
+  | .pmpaddr 7 => st.pmpaddr7
+  | .satp => st.satp
+  | .mscratch => st.aux.mscratch
+  | .menvcfg => st.aux.menvcfg
+  | .senvcfg => st.aux.senvcfg
+  | .stvec => st.aux.stvec
+  | .sscratch => st.aux.sscratch
+  | .sepc => st.aux.sepc
+  | .scause => st.aux.scause
+  | .stval => st.aux.stval
+  | .cycle => BitVec.ofNat 64 st.mcycle + st.aux.cycleOff
+  | .instret => BitVec.ofNat 64 st.mcycle + st.aux.instretOff
+
+theorem csrOf_writeReg (st : Stage3State) (rd : BitVec 5) (v : BitVec 64) : csrOf (writeReg3 st rd v) = csrOf st := by
+  unfold writeReg3; split <;> rfl
+
+theorem priv_writeReg (st : Stage3State) (rd : BitVec 5) (v : BitVec 64) :
+    (writeReg3 st rd v).privMode = st.privMode := by
+  unfold writeReg3; split <;> rfl
+
+theorem halted_writeReg (st : Stage3State) (rd : BitVec 5) (v : BitVec 64) :
+    (writeReg3 st rd v).halted = st.halted := by
+  unfold writeReg3; split <;> rfl
 
 end PhysProofSoC.Core64
