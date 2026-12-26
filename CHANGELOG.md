@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (a processor written in Lean, with a proof that it runs programs as the model does)
+- **RV64I core (`silicon/PhysProofSoC/{Hdl,Core64,Core64Mem,Core64Cycle,Core64Arith,Core64Exec,Core64Correct}.lean`, `silicon/rtl/pp_rv64i_core.v`, 2026-12-26):**
+  - `Hdl.lean` is a small hardware language with registers, wires and memories. Lean checks every width as a type, and a design proves that it has no combinational loop. `Module.step` is one clock cycle. `Module.verilog` prints Verilog-2005.
+  - `Core64.lean` is a processor in this language: RV64I with the word instructions, 64 KB of memory in eight byte-wide banks, a transmit-only UART, 3 cycles per instruction and 4 for a load from memory. An access that is not aligned takes no extra cycle.
+  - `core64_correct`: after a reset, for every content of the memory and of the register file and every number of instructions, the circuit has the program counter, registers, memory and UART output of `stepStage3`. Or it has stopped before: after `wfi`, at an exception with the same cause and value, or before an instruction that it does not have. The proof uses `propext`, `Classical.choice` and `Quot.sound` only, and nothing about the program is assumed.
+  - Not in this core: the M extension, CSRs, trap handlers, PMP and address translation. The theorem is about the Lean description; the printer is not verified. Yosys maps the core to about 5,500 LUT4, 300 flip-flops and 32 block RAMs of an ECP5. It has not run on an FPGA.
+- **Test of the printed Verilog (`silicon/scripts/core_lockstep.py`, `core64_tb.cpp`, `scripts/check.py`, `.github/workflows/ci-silicon.yml`, 2026-12-26):** checks that the committed file is the printed one, then runs 4,000 random programs on it with Verilator and compares every instruction with `stepStage3`. `--faults` plants six mistakes in the Verilog, and the test has to find each one.
+
 ### Added (documents that a machine can check)
 - **`llms.txt`, `NOTICE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/facts.json` (2026-12-24):** an index for AI agents, the licences of third-party software, a private route for security reports, and the evidence behind strong words.
 - **Documentation gate (`.github/workflows/docs.yml`, `docs/docs-gate.json`):** compares figures with commands, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. It also finds dead links and plants deliberate errors to test itself.
