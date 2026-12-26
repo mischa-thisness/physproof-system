@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Verilog module is now called `pp_rv64im_core` (`silicon/rtl/pp_rv64im_core.v`, formerly `pp_rv64i_core.v`).** The numbers of the phases from `halted` on are one higher than before.
 - **`silicon/scripts/core_lockstep.py` (2026-12-26):** the random programs multiply and divide, and a new program tries each of the 13 instructions with all 289 pairs of 17 corner values. `--faults` plants four mistakes in the new unit, ten in all, and the test finds each one. The version for the browser can now show wires of more than 64 bits (`core_signal_high`).
 
+### Fixed (check times in the public list of proofs)
+- **`scripts/export_proofs.py` (2026-12-26):** three proofs were listed under "<70ms", but their recorded checks took 112, 132 and 151 ms. They are `soc_q411_mac_tile_cic0`, `leanos_pcc_wire_gate_cic0` and `leanos_q411_pcbm_compiler_cic0`. The label now says "<200ms".
+
 ### Fixed (the `Q4.11` multiplier was unsigned)
 - **`pp_q411_mul16` (`silicon/PhysProofSoC/RtlIr.lean`, `silicon/PhysProofSoC/Q411Ir.lean`, `integration/PhysProofSystem/EmitMain.lean`, `silicon/rtl/physproof_soc.v` — 2026-12-26):**
   - The multiplier in front of the `SOC-015` accumulator extended its signed 16-bit operands with zeros. For `-1 * 1` it gave `65535`, and in a simulation nearly every product with a negative factor was wrong. The module was hand-written text, and no test multiplied with it.

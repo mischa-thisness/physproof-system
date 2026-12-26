@@ -200,7 +200,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
     {
         "key": "soc_q411_mac_tile_cic0",
         "pkg": "silicon",
-        "tier": "PhysProofSoC · Tier-0 CIC₀ (<70ms)",
+        "tier": "PhysProofSoC · Tier-0 CIC₀ (<200ms)",
         "audit_tier": "zero_axiom",
         "zero_axioms": True,
         "wasm_profile": "mobile_instant",
@@ -211,7 +211,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
     {
         "key": "leanos_pcc_wire_gate_cic0",
         "pkg": "os",
-        "tier": "PhysProof OS · Tier-0 CIC₀ (<70ms)",
+        "tier": "PhysProof OS · Tier-0 CIC₀ (<200ms)",
         "audit_tier": "zero_axiom",
         "zero_axioms": True,
         "wasm_profile": "mobile_instant",
@@ -222,7 +222,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
     {
         "key": "leanos_q411_pcbm_compiler_cic0",
         "pkg": "os",
-        "tier": "PhysProof OS · Tier-0 CIC₀ (<70ms)",
+        "tier": "PhysProof OS · Tier-0 CIC₀ (<200ms)",
         "audit_tier": "zero_axiom",
         "zero_axioms": True,
         "wasm_profile": "mobile_instant",
