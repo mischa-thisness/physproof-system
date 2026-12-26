@@ -10,21 +10,14 @@
 //!    abstract interpretation proving every Load/Store lands strictly inside
 //!    authorized Arena / MMIO windows and never touches Stage-0 Monitor RAM.
 
-#[cfg(any(feature = "std", test))]
-extern crate std;
-
 use core::fmt;
 
-#[cfg(any(feature = "std", test))]
 use std::collections::VecDeque;
-#[cfg(any(feature = "std", test))]
 use std::vec::Vec;
 
-#[cfg(any(feature = "std", test))]
 use vm_pcbm_format::{CAP_FB_MMIO, CAP_UART_MMIO};
 use vm_pcbm_format::{ISA_RV64GC, PcbmBundle};
 
-#[cfg(any(feature = "std", test))]
 use crate::decode::{Instruction, decode, reg};
 use crate::kernel::{
     PCBM_ECALL_EXIT, STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UMODE_CODE_BASE,
@@ -68,7 +61,6 @@ pub enum Provenance {
     Unknown,
 }
 
-#[cfg(any(feature = "std", test))]
 impl Provenance {
     fn join(self, other: Self) -> Self {
         if self == other {
@@ -146,7 +138,6 @@ impl AbsVal {
         }
     }
 
-    #[cfg(any(feature = "std", test))]
     fn normalize(mut self) -> Self {
         let kz_upper = !self.known_zero;
         if self.max > kz_upper {
@@ -170,7 +161,6 @@ impl AbsVal {
         self
     }
 
-    #[cfg(any(feature = "std", test))]
     fn join(self, other: Self) -> Self {
         Self {
             min: self.min.min(other.min),
@@ -182,7 +172,6 @@ impl AbsVal {
         .normalize()
     }
 
-    #[cfg(any(feature = "std", test))]
     fn widen(old: Self, new: Self) -> Self {
         let min = if new.min < old.min { 0 } else { old.min };
         let max = if new.max > old.max { u64::MAX } else { old.max };
@@ -257,7 +246,6 @@ pub trait SmtRefutationOracle {
 }
 
 /// Complete machine-code verification certificate returned on success.
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerificationReport {
     pub decoded_instructions: usize,
@@ -387,14 +375,12 @@ impl fmt::Display for VerifyError {
 
 impl core::error::Error for VerifyError {}
 
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AbsState {
     regs: [AbsVal; 32],
     ra_valid: bool,
 }
 
-#[cfg(any(feature = "std", test))]
 impl AbsState {
     fn entry(allow_entry_return: bool) -> Self {
         let mut regs = [AbsVal::top(); 32];
@@ -444,7 +430,6 @@ impl AbsState {
     }
 }
 
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Copy)]
 struct RegionLayout {
     code_base: u64,
@@ -457,7 +442,6 @@ struct RegionLayout {
     monitor_end: u64,
 }
 
-#[cfg(any(feature = "std", test))]
 impl RegionLayout {
     fn tag_const_prov(&self, addr: u64) -> Provenance {
         if addr >= self.arena_base && addr < self.arena_end {
@@ -574,7 +558,6 @@ impl RegionLayout {
     }
 }
 
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Copy)]
 struct ProvedLoop {
     header: usize,
@@ -585,7 +568,6 @@ struct ProvedLoop {
 }
 
 /// Verify a `.pcbm` v1 RV64IM bundle statically without executing a single instruction.
-#[cfg(any(feature = "std", test))]
 pub fn verify_bundle(
     bundle: &PcbmBundle<'_>,
     config: &VerifyConfig,
@@ -595,7 +577,6 @@ pub fn verify_bundle(
 
 /// Verify a `.pcbm` v1 RV64IM bundle and cross-check all lifted obligations through
 /// an external [`SmtRefutationOracle`] (such as `metal-smt`).
-#[cfg(any(feature = "std", test))]
 pub fn verify_bundle_with_oracle(
     bundle: &PcbmBundle<'_>,
     config: &VerifyConfig,
@@ -604,7 +585,6 @@ pub fn verify_bundle_with_oracle(
     verify_bundle_internal(bundle, config, Some(oracle))
 }
 
-#[cfg(any(feature = "std", test))]
 fn verify_bundle_internal(
     bundle: &PcbmBundle<'_>,
     config: &VerifyConfig,
@@ -676,7 +656,6 @@ fn verify_bundle_internal(
 
     let n = bundle.text.len() / 4;
     let mut insns = Vec::with_capacity(n);
-    let mut words = Vec::with_capacity(n);
 
     // Pass 1: Decode ALL machine words + Instruction Whitelist + Direct-Target CFI.
     for i in 0..n {
@@ -721,7 +700,6 @@ fn verify_bundle_internal(
             _ => {}
         }
         insns.push(inst);
-        words.push(word);
     }
 
     let entry_idx = (hdr.entry_offset / 4) as usize;
@@ -957,7 +935,6 @@ fn verify_bundle_internal(
     })
 }
 
-#[cfg(any(feature = "std", test))]
 fn inst_dest_reg(inst: Instruction) -> Option<u8> {
     match inst {
         Instruction::Lui { rd, .. }
@@ -1011,7 +988,6 @@ fn inst_dest_reg(inst: Instruction) -> Option<u8> {
 /// Prove that the loop body `[header..=tail]` terminates via a strictly monotone
 /// induction variable with no 64-bit wraparound, and bound the iterations per entry.
 /// `entry` describes the registers whenever the loop is entered from outside.
-#[cfg(any(feature = "std", test))]
 fn prove_bounded_loop(
     insns: &[Instruction],
     succs: &[[Option<usize>; 2]],
@@ -1155,7 +1131,6 @@ fn prove_bounded_loop(
 
 /// Successors of one instruction with the state that flows along each edge. An edge is left
 /// out if some register has no possible value there, because no run can take it.
-#[cfg(any(feature = "std", test))]
 fn flow(
     st: &AbsState,
     pc: u64,
@@ -1180,7 +1155,6 @@ fn flow(
     edges.map(|edge| edge.filter(|(_, next)| possible(next)))
 }
 
-#[cfg(any(feature = "std", test))]
 fn run_abstract_fixpoint(
     insns: &[Instruction],
     succs: &[[Option<usize>; 2]],
@@ -1244,7 +1218,6 @@ fn run_abstract_fixpoint(
     Ok(())
 }
 
-#[cfg(any(feature = "std", test))]
 fn add_const_abs(v: AbsVal, imm: i32, layout: &RegionLayout) -> AbsVal {
     if let Some(c) = v.is_const() {
         let res = c.wrapping_add((imm as i64) as u64);
@@ -1271,7 +1244,6 @@ fn add_const_abs(v: AbsVal, imm: i32, layout: &RegionLayout) -> AbsVal {
     }
 }
 
-#[cfg(any(feature = "std", test))]
 fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayout) -> AbsState {
     let mut next = *st;
     match inst {
@@ -1620,18 +1592,11 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
         | Instruction::Lh { rd, .. }
         | Instruction::Lw { rd, .. }
         | Instruction::Ld { rd, .. } => next.set_reg(rd, AbsVal::top()),
-        Instruction::Sb { .. }
-        | Instruction::Sh { .. }
-        | Instruction::Sw { .. }
-        | Instruction::Sd { .. }
-        | Instruction::Fence
-        | Instruction::FenceI => {}
         _ => {}
     }
     next
 }
 
-#[cfg(any(feature = "std", test))]
 fn refine_lt_u(st: &AbsState, r1: u8, r2: u8) -> (Option<AbsState>, Option<AbsState>) {
     let a = st.reg(r1);
     let b = st.reg(r2);
@@ -1679,7 +1644,6 @@ fn refine_lt_u(st: &AbsState, r1: u8, r2: u8) -> (Option<AbsState>, Option<AbsSt
     (taken, fall)
 }
 
-#[cfg(any(feature = "std", test))]
 fn refine_eq(st: &AbsState, r1: u8, r2: u8) -> (Option<AbsState>, Option<AbsState>) {
     let a = st.reg(r1);
     let b = st.reg(r2);
@@ -1734,7 +1698,6 @@ fn refine_eq(st: &AbsState, r1: u8, r2: u8) -> (Option<AbsState>, Option<AbsStat
     (taken, fall)
 }
 
-#[cfg(any(feature = "std", test))]
 fn refine_branch(
     st: &AbsState,
     inst: Instruction,
@@ -1775,7 +1738,6 @@ fn refine_branch(
     }
 }
 
-#[cfg(any(feature = "std", test))]
 fn verify_mem_op(
     pc: u64,
     st: &AbsState,
@@ -1804,7 +1766,6 @@ fn verify_mem_op(
 /// The repeated iterations of a loop are charged to its header, inner loops first. The
 /// last iteration is the one on the forward path, so a run that leaves a loop early and
 /// takes an expensive path afterwards is covered as well.
-#[cfg(any(feature = "std", test))]
 fn compute_wcet(
     succs: &[[Option<usize>; 2]],
     proved_loops: &[ProvedLoop],

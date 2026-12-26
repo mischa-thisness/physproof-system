@@ -119,10 +119,6 @@ class VmtEvent:
     irq_vec: int
 
     @property
-    def is_write(self) -> bool:
-        return (self.flags & FL_WRITE) != 0
-
-    @property
     def access_width_bytes(self) -> int:
         return 1 << ((self.flags & FL_WIDTH_MASK) >> FL_WIDTH_SHIFT)
 
@@ -673,13 +669,6 @@ def run_self_test() -> int:
         "0100000000000000feca011045000000"
     )
     assert golden_bytes.hex() == expected_golden_hex, "golden bytes drifted from vmt-format"
-    assert len(golden_bytes) == 64
-    assert golden_bytes[0:4] == b"VMT1"
-    assert struct.unpack_from("<H", golden_bytes, 4)[0] == 1
-    assert struct.unpack_from("<H", golden_bytes, 6)[0] == ARCH_AARCH64
-    assert struct.unpack_from("<I", golden_bytes, 8)[0] == 1
-    assert struct.unpack_from("<Q", golden_bytes, 16)[0] == 0x2_31C0_0000
-    assert struct.unpack_from("<Q", golden_bytes, 24)[0] == 0x8020_0000
     dec_ghdr, dec_gevs = decode_vmt(golden_bytes)
     assert dec_ghdr.event_count == 1
     assert dec_gevs == [golden_ev]

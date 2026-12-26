@@ -3,12 +3,7 @@
 //! Enforces exact RISC-V Privileged Architecture PMP matching (`OFF`/`TOR`/`NA4`/`NAPOT`),
 //! `L=1` lock immutability, W^X (`R`/`W`/`X`) permissions, and privilege separation (`M`/`U`).
 
-#[cfg(any(feature = "std", test))]
-extern crate std;
-
-#[cfg(any(feature = "std", test))]
 use crate::decode::{Instruction, csr, decode};
-#[cfg(any(feature = "std", test))]
 use crate::kernel::{
     STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UART0_MMIO_BASE, UART0_MMIO_SIZE, UMODE_ARENA_BASE,
     UMODE_ARENA_SIZE, UMODE_CODE_BASE, UMODE_CODE_SIZE,
@@ -38,10 +33,8 @@ pub const PMP_NAPOT_ALL: u64 = 0x003F_FFFF_FFFF_FFFF;
 const PMPADDR_BITS: u64 = (1 << 54) - 1;
 
 /// Address of the CSR `minstret`.
-#[cfg(any(feature = "std", test))]
 const MINSTRET: u16 = 0xB02;
 /// Bit 17 of `mstatus`: loads and stores in M-mode are checked as in the mode in `MPP`.
-#[cfg(any(feature = "std", test))]
 const MSTATUS_MPRV: u64 = 1 << 17;
 
 /// Default static RAM span starting at `0x8000_0000` (256 KiB covering Monitor + Code + Arena).
@@ -76,7 +69,6 @@ pub enum TrapCause {
     EnvCallFromMmode = 11,
 }
 
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AccessKind {
     Read,
@@ -98,7 +90,6 @@ pub enum HaltReason {
 }
 
 /// Result summary returned by [`Rv64Emulator::run`].
-#[cfg(any(feature = "std", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecOutcome {
     pub halt: HaltReason,
@@ -107,7 +98,6 @@ pub struct ExecOutcome {
 }
 
 /// Cycle-accurate RV64IM + Locked-PMP + NS16550A UART0 bare-metal machine.
-#[cfg(any(feature = "std", test))]
 pub struct Rv64Emulator {
     pub regs: [u64; 32],
     pub pc: u64,
@@ -142,7 +132,6 @@ pub struct Rv64Emulator {
 }
 
 /// The CSRs of `PhysProofISA.Rv64.csrExists`. An access to any other CSR is an illegal instruction.
-#[cfg(any(feature = "std", test))]
 fn csr_exists(addr: u16) -> bool {
     matches!(addr,
         0x300..=0x306 | 0x30A | 0x320 | 0x323..=0x33F | 0x340..=0x344 | 0x3A0 | 0x3A2 | 0x3B0..=0x3BF
@@ -152,7 +141,6 @@ fn csr_exists(addr: u16) -> bool {
 
 /// `mstatus` after a write of `val`: only the bits of `PhysProofISA.Rv64.MSTATUS_FIELDS` can change, and
 /// `MPP = 2`, which is not a mode, becomes U-mode.
-#[cfg(any(feature = "std", test))]
 fn legal_mstatus(old: u64, val: u64) -> u64 {
     const FIELDS: u64 = 0x7E_19AA;
     let new = (old & !FIELDS) | (val & FIELDS);
@@ -160,18 +148,15 @@ fn legal_mstatus(old: u64, val: u64) -> u64 {
 }
 
 /// `mtvec` after a write of `val`. The modes 2 and 3 are reserved and leave the mode as it is.
-#[cfg(any(feature = "std", test))]
 fn legal_mtvec(old: u64, val: u64) -> u64 {
     if val & 0b10 != 0 { (val & !0b11) | (old & 0b11) } else { val }
 }
 
 /// `satp` after a write of `val`. A mode other than Bare (0) and Sv39 (8) makes the write have no effect.
-#[cfg(any(feature = "std", test))]
 fn legal_satp(old: u64, val: u64) -> u64 {
     if matches!(val >> 60, 0 | 8) { val } else { old }
 }
 
-#[cfg(any(feature = "std", test))]
 impl Rv64Emulator {
     /// Create a fresh M-mode bare-metal RV64IM machine with `DEFAULT_RAM_SIZE` zeroed DRAM.
     pub fn new() -> Self {
@@ -938,7 +923,6 @@ impl Rv64Emulator {
     }
 }
 
-#[cfg(any(feature = "std", test))]
 impl Default for Rv64Emulator {
     fn default() -> Self {
         Self::new()

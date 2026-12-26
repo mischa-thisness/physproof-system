@@ -64,12 +64,6 @@ impl HwAction {
         }
     }
 
-    /// Returns `true` if this action represents an illegal barrier or DMA fault injection.
-    #[inline]
-    pub const fn is_fault_action(self) -> bool {
-        matches!(self, Self::BadUnfencedNotify | Self::BadRogueDma)
-    }
-
     /// Returns `true` if this action is a memory-barrier-sensitive doorbell transition.
     #[inline]
     pub const fn requires_barrier(self) -> bool {
@@ -882,10 +876,6 @@ impl BuggyDeviceMutant {
             nvme: NvmeQueueOracle::new(),
             smmu: Smmuv3VtdOracle::new(),
         }
-    }
-
-    pub const fn kind(&self) -> BuggyMutantKind {
-        self.kind
     }
 }
 

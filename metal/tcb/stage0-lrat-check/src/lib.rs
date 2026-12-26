@@ -23,8 +23,6 @@ pub enum StepKind<'a> {
     Delete { ids: &'a [u32] },
 }
 
-pub type LratStep<'a> = StepKind<'a>;
-
 /// Explicit LRAT verification and binary codec errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LratError {

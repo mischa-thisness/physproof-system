@@ -183,12 +183,6 @@ impl SmtContext {
         }
     }
 
-    /// Direct read-only access to the underlying hash-consed AIG.
-    #[inline]
-    pub fn aig(&self) -> &Aig {
-        &self.aig
-    }
-
     // -----------------------------------------------------------------------
     // Boolean Operations
     // -----------------------------------------------------------------------
@@ -221,11 +215,6 @@ impl SmtContext {
     #[inline]
     pub fn bool_xor(&mut self, a: AigLit, b: AigLit) -> AigLit {
         self.aig.xor(a, b)
-    }
-
-    #[inline]
-    pub fn bool_iff(&mut self, a: AigLit, b: AigLit) -> AigLit {
-        self.aig.iff(a, b)
     }
 
     #[inline]
@@ -346,21 +335,6 @@ impl SmtContext {
     #[inline]
     pub fn bv_slt(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
         bv::bv_slt(&mut self.aig, a, b)
-    }
-
-    #[inline]
-    pub fn bv_sle(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
-        bv::bv_sle(&mut self.aig, a, b)
-    }
-
-    #[inline]
-    pub fn bv_sgt(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
-        bv::bv_sgt(&mut self.aig, a, b)
-    }
-
-    #[inline]
-    pub fn bv_sge(&mut self, a: &BvExpr, b: &BvExpr) -> AigLit {
-        bv::bv_sge(&mut self.aig, a, b)
     }
 
     #[inline]

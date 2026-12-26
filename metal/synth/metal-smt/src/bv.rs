@@ -209,15 +209,6 @@ pub fn bv_mul_const(aig: &mut Aig, a: &BvExpr, c: u64) -> BvExpr {
     let w = a.width();
     let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
     let cm = c & mask;
-    if cm == 0 {
-        return bv_const(0, w);
-    }
-    if cm == 1 {
-        return a.clone();
-    }
-    if cm.is_power_of_two() {
-        return bv_shl_const(a, cm.trailing_zeros() as usize);
-    }
     let mut acc: Option<BvExpr> = None;
     for k in 0..w {
         if ((cm >> k) & 1) != 0 {
@@ -356,26 +347,6 @@ pub fn bv_slt(aig: &mut Aig, a: &BvExpr, b: &BvExpr) -> AigLit {
     let af = flip_sign(a);
     let bf = flip_sign(b);
     bv_ult(aig, &af, &bf)
-}
-
-/// Signed two's-complement less-than-or-equal (`a <=_s b`).
-pub fn bv_sle(aig: &mut Aig, a: &BvExpr, b: &BvExpr) -> AigLit {
-    assert_same_width(a, b, "bv_sle");
-    let af = flip_sign(a);
-    let bf = flip_sign(b);
-    bv_ule(aig, &af, &bf)
-}
-
-/// Signed two's-complement greater-than (`a >_s b`).
-#[inline]
-pub fn bv_sgt(aig: &mut Aig, a: &BvExpr, b: &BvExpr) -> AigLit {
-    bv_slt(aig, b, a)
-}
-
-/// Signed two's-complement greater-than-or-equal (`a >=_s b`).
-#[inline]
-pub fn bv_sge(aig: &mut Aig, a: &BvExpr, b: &BvExpr) -> AigLit {
-    bv_sle(aig, b, a)
 }
 
 /// Bitvector equality (`a == b`), balanced AND tree.

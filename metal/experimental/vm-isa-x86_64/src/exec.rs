@@ -144,11 +144,6 @@ impl EptPageEntry {
     pub const fn is_present(self) -> bool {
         (self.perms & (EPT_READ | EPT_WRITE | EPT_EXEC)) != 0
     }
-
-    #[inline]
-    pub const fn is_locked(self) -> bool {
-        (self.perms & EPT_LOCKED) != 0
-    }
 }
 
 /// Single 4KB Intel `VT-d` Second-Level Page Table (`SLPT`) DMA aperture entry.

@@ -264,6 +264,12 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
         return Err(Stage0VcgError::CodeMonitorOverlap);
     }
 
+    let check_mem = |pc: u64, base: RegState, disp: i32, width: u64, is_store: bool| {
+        check_mem_access(
+            pc, base, disp, width, is_store, header, code_base, code_end, monitor_base, mon_end,
+        )
+    };
+
     // Pass 1: Zero-heap decode of all x86-64 variable-length instructions and byte offsets
     let mut insns = [Instruction::Nop; STAGE0_MAX_INSNS];
     let mut offsets = [0u32; STAGE0_MAX_INSNS];
@@ -505,18 +511,7 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 if spec_fence_required {
                     return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
                 }
-                check_mem_access(
-                    pc,
-                    regs[base as usize],
-                    disp,
-                    1,
-                    false,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
+                check_mem(pc, regs[base as usize], disp, 1, false)?;
                 regs[dst as usize] = RegState {
                     lo: 0,
                     hi: 0xFF,
@@ -528,18 +523,7 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 if spec_fence_required {
                     return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
                 }
-                check_mem_access(
-                    pc,
-                    regs[base as usize],
-                    disp,
-                    4,
-                    false,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
+                check_mem(pc, regs[base as usize], disp, 4, false)?;
                 regs[dst as usize] = RegState {
                     lo: 0,
                     hi: 0xFFFF_FFFF,
@@ -551,18 +535,7 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 if spec_fence_required {
                     return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
                 }
-                check_mem_access(
-                    pc,
-                    regs[base as usize],
-                    disp,
-                    8,
-                    false,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
+                check_mem(pc, regs[base as usize], disp, 8, false)?;
                 regs[dst as usize] = RegState::top(false);
                 spec_fence_required = true;
             }
@@ -572,36 +545,14 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 if spec_fence_required {
                     return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
                 }
-                check_mem_access(
-                    pc,
-                    regs[base as usize],
-                    disp,
-                    1,
-                    true,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
+                check_mem(pc, regs[base as usize], disp, 1, true)?;
                 mfence_armed = false;
             }
             Instruction::Store32 { base, disp, .. } => {
                 if spec_fence_required {
                     return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
                 }
-                let (_, is_mmio, lo, _) = check_mem_access(
-                    pc,
-                    regs[base as usize],
-                    disp,
-                    4,
-                    true,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
+                let (_, is_mmio, lo, _) = check_mem(pc, regs[base as usize], disp, 4, true)?;
                 if is_mmio && lo == header.mmio_base + DMA_DOORBELL_OFFSET {
                     if !mfence_armed {
                         return Err(Stage0VcgError::MissingDmaFence { pc });
@@ -644,18 +595,7 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 if spec_fence_required {
                     return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
                 }
-                let (_, _, lo, hi_end) = check_mem_access(
-                    pc,
-                    regs[base as usize],
-                    disp,
-                    8,
-                    true,
-                    header,
-                    code_base,
-                    code_end,
-                    monitor_base,
-                    mon_end,
-                )?;
+                let (_, _, lo, hi_end) = check_mem(pc, regs[base as usize], disp, 8, true)?;
                 if lo == VTD_DMA_BASE + 0x10 && hi_end == VTD_DMA_BASE + 0x18 {
                     staged_dma_gpa = Some(regs[src as usize]);
                 } else if lo == VTD_DMA_BASE + 0x18 && hi_end == VTD_DMA_BASE + 0x20 {
@@ -764,32 +704,10 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                                 }
                             }
                             Instruction::Load8 { base, disp, .. } => {
-                                check_mem_access(
-                                    bpc,
-                                    regs[base as usize],
-                                    disp,
-                                    1,
-                                    false,
-                                    header,
-                                    code_base,
-                                    code_end,
-                                    monitor_base,
-                                    mon_end,
-                                )?;
+                                check_mem(bpc, regs[base as usize], disp, 1, false)?;
                             }
                             Instruction::Store8 { base, disp, .. } => {
-                                check_mem_access(
-                                    bpc,
-                                    regs[base as usize],
-                                    disp,
-                                    1,
-                                    true,
-                                    header,
-                                    code_base,
-                                    code_end,
-                                    monitor_base,
-                                    mon_end,
-                                )?;
+                                check_mem(bpc, regs[base as usize], disp, 1, true)?;
                             }
                             _ => {}
                         }

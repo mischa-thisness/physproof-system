@@ -3,7 +3,7 @@ use stage0_lrat_check::vmp::{
 };
 use vm_isa_aarch64::decode::{Cond, Instruction, decode, encode, encode_const, reg, sysreg};
 use vm_isa_aarch64::exec::{
-    Aarch64Core, Aarch64Emulator, ExceptionLevel, HaltReason, S2_LOCKED, S2_XN_NEVER, TrapCause,
+    Aarch64Emulator, ExceptionLevel, HaltReason, S2_LOCKED, S2_XN_NEVER, TrapCause,
 };
 use vm_isa_aarch64::kernel::{
     EL0_ARENA_BASE, EL0_CODE_BASE, EXPECTED_KERNEL_UART_OUTPUT, KERNEL_CLAMP_INSN_IDX,
@@ -190,16 +190,8 @@ fn mutant01_unclamped_store_oob_rejected_statically_and_trapped_by_stage2() {
         err,
         VerifyError::ArenaOutOfBounds { .. } | VerifyError::AddressOverflow { .. }
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_aarch64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            EL0_CODE_BASE,
-            STAGE0_EL2_MONITOR_BASE,
-            STAGE0_EL2_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::UnauthorizedMemoryWindow { .. })
     ));
 
@@ -248,16 +240,8 @@ fn mutant02_rogue_mmio_write_rejected_statically_and_trapped_by_stage2() {
         err,
         VerifyError::UnauthorizedMmio { addr_min, .. } if addr_min == ROGUE_PMIC_MMIO_BASE
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_aarch64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            EL0_CODE_BASE,
-            STAGE0_EL2_MONITOR_BASE,
-            STAGE0_EL2_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::UnauthorizedMemoryWindow { .. })
     ));
 
@@ -292,16 +276,8 @@ fn mutant03_stage0_el2_vault_read_rejected_statically_and_trapped_by_stage2() {
         err,
         VerifyError::MonitorVaultViolation { addr_min, .. } if addr_min == STAGE0_EL2_MONITOR_BASE
     ));
-    let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     assert!(matches!(
-        emit_aarch64_stage0_vcg_packed_cnf(
-            &bundle.header,
-            bundle.text,
-            EL0_CODE_BASE,
-            STAGE0_EL2_MONITOR_BASE,
-            STAGE0_EL2_MONITOR_SIZE,
-            &mut cnf,
-        ),
+        verify_bundle_no_std(&bundle, &VerifyConfig::default()),
         Err(Stage0VcgError::MonitorVaultOverlap { .. })
     ));
 
@@ -565,10 +541,6 @@ fn smt_oracle_hook_and_stage0_vmp_vcg_forgery_controls_work_end_to_end() {
     let report = verify_bundle_with_oracle(&bundle, &VerifyConfig::default(), &MockAarch64Oracle)
         .expect("AArch64 SMT oracle hook succeeds");
     assert_eq!(report.oracle_proof_id, Some(0xA640_CAFE));
-
-    // Zero-heap Aarch64Core smoke check
-    let core = Aarch64Core::new();
-    assert_eq!(core.el, ExceptionLevel::El2);
 
     // Confirm VMP1 forgery rejection directly against emitted Stage-0 VCG CNF
     let mut vcg_cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];

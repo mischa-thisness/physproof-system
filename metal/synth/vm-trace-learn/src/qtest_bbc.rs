@@ -158,33 +158,9 @@ pub trait QtestTransport {
     fn take_irq_events(&mut self) -> Vec<QtestIrqEvent>;
     fn stats(&self) -> QtestTransportStats;
 
-    fn outb(&mut self, addr: u16, val: u8) -> Result<(), QtestError> {
-        self.send_raw(&format!("outb 0x{addr:x} 0x{val:x}"))?;
-        Ok(())
-    }
-
-    fn outw(&mut self, addr: u16, val: u16) -> Result<(), QtestError> {
-        self.send_raw(&format!("outw 0x{addr:x} 0x{val:x}"))?;
-        Ok(())
-    }
-
     fn outl(&mut self, addr: u16, val: u32) -> Result<(), QtestError> {
         self.send_raw(&format!("outl 0x{addr:x} 0x{val:x}"))?;
         Ok(())
-    }
-
-    fn inb(&mut self, addr: u16) -> Result<u8, QtestError> {
-        match self.send_raw(&format!("inb 0x{addr:x}"))? {
-            QtestReply::Value(v) => Ok(v as u8),
-            other => Err(QtestError::ProtocolFailure(format!("inb unexpected reply: {other:?}"))),
-        }
-    }
-
-    fn inw(&mut self, addr: u16) -> Result<u16, QtestError> {
-        match self.send_raw(&format!("inw 0x{addr:x}"))? {
-            QtestReply::Value(v) => Ok(v as u16),
-            other => Err(QtestError::ProtocolFailure(format!("inw unexpected reply: {other:?}"))),
-        }
     }
 
     fn inl(&mut self, addr: u16) -> Result<u32, QtestError> {
@@ -298,11 +274,6 @@ pub trait QtestTransport {
             QtestReply::Ok => Ok("little".to_string()),
             other => Err(QtestError::ProtocolFailure(format!("endianness unexpected reply: {other:?}"))),
         }
-    }
-
-    fn irq_intercept_in(&mut self, qom_path: &str) -> Result<(), QtestError> {
-        self.send_raw(&format!("irq_intercept_in {qom_path}"))?;
-        Ok(())
     }
 }
 
@@ -1922,7 +1893,6 @@ impl QtestTransport for MockQtestTransport {
                 Ok(QtestReply::Value(self.clock_ns))
             }
             "endianness" => Ok(QtestReply::Text("little".to_string())),
-            "irq_intercept_in" | "irq_intercept_out" => Ok(QtestReply::Ok),
             other => Err(QtestError::ProtocolFailure(format!("unsupported mock cmd: {other}"))),
         }
     }

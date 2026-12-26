@@ -632,7 +632,7 @@ fn run_isa_structural_batch(
             _ => {
                 let dst = rng.range(16) as u8;
                 let src = rng.range(16) as u8;
-                let cond = x86_dec::Cond::from_u8((rng.next_u64() & 0xF) as u8).unwrap();
+                let cond = x86_dec::Cond::from_u8(rng.next_u64() as u8);
                 let inst = x86_dec::Instruction::Cmov { cond, dst, src };
                 let enc = x86_dec::encode_const(inst);
                 let (dec, len) = x86_dec::decode(enc.as_slice()).unwrap();

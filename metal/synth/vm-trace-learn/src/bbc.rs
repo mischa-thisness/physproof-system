@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use metal_smt::{AigLit, BvExpr, SmtContext, SolveResult};
 use vmt_format::{HcdContract, crc32_ieee, export_hcd_toml};
 
-use crate::importers::{LearnHcdConfig, LearnedHcdBundle, classify_vmt_events, learn_and_emit_hcd};
+use crate::importers::{LearnHcdConfig, LearnedHcdBundle, learn_and_emit_hcd};
 use crate::lstar::{LStarConfig, LStarTelemetry, MealyMachine, MealyOracle, ObservationTable};
 use crate::oracle::{HwAction, HwResponse};
 
@@ -583,10 +583,6 @@ impl InterleavedBbcLearner {
         Self { config }
     }
 
-    pub fn with_defaults() -> Self {
-        Self::new(BbcConfig::default())
-    }
-
     /// Run the Interleaved Black-Box Checking Active $L^*$ loop against `oracle`.
     pub fn learn_and_check<M>(&self, oracle: &mut M) -> BbcResult
     where
@@ -906,12 +902,6 @@ where
     let bbc_res = learner.learn_and_check(oracle);
 
     // Emit canonical HcdContract using the verified oracle (already minimized & BBC-checked)
-    let _passive = classify_vmt_events(
-        passive_events,
-        hcd_cfg.mmio_base,
-        hcd_cfg.iommu_aperture_base,
-        hcd_cfg.iommu_aperture_size,
-    );
     let hcd = learn_and_emit_hcd(oracle, passive_events, hcd_cfg);
     assert_eq!(
         hcd.machine.num_states(),

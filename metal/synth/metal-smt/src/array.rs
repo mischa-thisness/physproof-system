@@ -68,18 +68,6 @@ impl ArrayTheory {
         id
     }
 
-    /// Returns `(idx_width, val_width)` of array `arr`.
-    #[inline]
-    pub fn array_widths(&self, arr: ArrayId) -> (usize, usize) {
-        self.widths[arr.0]
-    }
-
-    /// Returns the underlying [`ArrayExpr`] node.
-    #[inline]
-    pub fn expr(&self, arr: ArrayId) -> &ArrayExpr {
-        &self.exprs[arr.0]
-    }
-
     /// Functional array store `store(base, index, value)`.
     pub fn store(&mut self, base: ArrayId, index: BvExpr, value: BvExpr) -> ArrayId {
         let (idx_w, val_w) = self.widths[base.0];
@@ -118,12 +106,6 @@ impl ArrayTheory {
             result: result.clone(),
         });
         result
-    }
-
-    /// Returns all recorded selects.
-    #[inline]
-    pub fn selects(&self) -> &[SelectRecord] {
-        &self.selects
     }
 
     /// Checks a concrete BV model (represented by evaluated AIG node table `aig_vals`)
