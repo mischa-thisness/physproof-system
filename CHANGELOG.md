@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **M extension in `Core64` (`silicon/PhysProofSoC/{MulDiv,Core64MulDiv}.lean` and the other `Core64*.lean`, 2026-12-26):**
   - The core now has all 13 instructions of the M extension. One unit does one bit per cycle on absolute values and then puts the sign back.
   - `MulDiv.compute_eq` proves the arithmetic for all operands, also for a division by zero and for the overflow of a signed division. `core64_correct` covers programs with these instructions.
-  - `core_step` says that an instruction of the M extension always takes 68 cycles, and that no other instruction does. The time therefore says nothing about the operands.
+  - `core_muldiv` says that an instruction of the M extension always finishes, after exactly 68 cycles. It can't trap or stop the core. By `core_step` no other instruction takes that long. The time therefore says nothing about the operands.
+  - A review of the statement against the RISC-V specification, by an agent that had not seen the work, found no difference. It compared 26,377 operand pairs with exact integers, in Lean and in the Verilog, and asked for `core_muldiv`.
   - The core still stops before CSR instructions, `mret`, `sret` and `sfence.vma`.
   - With the same Yosys 0.72, the core grows from about 3,900 to 4,800 LUT4, from 360 to 510 carry cells and from 300 to 370 flip-flops of an ECP5. It has not run on an FPGA.
 - **The Verilog module is now called `pp_rv64im_core` (`silicon/rtl/pp_rv64im_core.v`, formerly `pp_rv64i_core.v`).** The numbers of the phases from `halted` on are one higher than before.

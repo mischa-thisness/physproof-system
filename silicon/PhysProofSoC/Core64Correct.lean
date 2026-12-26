@@ -207,6 +207,26 @@ theorem core_step (h : Sync s st) :
       obtain ⟨x1, x2, x3⟩ := hx
       exact .inr ⟨3, .inr rfl, .unsupported x1 ⟨x2.pc, x2.regs, x2.ram⟩ hs, by rw [sent3, x3]⟩
 
+/-- **A multiplication or division always finishes.** From the same state, with one of these instructions at the program
+    counter, the processor needs exactly 68 cycles for the step of the model. It can neither stop nor trap there, and it
+    sends nothing. -/
+theorem core_muldiv (h : Sync s st) (hd : inDramRange st.pc 4 = true)
+    (hm : support (decodeStage3 (readU32 st.mem st.pc)) = .mulDiv) :
+    Sync (core.run 68 s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ∧ sent 68 s = [] := by
+  obtain ⟨h, hp, hr⟩ := h
+  have hp' : Plain { st with mcycle := st.mcycle + 1 } := ⟨hp.priv, hp.pmp, hp.mprv, hp.mtvec, hp.runs⟩
+  obtain ⟨r, t1, t2⟩ := ready_of_fetch h hp' ⟨hr.pc, hr.regs, hr.ram⟩ hd
+  have hx := exec_all r
+  rw [Runs, r.ir] at hx
+  change Result _ _ (s3ExecBody _ _ (readU32 st.mem st.pc) (decodeStage3 (readU32 st.mem st.pc)))
+    (support (decodeStage3 (readU32 st.mem st.pc))) at hx
+  rw [hm] at hx
+  obtain ⟨x1, x2, x3, x4, x5⟩ := hx
+  rw [step_eq hp hd]
+  refine ⟨by rw [run_add 2 66]; exact ⟨x1, x5, x2⟩, x4, ?_⟩
+  rw [sent_add 2 66, show core.run 2 s = core.step (core.step s) from rfl, x3, sent, sent, t1, t2, sent]
+  rfl
+
 /-! ### Programs -/
 
 /-- **Every number of instructions.** While the model does `n` steps, the processor either does the same in at most
