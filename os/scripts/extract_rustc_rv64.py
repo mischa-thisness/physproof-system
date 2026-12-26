@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import os
 import re
 import struct
@@ -397,7 +396,6 @@ def extract_elf64_rv64_symbols(
                 "word_count": len(words),
                 "words": words,
                 "disasm": disasm,
-                "relocations": 0,
                 "sha256": hashlib.sha256(raw).hexdigest(),
             }
     return found
@@ -514,8 +512,6 @@ def verify_crypto_ct_structure(extracted: Dict[str, dict], symbols: Tuple[str, .
         if sym not in CRYPTO_SYMBOLS or sym not in extracted:
             continue
         info = extracted[sym]
-        if info["relocations"] != 0:
-            errors.append(f"{sym}: expected 0 relocations, found {info['relocations']}")
         for idx, mnem in enumerate(info["disasm"]):
             if mnem.startswith(_BRANCH_MNEMONIC_PREFIXES):
                 errors.append(f"{sym}[{idx}]: forbidden conditional branch `{mnem}` in constant-time crypto routine")
@@ -583,11 +579,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         help=f"RUSTFLAGS for live compilation (default: {DEFAULT_RUSTFLAGS!r}).",
     )
     ap.add_argument(
-        "--no-build",
-        action="store_true",
-        help="Do not run cargo build; read pre-built archive from --target-dir.",
-    )
-    ap.add_argument(
         "--verify-against",
         type=Path,
         action="append",
@@ -595,45 +586,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Verify 100%% word-for-word parity against `def rv64_*_words` in one or more Lean files.",
     )
     ap.add_argument(
-        "--symbol-set",
-        choices=("auto", "core", "crypto", "all"),
-        default="auto",
-        help="Which symbol set to verify/report (default: auto-detect from --verify-against, else all).",
-    )
-    ap.add_argument(
         "--emit-lean",
         action="store_true",
         help="Print Lean 4 `List (BitVec 32)` definitions to stdout.",
     )
-    ap.add_argument(
-        "--json",
-        action="store_true",
-        help="Print structured JSON extraction report to stdout.",
-    )
     args = ap.parse_args(argv)
 
-    if args.symbol_set == "core":
+    names = [p.name for p in args.verify_against or ()]
+    if names == ["RustcValidation.lean"]:
         target_symbols = CORE_SYMBOLS
-    elif args.symbol_set == "crypto":
+    elif names == ["RustcCryptoValidation.lean"]:
         target_symbols = CRYPTO_SYMBOLS
-    elif args.symbol_set == "all":
-        target_symbols = EXPECTED_SYMBOLS
     else:
-        if args.verify_against and len(args.verify_against) == 1:
-            fname = args.verify_against[0].name
-            if fname == "RustcValidation.lean":
-                target_symbols = CORE_SYMBOLS
-            elif fname == "RustcCryptoValidation.lean":
-                target_symbols = CRYPTO_SYMBOLS
-            else:
-                target_symbols = EXPECTED_SYMBOLS
-        else:
-            target_symbols = EXPECTED_SYMBOLS
+        target_symbols = EXPECTED_SYMBOLS
 
     if args.input is not None:
         bin_path = args.input
-    elif args.no_build:
-        bin_path = args.target_dir / DEFAULT_TARGET / "release" / "liblean_os_rv64_bin.a"
     else:
         bin_path = build_rv64_staticlib(
             manifest=args.manifest,
@@ -701,26 +669,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.emit_lean:
         print(format_lean_definitions(extracted, target_symbols))
-        return 0
-
-    if args.json:
-        payload = {
-            "rustc_version": get_rustc_version(),
-            "target": DEFAULT_TARGET,
-            "rustflags": args.rustflags,
-            "binary": str(bin_path),
-            "function_count": len(target_symbols),
-            "total_instructions": sum(extracted[s]["word_count"] for s in target_symbols),
-            "total_bytes": sum(extracted[s]["byte_size"] for s in target_symbols),
-            "functions": {
-                s: {
-                    **extracted[s],
-                    "words_hex": [f"0x{w:08X}" for w in extracted[s]["words"]],
-                }
-                for s in target_symbols
-            },
-        }
-        print(json.dumps(payload, indent=2))
         return 0
 
     total_insns = sum(extracted[s]["word_count"] for s in target_symbols)

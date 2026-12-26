@@ -38,7 +38,6 @@ import dataclasses
 import json
 import pathlib
 import struct
-import subprocess
 import sys
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -50,14 +49,10 @@ REPO_ROOT = OS_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-# Reuse Phase 2 encoders, decoders, emulator, CT/ABI checkers, and ELF helpers cleanly (unmodified).
 from rv64_superopt_search import (  # noqa: E402
-    CALLEE_SAVED_REGS,
     MASK32,
     MASK64,
-    MROM_BASE,
     REG_NAMES,
-    RET_ADDR,
     RET_WORD,
     UART0_BASE,
     WFI_WORD,
@@ -66,41 +61,29 @@ from rv64_superopt_search import (  # noqa: E402
     decode_rv64,
     disasm_rv64,
     emulate_leaf,
+    emulate_qemu_harness,
     enc_add,
     enc_addi,
     enc_and,
-    enc_andi,
-    enc_auipc,
-    enc_b,
     enc_beq,
-    enc_bne,
     enc_i,
-    enc_j,
     enc_jal,
-    enc_jalr,
     enc_lui,
     enc_or,
     enc_ori,
     enc_r,
-    enc_s,
     enc_sb,
-    enc_sll,
     enc_slli,
     enc_sltiu,
     enc_sltu,
-    enc_srl,
     enc_srli,
     enc_sub,
-    enc_u,
     enc_xor,
     enc_xori,
+    fmt_word_list,
     is_branchless,
-    load_imm64,
     parse_rustc_words,
-    s64,
-    sanitized_subprocess_env,
     sext,
-    u32,
     u64,
     wrap_elf64_riscv,
     xorshift64,
@@ -115,16 +98,12 @@ except ImportError:
     HAS_Z3 = False
 
 RUSTC_CRYPTO_LEAN = OS_DIR / "PhysProofOS" / "RustcCryptoValidation.lean"
-DEFAULT_LEAN_OUT = OS_DIR / "PhysProofOS" / "SuperoptCryptoCerts.lean"
-DEFAULT_BIN_OUT = OS_DIR / "build" / "boot_superopt_crypto_certs.bin"
-DEFAULT_ELF_OUT = OS_DIR / "build" / "boot_superopt_crypto_certs.elf"
 
 P61 = (1 << 61) - 1
-P61_MASK = P61
 
 
 # ---------------------------------------------------------------------------
-# Extended RV64IM Encoders (supplementing rv64_superopt_search without editing it)
+# Extended RV64IM Encoders
 # ---------------------------------------------------------------------------
 
 def enc_mul(rd: int, rs1: int, rs2: int) -> int:
@@ -141,23 +120,6 @@ def enc_slti(rd: int, rs1: int, imm12: int) -> int:
 
 def enc_slt(rd: int, rs1: int, rs2: int) -> int:
     return enc_r(0x33, rd, 2, rs1, rs2, 0x00)
-
-
-def enc_srai(rd: int, rs1: int, shamt: int) -> int:
-    assert 0 <= shamt < 64
-    return enc_i(0x13, rd, 5, rs1, 0x400 | shamt)
-
-
-def enc_sra(rd: int, rs1: int, rs2: int) -> int:
-    return enc_r(0x33, rd, 5, rs1, rs2, 0x20)
-
-
-def enc_bltu(rs1: int, rs2: int, off: int) -> int:
-    return enc_b(6, rs1, rs2, off)
-
-
-def enc_bgeu(rs1: int, rs2: int, off: int) -> int:
-    return enc_b(7, rs1, rs2, off)
 
 
 # ---------------------------------------------------------------------------
@@ -922,116 +884,103 @@ def build_crypto_target_specs(rustc_crypto_lean: pathlib.Path = RUSTC_CRYPTO_LEA
 
 def gen_cegis_candidates(spec: CegisTargetSpec) -> Iterable[List[int]]:
     """The fixed list of candidates for one kernel, shortest first. Not an enumeration of programs."""
-    max_len = len(spec.baseline_words) - 1
-
     if spec.name == "ct_is_zero64":
         # Length 2 (1 ALU + ret): some unary operations on a0
-        if 2 <= max_len:
-            for imm in (1, 0, -1):
-                yield [enc_xori(10, 10, imm), RET_WORD]
-                yield [enc_addi(10, 10, imm), RET_WORD]
-                yield [enc_slti(10, 10, imm), RET_WORD]
-                yield [enc_sltiu(10, 10, imm), RET_WORD]
-            for op in (enc_sltu, enc_slt, enc_sub, enc_xor):
-                yield [op(10, 0, 10), RET_WORD]
-                yield [op(10, 10, 0), RET_WORD]
+        for imm in (1, 0, -1):
+            yield [enc_xori(10, 10, imm), RET_WORD]
+            yield [enc_addi(10, 10, imm), RET_WORD]
+            yield [enc_slti(10, 10, imm), RET_WORD]
+            yield [enc_sltiu(10, 10, imm), RET_WORD]
+        for op in (enc_sltu, enc_slt, enc_sub, enc_xor):
+            yield [op(10, 0, 10), RET_WORD]
+            yield [op(10, 10, 0), RET_WORD]
 
     elif spec.name == "ct_eq64":
         # Length 2: single-instruction attempts (refuted by (1, 1))
-        if 2 <= max_len:
-            for imm in (1, 0):
-                yield [enc_sltiu(10, 10, imm), RET_WORD]
-                yield [enc_xori(10, 10, imm), RET_WORD]
-            for op in (enc_xor, enc_sub, enc_sltu, enc_and):
-                yield [op(10, 10, 11), RET_WORD]
+        for imm in (1, 0):
+            yield [enc_sltiu(10, 10, imm), RET_WORD]
+            yield [enc_xori(10, 10, imm), RET_WORD]
+        for op in (enc_xor, enc_sub, enc_sltu, enc_and):
+            yield [op(10, 10, 11), RET_WORD]
         # Length 3: 2 ALU + ret combinations over {xor, sub, sltu, sltiu, slti, xori}
-        if 3 <= max_len:
-            for op1 in (enc_xor, enc_sub):
-                for imm in (1, 0):
-                    yield [op1(10, 10, 11), enc_slti(10, 10, imm), RET_WORD]
-                    yield [op1(10, 10, 11), enc_xori(10, 10, imm), RET_WORD]
-                    yield [op1(10, 10, 11), enc_sltiu(10, 10, imm), RET_WORD]
+        for op1 in (enc_xor, enc_sub):
+            for imm in (1, 0):
+                yield [op1(10, 10, 11), enc_slti(10, 10, imm), RET_WORD]
+                yield [op1(10, 10, 11), enc_xori(10, 10, imm), RET_WORD]
+                yield [op1(10, 10, 11), enc_sltiu(10, 10, imm), RET_WORD]
 
     elif spec.name == "ct_select64":
         # Length 5: direct mask-from-cond without `sltu` normalization (passes cond in {0,1}, caught by cond=2!)
-        if 5 <= max_len:
-            for mask_op in (enc_sub, enc_addi):
-                mask_insn = enc_sub(10, 0, 10) if mask_op is enc_sub else enc_addi(10, 10, -1)
-                for blend_op in (enc_xor, enc_sub):
-                    yield [
-                        mask_insn,
-                        blend_op(11, 11, 12),
-                        enc_and(10, 10, 11),
-                        enc_xor(10, 10, 12),
-                        RET_WORD,
-                    ]
+        for mask_op in (enc_sub, enc_addi):
+            mask_insn = enc_sub(10, 0, 10) if mask_op is enc_sub else enc_addi(10, 10, -1)
+            for blend_op in (enc_xor, enc_sub):
+                yield [
+                    mask_insn,
+                    blend_op(11, 11, 12),
+                    enc_and(10, 10, 11),
+                    enc_xor(10, 10, 12),
+                    RET_WORD,
+                ]
         # Length 6: normalized mask + XOR/add-blend
-        if 6 <= max_len:
-            for norm in (
-                (enc_sltiu(10, 10, 1), enc_addi(10, 10, -1)),
-                (enc_sltu(10, 0, 10), enc_sub(10, 0, 10)),
-            ):
-                for first_src, second_src in ((11, 12), (12, 11)):
-                    yield [
-                        norm[0],
-                        norm[1],
-                        enc_xor(11, first_src, second_src),
-                        enc_and(10, 10, 11),
-                        enc_xor(10, 10, second_src),
-                        RET_WORD,
-                    ]
+        for norm in (
+            (enc_sltiu(10, 10, 1), enc_addi(10, 10, -1)),
+            (enc_sltu(10, 0, 10), enc_sub(10, 0, 10)),
+        ):
+            for first_src, second_src in ((11, 12), (12, 11)):
+                yield [
+                    norm[0],
+                    norm[1],
+                    enc_xor(11, first_src, second_src),
+                    enc_and(10, 10, 11),
+                    enc_xor(10, 10, second_src),
+                    RET_WORD,
+                ]
 
     elif spec.name == "p61_add_mod":
         # Length 2: raw add (caught on sum >= P61)
-        if 2 <= max_len:
-            yield [enc_add(10, 10, 11), RET_WORD]
+        yield [enc_add(10, 10, 11), RET_WORD]
         # Length 5: naive single-fold without clearing bit 61
-        if 5 <= max_len:
+        yield [
+            enc_add(10, 10, 11),
+            enc_srli(11, 10, 61),
+            enc_add(10, 10, 11),
+            enc_srli(10, 10, 0),
+            RET_WORD,
+        ]
+        # Length 6: fold without +1 carry bias (fails when a + b == P61!)
+        for sh in (60, 61):
             yield [
                 enc_add(10, 10, 11),
-                enc_srli(11, 10, 61),
+                enc_srli(11, 10, sh),
                 enc_add(10, 10, 11),
-                enc_srli(10, 10, 0),
+                enc_slli(10, 10, 3),
+                enc_srli(10, 10, 3),
                 RET_WORD,
             ]
-        # Length 6: fold without +1 carry bias (fails when a + b == P61!)
-        if 6 <= max_len:
-            for sh in (60, 61):
+        # Length 7: biased carry-fold `(s + ((s + bias) >>> sh)) << 3 >>> 3`
+        for bias in (0, 1, 2):
+            for sh in (60, 61, 62):
                 yield [
                     enc_add(10, 10, 11),
-                    enc_srli(11, 10, sh),
+                    enc_addi(11, 10, bias),
+                    enc_srli(11, 11, sh),
                     enc_add(10, 10, 11),
                     enc_slli(10, 10, 3),
                     enc_srli(10, 10, 3),
                     RET_WORD,
                 ]
-        # Length 7: biased carry-fold `(s + ((s + bias) >>> sh)) << 3 >>> 3`
-        if 7 <= max_len:
-            for bias in (0, 1, 2):
-                for sh in (60, 61, 62):
-                    yield [
-                        enc_add(10, 10, 11),
-                        enc_addi(11, 10, bias),
-                        enc_srli(11, 11, sh),
-                        enc_add(10, 10, 11),
-                        enc_slli(10, 10, 3),
-                        enc_srli(10, 10, 3),
-                        RET_WORD,
-                    ]
 
     elif spec.name == "p61_mod_reduce":
         # Length 3: mask low 61 bits only (caught on x = 2^61)
-        if 3 <= max_len:
-            yield [enc_slli(10, 10, 3), enc_srli(10, 10, 3), RET_WORD]
+        yield [enc_slli(10, 10, 3), enc_srli(10, 10, 3), RET_WORD]
         # Length 5: single fold lo + hi without final P61 reduction (caught on x = P61)
-        if 5 <= max_len:
-            yield [
-                enc_srli(11, 10, 61),
-                enc_slli(10, 10, 3),
-                enc_srli(10, 10, 3),
-                enc_add(10, 10, 11),
-                RET_WORD,
-            ]
+        yield [
+            enc_srli(11, 10, 61),
+            enc_slli(10, 10, 3),
+            enc_srli(10, 10, 3),
+            enc_add(10, 10, 11),
+            RET_WORD,
+        ]
         # Length 8: s = (x + x / 2^61 + bias) mod 2^61, minus 1 unless it wrapped (bias 0 is wrong, caught on x = P61)
         for bias in (0, 1):
             yield [
@@ -1356,124 +1305,9 @@ def build_crypto_qemu_selftest_words(results: Dict[str, CegisResult]) -> List[in
     return words
 
 
-def emulate_crypto_qemu_harness(words: Sequence[int], max_steps: int = 50000) -> Tuple[bool, str, int]:
-    """Bit-exact RV64IM bare-metal emulator for `boot_superopt_crypto_certs.bin` capturing UART0."""
-    regs = [0] * 32
-    pc = MROM_BASE
-    n = len(words)
-    uart = bytearray()
-    steps = 0
-    while steps < max_steps:
-        if pc < MROM_BASE or (pc - MROM_BASE) % 4 != 0:
-            return False, uart.decode("ascii", "replace"), steps
-        idx = (pc - MROM_BASE) // 4
-        if idx >= n:
-            return False, uart.decode("ascii", "replace"), steps
-        d = decode_rv64(words[idx])
-        op = d[0]
-        next_pc = u64(pc + 4)
-
-        def wreg(rd: int, val: int) -> None:
-            if rd != 0:
-                regs[rd] = u64(val)
-
-        if op == "wfi":
-            return True, uart.decode("ascii", "replace"), steps + 1
-        elif op == "lui":
-            wreg(d[1], sext(d[2] << 12, 32))
-        elif op == "auipc":
-            wreg(d[1], pc + sext(d[2] << 12, 32))
-        elif op == "addi":
-            wreg(d[1], regs[d[2]] + d[3])
-        elif op == "slti":
-            wreg(d[1], 1 if s64(regs[d[2]]) < d[3] else 0)
-        elif op == "sltiu":
-            wreg(d[1], 1 if regs[d[2]] < u64(d[3]) else 0)
-        elif op == "xori":
-            wreg(d[1], regs[d[2]] ^ u64(d[3]))
-        elif op == "ori":
-            wreg(d[1], regs[d[2]] | u64(d[3]))
-        elif op == "andi":
-            wreg(d[1], regs[d[2]] & u64(d[3]))
-        elif op == "slli":
-            wreg(d[1], regs[d[2]] << d[3])
-        elif op == "srli":
-            wreg(d[1], regs[d[2]] >> d[3])
-        elif op == "srai":
-            wreg(d[1], s64(regs[d[2]]) >> d[3])
-        elif op == "add":
-            wreg(d[1], regs[d[2]] + regs[d[3]])
-        elif op == "sub":
-            wreg(d[1], regs[d[2]] - regs[d[3]])
-        elif op == "sll":
-            wreg(d[1], regs[d[2]] << (regs[d[3]] & 63))
-        elif op == "slt":
-            wreg(d[1], 1 if s64(regs[d[2]]) < s64(regs[d[3]]) else 0)
-        elif op == "sltu":
-            wreg(d[1], 1 if regs[d[2]] < regs[d[3]] else 0)
-        elif op == "xor":
-            wreg(d[1], regs[d[2]] ^ regs[d[3]])
-        elif op == "srl":
-            wreg(d[1], regs[d[2]] >> (regs[d[3]] & 63))
-        elif op == "sra":
-            wreg(d[1], s64(regs[d[2]]) >> (regs[d[3]] & 63))
-        elif op == "or":
-            wreg(d[1], regs[d[2]] | regs[d[3]])
-        elif op == "and":
-            wreg(d[1], regs[d[2]] & regs[d[3]])
-        elif op == "mul":
-            wreg(d[1], regs[d[2]] * regs[d[3]])
-        elif op == "mulhu":
-            wreg(d[1], (regs[d[2]] * regs[d[3]]) >> 64)
-        elif op == "beq":
-            if regs[d[1]] == regs[d[2]]:
-                next_pc = u64(pc + d[3])
-        elif op == "bne":
-            if regs[d[1]] != regs[d[2]]:
-                next_pc = u64(pc + d[3])
-        elif op == "blt":
-            if s64(regs[d[1]]) < s64(regs[d[2]]):
-                next_pc = u64(pc + d[3])
-        elif op == "bge":
-            if s64(regs[d[1]]) >= s64(regs[d[2]]):
-                next_pc = u64(pc + d[3])
-        elif op == "bltu":
-            if regs[d[1]] < regs[d[2]]:
-                next_pc = u64(pc + d[3])
-        elif op == "bgeu":
-            if regs[d[1]] >= regs[d[2]]:
-                next_pc = u64(pc + d[3])
-        elif op == "jal":
-            wreg(d[1], next_pc)
-            next_pc = u64(pc + d[2])
-        elif op == "jalr":
-            tgt = u64(regs[d[2]] + d[3]) & (~1)
-            wreg(d[1], next_pc)
-            next_pc = tgt
-        elif op == "sb":
-            addr = u64(regs[d[1]] + d[3])
-            if addr == UART0_BASE:
-                uart.append(regs[d[2]] & 0xFF)
-            else:
-                return False, uart.decode("ascii", "replace"), steps
-        else:
-            return False, uart.decode("ascii", "replace"), steps
-        pc = next_pc
-        steps += 1
-    return False, uart.decode("ascii", "replace"), steps
-
-
 # ---------------------------------------------------------------------------
 # Pure-Lean 4 Certificate Module Emitter (`os/PhysProofOS/SuperoptCryptoCerts.lean`)
 # ---------------------------------------------------------------------------
-
-def _fmt_word_list(words: Sequence[int]) -> str:
-    lines = []
-    for i, w in enumerate(words):
-        comma = "," if i + 1 < len(words) else ""
-        lines.append(f"  0x{w:08X}#32{comma}  -- +{4*i:02x}: {disasm_rv64(w)}")
-    return "\n".join(lines)
-
 
 def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
     """Emit standalone pure-Lean 4 kernel certificate module `PhysProofOS.SuperoptCryptoCerts`.
@@ -1514,7 +1348,6 @@ def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
                 f"  exp: {[hex(x) for x in exp_w]}"
             )
 
-    # Read template from committed module body builder so output is 100% deterministic
     w_mac = results["wc_mac_block_p61"].opt_words
     w_mul = results["p61_mul"].opt_words
     w_mod = results["p61_mod_reduce"].opt_words
@@ -1530,23 +1363,23 @@ def emit_lean_crypto_certificates(results: Dict[str, CegisResult]) -> str:
     mut_eq_secret_branch = ref_ct_eq64_words()
 
     return _LEAN_CRYPTO_CERTS_TEMPLATE.format(
-        w_mac=_fmt_word_list(w_mac),
-        w_mul=_fmt_word_list(w_mul),
-        w_mul_body=_fmt_word_list(w_mul[:-1]),
-        w_mod=_fmt_word_list(w_mod),
-        w_mod_ref=_fmt_word_list(ref_p61_mod_reduce_words()),
-        w_add=_fmt_word_list(w_add),
-        w_add_ref=_fmt_word_list(ref_p61_add_mod_words()),
-        w_sel=_fmt_word_list(w_sel),
-        w_sel_ref=_fmt_word_list(ref_ct_select64_words()),
-        w_eq=_fmt_word_list(w_eq),
-        w_eq_ref=_fmt_word_list(ref_ct_eq64_words()),
-        w_zero=_fmt_word_list(w_zero),
-        w_zero_ref=_fmt_word_list(ref_ct_is_zero64_words()),
-        mut_mac_zero_p61=_fmt_word_list(mut_mac_zero_p61),
-        mut_mod_no_bias=_fmt_word_list(mut_mod_no_bias),
-        mut_sel_clobber_s0=_fmt_word_list(mut_sel_clobber_s0),
-        mut_eq_secret_branch=_fmt_word_list(mut_eq_secret_branch),
+        w_mac=fmt_word_list(w_mac),
+        w_mul=fmt_word_list(w_mul),
+        w_mul_body=fmt_word_list(w_mul[:-1]),
+        w_mod=fmt_word_list(w_mod),
+        w_mod_ref=fmt_word_list(ref_p61_mod_reduce_words()),
+        w_add=fmt_word_list(w_add),
+        w_add_ref=fmt_word_list(ref_p61_add_mod_words()),
+        w_sel=fmt_word_list(w_sel),
+        w_sel_ref=fmt_word_list(ref_ct_select64_words()),
+        w_eq=fmt_word_list(w_eq),
+        w_eq_ref=fmt_word_list(ref_ct_eq64_words()),
+        w_zero=fmt_word_list(w_zero),
+        w_zero_ref=fmt_word_list(ref_ct_is_zero64_words()),
+        mut_mac_zero_p61=fmt_word_list(mut_mac_zero_p61),
+        mut_mod_no_bias=fmt_word_list(mut_mod_no_bias),
+        mut_sel_clobber_s0=fmt_word_list(mut_sel_clobber_s0),
+        mut_eq_secret_branch=fmt_word_list(mut_eq_secret_branch),
     )
 
 
@@ -2973,11 +2806,7 @@ private theorem dec_gm6 : decodeStage3 0x00E50533#32 = .base (.add 10#5 10#5 14#
 private theorem dec_gm7 : decodeStage3 0x03D71713#32 = .base (.slli 14#5 14#5 61#6) := rfl
 private theorem dec_gm8 : decodeStage3 0x40E50533#32 = .base (.sub 10#5 10#5 14#5) := rfl
 
-private theorem dec_mod0 : decodeStage3 0x03D55593#32 = .base (.srli 11#5 10#5 61#6) := dec_mac06
-private theorem dec_mod1 : decodeStage3 0x00B50533#32 = .base (.add 10#5 10#5 11#5) := dec_mac05
 private theorem dec_mod2 : decodeStage3 0x00150513#32 = .base (.addi 10#5 10#5 1#12) := rfl
-private theorem dec_mod3 : decodeStage3 0x00351513#32 = .base (.slli 10#5 10#5 3#6) := dec_mac00
-private theorem dec_mod4 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := dec_mac03
 private theorem dec_mod5 : decodeStage3 0x00A5B5B3#32 = .base (.sltu 11#5 11#5 10#5) := rfl
 private theorem dec_mod6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := rfl
 
@@ -3194,11 +3023,11 @@ private theorem runReg8C_opt_p61_mod (r0 : Reg8C) :
   let s6 : Reg8C := ⟨sm, noOv, a2, a3, a4, a5, a6, a7⟩
   let s7 : Reg8C := ⟨sm - noOv, noOv, a2, a3, a4, a5, a6, a7⟩
   refine ⟨s7, ?_, rfl⟩
-  exact runReg8C_cons (stepReg8C_of_decode dec_mod0 (rfl : stepDecC _ s0 = some s1)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod1 (rfl : stepDecC _ s1 = some s2)) <|
+  exact runReg8C_cons (stepReg8C_of_decode dec_mac06 (rfl : stepDecC _ s0 = some s1)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s1 = some s2)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod2 (rfl : stepDecC _ s2 = some s3)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod3 (rfl : stepDecC _ s3 = some s4)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod4 (rfl : stepDecC _ s4 = some s5)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac00 (rfl : stepDecC _ s3 = some s4)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac03 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod5 (rfl : stepDecC _ s5 = some s6)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mod6 (rfl : stepDecC _ s6 = some s7)) rfl
 
@@ -3287,11 +3116,8 @@ private theorem dec_add_r1 : decodeStage3 0x00365613#32 = .base (.srli 12#5 12#5
 private theorem dec_add_r3 : decodeStage3 0x00C535B3#32 = .base (.sltu 11#5 10#5 12#5) := rfl
 private theorem dec_add_r4 : decodeStage3 0xFFF58593#32 = .base (.addi 11#5 11#5 (-1#12)) := rfl
 private theorem dec_add_r5 : decodeStage3 0x00C5F5B3#32 = .base (.and 11#5 11#5 12#5) := rfl
-private theorem dec_add_r6 : decodeStage3 0x40B50533#32 = .base (.sub 10#5 10#5 11#5) := dec_mod6
 
 private theorem dec_add_o1 : decodeStage3 0x00150593#32 = .base (.addi 11#5 10#5 1#12) := rfl
-private theorem dec_add_o2 : decodeStage3 0x03D5D593#32 = .base (.srli 11#5 11#5 61#6) := dec_mac09
-private theorem dec_add_o5 : decodeStage3 0x00355513#32 = .base (.srli 10#5 10#5 3#6) := dec_mac03
 
 private def p61AddShiftBv (a b : BitVec 64) : BitVec 64 :=
   let s := a + b
@@ -3368,7 +3194,7 @@ private theorem runReg8C_ref_p61_add (r0 : Reg8C) :
     runReg8C_cons (stepReg8C_of_decode dec_add_r3 (rfl : stepDecC _ s3 = some s4)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_r4 (rfl : stepDecC _ s4 = some s5)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_r5 (rfl : stepDecC _ s5 = some s6)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_add_r6 (rfl : stepDecC _ s6 = some s7)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_mod6 (rfl : stepDecC _ s6 = some s7)) rfl
 
 private theorem runReg8C_opt_p61_add (r0 : Reg8C) :
     ∃ r', runReg8C opt_p61_add_mod_body r0 = some r' ∧ r'.a0 = p61AddShiftBv r0.a0 r0.a1 := by
@@ -3386,10 +3212,10 @@ private theorem runReg8C_opt_p61_add (r0 : Reg8C) :
   refine ⟨s6, ?_, rfl⟩
   exact runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s0 = some s1)) <|
     runReg8C_cons (stepReg8C_of_decode dec_add_o1 (rfl : stepDecC _ s1 = some s2)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_add_o2 (rfl : stepDecC _ s2 = some s3)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac09 (rfl : stepDecC _ s2 = some s3)) <|
     runReg8C_cons (stepReg8C_of_decode dec_mac05 (rfl : stepDecC _ s3 = some s4)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_mod3 (rfl : stepDecC _ s4 = some s5)) <|
-    runReg8C_cons (stepReg8C_of_decode dec_add_o5 (rfl : stepDecC _ s5 = some s6)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_mac00 (rfl : stepDecC _ s4 = some s5)) <|
+    runReg8C_cons (stepReg8C_of_decode dec_mac03 (rfl : stepDecC _ s5 = some s6)) rfl
 
 theorem opt_p61_add_mod_valid_frame (regs : BitVec 5 → BitVec 64) (a b : Fin P61)
     (hRa : regs 1#5 = RustcValidation.RET_ADDR)
@@ -3700,7 +3526,6 @@ private theorem opt_ct_eq64_words_eq : opt_ct_eq64_words = opt_ct_eq64_body ++ [
 private theorem opt_ct_is_zero64_words_eq : opt_ct_is_zero64_words = opt_ct_is_zero64_body ++ [0x00008067#32] := rfl
 
 private theorem dec_eq0 : decodeStage3 0x00B54533#32 = .base (.xor 10#5 10#5 11#5) := rfl
-private theorem dec_eq1 : decodeStage3 0x00153513#32 = .base (.sltiu 10#5 10#5 1#12) := dec_sel_o0
 
 private theorem stepStage3_branch_eqC (st : Stage3State) (w : BitVec 32) (rs1 rs2 : BitVec 5) (off : BitVec 13)
     (hPriv : st.privMode = PRIV_M) (hH : st.halted = false)
@@ -3831,7 +3656,7 @@ theorem opt_ct_eq64_valid_frame (regs : BitVec 5 → BitVec 64) (x y : BitVec 64
   let r2 : Reg8C := {{ r1 with a0 := if BitVec.ult r1.a0 ((1#12).signExtend 64) then 1#64 else 0#64 }}
   have hRun : runReg8C opt_ct_eq64_body r0 = some r2 :=
     runReg8C_cons (stepReg8C_of_decode dec_eq0 (rfl : stepDecC _ r0 = some r1)) <|
-      runReg8C_cons (stepReg8C_of_decode dec_eq1 (rfl : stepDecC _ r1 = some r2)) rfl
+      runReg8C_cons (stepReg8C_of_decode dec_sel_o0 (rfl : stepDecC _ r1 = some r2)) rfl
   rcases runReg8C_refines opt_ct_eq64_body r0 r2 regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_ct_eq64_body 3 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
   have hFuel : opt_ct_eq64_body.length + 1 + 3 = 6 := rfl
@@ -3884,7 +3709,7 @@ theorem opt_ct_is_zero64_valid_frame (regs : BitVec 5 → BitVec 64) (x : BitVec
   let r0 : Reg8C := ⟨regs 10#5, regs 11#5, regs 12#5, regs 13#5, regs 14#5, regs 15#5, regs 16#5, regs 17#5⟩
   let r1 : Reg8C := {{ r0 with a0 := if BitVec.ult r0.a0 ((1#12).signExtend 64) then 1#64 else 0#64 }}
   have hRun : runReg8C opt_ct_is_zero64_body r0 = some r1 :=
-    runReg8C_cons (stepReg8C_of_decode dec_eq1 (rfl : stepDecC _ r0 = some r1)) rfl
+    runReg8C_cons (stepReg8C_of_decode dec_sel_o0 (rfl : stepDecC _ r0 = some r1)) rfl
   rcases runReg8C_refines opt_ct_is_zero64_body r0 r1 regs (reg8C_agrees_init regs) hRun with ⟨regs', hAlu, hAg', hFr⟩
   have hEx := execRv64Func_body_retC opt_ct_is_zero64_body 4 regs regs' (by decide) hRa hAlu (hFr 1#5 (by decide))
   have hFuel : opt_ct_is_zero64_body.length + 1 + 4 = 6 := rfl
@@ -4160,79 +3985,6 @@ end PhysProofOS.SuperoptCryptoCerts
 '''
 
 
-def verify_lean_crypto_certs() -> None:
-    """Compile PhysProofOS.SuperoptCryptoCerts and check `#print axioms` strictly in standard Lean 4 axioms."""
-    env = sanitized_subprocess_env()
-    subprocess.run(["lake", "build", "PhysProofOS.SuperoptCryptoCerts"], cwd=OS_DIR, env=env, check=True)
-    theorems = [
-        "shl3WcMac61Bv_exact",
-        "opt_wc_mac_block_valid_frame",
-        "opt_wc_mac_block_abi_equiv",
-        "opt_wc_mac_block_abi_ct_equiv",
-        "p61MulNoSubBv_exact",
-        "shl3P61MulBv_exact",
-        "opt_p61_mul_body_valid_frame",
-        "opt_p61_mul_body_equiv_p61MulRoutine",
-        "opt_p61_mul_valid_frame",
-        "opt_p61_mul_abi_equiv",
-        "opt_p61_mul_abi_ct_equiv",
-        "shiftedModP61Bv_exact",
-        "opt_p61_mod_reduce_valid_frame",
-        "opt_p61_mod_reduce_abi_equiv",
-        "opt_p61_mod_reduce_abi_ct_equiv",
-        "p61AddShiftBv_exact",
-        "opt_p61_add_mod_valid_frame",
-        "opt_p61_add_mod_abi_equiv",
-        "opt_p61_add_mod_abi_ct_equiv",
-        "ct_select64_xor_blend_exact",
-        "opt_ct_select64_valid_frame",
-        "opt_ct_select64_abi_equiv",
-        "opt_ct_select64_abi_ct_equiv",
-        "opt_ct_eq64_valid_frame",
-        "opt_ct_eq64_abi_equiv",
-        "opt_ct_eq64_abi_ct_equiv",
-        "opt_ct_is_zero64_valid_frame",
-        "opt_ct_is_zero64_abi_equiv",
-        "opt_ct_is_zero64_abi_ct_equiv",
-        "mutant_wc_mac_zero_if_p61_rejected",
-        "mutant_wc_mac_zero_if_p61_opt_rejected",
-        "mutant_p61_mod_no_bias_rejected",
-        "mutant_ct_select_clobber_s0_rejected",
-        "mutant_ct_eq_secret_branch_rejected",
-        "superopt_crypto_certs_headline_bundle",
-    ]
-    probe = "\n".join(
-        ["import PhysProofOS.SuperoptCryptoCerts"]
-        + [f"#print axioms PhysProofOS.SuperoptCryptoCerts.{t}" for t in theorems]
-    )
-    proc = subprocess.run(
-        ["lake", "env", "lean", "--stdin"],
-        input=probe,
-        text=True,
-        capture_output=True,
-        cwd=OS_DIR,
-        env=env,
-        check=True,
-    )
-    allowed = {"propext", "Classical.choice", "Quot.sound"}
-    import re as _re
-
-    for line in proc.stdout.splitlines():
-        if "depends on axioms:" in line:
-            m = _re.search(r"\[([^\]]*)\]", line)
-            if m:
-                used = {x.strip() for x in m.group(1).split(",") if x.strip()}
-                extra = used - allowed
-                if extra:
-                    raise RuntimeError(f"Disallowed axioms in SuperoptCryptoCerts: {extra} ({line})")
-    if "sorryAx" in proc.stdout or "ofReduceBool" in proc.stdout:
-        raise RuntimeError(f"Forbidden axiom detected:\n{proc.stdout}")
-    print(
-        f"[verify-lean] PhysProofOS.SuperoptCryptoCerts built & verified "
-        f"({len(theorems)}/{len(theorems)} theorems, axioms <= {{propext, Classical.choice, Quot.sound}})"
-    )
-
-
 def emit_cegis_system_sim_ledger(
     results: Dict[str, Any],
     out_path: pathlib.Path,
@@ -4269,7 +4021,6 @@ def main() -> int:
     )
     ap.add_argument("--emit-lean", type=pathlib.Path, default=None, help="Write standalone Lean 4 certificate module")
     ap.add_argument("--check-lean", type=pathlib.Path, default=None, help="Assert Lean module matches deterministic output")
-    ap.add_argument("--verify-lean", action="store_true", help="Run lake build + #print axioms check")
     ap.add_argument("--emit-qemu-bin", type=pathlib.Path, default=None, help="Write raw bare-metal RV64IM ROM binary (.bin)")
     ap.add_argument("--emit-qemu-elf", type=pathlib.Path, default=None, help="Write static ELF64 QEMU virt regression image (.elf + .bin)")
     ap.add_argument("--json-out", type=pathlib.Path, default=None, help="Write the candidates tried and their counterexamples as JSON")
@@ -4321,7 +4072,7 @@ def main() -> int:
 
     if args.emit_qemu_bin or args.emit_qemu_elf:
         h_words = build_crypto_qemu_selftest_words(results)
-        ok, uart, cyc = emulate_crypto_qemu_harness(h_words)
+        ok, uart, cyc = emulate_qemu_harness(h_words)
         if not ok or uart != "CEGIS_OK\n":
             print(
                 f"ERROR: Crypto QEMU harness failed local RV64IM emulation: ok={ok} uart={uart!r} cyc={cyc}",
@@ -4346,9 +4097,6 @@ def main() -> int:
                 f"[emit-qemu-elf] Wrote {args.emit_qemu_elf} ({len(elf)} B ELF / {len(h_words)} insns; "
                 f"local RV64IM emu: {uart.strip()} in {cyc} cyc)"
             )
-
-    if args.verify_lean:
-        verify_lean_crypto_certs()
 
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

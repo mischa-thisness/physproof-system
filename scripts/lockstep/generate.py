@@ -650,8 +650,7 @@ def basic_programs() -> list[Program]:
 
     def return_to(mpp: int, low_bits: int = 0):
         def body(b: Builder) -> None:
-            b.csrw("pmpaddr0", ALLOW_ALL[1])
-            b.csrw("pmpcfg0", ALLOW_ALL[0])
+            allow_everything(b)
             b.li(5, 0x1800)
             b.i("csrrc", rs1=5, csr=CSRS["mstatus"])
             b.li(5, mpp << 11)
@@ -680,8 +679,7 @@ def basic_programs() -> list[Program]:
 
     def sret_twice(b: Builder) -> None:
         """To S-mode with SPP = 1, and from there to U-mode, because the first `sret` clears SPP."""
-        b.csrw("pmpaddr0", ALLOW_ALL[1])
-        b.csrw("pmpcfg0", ALLOW_ALL[0])
+        allow_everything(b)
         b.li(5, 0x100)
         b.i("csrrs", rs1=5, csr=CSRS["mstatus"])
         b.csrw("sepc", U_CODE)
@@ -710,8 +708,7 @@ def basic_programs() -> list[Program]:
         """MPIE and SPIE are set as well."""
 
         def body(b: Builder) -> None:
-            b.csrw("pmpaddr0", ALLOW_ALL[1])
-            b.csrw("pmpcfg0", ALLOW_ALL[0])
+            allow_everything(b)
             b.csrw(name[0] + "epc", U_CODE)
             b.csrw("mstatus", 0xA00000000 | 1 << 17 | 0xA0 | mstatus)
             b.i(name)

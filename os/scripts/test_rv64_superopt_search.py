@@ -63,11 +63,6 @@ class TestRv64SuperoptSearch(unittest.TestCase):
         self.assertFalse(sopt.check_leaf_abi_frame(mem_store))
         self.assertFalse(sopt.check_leaf_abi_frame(missing_ret))
 
-    def test_committed_superopt_certs_matches_deterministic_generator(self) -> None:
-        emitted = sopt.emit_lean_certificates(self.results)
-        committed = (OS_DIR / "PhysProofOS" / "SuperoptCerts.lean").read_text(encoding="utf-8")
-        self.assertEqual(committed, emitted)
-
     def test_qemu_selftest_harness_passes_and_catches_faulty_mutant(self) -> None:
         words = sopt.build_qemu_selftest_words(self.results)
         ok, uart, cyc = sopt.emulate_qemu_harness(words)

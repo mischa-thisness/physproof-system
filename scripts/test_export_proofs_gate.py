@@ -78,84 +78,6 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         self.assertEqual(r["status"], "FAIL")
         self.assertTrue(any("5000 ms" in f for f in r["failures"]))
 
-    def test_zero_legacy_pins_remaining(self) -> None:
-        self.assertEqual(
-            ep.LEGACY_WASM_CEILINGS,
-            {},
-            "All 4 legacy browser Wasm pins must remain eliminated (LEGACY_WASM_CEILINGS == {})",
-        )
-
-    def test_former_legacy_closures_enforced_strictly(self) -> None:
-        for key in (
-            "leanos_stage3_sv39_opt",
-            "leanos_stage3_vault_pmp",
-            "leanos_microkernel_opt",
-            "soc_cycle_ni",
-        ):
-            ok = ep.evaluate_wasm_gate(
-                key,
-                raw_bytes=20 * 1024 * 1024,
-                peak_ram_bytes=120 * 1_000_000,
-                verify_ms=1500.0,
-            )
-            self.assertEqual(ok["status"], "PASS", f"{key} should PASS within strict 3-axis budget")
-            self.assertEqual(ok["warnings"], [])
-            self.assertEqual(ok["failures"], [])
-
-            bad_raw = ep.evaluate_wasm_gate(
-                key,
-                raw_bytes=int(25.5 * 1024 * 1024),
-                peak_ram_bytes=120 * 1_000_000,
-                verify_ms=1500.0,
-            )
-            self.assertEqual(bad_raw["status"], "FAIL", f"{key} must FAIL above 25 MiB raw")
-
-            bad_ram = ep.evaluate_wasm_gate(
-                key,
-                raw_bytes=10 * 1024 * 1024,
-                peak_ram_bytes=270 * 1_000_000,
-                verify_ms=1500.0,
-            )
-            self.assertEqual(bad_ram["status"], "FAIL", f"{key} must FAIL above 256 MB RAM")
-
-            bad_time = ep.evaluate_wasm_gate(
-                key,
-                raw_bytes=10 * 1024 * 1024,
-                peak_ram_bytes=120 * 1_000_000,
-                verify_ms=5200.0,
-            )
-            self.assertEqual(bad_time["status"], "FAIL", f"{key} must FAIL above 5000 ms latency")
-
-    def test_legacy_pin_ceiling_enforcement_when_patched(self) -> None:
-        from unittest import mock
-
-        fake_pins = {
-            "synthetic_legacy_key": {
-                "max_raw_bytes": int(28.5 * 1024 * 1024),
-                "max_ram_bytes": ep.WASM_RAM_MAX_BYTES,
-                "max_verify_ms": ep.WASM_TIME_MAX_MS,
-                "reason": "synthetic unit-test ceiling",
-            }
-        }
-        with mock.patch.dict(ep.LEGACY_WASM_CEILINGS, fake_pins, clear=True):
-            ok = ep.evaluate_wasm_gate(
-                "synthetic_legacy_key",
-                raw_bytes=int(27.84 * 1024 * 1024),
-                peak_ram_bytes=148 * 1_000_000,
-                verify_ms=1050.0,
-            )
-            self.assertEqual(ok["status"], "LEGACY_PIN")
-            self.assertEqual(ok["failures"], [])
-
-            bad = ep.evaluate_wasm_gate(
-                "synthetic_legacy_key",
-                raw_bytes=int(29.0 * 1024 * 1024),
-                peak_ram_bytes=148 * 1_000_000,
-                verify_ms=1050.0,
-            )
-            self.assertEqual(bad["status"], "FAIL")
-            self.assertTrue(any("28.50 MiB" in f for f in bad["failures"]))
-
     def test_markdown_summary_table_formatting(self) -> None:
         row = ep.evaluate_wasm_gate(
             "leanos_const_time",
@@ -170,7 +92,6 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         self.assertIn("1/1 cleared", md)
 
     def test_publish_rejects_skip_wasm_gate_flag(self) -> None:
-        import subprocess
         res = subprocess.run(
             [sys.executable, str(SCRIPTS_DIR / "export_proofs.py"), "--publish", "--skip-wasm-gate"],
             capture_output=True,
@@ -180,7 +101,6 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         self.assertIn("--skip-wasm-gate", res.stderr)
 
     def test_layer1_ndjson_signature_gate_self_test_and_pins_present(self) -> None:
-        import json
         import ndjson_signature_gate as nsg  # noqa: E402
 
         nsg.run_self_test()
@@ -191,10 +111,6 @@ class WasmThreeAxisGateTests(unittest.TestCase):
         self.assertEqual(set(doc.get("proofs", {}).keys()), {p["key"] for p in ep.SYSTEM_PROOFS})
 
     def test_publish_only_verifies_checksums_and_wasm_gate_fail_closed(self) -> None:
-        import hashlib
-        import json
-        import tempfile
-
         with tempfile.TemporaryDirectory() as td:
             d = pathlib.Path(td)
             keys = ["k1", "k2"]

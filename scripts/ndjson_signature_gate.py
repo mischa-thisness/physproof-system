@@ -215,10 +215,6 @@ class NdjsonExport:
                 exp.format_version = obj["meta"].get("format", {}).get("version", "")
         return exp
 
-    @classmethod
-    def load_gz(cls, path: pathlib.Path) -> "NdjsonExport":
-        return cls.load_bytes(gzip.decompress(path.read_bytes()))
-
     def level_canon(self, lid: int, cache: dict[int, str]) -> str:
         if lid in cache:
             return cache[lid]

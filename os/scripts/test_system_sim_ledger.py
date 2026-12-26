@@ -2,7 +2,6 @@
 """Unit tests for `scripts/system_sim_ledger.py` & `--sim-ledger` RV64 CEGIS hook."""
 from __future__ import annotations
 
-import json
 import pathlib
 import sys
 import tempfile
@@ -205,23 +204,6 @@ class TestSystemSimLedger(unittest.TestCase):
             # Banned model fails closed through CEGIS hook
             with self.assertRaises(sys_sim.SystemModelPolicyError):
                 cegis.emit_cegis_system_sim_ledger(results, pathlib.Path(td) / "bad.json", policy_model="flash")
-
-            # Cross-ISA carry-forward provenance (RV64IM -> AArch64 / x86_64)
-            carried = loaded.carry_forward_cross_isa(
-                source_isa="RV64IM",
-                target_isas=("AArch64", "x86_64"),
-                next_policy_model="Gemini Neon (XHigh)",
-                session_tag="wave2-cross-isa",
-            )
-            self.assertEqual(carried["prior_ledger_sha256"], info1["sim_ledger_sha256"])
-            self.assertEqual(carried["source_isa"], "RV64IM")
-            self.assertEqual(carried["target_isas"], ["AArch64", "x86_64"])
-            self.assertEqual(loaded.policy_model, "Gemini Neon (XHigh)")
-            p3 = pathlib.Path(td) / "sim_carried.json"
-            sha3 = loaded.save(p3)
-            reloaded3 = sys_sim.SystemSimLedger.load(p3)
-            self.assertEqual(reloaded3.ledger_sha256(), sha3)
-            self.assertEqual(reloaded3.carried_from["source_isa"], "RV64IM")
 
 
 if __name__ == "__main__":

@@ -464,33 +464,7 @@ impl ArchState {
     }
 
     const fn new() -> Self {
-        Self {
-            pc: RESET_PC,
-            regs: [0; 32],
-            pmpcfg0: 0,
-            pmpaddr: [0; 8],
-            mstatus: 0x0000_000A_0000_1800,
-            mtvec: 0,
-            mepc: 0,
-            mcause: 0,
-            mtval: 0,
-            stvec: 0,
-            sscratch: 0,
-            sepc: 0,
-            scause: 0,
-            stval: 0,
-            satp: 0,
-            mscratch: 0,
-            menvcfg: 0,
-            senvcfg: 0,
-            mcycle: 0,
-            cycle_off: 0,
-            instret_off: 0,
-            mmu_walks: 0,
-            priv_mode: PRIV_M,
-            halted: false,
-            trapped: false,
-        }
+        Self { pc: RESET_PC, mstatus: 0x0000_000A_0000_1800, priv_mode: PRIV_M, ..Self::zeroed() }
     }
 
     #[inline]
@@ -775,32 +749,7 @@ impl SocMachine {
     }
 
     pub const fn new() -> Self {
-        Self {
-            initialized: true,
-            arch: ArchState::new(),
-            pending_arch: ArchState::new(),
-            mem: [0; DRAM_SIZE],
-            pending_mem_write: None,
-            phase: PHASE_FETCH,
-            clk_count: 0,
-            ir: 0,
-            fetch_status: FETCH_OK,
-            mac_k1: 0,
-            mac_k2: 0,
-            mac_msg: 0,
-            mac_exp: 0,
-            pending_mac: [0; 4],
-            merasure: 0,
-            mtoggle: 0,
-            pending_erasures: 0,
-            pending_toggles: 0,
-            pending_uart_valid: false,
-            pending_uart_byte: 0,
-            uart_buf: [0; UART_BUF_CAP],
-            uart_len: 0,
-            wire_ring: [ZERO_SAMPLE; WIRE_RING_CAP],
-            wire_len: 0,
-        }
+        Self { initialized: true, arch: ArchState::new(), pending_arch: ArchState::new(), ..Self::zeroed() }
     }
 
     pub fn reset(&mut self) {
@@ -1850,13 +1799,12 @@ struct Q411MacTileState {
     acc: i64,
     total_cycles: u32,
     lanes: u32,
-    last_cycle_cnt: u8,
     early_exit_en: u8,
 }
 
 impl Q411MacTileState {
     const fn zeroed() -> Self {
-        Self { acc: 0, total_cycles: 0, lanes: 0, last_cycle_cnt: 0, early_exit_en: 0 }
+        Self { acc: 0, total_cycles: 0, lanes: 0, early_exit_en: 0 }
     }
 }
 
@@ -1906,7 +1854,6 @@ pub extern "C" fn soc_q411_mac_step(w_q411: i32, x_q411: i32) -> i64 {
     m.acc = acc_next;
     m.total_cycles = m.total_cycles.wrapping_add(cyc);
     m.lanes = m.lanes.wrapping_add(1);
-    m.last_cycle_cnt = 0;
     m.early_exit_en |= early_exit;
     m.acc
 }
@@ -2183,31 +2130,23 @@ mod tests {
         // ld a0, 0(a1) at 0x2010
         let mut soc = booted_dom_a(0x2010, 0x3FFC);
         assert_eq!(soc.mem_u32(0x8000_4000) as u64, dom_b_first_word);
-        for _ in 0..4 {
-            soc.step_cycle();
-        }
+        steps(&mut soc, 1);
         assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_LOAD_MISALIGNED, 0x3FFC, 0x2010));
         assert_eq!(soc.arch.priv_mode, PRIV_M);
         assert_eq!(soc.reg(10), 0);
         // sd a0, 0(a1) at 0x200C
         let mut soc = booted_dom_a(0x200C, 0x3FFC);
         let before = soc.mem_u64(0x8000_3FFC);
-        for _ in 0..4 {
-            soc.step_cycle();
-        }
+        steps(&mut soc, 1);
         assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_STORE_MISALIGNED, 0x3FFC, 0x200C));
         assert_eq!(soc.mem_u64(0x8000_3FFC), before);
         // the last aligned doubleword of the page is still accessible
         let mut soc = booted_dom_a(0x2010, 0x3FF8);
-        for _ in 0..4 {
-            soc.step_cycle();
-        }
+        steps(&mut soc, 1);
         assert_eq!((soc.arch.pc, soc.arch.priv_mode), (0x2014, PRIV_U));
         // a fetch that crosses from Domain A's code page into its data page
         let mut soc = booted_dom_a(0x2FFE, 0);
-        for _ in 0..4 {
-            soc.step_cycle();
-        }
+        steps(&mut soc, 1);
         assert_eq!((soc.mcause(), soc.mtval()), (CAUSE_FETCH_MISALIGNED, 0x2FFE));
     }
 
@@ -2534,17 +2473,13 @@ mod tests {
             let mut soc = booted_dom_a(0x2000, 0x3000);
             soc.load_words(DOMA_CODE_BASE, &[word]);
             let a0 = soc.reg(10);
-            for _ in 0..4 {
-                soc.step_cycle();
-            }
+            steps(&mut soc, 1);
             assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_FETCH_MISALIGNED, target, 0x2000));
             assert_eq!((soc.reg(10), soc.arch.priv_mode), (a0, PRIV_M));
         }
         let mut soc = booted_dom_a(0x2000, 0x3000);
         soc.load_words(DOMA_CODE_BASE, &[0x0000_1163]);
-        for _ in 0..4 {
-            soc.step_cycle();
-        }
+        steps(&mut soc, 1);
         assert_eq!((soc.arch.pc, soc.arch.priv_mode), (0x2004, PRIV_U));
     }
 
@@ -2554,9 +2489,7 @@ mod tests {
         for word in [0xC000_2573, 0x8000_2573, 0x0000_200F] {
             let mut soc = booted_dom_a(0x2000, 0);
             soc.load_words(DOMA_CODE_BASE, &[word]);
-            for _ in 0..4 {
-                soc.step_cycle();
-            }
+            steps(&mut soc, 1);
             assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_ILLEGAL_INSN, word as u64, 0x2000));
         }
         assert_eq!((0..0x1000).filter(|&csr| csr_exists(csr)).count(), 110); // 108 and the two Landauer counters
@@ -2596,9 +2529,7 @@ mod tests {
         soc.load_words(RESET_PC, &[0x3020_0073]);
         soc.arch.mstatus = 0x2_0080; // MPRV, MPIE, MPP = U
         soc.arch.mepc = 0x8000_2000;
-        for _ in 0..4 {
-            soc.step_cycle();
-        }
+        steps(&mut soc, 1);
         assert_eq!((soc.arch.mstatus, soc.arch.priv_mode, soc.arch.pc), (0x88, PRIV_U, 0x8000_2000));
     }
 
@@ -2616,9 +2547,7 @@ mod tests {
     fn ebreak_raises_breakpoint() {
         let mut soc = booted_dom_a(0x2000, 0);
         soc.load_words(DOMA_CODE_BASE, &[0x0010_0073]);
-        for _ in 0..4 {
-            soc.step_cycle();
-        }
+        steps(&mut soc, 1);
         assert_eq!((soc.mcause(), soc.mtval(), soc.arch.mepc), (CAUSE_BREAKPOINT, 0, 0x2000));
         assert_eq!(soc.arch.priv_mode, PRIV_M);
     }
