@@ -249,6 +249,7 @@ physproof-system/
 │   ├── PhysProofSoC/Mutants/         #   15 faulty designs, each with a proved counterexample (6 more in CmosMutants0)
 │   ├── rtl/                          #   Verilog-2005 of the guard, Q4.11 MAC, and crypto tiles (14 modules in physproof_soc.v) & testbench (9/9 tests); pp_rv64i_core.v, printed from Core64.lean
 │   ├── crates/soc-wasm/              #   #![no_std] Rust version of the core model for the browser
+│   ├── browser/                      #   C++ interface of Core64's Verilog for the browser, compiled by scripts/core_wasm.py
 │   ├── eda/sky130_guard.json         #   LibreLane 3.0.17 SKY130A RTL-to-GDSII signoff configuration
 │   └── scripts/                      #   soc_loop.py gatekeeper, core_lockstep.py (Verilog of Core64 against the ISA model) & extract_sky130_ppls.py DEF/LEF -> PPLS v1 extractor
 ├── metal/                            # Layer 1–2 bare-metal Rust for commercial chips (18 crates, no external crates, CNL-20261220-BC75):

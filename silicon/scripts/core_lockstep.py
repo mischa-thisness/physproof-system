@@ -4,11 +4,12 @@
     python3 silicon/scripts/core_lockstep.py [--seed N] [--programs N]     random programs and the fixed ones
     python3 silicon/scripts/core_lockstep.py --file PROGRAMS               programs in the format of scripts/lockstep/README.md
     python3 silicon/scripts/core_lockstep.py --faults                      does the test find known faults in the Verilog?
+    python3 silicon/scripts/core_lockstep.py --wasm FILE                   the WebAssembly version from core_wasm.py
 
 The theorem about the core (`PhysProofSoC.Core64Correct`) is about its Lean source. It says nothing about the printer and the
 tools behind it, and this test does: it checks that the committed Verilog is the printed one, builds it with Verilator and
 compares what every instruction does.
-Needs `lake` and `verilator`.
+Needs `lake` and `verilator`, for `--wasm` instead of the latter `node`.
 """
 from __future__ import annotations
 
@@ -185,7 +186,8 @@ def isa_trace(path: Path) -> str:
 
 
 def core_trace(core: Path, path: Path) -> str:
-    return subprocess.run([str(core), str(path)], check=True, stdout=subprocess.PIPE, text=True).stdout
+    node = ["node", str(SILICON / "scripts" / "core64_trace.mjs")] if core.suffix == ".wasm" else []
+    return subprocess.run([*node, str(core), str(path)], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def write_programs(seed: int, count: int) -> Path:
@@ -220,6 +222,7 @@ def main() -> int:
     parser.add_argument("--programs", type=int, default=4000)
     parser.add_argument("--file", type=Path)
     parser.add_argument("--faults", action="store_true")
+    parser.add_argument("--wasm", type=Path)
     args = parser.parse_args()
     if not lean_programs():
         print(f"FAIL: {RTL.relative_to(REPO)} is not what `lake exe emit_core64` prints")
@@ -227,7 +230,7 @@ def main() -> int:
     if args.faults:
         return faults(args.seed)
     path = args.file or write_programs(args.seed, args.programs)
-    core = build(RTL)
+    core = args.wasm or build(RTL)
     with concurrent.futures.ThreadPoolExecutor() as pool:
         mine, theirs = pool.submit(core_trace, core, path), pool.submit(isa_trace, path)
         seen: collections.Counter = collections.Counter()
