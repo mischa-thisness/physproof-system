@@ -39,8 +39,17 @@ pub struct Rv64SmtProofBundle {
     pub memory_proofs: usize,
     pub loop_proofs: usize,
     pub total_lrat_steps: usize,
+    /// The binary LRAT proofs of all obligations, first memory, then loops. Each proof stands behind
+    /// its length (`u32`, little-endian), because each refutes its own CNF (see `certs`).
     pub combined_lrat_binary: Vec<u8>,
-    pub last_cert: Option<LratCertificate>,
+    /// The certificates (CNF and proof) in the same order.
+    pub certs: Vec<LratCertificate>,
+}
+
+/// Append one binary LRAT proof behind its length to `combined_lrat_binary`.
+fn push_lrat_binary(combined: &mut Vec<u8>, proof: &[u8]) {
+    combined.extend_from_slice(&(proof.len() as u32).to_le_bytes());
+    combined.extend_from_slice(proof);
 }
 
 /// Real `SmtRefutationOracle` backed by our clean-room `metal-smt` `QF_BV` solver
@@ -66,7 +75,7 @@ impl MetalSmtRv64Oracle {
                 loop_proofs: 0,
                 total_lrat_steps: 0,
                 combined_lrat_binary: Vec::new(),
-                last_cert: None,
+                certs: Vec::new(),
             }),
         }
     }
@@ -190,33 +199,35 @@ impl SmtRefutationOracle for MetalSmtRv64Oracle {
         loop_obligations: &[LoopObligation],
     ) -> Result<Option<u64>, VerifyError> {
         let mut total_steps = 0usize;
-        let mut last_bin = Vec::new();
-        let mut last_cert = None;
+        let mut combined = Vec::new();
+        let mut certs = Vec::new();
 
         for ob in mem_obligations {
             let cert = self.prove_memory_obligation(bundle, code_base, ob)?;
             total_steps += cert.steps.len();
-            last_bin = cert
+            let bin = cert
                 .to_binary()
                 .map_err(|_| VerifyError::OracleRefuted { pc: ob.pc })?;
-            last_cert = Some(cert);
+            push_lrat_binary(&mut combined, &bin);
+            certs.push(cert);
         }
 
         for lob in loop_obligations {
             let cert = self.prove_loop_obligation(bundle, lob)?;
             total_steps += cert.steps.len();
-            last_bin = cert
+            let bin = cert
                 .to_binary()
                 .map_err(|_| VerifyError::OracleRefuted { pc: lob.back_edge_pc })?;
-            last_cert = Some(cert);
+            push_lrat_binary(&mut combined, &bin);
+            certs.push(cert);
         }
 
         let mut guard = self.collected.lock().expect("lock poisoned");
         guard.memory_proofs = mem_obligations.len();
         guard.loop_proofs = loop_obligations.len();
         guard.total_lrat_steps = total_steps;
-        guard.combined_lrat_binary = last_bin;
-        guard.last_cert = last_cert;
+        guard.combined_lrat_binary = combined;
+        guard.certs = certs;
 
         Ok(Some(total_steps as u64))
     }
@@ -245,7 +256,7 @@ impl MetalSmtAarch64Oracle {
                 loop_proofs: 0,
                 total_lrat_steps: 0,
                 combined_lrat_binary: Vec::new(),
-                last_cert: None,
+                certs: Vec::new(),
             }),
         }
     }
@@ -356,33 +367,35 @@ impl Aarch64SmtRefutationOracle for MetalSmtAarch64Oracle {
         loop_obligations: &[Aarch64LoopObligation],
     ) -> Result<Option<u64>, Aarch64VerifyError> {
         let mut total_steps = 0usize;
-        let mut last_bin = Vec::new();
-        let mut last_cert = None;
+        let mut combined = Vec::new();
+        let mut certs = Vec::new();
 
         for ob in mem_obligations {
             let cert = self.prove_memory_obligation(bundle, code_base, ob)?;
             total_steps += cert.steps.len();
-            last_bin = cert
+            let bin = cert
                 .to_binary()
                 .map_err(|_| Aarch64VerifyError::OracleRefuted { pc: ob.pc })?;
-            last_cert = Some(cert);
+            push_lrat_binary(&mut combined, &bin);
+            certs.push(cert);
         }
 
         for lob in loop_obligations {
             let cert = self.prove_loop_obligation(bundle, lob)?;
             total_steps += cert.steps.len();
-            last_bin = cert
+            let bin = cert
                 .to_binary()
                 .map_err(|_| Aarch64VerifyError::OracleRefuted { pc: lob.back_edge_pc })?;
-            last_cert = Some(cert);
+            push_lrat_binary(&mut combined, &bin);
+            certs.push(cert);
         }
 
         let mut guard = self.collected.lock().expect("lock poisoned");
         guard.memory_proofs = mem_obligations.len();
         guard.loop_proofs = loop_obligations.len();
         guard.total_lrat_steps = total_steps;
-        guard.combined_lrat_binary = last_bin;
-        guard.last_cert = last_cert;
+        guard.combined_lrat_binary = combined;
+        guard.certs = certs;
 
         Ok(Some(total_steps as u64))
     }
@@ -412,7 +425,7 @@ impl MetalSmtX86_64Oracle {
                 loop_proofs: 0,
                 total_lrat_steps: 0,
                 combined_lrat_binary: Vec::new(),
-                last_cert: None,
+                certs: Vec::new(),
             }),
         }
     }
@@ -528,34 +541,36 @@ impl X86SmtRefutationOracle for MetalSmtX86_64Oracle {
         loop_obligations: &[X86LoopObligation],
     ) -> Result<Option<u64>, X86VerifyError> {
         let mut total_steps = 0usize;
-        let mut last_bin = Vec::new();
-        let mut last_cert = None;
+        let mut combined = Vec::new();
+        let mut certs = Vec::new();
 
         for ob in mem_obligations {
             let cert =
                 self.prove_memory_obligation(bundle, code_base, vtd_dma_base, vtd_dma_size, ob)?;
             total_steps += cert.steps.len();
-            last_bin = cert
+            let bin = cert
                 .to_binary()
                 .map_err(|_| X86VerifyError::OracleRefuted { pc: ob.pc })?;
-            last_cert = Some(cert);
+            push_lrat_binary(&mut combined, &bin);
+            certs.push(cert);
         }
 
         for lob in loop_obligations {
             let cert = self.prove_loop_obligation(bundle, lob)?;
             total_steps += cert.steps.len();
-            last_bin = cert
+            let bin = cert
                 .to_binary()
                 .map_err(|_| X86VerifyError::OracleRefuted { pc: lob.back_edge_pc })?;
-            last_cert = Some(cert);
+            push_lrat_binary(&mut combined, &bin);
+            certs.push(cert);
         }
 
         let mut guard = self.collected.lock().expect("lock poisoned");
         guard.memory_proofs = mem_obligations.len();
         guard.loop_proofs = loop_obligations.len();
         guard.total_lrat_steps = total_steps;
-        guard.combined_lrat_binary = last_bin;
-        guard.last_cert = last_cert;
+        guard.combined_lrat_binary = combined;
+        guard.certs = certs;
 
         Ok(Some(total_steps as u64))
     }
@@ -574,7 +589,8 @@ pub struct HcdSmtVerification {
 /// `metal-smt` (64-bit `QF_BV` + independent `stage0-lrat-check` binary proof verification):
 /// 1. Proves (`UNSAT` + `LRAT`) that every 64-byte DMA descriptor offset `slot * 64` (`slot < 256`)
 ///    in the contract's IOMMU stream stays strictly inside `[iommu_aperture_base, +iommu_aperture_size)`
-///    and disjoint from `Stage-0` Monitor RAM (`0x8000_0000..0x8001_0000`).
+///    and that no address of the whole aperture lies in `Stage-0` Monitor RAM
+///    (`0x8000_0000..0x8001_0000`): the device may write anywhere in its aperture.
 /// 2. Refutes (`SAT`) an injected rogue DMA descriptor pointing to `Stage-0` RAM (`0x8000_0000`),
 ///    returning the concrete breaking address extracted from `metal-smt`'s CDCL model.
 pub fn verify_hcd_iommu_contract(
@@ -607,9 +623,14 @@ pub fn verify_hcd_iommu_contract(
 
     let c_mon_base = smt.bv_const(mon_base, 64);
     let c_mon_end = smt.bv_const(mon_end, 64);
-    let hit_lo = smt.bv_ugt(&desc_end, &c_mon_base);
-    let hit_hi = smt.bv_ult(&desc_addr, &c_mon_end);
-    let hits_stage0 = smt.bool_and(hit_lo, hit_hi);
+    let dma_addr = smt.bv_var("dma_addr", 64);
+    let win_lo = smt.bv_uge(&dma_addr, &c_iom_base);
+    let win_hi = smt.bv_ult(&dma_addr, &c_iom_end);
+    let in_window = smt.bool_and(win_lo, win_hi);
+    let mon_lo = smt.bv_uge(&dma_addr, &c_mon_base);
+    let mon_hi = smt.bv_ult(&dma_addr, &c_mon_end);
+    let in_monitor = smt.bool_and(mon_lo, mon_hi);
+    let hits_stage0 = smt.bool_and(in_window, in_monitor);
 
     let o1 = smt.bool_or(c1, c2);
     let o2 = smt.bool_or(below, above);
@@ -623,7 +644,7 @@ pub fn verify_hcd_iommu_contract(
             c.verify_binary().map_err(Ok)?;
             c
         }
-        SolveResult::Sat(_) => return Err(Err("safe HCD IOMMU aperture unexpectedly SAT")),
+        SolveResult::Sat(_) => return Err(Err("HCD IOMMU aperture overlaps Stage-0 RAM or does not hold the DMA ring")),
     };
     let bin = cert.to_binary().map_err(Ok)?;
 

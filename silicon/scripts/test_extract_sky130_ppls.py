@@ -27,6 +27,20 @@ END COMPONENTS
 NETS 2 ;
 END DESIGN
 """
+LEF = """MACRO sky130_fd_sc_hd__and2_1
+  SIZE 2.300 BY 2.720 ;
+END sky130_fd_sc_hd__and2_1
+MACRO sky130_fd_sc_hd__dfxtp_1
+  SIZE 7.360 BY 2.720 ;
+END sky130_fd_sc_hd__dfxtp_1
+"""
+RESOLVED = {
+    "meta": {"librelane_version": "3.0.17"},
+    "PDK": "sky130A",
+    "STD_CELL_LIBRARY": "sky130_fd_sc_hd",
+    "DESIGN_NAME": "tt_um_physproof_guard",
+    "CLOCK_PERIOD": 20.0,
+}
 CLEAN = {
     "magic__drc_error__count": 0,
     "design__lvs_error__count": 0,
@@ -50,6 +64,8 @@ class SignoffStatusTests(unittest.TestCase):
             (run / "final" / "def").mkdir(parents=True)
             (run / "final" / "def" / "tt_um_physproof_guard.def").write_text(DEF, encoding="utf-8")
             (run / "final" / "metrics.json").write_text(json.dumps(raw), encoding="utf-8")
+            (run / "cells.lef").write_text(LEF, encoding="utf-8")
+            (run / "resolved.json").write_text(json.dumps({**RESOLVED, "CELL_LEFS": [str(run / "cells.lef")]}), encoding="utf-8")
             manifest = pathlib.Path(tmp) / "soc.json"
             manifest.write_text("{}", encoding="utf-8")
             out = io.StringIO()

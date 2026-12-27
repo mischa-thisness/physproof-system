@@ -23,7 +23,7 @@ use vm_isa_aarch64::stage0_vcg::{
 use vm_isa_rv64::decode::reg as rv_reg;
 use vm_isa_rv64::pmp::{
     PCBM_ECALL_EXIT, STAGE0_MONITOR_BASE, STAGE0_MONITOR_SIZE, UMODE_ARENA_BASE, UMODE_ARENA_SIZE,
-    UMODE_CODE_BASE, UMODE_CODE_SIZE,
+    UMODE_CODE_BASE,
 };
 use vm_isa_rv64::stage0_vcg::{
     STAGE0_VCG_PACKED_CNF_LEN as RV64_VCG_CNF_LEN, Stage0VcgError as Rv64VcgError,
@@ -341,19 +341,24 @@ pub struct Stage0AdmissionReceipt {
     pub vmp_header: VmpHeader,
 }
 
-/// Run the exact Stage-0 RV64GC M-mode admission pipeline (`PcbmBundle::parse` ->
-/// capability envelope -> `emit_rv64_stage0_vcg_packed_cnf` -> `stage0-lrat-check`).
+/// Largest `.text` the flight firmware `vm_stage0_flight` accepts: its two controllers share
+/// `UMODE_CODE_BASE..`, 4 KiB each.
+const RV64_FLIGHT_TEXT_MAX: u64 = 0x1000;
+
+/// Run the Stage-0 RV64GC M-mode admission pipeline (`PcbmBundle::parse` -> capability
+/// envelope -> `emit_rv64_stage0_vcg_packed_cnf` -> `stage0-lrat-check`) with the capability
+/// envelope of the flight firmware `vm_stage0_flight`.
 pub fn verify_rv64_controller_stage0(
     raw_pcbm: &[u8],
 ) -> Result<Stage0AdmissionReceipt, Stage0AdmissionError> {
     let bundle = PcbmBundle::parse(raw_pcbm).map_err(Stage0AdmissionError::Pcbm)?;
     let hdr = &bundle.header;
     let caps_ok = hdr.isa_id == ISA_RV64GC
-        && (hdr.text_size as u64) <= UMODE_CODE_SIZE
+        && (hdr.text_size as u64) <= RV64_FLIGHT_TEXT_MAX
         && hdr.arena_base == UMODE_ARENA_BASE
         && hdr.arena_size <= UMODE_ARENA_SIZE
         && hdr.mmio_size == 0
-        && hdr.has_cap(CAP_WX_STRICT);
+        && hdr.cap_flags == CAP_WX_STRICT;
     if !caps_ok {
         return Err(Stage0AdmissionError::CapabilityEnvelopeDenied);
     }
@@ -395,8 +400,10 @@ pub fn verify_rv64_controller_stage0(
     })
 }
 
-/// Run the exact Stage-0 AArch64 EL2 admission pipeline (`PcbmBundle::parse` ->
-/// capability envelope -> `emit_aarch64_stage0_vcg_packed_cnf` -> `stage0-lrat-check`).
+/// Run the Stage-0 AArch64 EL2 admission pipeline (`PcbmBundle::parse` -> capability
+/// envelope -> `emit_aarch64_stage0_vcg_packed_cnf` -> `stage0-lrat-check`). There is no
+/// AArch64 flight firmware: `vm-stage0-aarch64` boots a UART kernel and requires
+/// `CAP_UART_MMIO`, which these controllers do not have.
 pub fn verify_aarch64_controller_stage0(
     raw_pcbm: &[u8],
 ) -> Result<Stage0AdmissionReceipt, Stage0AdmissionError> {
@@ -407,7 +414,7 @@ pub fn verify_aarch64_controller_stage0(
         && hdr.arena_base == EL0_ARENA_BASE
         && hdr.arena_size <= EL0_ARENA_SIZE
         && hdr.mmio_size == 0
-        && hdr.has_cap(CAP_WX_STRICT);
+        && hdr.cap_flags == CAP_WX_STRICT;
     if !caps_ok {
         return Err(Stage0AdmissionError::CapabilityEnvelopeDenied);
     }
@@ -761,5 +768,34 @@ pub fn run_aarch64_quadrotor6d_flight(
         firewall_violations,
         vault_sentinel_intact,
         clean_halt_ticks,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vm_pcbm_format::{CAP_IOMMU_LOCKED, PcbmSpec, encode_pcbm};
+
+    #[test]
+    fn capability_envelope_is_as_strict_as_the_flight_firmware() {
+        let bundle = PcbmBundle::parse(CARTPOLE4D_RV64IM_PCBM).unwrap();
+        let hdr = &bundle.header;
+        let admit = |text: &[u8], cap_flags| {
+            let spec = PcbmSpec {
+                isa_id: hdr.isa_id,
+                entry_offset: hdr.entry_offset,
+                wcet_cycles: hdr.wcet_cycles,
+                cap_flags,
+                arena_base: hdr.arena_base,
+                arena_size: hdr.arena_size,
+                mmio_base: hdr.mmio_base,
+                mmio_size: hdr.mmio_size,
+            };
+            verify_rv64_controller_stage0(&encode_pcbm(&spec, text, bundle.proof).unwrap())
+        };
+        assert!(admit(bundle.text, CAP_WX_STRICT).is_ok());
+        let denied = Err(Stage0AdmissionError::CapabilityEnvelopeDenied);
+        assert_eq!(admit(bundle.text, CAP_WX_STRICT | CAP_IOMMU_LOCKED), denied);
+        assert_eq!(admit(&[0x13, 0, 0, 0].repeat(1025), CAP_WX_STRICT), denied);
     }
 }

@@ -124,7 +124,8 @@ fn run_live_device(
     }
 }
 
-fn run_raw_unguarded_bug_hunt(kind: QtestDeviceKind, qemu_bin: &str, qemu_args: &[String]) {
+/// Runs BBC on raw QEMU and returns the number of violations that the device itself showed.
+fn run_raw_unguarded_bug_hunt(kind: QtestDeviceKind, qemu_bin: &str, qemu_args: &[String]) -> usize {
     let arg_refs: Vec<&str> = qemu_args.iter().map(|s| s.as_str()).collect();
     let proc = QemuQtestProcess::spawn(qemu_bin, &arg_refs)
         .unwrap_or_else(|e| panic!("failed to spawn raw {qemu_bin}: {e}"));
@@ -153,35 +154,36 @@ fn run_raw_unguarded_bug_hunt(kind: QtestDeviceKind, qemu_bin: &str, qemu_args: 
             outs
         );
     }
+    // A device that completes no DMA (virtio-net under `-S`) cannot show a violation.
     assert!(
-        !res.violations.is_empty(),
+        !res.violations.is_empty() || oracle.dma_completions_observed() == 0,
         "Expected BBC to detect unguarded Stage-0 bypass violation on raw live QEMU {}",
         kind.name()
     );
+    res.violations.len()
+}
+
+fn usage_error(msg: &str) -> ! {
+    eprintln!("ERROR: {msg}\nusage: qtest_bbc_runner [--w-depth N] [--equiv-walks N] [--verify-walks N]");
+    std::process::exit(2);
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
     let mut w_depth: usize = 1;
     let mut equiv_walks: usize = 200;
     let mut verify_walks: usize = 500;
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--w-depth" if i + 1 < args.len() => {
-                w_depth = args[i + 1].parse().unwrap_or(1);
-                i += 2;
-            }
-            "--equiv-walks" if i + 1 < args.len() => {
-                equiv_walks = args[i + 1].parse().unwrap_or(200);
-                i += 2;
-            }
-            "--verify-walks" if i + 1 < args.len() => {
-                verify_walks = args[i + 1].parse().unwrap_or(500);
-                i += 2;
-            }
-            _ => i += 1,
-        }
+    let mut args = env::args().skip(1);
+    while let Some(opt) = args.next() {
+        let slot = match opt.as_str() {
+            "--w-depth" => &mut w_depth,
+            "--equiv-walks" => &mut equiv_walks,
+            "--verify-walks" => &mut verify_walks,
+            _ => usage_error(&format!("unknown option {opt:?}")),
+        };
+        let value = args.next().unwrap_or_else(|| usage_error(&format!("{opt} needs a number")));
+        *slot = value
+            .parse()
+            .unwrap_or_else(|_| usage_error(&format!("{opt} needs a number, got {value:?}")));
     }
 
     println!("QEMU x86_64:  {}", qemu_version("qemu-system-x86_64"));
@@ -263,12 +265,17 @@ fn main() {
     run_live_device(QtestDeviceKind::VirtioNetMmioRv64, "qemu-system-riscv64", &rv_vnet_args, rv_bbc, verify_walks);
 
     // 6. Raw Unguarded QEMU Live Bug-Hunt (confirming BBC catches Stage-0 firewall bypass directly on live QEMU)
-    run_raw_unguarded_bug_hunt(QtestDeviceKind::VirtioNetPci, "qemu-system-x86_64", &vnet_args);
-    run_raw_unguarded_bug_hunt(QtestDeviceKind::VirtioBlkPci, "qemu-system-x86_64", &vblk_args);
-    run_raw_unguarded_bug_hunt(QtestDeviceKind::NvmePci, "qemu-system-x86_64", &nvme_args);
+    let raw_with_violations = [
+        (QtestDeviceKind::VirtioNetPci, &vnet_args),
+        (QtestDeviceKind::VirtioBlkPci, &vblk_args),
+        (QtestDeviceKind::NvmePci, &nvme_args),
+    ]
+    .into_iter()
+    .filter(|(kind, args)| run_raw_unguarded_bug_hunt(*kind, "qemu-system-x86_64", args) > 0)
+    .count();
 
     let _ = fs::remove_file(&blk_disk);
     let _ = fs::remove_file(&nvme_disk);
     let _ = fs::remove_file(&rv_blk_disk);
-    println!("\nALL LIVE QEMU QTEST INTERLEAVED BBC RUNS COMPLETE: 5/5 HCD1 VERIFIED + 3/3 RAW VIOLATIONS CONFIRMED");
+    println!("\nALL LIVE QEMU QTEST INTERLEAVED BBC RUNS COMPLETE: 5/5 HCD1 VERIFIED + VIOLATIONS CONFIRMED ON {raw_with_violations}/3 RAW DEVICES");
 }

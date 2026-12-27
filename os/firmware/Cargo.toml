@@ -3,7 +3,7 @@ name = "lean-os-firmware"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Minimal #![no_std] RISC-V reset-vector UART + PMP firmware verified via Charon/Aeneas and Lean 4 bv_decide"
+description = "Minimal #![no_std] RISC-V reset-vector UART + PMP firmware verified via Charon/Aeneas and Lean 4"
 
 [lib]
 path = "src/lib.rs"

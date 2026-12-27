@@ -28,6 +28,10 @@ live 3-level Sv39 MMU + RV64M/W) and `PhysProofISA.ItsCrypto` (Pocklington-certi
      to Domain B at virtual PC `0x4000`.
    - `SYS_IPC_SEND_MAC` is refused unless `satp` is Domain A's, `SYS_IPC_VERIFY_MAC` unless it is Domain B's,
      and every other number is unknown. A refused call returns to the instruction after it with `a0 = -1`.
+   - Limit: neither ROM checks that a message is below `P61`, and the tag depends only on the message
+     modulo `P61`. So `SYS_IPC_VERIFY_MAC` also answers `a0 = 1` for a different 64-bit message that is
+     equal to the sent one modulo `P61`, for example `0x2000_0000_5EED_CAFD` (mask
+     `0x2000_0000_0000_0003`) after `0x5EED_CAFE` was sent. The MAC theorems are about messages below `P61`.
    - Domain B (`domBPayload`, 12 insns / 48 B) verifies the authentic packet (`"MAC_"`), writes the status
      to its own virtual data page `VA 0x5000`, tests a 1-bit tampered message `msg ^^^ 1` (`"REJ_"`),
      probes Domain A's unmapped `VA 0x3000` (Sv39 Load Page Fault `mcause = 13`, `"MMU_"`), and probes the

@@ -159,6 +159,42 @@ module tb_physproof_soc;
         end
     endtask
 
+    // 8. Tiny Tapeout wrapper signals (Test 11)
+    reg  [7:0]  tt_ui, tt_uio;
+    reg         tt_ena, tt_clk, tt_rst_n;
+    wire [7:0]  tt_uo, tt_uio_out, tt_uio_oe;
+    reg  [63:0] tt_msg;
+    integer     tt_i, tt_seed;
+    tt_um_physproof_guard u_tt (
+        .ui_in(tt_ui), .uo_out(tt_uo), .uio_in(tt_uio), .uio_out(tt_uio_out), .uio_oe(tt_uio_oe),
+        .ena(tt_ena), .clk(tt_clk), .rst_n(tt_rst_n)
+    );
+
+    // Compares the wrapper's output pins with the expected values.
+    task check_tt;
+        input [7:0] want_uo;
+        input [7:0] want_uio;
+        begin
+            #1;
+            if (tt_uo !== want_uo || tt_uio_out !== want_uio || tt_uio_oe !== 8'h00) begin
+                $display("FAIL Test 11: ui=%h uio=%h gave uo=%b uio_out=%h oe=%h, expected uo=%b uio_out=%h",
+                         tt_ui, tt_uio, tt_uo, tt_uio_out, tt_uio_oe, want_uo, want_uio);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    // One rising clock edge with these input pins.
+    task clock_tt;
+        input [7:0] ui;
+        input [7:0] uio;
+        begin
+            tt_ui = ui; tt_uio = uio; #1;
+            tt_clk = 1'b1; #1;
+            tt_clk = 1'b0; #1;
+        end
+    endtask
+
     integer q_i, q_j, q_seed;
     reg signed [15:0] q_edge [0:8];
     reg signed [63:0] q_sum;
@@ -239,6 +275,23 @@ module tb_physproof_soc;
         old_val = 64'h0F0F_0F0F_0F0F_0F0F; new_val = 64'h0F0F_0F0F_0F0F_0F0F; #1;
         if (erasure_delta !== 7'd0 || toggle_delta !== 7'd0) begin
             $display("FAIL Test 5b: Idle Landauer erasure non-zero!");
+            fail_count = fail_count + 1;
+        end
+
+        // 5c-5e: bits that go up as well, so erasures and toggles differ
+        old_val = 64'hF000_0000_0000_00F0; new_val = 64'h0100_0000_0000_001F; #1; // 7 bits fall, 5 rise
+        if (erasure_delta !== 7'd7 || toggle_delta !== 7'd12) begin
+            $display("FAIL Test 5c: mixed Landauer count got e=%0d t=%0d", erasure_delta, toggle_delta);
+            fail_count = fail_count + 1;
+        end
+        old_val = 64'd0; new_val = 64'hFFFF_FFFF_FFFF_FFFF; #1; // 64 bits rise, none falls
+        if (erasure_delta !== 7'd0 || toggle_delta !== 7'd64) begin
+            $display("FAIL Test 5d: rising Landauer count got e=%0d t=%0d", erasure_delta, toggle_delta);
+            fail_count = fail_count + 1;
+        end
+        old_val = 64'hFFFF_FFFF_FFFF_FFFF; new_val = 64'd0; #1; // 64 bits fall
+        if (erasure_delta !== 7'd64 || toggle_delta !== 7'd64) begin
+            $display("FAIL Test 5e: full Landauer erase got e=%0d t=%0d", erasure_delta, toggle_delta);
             fail_count = fail_count + 1;
         end
 
@@ -404,6 +457,41 @@ module tb_physproof_soc;
             $display("FAIL Test 10c: -1 * 1 gave %0d", $signed(q_acc_next));
             fail_count = fail_count + 1;
         end
+
+        // Test 11: Tiny Tapeout wrapper (tt_um_physproof_guard)
+        // uo_out = {zeroize_en, vault_we, vault_ce, in_vault, pmp_locked, mac_ok, tag[1:0]}
+        tt_ui = 8'h00; tt_uio = 8'h00; tt_ena = 1'b1; tt_clk = 1'b0; tt_rst_n = 1'b1; #1;
+        tt_rst_n = 1'b0; #1; tt_rst_n = 1'b1;
+        check_tt(8'b0000_0111, 8'h00); // 11a: reset loads k1=7, k2=13, msg=42, and 7*42+13 = 307 is the expected tag
+        // 11b: the Vault gate, with 0x8000_1008 on the address pins
+        tt_ui = 8'h80; tt_uio = 8'hC7; check_tt(8'b1111_0111, 8'hEF); // M-mode write and zeroize
+        tt_uio = 8'h87;                check_tt(8'b1011_0111, 8'hEF); // M-mode read
+        tt_uio = 8'hC4;                check_tt(8'b0001_0111, 8'h00); // the same in U-mode
+        tt_uio = 8'h47;                check_tt(8'b1001_0111, 8'h00); // M-mode, denied by the PMP
+        tt_uio = 8'hCB;                check_tt(8'b1000_0111, 8'h00); // M-mode, 0x8000_2008 is outside the Vault
+        // 11c: message bytes shift in; pp_mac61_unit (Test 4) with the wrapper's keys gives the expected tag bits
+        k1 = 64'd7; k2 = 64'd13; exp_tag = 64'd307; tt_msg = 64'd42; tt_seed = 32'd61;
+        for (tt_i = 0; tt_i < 256; tt_i = tt_i + 1) begin
+            clock_tt($random(tt_seed), 8'h00);
+            tt_msg = {tt_msg[55:0], tt_ui};
+            msg = tt_msg;
+            #1 check_tt({5'b00000, verify_ok, tag_out[1:0]}, 8'h00);
+        end
+        // 11d: eight bytes that spell 42 replace the whole message
+        for (tt_i = 0; tt_i < 7; tt_i = tt_i + 1) clock_tt(8'h00, 8'h00);
+        clock_tt(8'h2A, 8'h00); check_tt(8'b0000_0111, 8'h00);
+        // 11e: nothing is stored while ena is low
+        tt_ena = 1'b0;
+        clock_tt(8'h01, 8'h00); check_tt(8'b0000_0111, 8'h00);
+        clock_tt(8'h9D, 8'hC0); check_tt(8'b0000_0111, 8'h00);
+        tt_ena = 1'b1;
+        // 11f: the PMP byte: written while unlocked, then locked until reset; the message stays as it is
+        clock_tt(8'h18, 8'hC0); check_tt(8'b0000_0111, 8'h00);
+        clock_tt(8'h9D, 8'hC0); check_tt(8'b0000_1111, 8'h00);
+        clock_tt(8'h00, 8'hC0); check_tt(8'b0000_1111, 8'h00);
+        clock_tt(8'h01, 8'h00); check_tt(8'b0000_1000, 8'h00); // msg = 42*256+1: tag 75284, low bits 00
+        tt_rst_n = 1'b0;        check_tt(8'b0000_0111, 8'h00); // 11g: reset needs no clock edge
+        tt_rst_n = 1'b1;
 
         if (fail_count == 0) begin
             $display("RTL_TB_OK: All 10 PhysProof-SoC Verilog hardware gates passed!");

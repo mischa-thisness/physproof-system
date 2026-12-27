@@ -16,8 +16,9 @@ bridging live `rustc 1.100.0` machine code, branchless constant-time superoptimi
 
 1. **Universal Equivalence 1 (`rustc_wc_mac_block_equiv_p61_routine`):**
    Live `rustc 1.100.0` `rv64_wc_mac_block` (48 insns / 192 B) ≡ superoptimized branchless
-   `P61Rv64Mac.wcMac61Routine` (21 insns / 84 B, **-56.25% code size**) for ALL `k1, k2, msg : Fin P61`,
-   with both routines certified constant-time under `PhysProofISA.ConstTime`.
+   `P61Rv64Mac.wcMac61Routine` (21 insns / 84 B) for ALL `k1, k2, msg : Fin P61`. The 48 words include the
+   final `ret`, the 21 do not: with a `ret` it is 22 insns / 88 B (**-54.2% code size**). The routine takes
+   `msg` in `a1` and `k2` in `a2`, `rustc` the other way round, so it is no drop-in replacement. With both routines certified constant-time under `PhysProofISA.ConstTime`.
 2. **Universal Equivalence 2 (`sv39_pte_leaf_branchless_superopt_equiv`):**
    Live `rustc 1.100.0` `rv64_sv39_pte_is_valid_leaf` (12 insns / 48 B, 2 `bne` conditional branches,
    3 return paths — REJECTED by `ConstTime.checkBlockCt` when `pte` is secret) ≡ 6-instruction
@@ -785,7 +786,8 @@ theorem leafFuncSysCtEquiv_of_retLeaf
     `rv64_wc_mac_block_words` (48 insns, ABI `(a0=k1, a1=k2, a2=msg)`), and ANY M-mode ROM-ready
     state for superoptimized `P61Rv64Mac.wcMac61Routine` (21 insns, ABI `(a0=k1, a1=msg, a2=k2)`),
     both bare-metal RV64GC binaries produce the BIT-IDENTICAL 64-bit $\mathbb{F}_{2^{61}-1}$
-    Wegman–Carter MAC tag while reducing code size by `-56.25%` (`192 B → 84 B`). -/
+    Wegman–Carter MAC tag. The 48 words include the final `ret`, the 21 do not; counted with a `ret`,
+    code size goes from `192 B` to `88 B` (`-54.2%`). -/
 private theorem calleeSaved_not_arg (r : BitVec 5) (hr : isCalleeSavedReg r = true) :
     r < 10#5 ∨ 17#5 < r := by
   revert r hr; decide

@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Verilog module is now called `pp_rv64im_core` (`silicon/rtl/pp_rv64im_core.v`, formerly `pp_rv64i_core.v`).** The numbers of the phases from `halted` on are one higher than before.
 - **`silicon/scripts/core_lockstep.py` (2026-12-26):** the random programs multiply and divide, and a new program tries each of the 13 instructions with all 289 pairs of 17 corner values. `--faults` plants four mistakes in the new unit, ten in all, and the test finds each one. The version for the browser can now show wires of more than 64 bits (`core_signal_high`).
 
+### Fixed (smaller bugs from the audit)
+- **Smaller bugs from the audit (2026-12-27):** 142 findings of the line-by-line audit of 26 December. The aarch64 and x86_64 Stage-0 gates follow the rv64 gate now and refuse nested loops, addresses taken from the stack pointer and more than 12 open branch targets. The wire gate also checks the end of the payload. Test names, comments and receipts say what was checked and what was not. Each fix is listed in the pull request.
+
 ### Fixed (check times in the public list of proofs)
 - **`scripts/export_proofs.py` (2026-12-26):** three proofs were listed under "<70ms", but their recorded checks took 112, 132 and 151 ms. They are `soc_q411_mac_tile_cic0`, `leanos_pcc_wire_gate_cic0` and `leanos_q411_pcbm_compiler_cic0`. The label now says "<200ms".
 

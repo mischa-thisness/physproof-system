@@ -2,8 +2,8 @@
 
 //! Minimal verified RISC-V RV64GC reset-vector firmware logic.
 //!
-//! Extracted directly to Lean 4 via Charon + Aeneas (`LeanOS/Extracted.lean`)
-//! and paired with exact RV64GC machine-word `bv_decide` proofs (`LeanOS/BootProof.lean`)
+//! Extracted directly to Lean 4 via Charon + Aeneas (`os-aeneas/PhysProofOS/Firmware.lean`)
+//! and paired with exact RV64GC machine-word proofs (`os/PhysProofOS/BootProof.lean`)
 //! booting byte-identically on QEMU `virt` and in-browser Rust->Wasm RV64GC emulator.
 
 /// NS16550A UART Line Status Register (LSR) Transmitter Holding Register Empty bit.
@@ -203,7 +203,7 @@ pub fn stage1_pmpcfg0_is_wx_locked(pmpcfg0: u64) -> bool {
 // ============================================================================
 
 /// Mersenne prime modulus `p = 2^61 - 1 = 2_305_843_009_213_693_951`
-/// for Wegman-Carter polynomial MACs matching `LeanOS/ItsCrypto.lean`.
+/// for Wegman-Carter polynomial MACs matching `isa/PhysProofISA/ItsCrypto.lean`.
 pub const WC_PRIME: u64 = (1u64 << 61) - 1;
 
 /// One-Time Pad (Vernam cipher) XOR in place with immediate key zeroization.
@@ -221,7 +221,7 @@ pub fn otp_xor_slice_zeroize(msg: &mut [u8], key: &mut [u8]) -> usize {
         msg[i] ^= key[i];
         key[i] = 0;
         #[cfg(not(feature = "aeneas"))]
-        core::hint::black_box(key[i]);
+        unsafe { core::ptr::write_volatile(&mut key[i], 0) }; // the compiler may drop the plain store
         i += 1;
     }
     n
@@ -244,9 +244,9 @@ pub fn wc_mac_block(k1: u64, k2: u64, msg: u64) -> u64 {
 
 /// Multi-block Wegman-Carter polynomial universal MAC over `F_{2^61 - 1}`.
 ///
-/// Evaluates `H_{k1}(m_0, ..., m_{n-1}) = sum_{i=0}^{n-1} m_i * k1^{n - i} (mod p)`
-/// via Horner's rule and masks with one-time pad `k2`: `tag = (H_{k1}(blocks) + k2) mod p`.
-/// For a single block `[m]`, this reduces identically to `wc_mac_block(k1, k2, m)`.
+/// `tag = (sum_{i=0}^{n-1} m_i * k1^{n - i} + k2) mod p` by Horner's rule; `[m]` gives `wc_mac_block(k1, k2, m)`.
+/// Only a MAC if the caller fixes the number of blocks, refuses blocks `>= p` and uses each `k2` once. The tag
+/// covers neither: `[0, m]` and `[m + p]` have the tag of `[m]` under every key.
 pub fn wc_mac_poly(k1: u64, k2: u64, blocks: &[u64]) -> u64 {
     let p = WC_PRIME as u128;
     let r = (k1 as u128) % p;
@@ -260,7 +260,7 @@ pub fn wc_mac_poly(k1: u64, k2: u64, blocks: &[u64]) -> u64 {
     ((acc + ((k2 as u128) % p)) % p) as u64
 }
 
-/// Verify a Wegman-Carter polynomial MAC tag over `F_{2^61 - 1}`.
+/// Verify a tag of `wc_mac_poly`, under the same conditions on number and size of the blocks.
 pub fn wc_verify_poly(k1: u64, k2: u64, blocks: &[u64], expected_tag: u64) -> bool {
     wc_mac_poly(k1, k2, blocks) == expected_tag
 }

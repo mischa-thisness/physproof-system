@@ -4,8 +4,11 @@
 //! 1. Exact SHA-256 & IEEE CRC32 parity with `physproof-forge` (`1,106 B` CartPole RV64IM,
 //!    `1,318 B` Quadrotor RV64IM, `1,450 B` Quadrotor AArch64).
 //! 2. Full Stage-0 VCG + `stage0-lrat-check` admission (`STAGE0_VCG_OK -> STAGE0_LRAT_OK`).
-//! 3. Deterministic pre-flight rejection of `1-LSB` Q4.11 weight-tampered, `1-bit` `.text`-flipped,
-//!    and dummy-CNF forged payloads (`PayloadCrcMismatch`, `TextBindingMismatch`, `ExpectedCnfMismatch`).
+//! 3. Rejection of changed payloads (`1-LSB` Q4.11 weight, `1-bit` `.text` flip) whose checksums or proof
+//!    were not made anew (`PayloadCrcMismatch`, `TextBindingMismatch`, `ExpectedCnfMismatch`). This finds
+//!    damage, not an attacker: the CNF and its LRAT proof are public constants and CRC32 has no key, so
+//!    Stage-0 accepts changed code that is wrapped anew. Only the `PCA1` authentication stops that, see
+//!    `changed_code_with_fresh_checksums_passes_stage0_and_only_authentication_stops_it`.
 //! 4. 100-step closed-loop bare-metal flight proving strict Lyapunov contraction into the certified
 //!    trap ball (`V_100 <= V_trap`), bit-for-bit cross-ISA parity (RV64IM == AArch64), zero PMP/Stage-2
 //!    violations, intact Monitor RAM vault, and physical divergence when Stage-0 is bypassed on a
@@ -57,18 +60,29 @@ fn patch_text_word(raw_pcbm: &[u8], word_idx: usize, new_word: u32) -> (Vec<u8>,
 }
 
 fn forge_dummy_cnf_pcbm(raw_pcbm: &[u8], word_idx: usize, new_word: u32) -> Vec<u8> {
+    let dummy_clauses: [&[i32]; 2] = [&[1], &[-1]];
+    let dummy_lrat: [u8; 6] = [b'a', 3, 0, 1, 2, 0];
+    // Valid LRAT of [[1], [-1]], but the wrong VCG CNF!
+    wrap_changed_text(raw_pcbm, word_idx, new_word, &dummy_clauses, &dummy_lrat)
+}
+
+/// The bundle with one changed `.text` word, new checksums and a `VMP1` proof of `clauses` bound to them.
+fn wrap_changed_text(
+    raw_pcbm: &[u8],
+    word_idx: usize,
+    new_word: u32,
+    clauses: &[&[i32]],
+    lrat: &[u8],
+) -> Vec<u8> {
     let orig = PcbmBundle::parse(raw_pcbm).expect("orig parses");
     let mut new_text = orig.text.to_vec();
     new_text[word_idx * 4..word_idx * 4 + 4].copy_from_slice(&new_word.to_le_bytes());
 
-    let dummy_clauses: [&[i32]; 2] = [&[1], &[-1]];
-    let dummy_lrat: [u8; 6] = [b'a', 3, 0, 1, 2, 0];
-
     let spec = spec_of(&orig.header);
-    // Build dummy VMP1 bound to the tampered .text and header CRC (valid LRAT of [[1], [-1]], wrong VCG CNF!)
+    // Build VMP1 bound to the tampered .text and header CRC
     let probe_len = {
         let mut tmp = [0u8; 96];
-        encode_vmp_into(6, &dummy_clauses, &dummy_lrat, 0, 0, &mut tmp).unwrap()
+        encode_vmp_into(6, clauses, lrat, 0, 0, &mut tmp).unwrap()
     };
     let placeholder_proof = vec![0u8; probe_len];
     let probe_pcbm = encode_pcbm(&spec, &new_text, &placeholder_proof).unwrap();
@@ -78,8 +92,8 @@ fn forge_dummy_cnf_pcbm(raw_pcbm: &[u8], word_idx: usize, new_word: u32) -> Vec<
     let mut forged_vmp = [0u8; 96];
     let forged_len = encode_vmp_into(
         6,
-        &dummy_clauses,
-        &dummy_lrat,
+        clauses,
+        lrat,
         text_crc,
         hdr_crc,
         &mut forged_vmp,
@@ -161,7 +175,7 @@ fn cartpole4d_rv64im_stage0_admission_100_step_flight_and_tamper_divergence() {
     assert_eq!(flight.v_final, 0);
 
     // 3. 1-LSB (+1/2048 = +512 Q20) weight tamper at w1[0][0] (word 9: 0x20038393 -> 0x40038393)
-    //    MUST be deterministically rejected by Stage-0 BEFORE flight!
+    //    Stale checksums, a stale proof binding and a foreign CNF are rejected before flight.
     let (lsb_raw, lsb_rewrapped) = patch_text_word(CARTPOLE4D_RV64IM_PCBM, 9, 0x4003_8393);
     assert!(matches!(
         verify_rv64_controller_stage0(&lsb_raw),
@@ -177,7 +191,7 @@ fn cartpole4d_rv64im_stage0_admission_100_step_flight_and_tamper_divergence() {
         Err(Stage0AdmissionError::Vmp(VmpError::ExpectedCnfMismatch))
     );
 
-    // 4. 1-bit .text flip at word 8 bit 31: rejected by Stage-0 AND causes physical divergence if bypassed!
+    // 4. 1-bit .text flip at word 8 bit 31: rejected with stale checksums; the flight diverges with this code.
     let orig_w8 = u32::from_le_bytes(bundle.text[8 * 4..8 * 4 + 4].try_into().unwrap());
     let flipped_w8 = orig_w8 ^ (1u32 << 31);
     let (flip_raw, flip_rewrapped) = patch_text_word(CARTPOLE4D_RV64IM_PCBM, 8, flipped_w8);
@@ -204,6 +218,59 @@ fn cartpole4d_rv64im_stage0_admission_100_step_flight_and_tamper_divergence() {
         diverged.v_final
     );
     assert_eq!(diverged.v_final, 1_591_618);
+}
+
+#[test]
+fn changed_code_with_fresh_checksums_passes_stage0_and_only_authentication_stops_it() {
+    use vm_isa_rv64::stage0_vcg::STAGE0_VCG_CANONICAL_LRAT;
+    use vm_pcbm_auth::{
+        PCA1_BASE_LEN, PcbmAuthError, WcP61Key, encode_wc61_envelope_into, verify_wc61_pcbm,
+    };
+
+    // The seven clauses of `STAGE0_VCG_CANONICAL_PACKED_CNF`, the same for every program.
+    let clauses: [&[i32]; 7] = [&[1], &[2], &[3], &[4], &[5], &[6], &[-1, -2, -3, -4, -5, -6]];
+    let bundle = PcbmBundle::parse(CARTPOLE4D_RV64IM_PCBM).unwrap();
+    let w8 = u32::from_le_bytes(bundle.text[8 * 4..8 * 4 + 4].try_into().unwrap());
+    let changed = wrap_changed_text(
+        CARTPOLE4D_RV64IM_PCBM,
+        8,
+        w8 ^ (1u32 << 31),
+        &clauses,
+        &STAGE0_VCG_CANONICAL_LRAT,
+    );
+
+    // Stage-0 proves memory safety and termination, not the control law: it admits this code, and the
+    // flight diverges.
+    verify_rv64_controller_stage0(&changed).expect("Stage-0 has no key and admits re-wrapped code");
+    let flight = run_rv64_cartpole4d_flight(
+        PcbmBundle::parse(&changed).unwrap().text,
+        bundle.header.wcet_cycles as u64,
+        CARTPOLE4D_INIT_STATE_Q20,
+        100,
+    );
+    assert_eq!(flight.v_final, 1_591_618);
+
+    // Without the key nobody can make the envelope for it: the tag of another key and the tag of the
+    // genuine bundle are both rejected.
+    let key = WcP61Key { key_id: 1, k1_a: 0x1234_5678_9abc_def1, k2_a: 0x0fed_cba9_8765_4321, k1_b: 3, k2_b: 5 };
+    let other_key = WcP61Key { k1_a: 0x1111_2222_3333_4444, k2_a: 0x0555_6666_7777_8888, ..key };
+    let envelope = |raw: &[u8], key: &WcP61Key| {
+        let mut env = vec![0u8; raw.len() + PCA1_BASE_LEN];
+        encode_wc61_envelope_into(raw, key, &mut env).expect("encode WC-P61 envelope");
+        env
+    };
+    assert!(verify_wc61_pcbm(&envelope(CARTPOLE4D_RV64IM_PCBM, &key), &key).is_ok());
+    assert_eq!(
+        verify_wc61_pcbm(&envelope(&changed, &other_key), &key),
+        Err(PcbmAuthError::MacMismatch)
+    );
+    let mut swapped = envelope(CARTPOLE4D_RV64IM_PCBM, &key);
+    let at = swapped
+        .windows(CARTPOLE4D_RV64IM_PCBM.len())
+        .position(|w| w == CARTPOLE4D_RV64IM_PCBM)
+        .expect("the envelope holds the bundle");
+    swapped[at..at + changed.len()].copy_from_slice(&changed);
+    assert_eq!(verify_wc61_pcbm(&swapped, &key), Err(PcbmAuthError::MacMismatch));
 }
 
 #[test]
@@ -257,7 +324,7 @@ fn quadrotor6d_dual_isa_rv64im_and_aarch64_stage0_flight_parity_and_tamper_diver
     assert_eq!(rv_flight.v_initial, 11_777);
     assert_eq!(rv_flight.v_final, 0);
 
-    // 3. 1-LSB (+1/2048 = +512 Q20) weight tamper at w1[0][1] on BOTH ISAs -> REJECTED!
+    // 3. 1-LSB (+1/2048 = +512 Q20) weight tamper at w1[0][1] on BOTH ISAs, stale checksums -> REJECTED!
     let (rv_lsb_raw, rv_lsb_re) = patch_text_word(QUADROTOR6D_RV64IM_PCBM, 12, 0xa003_8393);
     assert!(matches!(
         verify_rv64_controller_stage0(&rv_lsb_raw),
@@ -288,7 +355,7 @@ fn quadrotor6d_dual_isa_rv64im_and_aarch64_stage0_flight_parity_and_tamper_diver
         Err(Stage0AdmissionError::Vmp(VmpError::ExpectedCnfMismatch))
     );
 
-    // 4. 1-bit .text flip on BOTH ISAs: rejected by Stage-0 AND physically diverges when bypassed!
+    // 4. 1-bit .text flip on BOTH ISAs: rejected with stale checksums; the flight diverges with this code.
     let rv_w11 = u32::from_le_bytes(rv_bundle.text[11 * 4..11 * 4 + 4].try_into().unwrap());
     let (rv_flip_raw, rv_flip_re) = patch_text_word(QUADROTOR6D_RV64IM_PCBM, 11, rv_w11 ^ (1u32 << 31));
     assert!(matches!(

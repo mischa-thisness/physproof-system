@@ -2,7 +2,8 @@
 //! 1. Real 32-bit RV64IM machine code -> `vm-isa-rv64` lifter -> `metal-smt` 64-bit `QF_BV`
 //!    refutation -> real binary `.lrat` proof -> packed `.pcbm` v1 bundle -> `stage0-lrat-check`
 //!    admission -> cycle-accurate locked-PMP RV64IM boot (`"VM_PCBM_OK\n"`).
-//! 2. Real RV64IM machine-code binary mutant rejected statically by `verify_bundle_with_oracle`.
+//! 2. Real RV64IM machine-code binary mutant rejected statically by `verify_bundle_with_oracle`, and bad
+//!    memory and loop obligations refuted by the `metal-smt` oracles of all three ISAs.
 //! 3. Active Angluin $L^*$ peripheral learning (`AppleDcpDartOracle`, `VirtioNetOracle`,
 //!    `NvmeQueueOracle`) + QEMU/`m1n1` trace import -> `.hcd` contract -> `metal-smt` 64-bit
 //!    IOMMU `LRAT` verification + rogue-DMA counterexample refutation.
@@ -15,7 +16,7 @@ use vm_rv64_emu::kernel::{
     verified_uart_packet_kernel_pcbm, verified_uart_packet_kernel_spec,
     verified_uart_packet_kernel_text,
 };
-use vm_rv64_emu::verify::{VerifyConfig, verify_bundle_with_oracle};
+use vm_rv64_emu::verify::{VerifyConfig, VerifyError, verify_bundle_with_oracle};
 use vm_pcbm_format::{PcbmBundle, encode_pcbm};
 use vm_trace_learn::{
     AppleDcpDartOracle, LearnHcdConfig, NvmeQueueOracle, VirtioNetOracle,
@@ -50,7 +51,18 @@ fn full_stack_rv64_binary_to_metal_smt_lrat_pcbm_and_locked_pmp_boot() {
     );
     assert_eq!(report.oracle_proof_id, Some(proof_bundle.total_lrat_steps as u64));
 
-    // 3. Repackage `.text` + real binary `.lrat` proof into a full Proof-Carrying `.pcbm` bundle!
+    // Every obligation keeps its own proof: length, then the binary LRAT of the certificate.
+    assert_eq!(proof_bundle.certs.len(), proof_bundle.memory_proofs + proof_bundle.loop_proofs);
+    let mut rest = proof_bundle.combined_lrat_binary.as_slice();
+    for cert in &proof_bundle.certs {
+        let (len, tail) = rest.split_first_chunk::<4>().expect("length of the next proof");
+        let (proof, tail) = tail.split_at(u32::from_le_bytes(*len) as usize);
+        assert_eq!(proof, cert.to_binary().expect("binary LRAT"));
+        rest = tail;
+    }
+    assert!(rest.is_empty());
+
+    // 3. Repackage `.text` + the binary `.lrat` proofs of all obligations into a full Proof-Carrying `.pcbm` bundle!
     let text_bytes = verified_uart_packet_kernel_text();
     let spec = verified_uart_packet_kernel_spec();
     let full_pcbm_bytes =
@@ -58,11 +70,11 @@ fn full_stack_rv64_binary_to_metal_smt_lrat_pcbm_and_locked_pmp_boot() {
     let full_bundle = PcbmBundle::parse(&full_pcbm_bytes).expect("parse full .pcbm with LRAT");
     assert_eq!(full_bundle.proof, proof_bundle.combined_lrat_binary.as_slice());
 
-    // 4. Independently verify the embedded binary LRAT proof from `.pcbm` via `stage0-lrat-check`
-    let last_cert = proof_bundle.last_cert.expect("last cert present");
-    last_cert
-        .verify_binary()
-        .expect("stage0-lrat-check must verify embedded binary LRAT proof");
+    // 4. Independently verify the binary LRAT proofs via `stage0-lrat-check`
+    for cert in &proof_bundle.certs {
+        cert.verify_binary()
+            .expect("stage0-lrat-check must verify every embedded binary LRAT proof");
+    }
 
     // 5. Boot the verified `.pcbm` payload on our cycle-accurate RV64IM + locked NAPOT PMP CPU!
     let mut cpu = Rv64Emulator::new();
@@ -81,10 +93,12 @@ fn full_stack_rv64_binary_to_metal_smt_lrat_pcbm_and_locked_pmp_boot() {
 }
 
 #[test]
-fn full_stack_rejects_real_rv64_machine_code_mutant_via_verifier_and_oracle() {
-    // Rogue 4-instruction binary attempting a direct write into Stage-0 Monitor RAM 0x8000_0000
+fn full_stack_rejects_real_rv64_machine_code_mutant_via_verifier() {
+    // Rogue binary attempting a direct write into Stage-0 Monitor RAM 0x8000_0000. LUI sign-extends on
+    // RV64, so the address is built by a shift.
     let words = [
-        encode_const(Instruction::Lui { rd: 5, imm: 0x8000_0000u32 as i32 }),
+        encode_const(Instruction::Addi { rd: 5, rs1: 0, imm: 1 }),
+        encode_const(Instruction::Slli { rd: 5, rs1: 5, shamt: 31 }),
         encode_const(Instruction::Sw { rs1: 5, rs2: 0, imm: 0 }),
         encode_const(Instruction::Addi { rd: 17, rs1: 0, imm: PCBM_ECALL_EXIT as i32 }),
         encode_const(Instruction::Ecall),
@@ -100,10 +114,184 @@ fn full_stack_rejects_real_rv64_machine_code_mutant_via_verifier_and_oracle() {
 
     let oracle = MetalSmtRv64Oracle::new();
     let res = verify_bundle_with_oracle(&bundle, &VerifyConfig::default(), &oracle);
+    // The abstract verifier refuses while it lifts the store and does not ask the oracle, see the
+    // `metal_smt_*_oracle_refutes_bad_obligations` tests for that.
     assert!(
-        res.is_err(),
-        "rogue Stage-0 write RV64IM binary must be statically rejected before boot"
+        matches!(res, Err(VerifyError::MonitorVaultViolation { .. })),
+        "rogue Stage-0 write RV64IM binary must be statically rejected before boot: {res:?}"
     );
+}
+
+#[test]
+fn metal_smt_rv64_oracle_refutes_bad_obligations() {
+    use vm_rv64_emu::verify::{
+        AuthorizedRegion, LoopObligation, MemoryObligation, SmtRefutationOracle,
+    };
+    let raw = verified_uart_packet_kernel_pcbm();
+    let bundle = PcbmBundle::parse(&raw).expect("canonical .pcbm must parse");
+    let cfg = VerifyConfig::default();
+    let oracle = MetalSmtRv64Oracle::new();
+    let report = verify_bundle_with_oracle(&bundle, &cfg, &oracle).expect("canonical kernel");
+    let ask = |mem: &[MemoryObligation], loops: &[LoopObligation]| {
+        oracle.verify_obligations(&bundle, cfg.code_base, mem, loops)
+    };
+    let arena = *report
+        .memory_obligations
+        .iter()
+        .find(|ob| ob.region == AuthorizedRegion::Arena)
+        .expect("the kernel uses its arena");
+    assert!(ask(&[arena], &report.loop_obligations).is_ok());
+
+    // Straddles the end of the arena, starts below it, wraps around 2^64: each violates one part of the query.
+    let arena_end = bundle.header.arena_base + bundle.header.arena_size;
+    for (addr_min, addr_max) in [
+        (arena.addr_min, arena_end),
+        (bundle.header.arena_base - 1, arena.addr_max),
+        (u64::MAX, u64::MAX),
+    ] {
+        let bad = MemoryObligation { addr_min, addr_max, ..arena };
+        assert_eq!(ask(&[bad], &[]), Err(VerifyError::OracleRefuted { pc: arena.pc }));
+    }
+
+    // Inside the authorized region, but the monitor window covers the arena.
+    let vault = MetalSmtRv64Oracle::with_monitor_window(bundle.header.arena_base, bundle.header.arena_size);
+    assert_eq!(
+        vault.verify_obligations(&bundle, cfg.code_base, &[arena], &[]),
+        Err(VerifyError::OracleRefuted { pc: arena.pc })
+    );
+
+    // One iteration more than the cycle budget allows.
+    let bad_loop = LoopObligation {
+        max_iterations: bundle.header.wcet_cycles as u64 + 1,
+        ..report.loop_obligations[0]
+    };
+    assert_eq!(
+        ask(&[], &[bad_loop]),
+        Err(VerifyError::OracleRefuted { pc: bad_loop.back_edge_pc })
+    );
+}
+
+#[test]
+fn metal_smt_aarch64_oracle_refutes_bad_obligations() {
+    use vm_integration::MetalSmtAarch64Oracle;
+    use vm_isa_aarch64::verify::{
+        AuthorizedRegion, LoopObligation, MemoryObligation, SmtRefutationOracle, VerifyConfig,
+        VerifyError, verify_bundle_with_oracle,
+    };
+    let raw = vm_isa_aarch64::kernel::verified_aarch64_uart_kernel_vmp_pcbm();
+    let bundle = PcbmBundle::parse(&raw).expect("canonical .pcbm must parse");
+    let cfg = VerifyConfig::default();
+    let oracle = MetalSmtAarch64Oracle::new();
+    let report = verify_bundle_with_oracle(&bundle, &cfg, &oracle).expect("canonical kernel");
+    let ask = |mem: &[MemoryObligation], loops: &[LoopObligation]| {
+        oracle.verify_obligations(&bundle, cfg.code_base, mem, loops)
+    };
+    let arena = *report
+        .memory_obligations
+        .iter()
+        .find(|ob| ob.region == AuthorizedRegion::Arena)
+        .expect("the kernel uses its arena");
+    assert!(ask(&[arena], &report.loop_obligations).is_ok());
+
+    // Straddles the end of the arena, starts below it, wraps around 2^64: each violates one part of the query.
+    let arena_end = bundle.header.arena_base + bundle.header.arena_size;
+    for (addr_min, addr_max) in [
+        (arena.addr_min, arena_end),
+        (bundle.header.arena_base - 1, arena.addr_max),
+        (u64::MAX, u64::MAX),
+    ] {
+        let bad = MemoryObligation { addr_min, addr_max, ..arena };
+        assert_eq!(ask(&[bad], &[]), Err(VerifyError::OracleRefuted { pc: arena.pc }));
+    }
+
+    // Inside the authorized region, but the monitor window covers the arena.
+    let vault = MetalSmtAarch64Oracle::with_monitor_window(bundle.header.arena_base, bundle.header.arena_size);
+    assert_eq!(
+        vault.verify_obligations(&bundle, cfg.code_base, &[arena], &[]),
+        Err(VerifyError::OracleRefuted { pc: arena.pc })
+    );
+
+    // One iteration more than the cycle budget allows.
+    let bad_loop = LoopObligation {
+        max_iterations: bundle.header.wcet_cycles as u64 + 1,
+        ..report.loop_obligations[0]
+    };
+    assert_eq!(
+        ask(&[], &[bad_loop]),
+        Err(VerifyError::OracleRefuted { pc: bad_loop.back_edge_pc })
+    );
+}
+
+#[test]
+fn metal_smt_x86_64_oracle_refutes_bad_obligations() {
+    use vm_integration::MetalSmtX86_64Oracle;
+    use vm_isa_x86_64::verify::{
+        AuthorizedRegion, LoopObligation, MemoryObligation, SmtRefutationOracle, VerifyConfig,
+        VerifyError, verify_bundle_with_oracle,
+    };
+    let raw = vm_isa_x86_64::kernel::verified_x86_64_dma_vmx_kernel_vmp_pcbm();
+    let bundle = PcbmBundle::parse(&raw).expect("canonical .pcbm must parse");
+    let cfg = VerifyConfig::default();
+    let oracle = MetalSmtX86_64Oracle::new();
+    let report = verify_bundle_with_oracle(&bundle, &cfg, &oracle).expect("canonical kernel");
+    let ask = |mem: &[MemoryObligation], loops: &[LoopObligation]| {
+        oracle.verify_obligations(&bundle, cfg.code_base, cfg.vtd_dma_base, cfg.vtd_dma_size, mem, loops)
+    };
+    let arena = *report
+        .memory_obligations
+        .iter()
+        .find(|ob| ob.region == AuthorizedRegion::Arena)
+        .expect("the kernel uses its arena");
+    assert!(ask(&[arena], &report.loop_obligations).is_ok());
+
+    // Straddles the end of the arena, starts below it, wraps around 2^64: each violates one part of the query.
+    let arena_end = bundle.header.arena_base + bundle.header.arena_size;
+    for (addr_min, addr_max) in [
+        (arena.addr_min, arena_end),
+        (bundle.header.arena_base - 1, arena.addr_max),
+        (u64::MAX, u64::MAX),
+    ] {
+        let bad = MemoryObligation { addr_min, addr_max, ..arena };
+        assert_eq!(ask(&[bad], &[]), Err(VerifyError::OracleRefuted { pc: arena.pc }));
+    }
+
+    // Inside the authorized region, but the monitor window covers the arena.
+    let vault = MetalSmtX86_64Oracle::with_monitor_window(bundle.header.arena_base, bundle.header.arena_size);
+    assert_eq!(
+        vault.verify_obligations(&bundle, cfg.code_base, cfg.vtd_dma_base, cfg.vtd_dma_size, &[arena], &[]),
+        Err(VerifyError::OracleRefuted { pc: arena.pc })
+    );
+
+    // One iteration more than the cycle budget allows.
+    let bad_loop = LoopObligation {
+        max_iterations: bundle.header.wcet_cycles as u64 + 1,
+        ..report.loop_obligations[0]
+    };
+    assert_eq!(
+        ask(&[], &[bad_loop]),
+        Err(VerifyError::OracleRefuted { pc: bad_loop.back_edge_pc })
+    );
+}
+
+#[test]
+fn hcd_iommu_aperture_must_not_reach_into_the_monitor() {
+    let prof = VirtioNetOracle::profile();
+    let mut contract =
+        learn_and_emit_hcd(&mut VirtioNetOracle::new(), &[], &LearnHcdConfig::from_profile(&prof)).contract;
+    assert!(verify_hcd_iommu_contract(&contract).is_ok());
+
+    contract.iommu_aperture_size = 0x1_0000;
+    // Directly behind the monitor.
+    contract.iommu_aperture_base = STAGE0_MONITOR_BASE + 0x1_0000;
+    assert!(verify_hcd_iommu_contract(&contract).is_ok());
+    // Covers the top 4 KiB, or only the last byte, of the monitor; the descriptor ring itself lies behind it.
+    for base in [STAGE0_MONITOR_BASE + 0xF000, STAGE0_MONITOR_BASE + 0xFFFF] {
+        contract.iommu_aperture_base = base;
+        assert!(verify_hcd_iommu_contract(&contract).is_err(), "aperture at {base:#x}");
+    }
+    // Ends one byte inside the monitor; the ring lies below it.
+    contract.iommu_aperture_base = STAGE0_MONITOR_BASE - 0xFFFF;
+    assert!(verify_hcd_iommu_contract(&contract).is_err());
 }
 
 #[test]

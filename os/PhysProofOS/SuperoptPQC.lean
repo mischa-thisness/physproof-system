@@ -12,7 +12,8 @@ kernels across **NIST FIPS 203 `ML-KEM` (Kyber)**, **RFC 7748 `X25519` ($\mathbb
 and **NIST FIPS 202 `Keccak-f[1600]` (SHA-3 / SHAKE)** — strictly zero solver trust in Lean
 (every 32-bit machine word decoded by `PhysProofISA.Stage3Isa.decodeStage3` and certified under
 `PhysProofOS.SuperoptEquiv.LeafFuncSysCtEquiv` with locked-PMP `CtMModePmpReady` dynamic
-`collectCtTrace` noninterference and `SysFramePreserved`):
+`collectCtTrace` noninterference and `SysFramePreserved`). Only the trace part covers a locked PMP. The
+result, the clean return and the preserved registers are proved for runs that start with `pmpcfg0 = 0`:
 
 | Target Kernel | Baseline | Superoptimized | Compression | Branches | CT & Frame |
 | :--- | ---: | ---: | ---: | :---: | :---: |
@@ -1015,7 +1016,7 @@ private theorem opt_mlkem_mont_ct_some :
   rw [checkBlockCt_eq_dec, List.map_append, opt_mlkem_mont_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Montgomery Reduction (`14 → 9` insns).** -/
+/-- **Universal `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Montgomery Reduction (`14 → 9` insns).** -/
 theorem mlkem_montgomery_rv64_equiv :
     LeafFuncSysCtEquiv ref_mlkem_mont_words opt_mlkem_mont_words 15 11 10#5
       MLKEM_MONT_SECRET_MASK MlkemMontPre ∧
@@ -1294,7 +1295,7 @@ private theorem opt_mlkem_barrett_ct_some :
   rw [checkBlockCt_eq_dec, List.map_append, opt_mlkem_barrett_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Barrett Reduction (`15 → 10` insns).** -/
+/-- **Universal `LeafFuncSysCtEquiv` for FIPS 203 ML-KEM Barrett Reduction (`15 → 10` insns).** -/
 theorem mlkem_barrett_rv64_equiv :
     LeafFuncSysCtEquiv ref_mlkem_barrett_words opt_mlkem_barrett_words 16 12 10#5
       MLKEM_BARRETT_SECRET_MASK MlkemBarrettPre ∧
@@ -1560,7 +1561,7 @@ private theorem opt_mlkem_ntt_ct_some :
   rw [checkBlockCt_eq_dec, List.map_append, opt_mlkem_ntt_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for FIPS 203 Cooley–Tukey NTT Butterfly (`18 → 12` insns).** -/
+/-- **Universal `LeafFuncSysCtEquiv` for FIPS 203 Cooley–Tukey NTT Butterfly (`18 → 12` insns).** -/
 theorem mlkem_ntt_butterfly_rv64_equiv :
     LeafFuncSysCtEquiv ref_mlkem_ntt_words opt_mlkem_ntt_words 19 14 10#5
       MLKEM_NTT_SECRET_MASK MlkemNttPre ∧
@@ -1782,7 +1783,7 @@ private theorem opt_x25519_cswap_ct_some :
   rw [checkBlockCt_eq_dec, List.map_append, opt_x25519_cswap_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for RFC 7748 X25519 `cswap` (`10 → 6` insns, `-40.0%`).** -/
+/-- **Universal `LeafFuncSysCtEquiv` for RFC 7748 X25519 `cswap` (`10 → 6` insns, `-40.0%`).** -/
 theorem x25519_cswap_rv64_equiv :
     LeafFuncSysCtEquiv ref_x25519_cswap_words opt_x25519_cswap_words 11 7 10#5
       X25519_CSWAP_SECRET_MASK X25519CswapPre ∧
@@ -2735,7 +2736,7 @@ private theorem opt_x25519_fold51_ct_some :
     exact hStep3
   rw [hP]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for RFC 7748 $\mathbb{F}_{2^{255}-19}$ 5×51-bit
+/-- **Universal `LeafFuncSysCtEquiv` for RFC 7748 $\mathbb{F}_{2^{255}-19}$ 5×51-bit
     Carry-Fold Reduction (`68 → 55` insns, `-19.1%`) across ALL 5 output limbs.** -/
 theorem x25519_fold51_rv64_equiv :
     LeafFuncSysCtEquiv ref_x25519_fold51_words opt_x25519_fold51_words 69 56 10#5 X25519_FOLD_SECRET_MASK X25519FoldPre ∧
@@ -3001,7 +3002,7 @@ private theorem opt_keccak_chi_ct_some :
 
 /-- **Universal Single-Lane Keccak $\chi$ Projection (`keccak_chi_lane_rv64_equiv`):**
     For ALL `a0, a1, a2 : BitVec 64` (and arbitrary remaining lanes), output `a0` equals
-    `a0 ^^^ ((~~~a1) &&& a2)` under locked-PMP `LeafFuncSysCtEquiv`. -/
+    `a0 ^^^ ((~~~a1) &&& a2)`, for a run that starts with `pmpcfg0 = 0`. -/
 theorem keccak_chi_lane_rv64_equiv :
     (∀ regs : BitVec 5 → BitVec 64, regs 1#5 = RustcValidation.RET_ADDR →
       readReg3 (execRv64Func 19 (mkRv64CallState opt_keccak_chi_words regs)) 10#5 =
@@ -3029,7 +3030,7 @@ theorem keccak_chi_lane_rv64_equiv :
       st1 st2 hLow hP hH hT hLo hHi hP1 hP2 hC1 hC2
       opt_keccak_chi_body_alu dec_retP opt_keccak_chi_ct_some).1
 
-/-- **Full 5-Lane Universal Locked-PMP `LeafFuncSysCtEquiv` for Keccak-f[1600] $\chi$ Row (`21 → 16` insns).** -/
+/-- **Full 5-Lane Universal `LeafFuncSysCtEquiv` for Keccak-f[1600] $\chi$ Row (`21 → 16` insns).** -/
 theorem keccak_chi_row_rv64_equiv :
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 10#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_chi_words opt_keccak_chi_words 22 19 11#5 KECCAK_CHI_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
@@ -3227,7 +3228,7 @@ private theorem opt_keccak_theta_ct_some :
   rw [checkBlockCt_eq_dec, List.map_append, opt_keccak_theta_map_decode]
   simp only [List.map_cons, List.map_nil, dec_retP, checkBlockCtDec_append_singleton]; decide
 
-/-- **Universal Locked-PMP `LeafFuncSysCtEquiv` for Keccak-f[1600] $\theta$ Parity + $D$ Step (`11 → 9` insns).** -/
+/-- **Universal `LeafFuncSysCtEquiv` for Keccak-f[1600] $\theta$ Parity + $D$ Step (`11 → 9` insns).** -/
 theorem keccak_theta_d_rv64_equiv :
     LeafFuncSysCtEquiv ref_keccak_theta_words opt_keccak_theta_words 12 10 10#5 KECCAK_THETA_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
     LeafFuncSysCtEquiv ref_keccak_theta_words opt_keccak_theta_words 12 10 11#5 KECCAK_THETA_SECRET_MASK (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
@@ -3469,8 +3470,8 @@ theorem mutant_keccak_chi_secret_load_ld_rejected :
 /-! ### Section 7: Unified PQC Headline Bundle -/
 
 /-- **Unified Post-Quantum & Modern Constant-Time RV64IM Headline Bundle:**
-    Composes all 7 universal locked-PMP `LeafFuncSysCtEquiv` certificates (`157 → 117` insns,
-    `-25.5%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`) + all 5 constructive kernel-rejected
+    Composes all 7 universal `LeafFuncSysCtEquiv` certificates (`157 → 117` insns,
+    `-25.5%`, 0 branches, 0 memory ops, 0 `DIV`/`REM`; only the trace part covers a locked PMP) + all 5 constructive kernel-rejected
     adversarial PQC mutants. -/
 theorem superopt_pqc_headline_bundle :
     (LeafFuncSysCtEquiv ref_mlkem_mont_words opt_mlkem_mont_words 15 11 10#5 MLKEM_MONT_SECRET_MASK MlkemMontPre ∧

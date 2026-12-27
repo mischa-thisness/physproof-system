@@ -473,7 +473,8 @@ def emulate_leaf(
 
 
 def check_block_ct_ok(words: Sequence[int], secret_regs: Iterable[int]) -> bool:
-    """Exact Python mirror of PhysProofISA.ConstTime.checkBlockCtOk."""
+    """Python mirror of PhysProofISA.ConstTime.checkBlockCtOk for the instructions that `decode_rv64`
+    knows. It refuses every other instruction, also those that the Lean checker accepts (`ld`, `addw`, ...)."""
     taint = 0
     for r in secret_regs:
         if r != 0:
@@ -491,10 +492,13 @@ def check_block_ct_ok(words: Sequence[int], secret_regs: Iterable[int]) -> bool:
         else:
             taint &= ~(1 << rd)
 
-    for w in words:
+    for i, w in enumerate(words):
         d = decode_rv64(w)
         op = d[0]
-        if op in ("lui", "auipc"):
+        # Branches, jumps, stores and dividers may only be the last word of the block
+        if i + 1 < len(words) and op in ("beq", "bne", "blt", "bge", "bltu", "bgeu", "jal", "jalr", "sb", "divu", "remu"):
+            return False
+        if op in ("lui", "auipc", "jal"):
             set_t(d[1], False)
         elif op in ("addi", "slti", "sltiu", "xori", "ori", "andi", "slli", "srli", "srai", "addiw"):
             set_t(d[1], is_sec(d[2]))
@@ -503,6 +507,13 @@ def check_block_ct_ok(words: Sequence[int], secret_regs: Iterable[int]) -> bool:
         elif op in ("beq", "bne", "blt", "bge", "bltu", "bgeu"):
             if is_sec(d[1]) or is_sec(d[2]):
                 return False
+        elif op == "sb":
+            if is_sec(d[1]):
+                return False
+        elif op in ("divu", "remu"):
+            if is_sec(d[2]) or is_sec(d[3]):
+                return False
+            set_t(d[1], False)
         elif op == "jalr":
             if is_sec(d[2]):
                 return False
@@ -521,7 +532,8 @@ def is_branchless(words: Sequence[int]) -> bool:
 
 
 def check_leaf_abi_frame(words: Sequence[int]) -> bool:
-    """Exact Python mirror of PhysProofOS.SuperoptEquiv.checkLeafAbiFrame."""
+    """Python mirror of PhysProofOS.SuperoptEquiv.checkLeafAbiFrame for the instructions that `decode_rv64`
+    knows. It refuses every other instruction, also those that the Lean checker accepts (`addw`, ...)."""
     if not words or 4 * len(words) > 0x0F00:
         return False
     if words[-1] != RET_WORD:
@@ -540,6 +552,10 @@ def check_leaf_abi_frame(words: Sequence[int]) -> bool:
         op = d[0]
         if op in pure_alu:
             if d[1] in CALLEE_SAVED_REGS:
+                return False
+        elif op in ("beq", "bne", "blt", "bge", "bltu", "bgeu"):
+            target = 4 * i + d[3]
+            if not 0 <= target < 4 * len(words) or target % 4 != 0:
                 return False
         else:
             return False
@@ -744,15 +760,14 @@ def gen_candidates_for_target(spec: TargetSpec, rustc_words: List[int]) -> Itera
         #   addi a0, a0, off; sltiu a1, a0, bound; sll a2, a1, a0; addi a1, a1, -1; andi a1, a1, mask; or a0, a2, a1; ret
         for off in (-2, -1, 0):
             for bound in range(1, 6):
-                for mask in (0x0F, 0xFF, 0x1FF):
-                    yield [
-                        enc_addi(10, 10, off),
-                        enc_sltiu(11, 10, bound),
-                        enc_sll(12, 11, 10),
-                        enc_addi(11, 11, -1),
-                        enc_or(10, 12, 11),
-                        RET_WORD,
-                    ]
+                yield [
+                    enc_addi(10, 10, off),
+                    enc_sltiu(11, 10, bound),
+                    enc_sll(12, 11, 10),
+                    enc_addi(11, 11, -1),
+                    enc_or(10, 12, 11),
+                    RET_WORD,
+                ]
         for off in (-2, -1, 0):
             for bound in range(1, 6):
                 for mask in (0x0F, 0xFF, 0x1FF):
@@ -1029,8 +1044,10 @@ import PhysProofOS.SuperoptEquiv
 
 Generated deterministically by `os/scripts/rv64_superopt_search.py` (zero LLM, zero external
 SMT solver in the Lean kernel). Every synthesized RV64I kernel is proved against the live
-`rustc 1.100.0` machine-word definitions in `PhysProofOS.RustcValidation` under the strengthened
-C-ABI frame-preserving & constant-time template `PhysProofOS.SuperoptEquiv.LeafFuncAbiCtEquiv`:
+`rustc 1.100.0` machine-word definitions in `PhysProofOS.RustcValidation` under the C-ABI
+frame-preserving & constant-time template `PhysProofOS.SuperoptEquiv.LeafFuncAbiCtEquiv`. The trace
+part of this older template assumes `pmpcfg0 = 0`, so for the four kernels of this file nothing is stated
+about traces once the PMP is locked (`LeafFuncSysCtEquiv` covers that for other kernels):
 
 | Target Routine | `rustc 1.100.0` | Synthesized | Compression | Branches | CT & C-ABI Frame |
 | :--- | ---: | ---: | ---: | ---: | :---: |
@@ -1588,9 +1605,10 @@ theorem mutant_napot_clobber_s1_rejected :
 /-- **Headline Bundle (`superopt_certs_headline_bundle`):**
     Combines all 4 newly synthesized pure-RV64I constant-time, C-ABI frame-preserving
     superoptimization certificates against live `rustc 1.100.0` binaries (`encode_pmp_napot_4k` 6→5,
-    `syscall_authorized` 12→5, `syscall_required_cap` 9→7, `stage1_pmpcfg0_is_wx_locked` 25→12;
-    together with `sv39_pte_is_valid_leaf` 12→6: `64 → 35` insns, `-45.3%` total size reduction),
-    plus 3 kernel-verified rejected mutants (wrong shift, dropped bounds check, callee-saved `s1` clobber). -/
+    `syscall_authorized` 12→5, `syscall_required_cap` 9→7, `stage1_pmpcfg0_is_wx_locked` 25→12),
+    plus 3 kernel-verified rejected mutants (wrong shift, dropped bounds check, callee-saved `s1` clobber).
+    The statement contains no instruction counts, and for constant time only the static check
+    `checkBlockCtOk`. `sv39_pte_is_valid_leaf` (12→6) is not part of it: see `SuperoptEquiv`. -/
 theorem superopt_certs_headline_bundle :
     LeafFuncEquiv rv64_encode_pmp_napot_4k_words opt_encode_pmp_napot_4k_words 12 8 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
@@ -1654,7 +1672,8 @@ def load_imm64(rd: int, val: int) -> List[int]:
         return [enc_addi(rd, 0, val)]
     if val >= (1 << 64) - 2048:
         return [enc_addi(rd, 0, val - (1 << 64))]
-    if val <= 0x7FFFFFFF or val >= 0xFFFFFFFF80000000:
+    # From 0x7FFFF800 on, `lui` rounds up to 0x80000 and sign-extends
+    if val <= 0x7FFFF7FF or val >= 0xFFFFFFFF80000000:
         v32 = val & MASK32
         hi20 = ((v32 + 0x800) >> 12) & 0xFFFFF
         lo12 = sext(v32 - (hi20 << 12), 12)
@@ -1666,7 +1685,7 @@ def load_imm64(rd: int, val: int) -> List[int]:
     lo32 = val & MASK32
     lo_hi20 = ((lo32 + 0x800) >> 12) & 0xFFFFF
     lo_lo12 = sext(lo32 - (lo_hi20 << 12), 12)
-    hi_adj = ((val >> 32) + (1 if (lo32 & 0x80000000) else 0)) & MASK32
+    hi_adj = ((val >> 32) + (1 if lo32 >= 0x7FFFF800 else 0)) & MASK32
     hi_hi20 = ((hi_adj + 0x800) >> 12) & 0xFFFFF
     hi_lo12 = sext(hi_adj - (hi_hi20 << 12), 12)
     ins = [enc_lui(rd, hi_hi20)]
@@ -1898,21 +1917,37 @@ def emulate_qemu_harness(words: Sequence[int], max_steps: int = 50000) -> Tuple[
     return False, uart.decode("ascii", "replace"), steps
 
 
+def check_axiom_report(text: str, decls: Sequence[str]) -> None:
+    """Raise unless Lean's `#print axioms` output names every theorem and only standard axioms (Lean wraps long lists)."""
+    reported = {
+        name: {x.strip() for x in axioms.split(",") if x.strip()}
+        for name, axioms in re.findall(
+            r"'([^']+)' (?:depends on axioms:\s*\[([^\]]*)\]|does not depend on any axioms)", text
+        )
+    }
+    for decl in decls:
+        if decl not in reported:
+            raise RuntimeError(f"No `#print axioms` result for {decl}:\n{text}")
+        extra = reported[decl] - {"propext", "Classical.choice", "Quot.sound"}
+        if extra:
+            raise RuntimeError(f"Disallowed axioms in {decl}: {sorted(extra)}")
+
+
 def verify_lean_certs() -> None:
     """Build PhysProofOS.SuperoptCerts via Lake and verify #print axioms ⊆ standard Lean 4 axioms."""
     env = sanitized_subprocess_env()
     subprocess.run(["lake", "build", "PhysProofOS.SuperoptCerts"], cwd=OS_DIR, env=env, check=True)
-    probe = "\n".join([
-        "import PhysProofOS.SuperoptCerts",
-        "#print axioms PhysProofOS.SuperoptCerts.opt_encode_pmp_napot_4k_abi_ct_equiv",
-        "#print axioms PhysProofOS.SuperoptCerts.opt_syscall_authorized_abi_ct_equiv",
-        "#print axioms PhysProofOS.SuperoptCerts.opt_syscall_required_cap_abi_ct_equiv",
-        "#print axioms PhysProofOS.SuperoptCerts.opt_stage1_pmpcfg0_is_wx_locked_abi_ct_equiv",
-        "#print axioms PhysProofOS.SuperoptCerts.mutant_napot_wrong_shift_rejected",
-        "#print axioms PhysProofOS.SuperoptCerts.mutant_syscall_auth_no_bounds_rejected",
-        "#print axioms PhysProofOS.SuperoptCerts.mutant_napot_clobber_s1_rejected",
-        "#print axioms PhysProofOS.SuperoptCerts.superopt_certs_headline_bundle",
-    ])
+    decls = [
+        "PhysProofOS.SuperoptCerts.opt_encode_pmp_napot_4k_abi_ct_equiv",
+        "PhysProofOS.SuperoptCerts.opt_syscall_authorized_abi_ct_equiv",
+        "PhysProofOS.SuperoptCerts.opt_syscall_required_cap_abi_ct_equiv",
+        "PhysProofOS.SuperoptCerts.opt_stage1_pmpcfg0_is_wx_locked_abi_ct_equiv",
+        "PhysProofOS.SuperoptCerts.mutant_napot_wrong_shift_rejected",
+        "PhysProofOS.SuperoptCerts.mutant_syscall_auth_no_bounds_rejected",
+        "PhysProofOS.SuperoptCerts.mutant_napot_clobber_s1_rejected",
+        "PhysProofOS.SuperoptCerts.superopt_certs_headline_bundle",
+    ]
+    probe = "\n".join(["import PhysProofOS.SuperoptCerts", *(f"#print axioms {d}" for d in decls)])
     proc = subprocess.run(
         ["lake", "env", "lean", "--stdin"],
         input=probe,
@@ -1922,17 +1957,7 @@ def verify_lean_certs() -> None:
         env=env,
         check=True,
     )
-    allowed = {"propext", "Classical.choice", "Quot.sound"}
-    for line in proc.stdout.splitlines():
-        if "depends on axioms:" in line:
-            m = re.search(r"\[([^\]]*)\]", line)
-            if m:
-                used = {x.strip() for x in m.group(1).split(",") if x.strip()}
-                extra = used - allowed
-                if extra:
-                    raise RuntimeError(f"Disallowed axioms in SuperoptCerts: {extra} ({line})")
-    if "sorryAx" in proc.stdout or "ofReduceBool" in proc.stdout:
-        raise RuntimeError(f"Forbidden axiom detected:\n{proc.stdout}")
+    check_axiom_report(proc.stdout, decls)
     print("[verify-lean] PhysProofOS.SuperoptCerts built & verified (axioms ⊆ {propext, Classical.choice, Quot.sound})")
 
 

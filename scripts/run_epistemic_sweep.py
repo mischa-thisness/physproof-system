@@ -44,7 +44,10 @@ PINNED_UNDERSCORE_BY_PKG: dict[str, list[str]] = {
 }
 
 PINNED_UNUSED_ANON_BY_PKG: dict[str, list[str]] = {
-    "os": [],
+    "os": [
+        # Part 2 assumes `st.privMode = PRIV_U`, but its proof does not need it.
+        "PhysProofOS.SecurityProof.wx_enforced_umode",
+    ],
     "silicon": [],
     "integration": [],
     "os-aeneas": [],

@@ -522,6 +522,9 @@ pub struct LStarTelemetry {
 pub struct LStarResult<I, O> {
     pub machine: MealyMachine<I, O>,
     pub telemetry: LStarTelemetry,
+    /// An input word on which `machine` is known to differ from the oracle, left over because
+    /// `max_rounds` was reached or the table could not be refined. `None`: learning finished.
+    pub unresolved_counterexample: Option<Vec<I>>,
 }
 
 /// Deterministic XorShift64* PRNG (zero external crates).
@@ -574,7 +577,9 @@ impl LStarLearner {
         Self::new(LStarConfig::default())
     }
 
-    /// Learns the exact minimal deterministic Mealy automaton for `oracle` over `alphabet`.
+    /// Learns the minimal deterministic Mealy automaton for `oracle` over `alphabet`, as far as the
+    /// bounded equivalence tests can tell. If [`LStarResult::unresolved_counterexample`] is set,
+    /// learning stopped early and the machine is known to be wrong.
     pub fn learn<I, O, M>(&self, oracle: &mut M, alphabet: Vec<I>) -> LStarResult<I, O>
     where
         I: Clone + Ord + Debug,
@@ -605,15 +610,14 @@ impl LStarLearner {
                 &mut random_equiv_tests,
             );
 
-            match cex {
-                Some(counterexample) if rounds < self.config.max_rounds => {
-                    let progressed = table.process_counterexample(oracle, &hypothesis, &counterexample);
-                    counterexamples_processed += 1;
-                    if progressed {
-                        continue;
-                    }
+            if let Some(counterexample) = &cex
+                && rounds < self.config.max_rounds
+            {
+                let progressed = table.process_counterexample(oracle, &hypothesis, counterexample);
+                counterexamples_processed += 1;
+                if progressed {
+                    continue;
                 }
-                _ => {}
             }
             let telemetry = LStarTelemetry {
                 membership_queries: table.membership_queries(),
@@ -626,7 +630,7 @@ impl LStarLearner {
                 w_method_tests,
                 random_equiv_tests,
             };
-            return LStarResult { machine: hypothesis, telemetry };
+            return LStarResult { machine: hypothesis, telemetry, unresolved_counterexample: cex };
         }
     }
 

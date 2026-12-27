@@ -26,8 +26,10 @@ assumptions** (no factoring, no discrete log, no LWE, no random oracle):
      `m1 ↦ t1` and `m2 ↦ t2` — establishing the unconditional information-theoretic forgery bound
      $1/p$ even against an unbounded `P = NP` or `P = BQP` adversary.
    - `wcMac61_universal_unique_key`: concrete instantiation at Mersenne prime `P61 = 2^61 - 1`
-     (forgery probability exactly $1 / (2^{61} - 1) < 4.4 \times 10^{-19}$), matching `wc_mac_block`
-     and `wc_mac_poly` in `firmware/src/lib.rs`.
+     (forgery probability exactly $1 / (2^{61} - 1) < 4.4 \times 10^{-19}$), the same formulas as
+     `wc_mac_block` and `wc_mac_poly` in `firmware/src/lib.rs`. No theorem in this file links the
+     model to the Rust code. The model takes keys and blocks that are already below `p` (`Fin p`);
+     the Rust functions take any `u64` and reduce it mod `p` first.
 -/
 
 namespace PhysProofISA.ItsCrypto
@@ -768,7 +770,7 @@ def wcMac (p : Nat) [NeZero p] (k1 k2 m : Fin p) : Fin p :=
   fpAdd p (fpMul p k1 m) k2
 
 /-- Concrete Stage-1 Wegman–Carter MAC over the Mersenne prime field $\mathbb{F}_{2^{61}-1}$,
-    matching `wc_mac_block` in `firmware/src/lib.rs`. -/
+    the same formula as `wc_mac_block` in `firmware/src/lib.rs` for inputs below `P61`. -/
 def wcMac61 (k1 k2 m : Fin P61) : Fin P61 :=
   wcMac P61 k1 k2 m
 
@@ -850,10 +852,12 @@ theorem wcMac61_universal_unique_key (m1 m2 t1 t2 : Fin P61) (hne : m1 ≠ m2) :
         (wcMac61 k'.1 k'.2 m1 = t1 ∧ wcMac61 k'.1 k'.2 m2 = t2) → k' = k :=
   wcMac_universal_unique_key P61 p61_prime m1 m2 t1 t2 hne
 
-/-! ### Part 4: Multi-Block Horner Polynomial Wegman–Carter MAC (Matching `firmware/src/lib.rs`) -/
+/-! ### Part 4: Multi-Block Horner Polynomial Wegman–Carter MAC (Same Formula as `firmware/src/lib.rs`) -/
 
 /-- Horner polynomial universal hash `H_{k1}(m_0, ..., m_{n-1}) mod p`,
-    exact functional mirror of `wc_mac_poly` in `firmware/src/lib.rs`. -/
+    written by hand after the loop of `wc_mac_poly` in `firmware/src/lib.rs`. No theorem links the two,
+    and the blocks and the key must already be below `p` here, while the Rust function reduces any
+    `u64`. -/
 def wcPolyHash (p : Nat) (k1 : Fin p) (blocks : List (Fin p)) : Nat :=
   blocks.foldl (fun acc m => (((acc + m.val) % p) * k1.val) % p) 0
 
@@ -1266,7 +1270,7 @@ private theorem wcPolyHash_mod_eq_evalPoly_rev (p : Nat) [NeZero p] (k1 : Fin p)
     simp only [fpMul, fpAdd]
     rw [← ih, Nat.mod_add_mod]
 
-/-- Exact alignment between the Horner loop `wcPolyHash` (matching `firmware/src/lib.rs`)
+/-- Exact alignment between the Horner loop `wcPolyHash` (the loop of `wc_mac_poly`)
     and ascending-order polynomial evaluation `evalPoly p (0 :: blocks.reverse) k1`. -/
 theorem wcPolyHash_mod_eq_evalPoly (p : Nat) [NeZero p] (k1 : Fin p) (blocks : List (Fin p)) :
     wcPolyHash p k1 blocks % p = (evalPoly p (0 :: blocks.reverse) k1).val := by
@@ -1351,7 +1355,7 @@ private theorem wcPolyMac_forgery_keys_le_of_diff_ne_zero (p : Nat) [NeZero p] (
   omega
 
 /-- Concrete Stage-1 multi-block Wegman–Carter polynomial MAC over $\mathbb{F}_{2^{61}-1}$,
-    matching `wc_mac_poly` in `firmware/src/lib.rs`. -/
+    the same formula as `wc_mac_poly` in `firmware/src/lib.rs` for keys and blocks below `P61`. -/
 def wcPolyMac61 (k1 k2 : Fin P61) (blocks : List (Fin P61)) : Fin P61 :=
   wcPolyMac P61 k1 k2 blocks
 

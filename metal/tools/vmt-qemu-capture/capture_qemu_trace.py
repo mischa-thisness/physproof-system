@@ -79,6 +79,10 @@ class VmtCodecError(ValueError):
     """Raised when `.vmt` v1 header validation or IEEE 802.3 CRC-32 verification fails."""
 
 
+class QemuCaptureError(RuntimeError):
+    """Raised when QEMU ends with an error and has not traced a single event."""
+
+
 @dataclasses.dataclass(frozen=True)
 class VmtFileHeader:
     magic: bytes
@@ -277,9 +281,10 @@ def _resolve_phys_addr(raw: int, base: int) -> int:
 
 
 def _find_kv_int(tokens: Sequence[str], keys: Sequence[str]) -> Optional[int]:
-    for i, tok in enumerate(tokens):
-        lower = tok.lower()
-        for key in keys:
+    """Returns the value of the first key in `keys` that occurs, wherever it stands in the line."""
+    for key in keys:
+        for i, tok in enumerate(tokens):
+            lower = tok.lower()
             if lower.startswith(key + "=") or lower.startswith(key + ":"):
                 val = _parse_int_token(tok[len(key) + 1 :])
                 if val is not None:
@@ -628,19 +633,28 @@ def run_live_qemu_capture(
             *extra_qemu_args,
         ]
         try:
-            subprocess.run(
+            proc = subprocess.run(
                 cmd,
                 timeout=timeout_secs,
                 check=False,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
+            exit_code = proc.returncode
+            qemu_stderr = proc.stderr.decode("utf-8", errors="replace").strip()
         except subprocess.TimeoutExpired:
             # Expected when capturing bounded boot/init epochs from a guest image.
-            pass
+            exit_code = 0
+            qemu_stderr = ""
 
         log_text = trace_log.read_text(encoding="utf-8", errors="replace") if trace_log.exists() else ""
         events = parse_qemu_mmio_log(log_text, mmio_base, iommu_base)
+        if exit_code != 0:
+            detail = f"{qemu_bin} exited with status {exit_code}: {qemu_stderr or 'no message'}"
+            if not events:
+                raise QemuCaptureError(detail)
+            # A guest can end QEMU with any status through a debug-exit device.
+            print(f"warning: {detail}", file=sys.stderr)
         header = VmtFileHeader.new(arch_id, mmio_base, iommu_base)
         return header, events
 
@@ -738,6 +752,14 @@ def run_self_test() -> int:
     except VmtCodecError as exc:
         assert "CRC-32 mismatch" in str(exc)
 
+    bad_crc = bytearray(m1n1_bin)
+    bad_crc[12] ^= 0x01  # lowest byte of the CRC-32 stored in the header
+    try:
+        decode_vmt(bytes(bad_crc))
+        raise AssertionError("corrupted header CRC was not rejected")
+    except VmtCodecError as exc:
+        assert "CRC-32 mismatch" in str(exc)
+
     bad_magic = bytearray(m1n1_bin)
     bad_magic[0] = ord("X")
     try:
@@ -757,7 +779,7 @@ def run_self_test() -> int:
         f"CRC32=0x{crc32_ieee(b'123456789'):08x}, "
         f"qemu_events={len(qemu_events)} ({len(qemu_bin)}B, crc=0x{dec_qhdr.crc32:08x}), "
         f"m1n1_events={len(m1n1_events)} ({len(m1n1_bin)}B, crc=0x{dec_mhdr.crc32:08x}), "
-        f"corruption_gates=3/3 rejected"
+        f"corruption_gates=4/4 rejected"
     )
     return 0
 
@@ -872,7 +894,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 trace_events=args.trace_events,
                 timeout_secs=args.timeout,
             )
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, QemuCaptureError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
     else:

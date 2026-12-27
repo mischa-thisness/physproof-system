@@ -24,10 +24,13 @@ use std::collections::VecDeque;
 #[cfg(any(feature = "std", test))]
 use std::vec::Vec;
 
+#[cfg(any(feature = "std", test))]
+use vm_pcbm_format::{CAP_FB_MMIO, CAP_UART_MMIO};
 use vm_pcbm_format::{ISA_AARCH64, PcbmBundle};
 
 #[cfg(any(feature = "std", test))]
-use crate::decode::{Cond, Instruction, decode, reg};
+use crate::decode::{Cond, reg};
+use crate::decode::{Instruction, decode};
 use crate::kernel::{
     EL0_CODE_BASE, PCBM_SVC_EXIT_SYSCALL, STAGE0_EL2_MONITOR_BASE, STAGE0_EL2_MONITOR_SIZE,
 };
@@ -302,7 +305,7 @@ impl fmt::Display for VerifyError {
                 write!(f, "64-bit effective address overflow at PC 0x{pc:08x}")
             }
             Self::CodeRegionOverlap => {
-                write!(f, "code window overlaps EL2 Monitor, Arena, or MMIO window")
+                write!(f, "code, EL2 Monitor, Arena, or MMIO windows overlap")
             }
             Self::IllegalInstruction { pc, word } => {
                 write!(f, "illegal A64 word 0x{word:08x} at PC 0x{pc:08x}")
@@ -365,10 +368,35 @@ impl fmt::Display for VerifyError {
 impl core::error::Error for VerifyError {}
 
 /// Zero-heap `#![no_std]` fast-path verification delegating to the Stage-0 EL2 VCG.
+///
+/// The VCG knows one fixed policy: exit ID [`PCBM_SVC_EXIT_SYSCALL`], no `HVC` and no `RET`. A
+/// stricter `config` is checked here; one that allows more than the VCG gets the VCG's answer.
 pub fn verify_bundle_no_std(
     bundle: &PcbmBundle<'_>,
     config: &VerifyConfig,
 ) -> Result<(u32, u32, usize), Stage0VcgError> {
+    let exit_id_allowed = config.exit_svc_id == Some(PCBM_SVC_EXIT_SYSCALL);
+    for (i, w) in bundle.text.chunks_exact(4).enumerate() {
+        let pc = config.code_base.wrapping_add((i as u64) * 4);
+        match decode(u32::from_le_bytes([w[0], w[1], w[2], w[3]])) {
+            Ok(Instruction::Svc { .. }) if !exit_id_allowed => {
+                return Err(Stage0VcgError::UnauthorizedExit { pc });
+            }
+            Ok(Instruction::Hlt { .. }) if !exit_id_allowed || !config.allow_hlt_exit => {
+                return Err(Stage0VcgError::UnauthorizedExit { pc });
+            }
+            Ok(
+                Instruction::B { imm26: disp }
+                | Instruction::Bl { imm26: disp }
+                | Instruction::BCond { imm19: disp, .. }
+                | Instruction::Cbz { imm19: disp, .. }
+                | Instruction::Cbnz { imm19: disp, .. },
+            ) if config.forbid_backward_branches && disp <= 0 => {
+                return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
+            }
+            _ => {}
+        }
+    }
     let mut cnf = [0u8; STAGE0_VCG_PACKED_CNF_LEN];
     emit_aarch64_stage0_vcg_packed_cnf(
         &bundle.header,
@@ -386,11 +414,14 @@ enum CmpTrack {
     None,
     RegImm { lhs: u8, imm: u64 },
     RegReg { lhs: u8, rhs: u8 },
+    /// `reg` holds the difference that set the flags: only `Z` says something about it.
+    Diff { reg: u8 },
 }
 
 #[cfg(any(feature = "std", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AbsState {
+    /// `x0..x30`, then `SP` in slot 31. `XZR` has no slot.
     regs: [AbsVal; 32],
     lr_valid: bool,
     last_cmp: CmpTrack,
@@ -399,10 +430,8 @@ struct AbsState {
 #[cfg(any(feature = "std", test))]
 impl AbsState {
     fn entry(allow_entry_return: bool) -> Self {
-        let mut regs = [AbsVal::top(); 32];
-        regs[reg::XZR as usize] = AbsVal::const_u64(0, Provenance::Scalar);
         Self {
-            regs,
+            regs: [AbsVal::top(); 32],
             lr_valid: allow_entry_return,
             last_cmp: CmpTrack::None,
         }
@@ -416,6 +445,20 @@ impl AbsState {
         }
     }
 
+    /// Like `reg`, for an operand slot in which 31 means `SP`.
+    fn reg_sp(&self, r: u8) -> AbsVal {
+        self.regs[(r & 0x1F) as usize]
+    }
+
+    /// Like `set_reg`, for a destination slot in which 31 means `SP`.
+    fn set_reg_sp(&mut self, r: u8, val: AbsVal) {
+        if r == reg::SP {
+            self.regs[reg::SP as usize] = val.normalize();
+        } else {
+            self.set_reg(r, val);
+        }
+    }
+
     fn set_reg(&mut self, r: u8, val: AbsVal) {
         let idx = (r & 0x1F) as usize;
         if idx != reg::XZR as usize {
@@ -424,7 +467,9 @@ impl AbsState {
                 self.lr_valid = false;
             }
             match self.last_cmp {
-                CmpTrack::RegImm { lhs, .. } if lhs == r => self.last_cmp = CmpTrack::None,
+                CmpTrack::RegImm { lhs, .. } | CmpTrack::Diff { reg: lhs } if lhs == r => {
+                    self.last_cmp = CmpTrack::None;
+                }
                 CmpTrack::RegReg { lhs, rhs } if lhs == r || rhs == r => {
                     self.last_cmp = CmpTrack::None;
                 }
@@ -435,10 +480,9 @@ impl AbsState {
 
     fn join(&self, other: &Self) -> Self {
         let mut out = *self;
-        for i in 0..31 {
+        for i in 0..32 {
             out.regs[i] = self.regs[i].join(other.regs[i]);
         }
-        out.regs[reg::XZR as usize] = AbsVal::const_u64(0, Provenance::Scalar);
         out.lr_valid = self.lr_valid && other.lr_valid;
         out.last_cmp = if self.last_cmp == other.last_cmp {
             self.last_cmp
@@ -450,10 +494,9 @@ impl AbsState {
 
     fn widen(&self, new: &Self) -> Self {
         let mut out = *self;
-        for i in 0..31 {
+        for i in 0..32 {
             out.regs[i] = AbsVal::widen(self.regs[i], new.regs[i]);
         }
-        out.regs[reg::XZR as usize] = AbsVal::const_u64(0, Provenance::Scalar);
         out.lr_valid = self.lr_valid && new.lr_valid;
         out.last_cmp = if self.last_cmp == new.last_cmp {
             self.last_cmp
@@ -634,9 +677,13 @@ fn verify_bundle_internal(
     let arena_end = hdr
         .arena_end()
         .ok_or(VerifyError::AddressOverflow { pc: config.code_base })?;
-    let mmio_end = hdr
-        .mmio_end()
-        .ok_or(VerifyError::AddressOverflow { pc: config.code_base })?;
+    // Without an MMIO capability bit the header's window authorises nothing.
+    let mmio_end = if (hdr.cap_flags & (CAP_UART_MMIO | CAP_FB_MMIO)) == 0 {
+        hdr.mmio_base
+    } else {
+        hdr.mmio_end()
+            .ok_or(VerifyError::AddressOverflow { pc: config.code_base })?
+    };
     let monitor_end = config
         .monitor_base
         .checked_add(config.monitor_size)
@@ -646,6 +693,7 @@ fn verify_bundle_internal(
         || RegionLayout::overlaps(config.code_base, code_end, hdr.mmio_base, mmio_end)
         || RegionLayout::overlaps(config.code_base, code_end, config.monitor_base, monitor_end)
         || RegionLayout::overlaps(hdr.arena_base, arena_end, config.monitor_base, monitor_end)
+        || RegionLayout::overlaps(hdr.mmio_base, mmio_end, config.monitor_base, monitor_end)
     {
         return Err(VerifyError::CodeRegionOverlap);
     }
@@ -716,7 +764,7 @@ fn verify_bundle_internal(
 
     let entry_idx = (hdr.entry_offset / 4) as usize;
 
-    // Pass 2: Build exact CFG, find reachable nodes and ALL DFS back-edges.
+    // Pass 2: Build the CFG, its reachable nodes and its back edges.
     let mut succs: Vec<[Option<usize>; 2]> = std::vec![[None, None]; n];
     for i in 0..n {
         let pc = config.code_base + (i as u64) * 4;
@@ -751,12 +799,24 @@ fn verify_bundle_internal(
         }
     }
 
-    let mut color = std::vec![0u8; n];
+    let mut reachable = std::vec![false; n];
+    let mut stack = std::vec![entry_idx];
+    while let Some(u) = stack.pop() {
+        if !std::mem::replace(&mut reachable[u], true) {
+            stack.extend(succs[u].into_iter().flatten().filter(|&v| !reachable[v]));
+        }
+    }
+
+    // Every edge that does not go forward must close a loop `header..=tail`. All other
+    // edges then form a DAG in address order, and because a loop is entered only at its
+    // header (checked below), two loops are either disjoint or nested.
     let mut back_edges: Vec<(usize, usize)> = Vec::new();
-    dfs_cfg(entry_idx, &succs, &mut color, &mut back_edges);
+    for tail in (0..n).filter(|&u| reachable[u]) {
+        back_edges.extend(succs[tail].into_iter().flatten().filter(|&v| v <= tail).map(|v| (tail, v)));
+    }
 
     for i in 0..n {
-        if color[i] == 0 {
+        if !reachable[i] {
             continue;
         }
         let is_term = matches!(
@@ -787,7 +847,7 @@ fn verify_bundle_internal(
     for &(tail, header) in &back_edges {
         let tail_pc = config.code_base + (tail as u64) * 4;
         let hdr_pc = config.code_base + (header as u64) * 4;
-        if header > tail {
+        if entry_idx > header && entry_idx <= tail {
             return Err(VerifyError::UnboundedLoop {
                 back_edge_pc: tail_pc,
                 target_pc: hdr_pc,
@@ -805,7 +865,7 @@ fn verify_bundle_internal(
             });
         }
         for src in 0..n {
-            if color[src] == 0 || (src >= header && src <= tail) {
+            if !reachable[src] || (src >= header && src <= tail) {
                 continue;
             }
             for dst in succs[src].into_iter().flatten() {
@@ -819,54 +879,40 @@ fn verify_bundle_internal(
         }
     }
 
-    // Pass 3A: Pre-loop DAG abstract propagation to obtain exact sound preheader states.
-    let mut dag_states: Vec<Option<AbsState>> = std::vec![None; n];
-    run_abstract_fixpoint(
-        &insns,
-        &succs,
-        &back_edges,
-        entry_idx,
-        config,
-        &layout,
-        false,
-        &mut dag_states,
-    )?;
+    // Pass 3A: Path-sensitive abstract interpretation over the COMPLETE CFG with
+    // widening and branch narrowing. `states[i]` holds before every execution of `i`.
+    let mut states: Vec<Option<AbsState>> = std::vec![None; n];
+    run_abstract_fixpoint(&insns, &succs, entry_idx, config, &layout, &mut states)?;
 
     // Pass 3B: Prove a strictly monotone ranking witness and finite max_iters for EVERY back-edge.
     let mut proved_loops = Vec::with_capacity(back_edges.len());
     for &(tail, header) in &back_edges {
-        let preheader = dag_states[header].ok_or(VerifyError::UnboundedLoop {
+        let err = VerifyError::UnboundedLoop {
             back_edge_pc: config.code_base + (tail as u64) * 4,
             target_pc: config.code_base + (header as u64) * 4,
-        })?;
-        let tail_dag = dag_states[tail].ok_or(VerifyError::UnboundedLoop {
-            back_edge_pc: config.code_base + (tail as u64) * 4,
-            target_pc: config.code_base + (header as u64) * 4,
-        })?;
-        let lp = prove_bounded_loop(
-            &insns,
-            &succs,
-            header,
-            tail,
-            &preheader,
-            &tail_dag,
-            config.code_base,
-        )?;
-        proved_loops.push(lp);
+        };
+        // State in which the loop is entered: join over every edge into the header from
+        // outside the loop. Taken from the full fixpoint, it covers entries after an
+        // earlier loop has run and entries on later iterations of an enclosing loop.
+        let mut entry = (header == entry_idx).then(|| AbsState::entry(config.allow_entry_return));
+        for src in (0..header).chain(tail + 1..n) {
+            if !succs[src].contains(&Some(header)) {
+                continue;
+            }
+            let Some(st) = states[src] else { continue };
+            let pc = config.code_base + (src as u64) * 4;
+            for (dst, out) in flow(&st, pc, insns[src], succs[src], &layout).into_iter().flatten() {
+                if dst == header {
+                    entry = Some(entry.map_or(out, |e| e.join(&out)));
+                }
+            }
+        }
+        let entry = entry.ok_or(err)?;
+        let tail_cmp = states[tail].ok_or(err)?.last_cmp;
+        proved_loops.push(prove_bounded_loop(
+            &insns, &succs, &back_edges, header, tail, &entry, tail_cmp, err,
+        )?);
     }
-
-    // Pass 3C: Full path-sensitive abstract interpretation over COMPLETE CFG.
-    let mut states: Vec<Option<AbsState>> = std::vec![None; n];
-    run_abstract_fixpoint(
-        &insns,
-        &succs,
-        &back_edges,
-        entry_idx,
-        config,
-        &layout,
-        true,
-        &mut states,
-    )?;
 
     // Pass 4: Verify EVERY reachable Load/Store, SVC/HVC/HLT exit, and RET against invariants.
     let mut mem_obligations = Vec::new();
@@ -924,7 +970,13 @@ fn verify_bundle_internal(
                 }
             }
             Instruction::Hlt { imm16 } => {
-                if !config.allow_hlt_exit || imm16 != 0 {
+                let Some(allowed_id) = config.exit_svc_id else {
+                    return Err(VerifyError::UnauthorizedExit { pc });
+                };
+                if !config.allow_hlt_exit
+                    || imm16 != 0
+                    || st.reg(reg::X8).is_const() != Some(allowed_id)
+                {
                     return Err(VerifyError::UnauthorizedExit { pc });
                 }
             }
@@ -937,7 +989,8 @@ fn verify_bundle_internal(
         }
     }
 
-    let proved_wcet = compute_wcet(&succs, &back_edges, &proved_loops, entry_idx, &states);
+    // Static WCET bound over the forward DAG and the proved loop counts.
+    let proved_wcet = compute_wcet(&succs, &proved_loops, entry_idx, &states);
     let budget = hdr.wcet_cycles as u64;
     if proved_wcet > budget {
         return Err(VerifyError::WcetExceeded {
@@ -971,24 +1024,6 @@ fn verify_bundle_internal(
         loop_obligations,
         oracle_proof_id,
     })
-}
-
-#[cfg(any(feature = "std", test))]
-fn dfs_cfg(
-    u: usize,
-    succs: &[[Option<usize>; 2]],
-    color: &mut [u8],
-    back_edges: &mut Vec<(usize, usize)>,
-) {
-    color[u] = 1;
-    for v in succs[u].into_iter().flatten() {
-        if color[v] == 1 {
-            back_edges.push((u, v));
-        } else if color[v] == 0 {
-            dfs_cfg(v, succs, color, back_edges);
-        }
-    }
-    color[u] = 2;
 }
 
 #[cfg(any(feature = "std", test))]
@@ -1030,20 +1065,17 @@ fn inst_dest_reg(inst: Instruction) -> Option<u8> {
 }
 
 #[cfg(any(feature = "std", test))]
+#[allow(clippy::too_many_arguments)]
 fn prove_bounded_loop(
     insns: &[Instruction],
     succs: &[[Option<usize>; 2]],
+    back_edges: &[(usize, usize)],
     header: usize,
     tail: usize,
-    preheader: &AbsState,
-    tail_dag: &AbsState,
-    code_base: u64,
+    entry: &AbsState,
+    tail_cmp: CmpTrack,
+    err: VerifyError,
 ) -> Result<ProvedLoop, VerifyError> {
-    let err = VerifyError::UnboundedLoop {
-        back_edge_pc: code_base + (tail as u64) * 4,
-        target_pc: code_base + (header as u64) * 4,
-    };
-
     enum Pattern {
         IncLtReg { idx: u8, bound: u8 },
         IncLtImm { idx: u8, bound_val: u64 },
@@ -1051,7 +1083,7 @@ fn prove_bounded_loop(
     }
 
     let pattern = match insns[tail] {
-        Instruction::BCond { cond: Cond::Cc, .. } => match tail_dag.last_cmp {
+        Instruction::BCond { cond: Cond::Cc, .. } => match tail_cmp {
             CmpTrack::RegReg { lhs, rhs } if lhs != reg::XZR && rhs != reg::XZR => {
                 Pattern::IncLtReg { idx: lhs, bound: rhs }
             }
@@ -1061,8 +1093,10 @@ fn prove_bounded_loop(
             _ => return Err(err),
         },
         Instruction::Cbnz { rt, .. } if rt != reg::XZR => Pattern::DecNeZero { idx: rt },
-        Instruction::BCond { cond: Cond::Ne, .. } => match tail_dag.last_cmp {
-            CmpTrack::RegImm { lhs, imm: 0 } if lhs != reg::XZR => Pattern::DecNeZero { idx: lhs },
+        Instruction::BCond { cond: Cond::Ne, .. } => match tail_cmp {
+            CmpTrack::RegImm { lhs, imm: 0 } | CmpTrack::Diff { reg: lhs } if lhs != reg::XZR => {
+                Pattern::DecNeZero { idx: lhs }
+            }
             CmpTrack::RegReg { lhs, rhs } if lhs != reg::XZR && rhs == reg::XZR => {
                 Pattern::DecNeZero { idx: lhs }
             }
@@ -1106,6 +1140,14 @@ fn prove_bounded_loop(
 
     let (upd_pos, step) = update_idx.ok_or(err)?;
 
+    // The update must run at most once per iteration, so it may not sit in an inner loop.
+    let in_inner_loop = back_edges.iter().any(|&(t, h)| {
+        (t, h) != (tail, header) && h >= header && t <= tail && h <= upd_pos && upd_pos <= t
+    });
+    if in_inner_loop {
+        return Err(err);
+    }
+
     // Prove upd_pos dominates tail inside [header..=tail].
     let mut vis = std::vec![false; tail - header + 1];
     let mut stack = std::vec![header];
@@ -1128,31 +1170,22 @@ fn prove_bounded_loop(
         }
     }
 
-    let init = preheader.reg(idx_reg);
+    // The update runs exactly once per iteration, before the test at `tail`.
+    let init = entry.reg(idx_reg);
+    // do { idx += step } while (idx < bound): an update that starts below `bound` must not
+    // wrap. Only the first one may start above, and then it can wrap once.
+    let count_up = |bound: u64| {
+        let step_u = u64::try_from(step).ok().filter(|&s| s > 0)?;
+        bound.checked_add(step_u)?;
+        Some(if init.max.checked_add(step_u).is_none() {
+            1 + bound.div_ceil(step_u)
+        } else {
+            bound.saturating_sub(init.min).div_ceil(step_u).max(1)
+        })
+    };
     let max_iters = match pattern {
-        Pattern::IncLtReg { bound, .. } => {
-            if step <= 0 {
-                return Err(err);
-            }
-            let step_u = step as u64;
-            let bnd = preheader.reg(bound);
-            if bnd.max.checked_add(step_u).is_none() {
-                return Err(err);
-            }
-            let span = bnd.max.saturating_sub(init.min);
-            span.div_ceil(step_u).max(1)
-        }
-        Pattern::IncLtImm { bound_val, .. } => {
-            if step <= 0 {
-                return Err(err);
-            }
-            let step_u = step as u64;
-            if bound_val.checked_add(step_u).is_none() {
-                return Err(err);
-            }
-            let span = bound_val.saturating_sub(init.min);
-            span.div_ceil(step_u).max(1)
-        }
+        Pattern::IncLtReg { bound, .. } => count_up(entry.reg(bound).max).ok_or(err)?,
+        Pattern::IncLtImm { bound_val, .. } => count_up(bound_val).ok_or(err)?,
         Pattern::DecNeZero { .. } => {
             if step != -1 || init.min == 0 || init.max == u64::MAX {
                 return Err(err);
@@ -1170,15 +1203,44 @@ fn prove_bounded_loop(
     })
 }
 
+/// Successors of one instruction with the state that flows along each edge. An edge is left
+/// out if some register has no possible value there, because no run can take it.
+#[cfg(any(feature = "std", test))]
+fn flow(
+    st: &AbsState,
+    pc: u64,
+    inst: Instruction,
+    succs: [Option<usize>; 2],
+    layout: &RegionLayout,
+) -> [Option<(usize, AbsState)>; 2] {
+    let edges = match inst {
+        Instruction::BCond { cond: Cond::Al | Cond::Nv, .. } => [succs[0].zip(Some(*st)), None],
+        Instruction::BCond { cond, .. } => {
+            let (taken, fall) = refine_bcond(st, cond);
+            [succs[0].zip(taken), succs[1].zip(fall)]
+        }
+        Instruction::Cbz { rt, .. } => {
+            let (eq, ne) = refine_eq_const(st, rt, 0);
+            [succs[0].zip(eq), succs[1].zip(ne)]
+        }
+        Instruction::Cbnz { rt, .. } => {
+            let (eq, ne) = refine_eq_const(st, rt, 0);
+            [succs[0].zip(ne), succs[1].zip(eq)]
+        }
+        // `succs` is empty for RET, BR, SVC, HVC and HLT: they leave the payload.
+        _ => [succs[0].map(|dst| (dst, step_abstract(st, pc, inst, layout))), None],
+    };
+    let possible = |s: &AbsState| s.regs.iter().all(|v| v.min <= v.max.min(!v.known_zero));
+    edges.map(|edge| edge.filter(|(_, next)| possible(next)))
+}
+
 #[cfg(any(feature = "std", test))]
 fn run_abstract_fixpoint(
     insns: &[Instruction],
     succs: &[[Option<usize>; 2]],
-    back_edges: &[(usize, usize)],
     entry_idx: usize,
     config: &VerifyConfig,
     layout: &RegionLayout,
-    follow_back_edges: bool,
     states: &mut [Option<AbsState>],
 ) -> Result<(), VerifyError> {
     let n = insns.len();
@@ -1205,60 +1267,8 @@ fn run_abstract_fixpoint(
             continue;
         };
         let pc = config.code_base + (u as u64) * 4;
-        let inst = insns[u];
 
-        let mut outs: [Option<(usize, AbsState)>; 2] = [None, None];
-        match inst {
-            Instruction::BCond { cond: Cond::Al | Cond::Nv, .. } => {
-                if let Some(tgt) = succs[u][0] {
-                    outs[0] = Some((tgt, st));
-                }
-            }
-            Instruction::BCond { cond, .. } => {
-                let (taken_st, fall_st) = refine_bcond(&st, cond);
-                if let (Some(tgt), Some(ts)) = (succs[u][0], taken_st) {
-                    outs[0] = Some((tgt, ts));
-                }
-                if let (Some(fall), Some(fs)) = (succs[u][1], fall_st) {
-                    outs[1] = Some((fall, fs));
-                }
-            }
-            Instruction::Cbz { rt, .. } => {
-                let (taken_st, fall_st) = refine_eq_const(&st, rt, 0);
-                if let (Some(tgt), Some(ts)) = (succs[u][0], taken_st) {
-                    outs[0] = Some((tgt, ts));
-                }
-                if let (Some(fall), Some(fs)) = (succs[u][1], fall_st) {
-                    outs[1] = Some((fall, fs));
-                }
-            }
-            Instruction::Cbnz { rt, .. } => {
-                let (eq_st, ne_st) = refine_eq_const(&st, rt, 0);
-                if let (Some(tgt), Some(ts)) = (succs[u][0], ne_st) {
-                    outs[0] = Some((tgt, ts));
-                }
-                if let (Some(fall), Some(fs)) = (succs[u][1], eq_st) {
-                    outs[1] = Some((fall, fs));
-                }
-            }
-            Instruction::Ret { .. }
-            | Instruction::Br { .. }
-            | Instruction::Svc { .. }
-            | Instruction::Hvc { .. }
-            | Instruction::Hlt { .. } => {}
-            _ => {
-                let next_st = step_abstract(&st, pc, inst, layout);
-                if let Some(dst) = succs[u][0] {
-                    outs[0] = Some((dst, next_st));
-                }
-            }
-        }
-
-        for (dst, next_st) in outs.into_iter().flatten() {
-            let is_back = back_edges.contains(&(u, dst));
-            if is_back && !follow_back_edges {
-                continue;
-            }
+        for (dst, next_st) in flow(&st, pc, insns[u], succs[u], layout).into_iter().flatten() {
             let changed = match states[dst] {
                 None => {
                     states[dst] = Some(next_st);
@@ -1363,24 +1373,26 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
             next.set_reg(rd, AbsVal::const_u64(v, layout.tag_const_prov(v)));
         }
         Instruction::Bl { .. } => {
+            // No longer the entry LR: a RET through it would run unchecked code after the BL.
             next.set_reg(reg::LR, AbsVal::const_u64(pc.wrapping_add(4), Provenance::Code));
-            next.lr_valid = true;
         }
         Instruction::AddImm { rd, rn, imm12, shift12 } => {
             let imm = if shift12 { (imm12 as u64) << 12 } else { imm12 as u64 };
-            next.set_reg(rd, add_u64_abs(st.reg(rn), imm, layout));
+            next.set_reg_sp(rd, add_u64_abs(st.reg_sp(rn), imm, layout));
         }
         Instruction::SubImm { rd, rn, imm12, shift12 } => {
             let imm = if shift12 { (imm12 as u64) << 12 } else { imm12 as u64 };
-            next.set_reg(rd, sub_u64_abs(st.reg(rn), imm, layout));
+            next.set_reg_sp(rd, sub_u64_abs(st.reg_sp(rn), imm, layout));
         }
         Instruction::SubsImm { rd, rn, imm12, shift12 } => {
             let imm = if shift12 { (imm12 as u64) << 12 } else { imm12 as u64 };
-            next.set_reg(rd, sub_u64_abs(st.reg(rn), imm, layout));
-            next.last_cmp = if rd == reg::XZR {
+            next.set_reg(rd, sub_u64_abs(st.reg_sp(rn), imm, layout));
+            next.last_cmp = if rd != reg::XZR {
+                CmpTrack::Diff { reg: rd }
+            } else if rn != reg::SP {
                 CmpTrack::RegImm { lhs: rn, imm }
             } else {
-                CmpTrack::RegImm { lhs: rd, imm: 0 }
+                CmpTrack::None
             };
         }
         Instruction::AndImm { rd, rn, imm } => {
@@ -1400,7 +1412,7 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
                     prov: Provenance::Scalar,
                 }
             };
-            next.set_reg(rd, res);
+            next.set_reg_sp(rd, res);
         }
         Instruction::OrrImm { rd, rn, imm } => {
             let v = st.reg(rn);
@@ -1420,7 +1432,7 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
                     prov: Provenance::Scalar,
                 }
             };
-            next.set_reg(rd, res);
+            next.set_reg_sp(rd, res);
         }
         Instruction::LslImm { rd, rn, shift } => {
             let v = st.reg(rn);
@@ -1520,7 +1532,7 @@ fn step_abstract(st: &AbsState, pc: u64, inst: Instruction, layout: &RegionLayou
             next.last_cmp = if rd == reg::XZR {
                 CmpTrack::RegReg { lhs: rn, rhs: rm }
             } else {
-                CmpTrack::RegImm { lhs: rd, imm: 0 }
+                CmpTrack::Diff { reg: rd }
             };
         }
         Instruction::AndReg { rd, rn, rm } => {
@@ -1756,6 +1768,14 @@ fn refine_bcond(st: &AbsState, cond: Cond) -> (Option<AbsState>, Option<AbsState
             }
             _ => (Some(*st), Some(*st)),
         },
+        CmpTrack::Diff { reg } => match cond {
+            Cond::Eq => refine_eq_const(st, reg, 0),
+            Cond::Ne => {
+                let (eq, ne) = refine_eq_const(st, reg, 0);
+                (ne, eq)
+            }
+            _ => (Some(*st), Some(*st)),
+        },
         CmpTrack::None => (Some(*st), Some(*st)),
     }
 }
@@ -1770,7 +1790,7 @@ fn verify_mem_op(
     kind: MemAccessKind,
     layout: &RegionLayout,
 ) -> Result<MemoryObligation, VerifyError> {
-    let base = st.reg(rn);
+    let base = st.reg_sp(rn);
     let ea = add_u64_abs(base, offset as u64, layout);
     let region = layout.check_access(pc, ea.min, ea.max, width, kind)?;
     Ok(MemoryObligation {
@@ -1787,46 +1807,244 @@ fn verify_mem_op(
 #[cfg(any(feature = "std", test))]
 fn compute_wcet(
     succs: &[[Option<usize>; 2]],
-    back_edges: &[(usize, usize)],
     proved_loops: &[ProvedLoop],
     entry_idx: usize,
     states: &[Option<AbsState>],
 ) -> u64 {
     let n = succs.len();
-    let mut node_cost = std::vec![1u64; n];
-    for i in 0..n {
-        let mut mult = 1u64;
-        for lp in proved_loops {
-            if i >= lp.header && i <= lp.tail {
-                mult = mult.saturating_mul(lp.max_iters);
-            }
+    let mut cost = std::vec![1u64; n];
+    let mut best = std::vec![0u64; n];
+    // Most expensive forward path from `first` that stays within `first..=last`.
+    let mut longest = |cost: &[u64], first: usize, last: usize| {
+        for u in (first..=last).rev() {
+            let next = succs[u]
+                .into_iter()
+                .flatten()
+                .filter(|&v| v > u && v <= last && states[v].is_some())
+                .map(|v| best[v])
+                .max()
+                .unwrap_or(0);
+            best[u] = cost[u].saturating_add(next);
         }
-        node_cost[i] = mult;
+        best[first]
+    };
+
+    let mut loops: Vec<&ProvedLoop> = proved_loops.iter().collect();
+    loops.sort_by_key(|lp| lp.tail - lp.header);
+    for lp in loops {
+        let repeats = (lp.max_iters - 1).saturating_mul(longest(&cost, lp.header, lp.tail));
+        cost[lp.header] = cost[lp.header].saturating_add(repeats);
+    }
+    longest(&cost, entry_idx, n - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::encode;
+    use crate::kernel::{UART0_PL011_BASE, verified_aarch64_uart_kernel_spec};
+    use vm_pcbm_format::{CAP_WX_STRICT, PcbmSpec, encode_pcbm};
+
+    const EXIT: [Instruction; 2] = [
+        Instruction::Movz { rd: reg::X8, imm16: PCBM_SVC_EXIT_SYSCALL as u16, hw: 0 },
+        Instruction::Svc { imm16: 0 },
+    ];
+
+    fn movz(rd: u8, imm16: u16) -> Instruction {
+        Instruction::Movz { rd, imm16, hw: 0 }
     }
 
-    let mut memo: Vec<Option<u64>> = std::vec![None; n];
-    fn longest(
-        u: usize,
-        succs: &[[Option<usize>; 2]],
-        back_edges: &[(usize, usize)],
-        states: &[Option<AbsState>],
-        node_cost: &[u64],
-        memo: &mut [Option<u64>],
-    ) -> u64 {
-        if let Some(v) = memo[u] {
-            return v;
-        }
-        let mut best_child = 0u64;
-        for dst in succs[u].into_iter().flatten() {
-            if back_edges.contains(&(u, dst)) || states[dst].is_none() {
-                continue;
-            }
-            best_child = best_child.max(longest(dst, succs, back_edges, states, node_cost, memo));
-        }
-        let total = node_cost[u].saturating_add(best_child);
-        memo[u] = Some(total);
-        total
+    /// Store to the unauthorized window at 0x0901_0000.
+    fn rogue_store() -> [Instruction; 2] {
+        [
+            Instruction::Movz { rd: reg::X9, imm16: 0x0901, hw: 1 },
+            Instruction::Strb { rt: reg::X10, rn: reg::X9, offset: 0 },
+        ]
     }
 
-    longest(entry_idx, succs, back_edges, states, &node_cost, &mut memo)
+    fn sub(rd: u8, imm12: u16) -> Instruction {
+        Instruction::SubImm { rd, rn: rd, imm12, shift12: false }
+    }
+
+    fn with_bundle<R>(spec: PcbmSpec, parts: &[&[Instruction]], f: impl Fn(&PcbmBundle<'_>) -> R) -> R {
+        let text: Vec<u8> =
+            parts.iter().flat_map(|p| p.iter()).flat_map(|&i| encode(i).unwrap().to_le_bytes()).collect();
+        let blob = encode_pcbm(&spec, &text, &[]).unwrap();
+        f(&PcbmBundle::parse(&blob).unwrap())
+    }
+
+    fn verify(parts: &[&[Instruction]], config: VerifyConfig) -> Result<VerificationReport, VerifyError> {
+        let mut spec = verified_aarch64_uart_kernel_spec();
+        spec.wcet_cycles = 1_000_000;
+        with_bundle(spec, parts, |b| verify_bundle(b, &config))
+    }
+
+    #[test]
+    fn sp_is_not_the_zero_register() {
+        let base = Instruction::Movz { rd: reg::X9, imm16: 0x4003, hw: 1 };
+        let copy_sp = Instruction::AddImm { rd: reg::X10, rn: reg::SP, imm12: 0, shift12: false };
+        let sum = Instruction::AddReg { rd: reg::X9, rn: reg::X9, rm: reg::X10 };
+        let store = Instruction::Strb { rt: reg::X1, rn: reg::X9, offset: 0 };
+        assert!(verify(&[&[base, copy_sp, sum, store], &EXIT], VerifyConfig::default()).is_err());
+        // A known SP is a usable base.
+        let set_sp = Instruction::AddImm { rd: reg::SP, rn: reg::X9, imm12: 16, shift12: false };
+        let push = Instruction::Strx { rt: reg::XZR, rn: reg::SP, offset: 8 };
+        let ok = verify(&[&[base, set_sp, push], &EXIT], VerifyConfig::default()).unwrap();
+        assert_eq!(ok.memory_obligations[0].addr_min, 0x4003_0018);
+    }
+
+    #[test]
+    fn mmio_window_needs_its_capability_and_stays_clear_of_the_monitor() {
+        let load = [
+            Instruction::Movz { rd: reg::X9, imm16: 0x0900, hw: 1 },
+            Instruction::Ldrb { rt: reg::X1, rn: reg::X9, offset: 0 },
+        ];
+        let run = |spec| with_bundle(spec, &[&load, &EXIT], |b| verify_bundle(b, &VerifyConfig::default()));
+        let spec = verified_aarch64_uart_kernel_spec();
+        assert_eq!(spec.mmio_base, UART0_PL011_BASE);
+        assert!(run(spec).is_ok());
+        assert!(matches!(
+            run(PcbmSpec { cap_flags: CAP_WX_STRICT, ..spec }),
+            Err(VerifyError::UnauthorizedMmio { .. })
+        ));
+        assert_eq!(
+            run(PcbmSpec { mmio_base: 0x3FFF_F000, mmio_size: 0x2000, ..spec }),
+            Err(VerifyError::CodeRegionOverlap)
+        );
+    }
+
+    #[test]
+    fn subs_result_says_nothing_about_the_carry() {
+        // x0 may be 3: then the branch to the rogue store is taken.
+        let head = [
+            Instruction::SubsImm { rd: reg::X2, rn: reg::X0, imm12: 5, shift12: false },
+            Instruction::BCond { cond: Cond::Cc, imm19: 12 },
+        ];
+        assert!(matches!(
+            verify(&[&head, &EXIT, &rogue_store(), &EXIT], VerifyConfig::default()),
+            Err(VerifyError::UnauthorizedMmio { .. })
+        ));
+        let head = [
+            Instruction::SubsReg { rd: reg::X2, rn: reg::X0, rm: reg::X1 },
+            Instruction::BCond { cond: Cond::Cc, imm19: 12 },
+        ];
+        assert!(matches!(
+            verify(&[&head, &EXIT, &rogue_store(), &EXIT], VerifyConfig::default()),
+            Err(VerifyError::UnauthorizedMmio { .. })
+        ));
+        // The zero flag does describe the result: `subs x3, x3, #1; b.ne` still counts down.
+        let count = [
+            movz(reg::X3, 4),
+            Instruction::SubsImm { rd: reg::X3, rn: reg::X3, imm12: 1, shift12: false },
+            Instruction::BCond { cond: Cond::Ne, imm19: -4 },
+        ];
+        let rep = verify(&[&count, &EXIT], VerifyConfig::default()).unwrap();
+        assert_eq!(rep.loop_obligations[0].max_iterations, 4);
+    }
+
+    #[test]
+    fn ret_after_bl_is_rejected() {
+        let config = VerifyConfig { allow_entry_return: true, ..VerifyConfig::default() };
+        let ret = Instruction::Ret { rn: reg::LR };
+        let call = [Instruction::Bl { imm26: 12 }];
+        assert!(matches!(
+            verify(&[&call, &rogue_store(), &[ret]], config),
+            Err(VerifyError::UnprovedIndirectJump { .. })
+        ));
+        assert!(verify(&[&[Instruction::Nop, ret]], config).is_ok());
+    }
+
+    #[test]
+    fn counter_updated_in_an_inner_loop_is_rejected() {
+        // Outer counter x3 = 2 drops by 1 or 3 in each round and can step over zero.
+        let nest = [
+            movz(reg::X3, 2),
+            Instruction::AndImm { rd: reg::X4, rn: reg::X0, imm: 3 },
+            Instruction::OrrImm { rd: reg::X4, rn: reg::X4, imm: 1 },
+            sub(reg::X3, 1),
+            sub(reg::X4, 1),
+            Instruction::Cbnz { rt: reg::X4, imm19: -8 },
+            Instruction::Cbnz { rt: reg::X3, imm19: -20 },
+        ];
+        assert!(matches!(
+            verify(&[&nest, &EXIT], VerifyConfig::default()),
+            Err(VerifyError::UnboundedLoop { .. })
+        ));
+    }
+
+    #[test]
+    fn inner_loop_entry_state_covers_later_outer_rounds() {
+        // x4 is 1 in the first round of the outer loop and 9 in all later ones.
+        let nest = [
+            movz(reg::X3, 2),
+            movz(reg::X4, 1),
+            sub(reg::X4, 1),
+            Instruction::Cbnz { rt: reg::X4, imm19: -4 },
+            movz(reg::X4, 9),
+            sub(reg::X3, 1),
+            Instruction::Cbnz { rt: reg::X3, imm19: -16 },
+        ];
+        let rep = verify(&[&nest, &EXIT], VerifyConfig::default()).unwrap();
+        assert_eq!(rep.loop_obligations[0].max_iterations, 9);
+        assert_eq!(rep.loop_obligations[1].max_iterations, 2);
+    }
+
+    #[test]
+    fn first_increment_may_wrap() {
+        // x3 starts at u64::MAX, wraps to 0 and then counts to 10: 11 rounds.
+        let count = [
+            Instruction::Movn { rd: reg::X3, imm16: 0, hw: 0 },
+            Instruction::AddImm { rd: reg::X3, rn: reg::X3, imm12: 1, shift12: false },
+            Instruction::SubsImm { rd: reg::XZR, rn: reg::X3, imm12: 10, shift12: false },
+            Instruction::BCond { cond: Cond::Cc, imm19: -8 },
+        ];
+        let rep = verify(&[&count, &EXIT], VerifyConfig::default()).unwrap();
+        assert_eq!(rep.loop_obligations[0].max_iterations, 11);
+    }
+
+    #[test]
+    fn hlt_exit_needs_the_exit_id() {
+        let config = VerifyConfig { allow_hlt_exit: true, ..VerifyConfig::default() };
+        let hlt = Instruction::Hlt { imm16: 0 };
+        assert!(matches!(
+            verify(&[&[Instruction::Nop, hlt]], config),
+            Err(VerifyError::UnauthorizedExit { .. })
+        ));
+        assert!(verify(&[&[EXIT[0], hlt]], config).is_ok());
+        assert!(verify(&[&[EXIT[0], hlt]], VerifyConfig { exit_svc_id: None, ..config }).is_err());
+    }
+
+    #[test]
+    fn no_std_path_obeys_the_config() {
+        let run = |parts: &[&[Instruction]], config: VerifyConfig| {
+            with_bundle(verified_aarch64_uart_kernel_spec(), parts, |b| verify_bundle_no_std(b, &config))
+        };
+        let default = VerifyConfig::default();
+        assert!(run(&[&EXIT], default).is_ok());
+        let no_exit = VerifyConfig { exit_svc_id: None, ..default };
+        assert!(matches!(run(&[&EXIT], no_exit), Err(Stage0VcgError::UnauthorizedExit { .. })));
+
+        let hlt = [EXIT[0], Instruction::Hlt { imm16: 0 }];
+        assert!(matches!(run(&[&hlt], default), Err(Stage0VcgError::UnauthorizedExit { .. })));
+        assert!(run(&[&hlt], VerifyConfig { allow_hlt_exit: true, ..default }).is_ok());
+
+        let count = [
+            movz(reg::X3, 0),
+            Instruction::AddImm { rd: reg::X3, rn: reg::X3, imm12: 1, shift12: false },
+            Instruction::SubsImm { rd: reg::XZR, rn: reg::X3, imm12: 10, shift12: false },
+            Instruction::BCond { cond: Cond::Cc, imm19: -8 },
+        ];
+        assert!(run(&[&count, &EXIT], default).is_ok());
+        assert!(matches!(
+            run(&[&count, &EXIT], VerifyConfig { forbid_backward_branches: true, ..default }),
+            Err(Stage0VcgError::UnboundedBackwardBranch { .. })
+        ));
+    }
+
+    #[test]
+    fn long_straight_line_payload_does_not_overflow_the_stack() {
+        let nops = std::vec![Instruction::Nop; 16_000];
+        let rep = verify(&[&nops, &EXIT], VerifyConfig::default()).unwrap();
+        assert_eq!(rep.proved_wcet_cycles, 16_002);
+    }
 }

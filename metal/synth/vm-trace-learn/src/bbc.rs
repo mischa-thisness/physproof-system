@@ -152,6 +152,9 @@ pub struct BbcResult {
     pub machine: MealyMachine<HwAction, HwResponse>,
     pub telemetry: BbcTelemetry,
     pub violations: Vec<BbcConfirmedViolation>,
+    /// An action word on which `machine` is known to differ from the device, left over because the
+    /// round limit was reached or the table could not be refined. `None`: learning finished.
+    pub unresolved_counterexample: Option<Vec<HwAction>>,
 }
 
 /// Complete `HCD1` hardware contract bundle synthesized via Interleaved BBC Active $L^*$.
@@ -557,6 +560,8 @@ impl InterleavedBbcLearner {
             table.make_closed_and_consistent(oracle);
             let hypothesis = table.build_hypothesis(oracle);
 
+            let mut unresolved_counterexample = None;
+
             // Phase A: Interleaved metal-smt BMC check on EVERY hypothesis round!
             let mut smt_refined_this_round = false;
             for (prop_idx, &prop) in self.config.properties.iter().enumerate() {
@@ -586,6 +591,7 @@ impl InterleavedBbcLearner {
                                 smt_refined_this_round = true;
                                 break;
                             }
+                            unresolved_counterexample = Some(witness);
                         } else {
                             // Confirmed real bug on the black-box hardware oracle!
                             confirmed_by_prop.insert(
@@ -617,8 +623,8 @@ impl InterleavedBbcLearner {
                 &mut random_equiv_tests,
             );
 
-            match cex {
-                Some(counterexample) if rounds < self.config.lstar.max_rounds => {
+            if let Some(counterexample) = cex {
+                if rounds < self.config.lstar.max_rounds {
                     let progressed =
                         table.process_counterexample(oracle, &hypothesis, &counterexample);
                     counterexamples_processed += 1;
@@ -626,7 +632,7 @@ impl InterleavedBbcLearner {
                         continue;
                     }
                 }
-                _ => {}
+                unresolved_counterexample = Some(counterexample);
             }
             let violations: Vec<_> = confirmed_by_prop.into_values().collect();
             return BbcResult {
@@ -651,12 +657,13 @@ impl InterleavedBbcLearner {
                 },
                 machine: hypothesis,
                 violations,
+                unresolved_counterexample,
             };
         }
     }
 }
 
-/// Encode an [`HcdContract`] into a canonical CRC32-authenticated `HCD1` binary envelope:
+/// Encode an [`HcdContract`] into a canonical CRC32-checked `HCD1` binary envelope:
 /// `[0..4] "HCD1" | [4..8] schema_version | [8..12] state_count | [12..16] contract_crc32 |
 ///  [16..20] payload_len | [20..24] envelope_crc32 | [24..] canonical UTF-8 TOML payload`.
 pub fn encode_hcd1_binary(contract: &HcdContract) -> Vec<u8> {
@@ -675,6 +682,7 @@ pub fn encode_hcd1_binary(contract: &HcdContract) -> Vec<u8> {
 }
 
 /// Verify an `HCD1` binary envelope's magic, version, length, and CRC32, returning `(state_count, contract_crc32)`.
+/// The CRC32 covers the payload only, so the header values must equal those in the payload.
 pub fn verify_hcd1_binary(bytes: &[u8]) -> Result<(u32, u32), &'static str> {
     if bytes.len() < 24 {
         return Err("HCD1 buffer truncated");
@@ -697,6 +705,14 @@ pub fn verify_hcd1_binary(bytes: &[u8]) -> Result<(u32, u32), &'static str> {
     if actual_crc != env_crc {
         return Err("HCD1 envelope CRC32 mismatch");
     }
+    let payload = std::str::from_utf8(&bytes[24..]).map_err(|_| "HCD1 payload is not UTF-8")?;
+    let field = |key: &str| payload.lines().find_map(|l| l.strip_prefix(key));
+    if field("schema_version = ") != Some(schema_ver.to_string().as_str())
+        || field("state_count = ") != Some(state_count.to_string().as_str())
+        || field("contract_crc32 = ") != Some(format!("\"0x{contract_crc:08x}\"").as_str())
+    {
+        return Err("HCD1 header does not match the payload");
+    }
     Ok((state_count, contract_crc))
 }
 
@@ -712,6 +728,12 @@ where
 {
     let learner = InterleavedBbcLearner::new(bbc_cfg.clone());
     let bbc_res = learner.learn_and_check(oracle);
+    assert!(
+        bbc_res.unresolved_counterexample.is_none(),
+        "BBC stopped after {} rounds with a counterexample left: {:?}",
+        bbc_res.telemetry.lstar.rounds,
+        bbc_res.unresolved_counterexample
+    );
 
     // Emit canonical HcdContract using the verified oracle (already minimized & BBC-checked)
     let hcd = learn_and_emit_hcd(oracle, passive_events, hcd_cfg);
@@ -729,5 +751,38 @@ where
         violations: bbc_res.violations,
         hcd1_binary,
         hcd1_crc32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oracle::Smmuv3VtdOracle;
+
+    #[test]
+    fn a_counterexample_left_at_the_round_limit_is_reported() {
+        let mut cfg = BbcConfig::two_deep_pipeline();
+        let done = InterleavedBbcLearner::new(cfg.clone()).learn_and_check(&mut Smmuv3VtdOracle::new());
+        assert_eq!(done.machine.num_states(), 8);
+        assert_eq!(done.unresolved_counterexample, None);
+
+        cfg.lstar.max_rounds = 1;
+        let mut device = Smmuv3VtdOracle::new();
+        let cut = InterleavedBbcLearner::new(cfg).learn_and_check(&mut device);
+        let word = cut.unresolved_counterexample.expect("the first machine is not the device");
+        assert_ne!(cut.machine.run(&word), device.query(&word));
+    }
+
+    #[test]
+    fn hcd1_header_must_match_the_payload() {
+        let cfg = LearnHcdConfig::from_profile(&Smmuv3VtdOracle::profile());
+        let contract = learn_and_emit_hcd(&mut Smmuv3VtdOracle::new(), &[], &cfg).contract;
+        let good = encode_hcd1_binary(&contract);
+        assert_eq!(verify_hcd1_binary(&good), Ok((contract.state_count, contract.contract_crc32)));
+        for i in 0..good.len() {
+            let mut bad = good.clone();
+            bad[i] ^= 1;
+            assert!(verify_hcd1_binary(&bad).is_err(), "changed byte {i} was accepted");
+        }
     }
 }

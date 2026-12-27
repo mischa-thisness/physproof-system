@@ -16,11 +16,15 @@ accumulator compute `macSplitK1`. Scaling and saturation (`finalizeQ411`) have n
    that widening signed `Q4.11` operands (`[-32768, 32767]`, LSB `= 1/2048`) into exact `Int64` accumulators
    (`[-2^63, 2^63 - 1]`) before a single final `edivFloor2048` + `satQ411` yields exact `0-ULP` bit-identity
    across arbitrary split trees and lane reorderings (eliminating IEEE-754 FP32/BF16 `94.14%–95.70%` split-K drift).
-2. **Overflow-Freedom Bound (`<= 4,096` Terms Inside `Int64`) & Universal Output Saturation:**
-   Proves `satQ411` always lands inside `[-32768, 32767]` and `4096 * 32768 * 32768 < 2^63 - 1`.
-3. **Constant-Time Data-Oblivious Schedule (`SOC-012` Parity):**
-   Proves the fixed 4-cycle MAC controller has `earlyExitEn = false` and operand-independent
+2. **Universal Output Saturation & the `Int64` Constant for `4,096` Terms:**
+   Proves `satQ411` always lands inside `[-32768, 32767]` and `4096 * 32768 * 32768 < 2^63 - 1`. The
+   second one compares constants. That a sum of at most `4,096` products does not overflow is
+   `PhysProofSoC.Q411Ir.ir_q411_tile_exact`.
+3. **Data-Oblivious 4-Cycle Schedule of an Abstract Controller:**
+   Proves that `q411MacCtrlStep` has `earlyExitEn = false` and operand-independent
    `(busy, stall, done, nextCycle)` across ALL secret operand pairs `(w1, x1)` vs `(w2, x2)`.
+   This controller is not the one in the circuit (`pp_q411_mac_ctrl`), and its outputs differ. The
+   theorem about the circuit is `PhysProofSoC.RtlIr.ir_q411_mac_tile_ct_operand_independent`.
 4. **4/4 Constructively Refuted Adversarial Controls (Mirroring `Mutant12..Mutant15`):**
    - `M12` `Int16` wraparound accumulator (`+16.5 -> -15.5`) breaks monotonicity & exactness;
    - `M13` Dropped output saturation exceeds `Q4.11` bounds (`32767`);
@@ -434,15 +438,17 @@ theorem satQ411_in_range (x : Int) : isQ411 (satQ411 x) = true := by
       rw [intLeBool_of_not_intLtBool_min x hlo, intLeBool_of_not_intLtBool_max x hhi]
       rfl
 
-/-- **Widened `Int64` Headroom Guarantee**:
-    Up to `4,096` worst-case `Q4.11 × Q4.11` products (`(-32768)^2 = 1,073,741,824` each)
-    accumulate to `4,398,046,511,104`, strictly `< I64_MAX / 2` (`0` overflow risk!). -/
+/-- **Widened `Int64` Headroom Constants**:
+    `4,096` times the largest `Q4.11 × Q4.11` product (`(-32768)^2 = 1,073,741,824`) is
+    `4,398,046,511,104`, which is inside the `Int64` range, and so is its negative. This compares
+    constants only. The bound for every list of at most `4,096` operand pairs is part of
+    `PhysProofSoC.Q411Ir.ir_q411_tile_exact`. -/
 theorem i64_headroom_4096_terms :
     intLtBool (4096 * (Q411_MIN * Q411_MIN)) I64_MAX = true ∧
     intLtBool I64_MIN (-(4096 * (Q411_MIN * Q411_MIN))) = true :=
   ⟨rfl, rfl⟩
 
-/-! ### Part 5: Constant-Time Data-Oblivious 4-Cycle MAC Schedule (`SOC-012` Parity) -/
+/-! ### Part 5: Abstract Data-Oblivious 4-Cycle MAC Schedule -/
 
 structure Q411CtrlOut where
   busy         : Bool
@@ -451,8 +457,11 @@ structure Q411CtrlOut where
   earlyExitEn  : Bool
   nextCycleCnt : Nat
 
-/-- Fixed 4-cycle constant-time MAC controller: control/timing outputs depend strictly on
-    `(start, cycleCnt)` and NEVER inspect `(wOperand, xOperand)` (zero early-exit leakage). -/
+/-- Abstract fixed 4-cycle MAC controller: control/timing outputs depend strictly on
+    `(start, cycleCnt)` and NEVER inspect `(wOperand, xOperand)` (zero early-exit leakage).
+    It is not a model of the circuit `pp_q411_mac_ctrl`. The circuit keeps `mac_busy = 1` in cycle 3
+    and goes back to cycle 0 when `op_valid = 0`. Here `busy` is `false` in cycle 3, and `start` counts
+    in cycle 0 only. -/
 def q411MacCtrlStep (start : Bool) (cycleCnt : Nat) (_wOperand _xOperand : Int) : Q411CtrlOut :=
   match cycleCnt with
   | 0 =>
@@ -463,8 +472,8 @@ def q411MacCtrlStep (start : Bool) (cycleCnt : Nat) (_wOperand _xOperand : Int) 
   | 2 => { busy := true, stall := true, done := false, earlyExitEn := false, nextCycleCnt := 3 }
   | _ + 3 => { busy := false, stall := false, done := true, earlyExitEn := false, nextCycleCnt := 0 }
 
-/-- **Constant-Time Data-Obliviousness (`SOC-012` Parity)**:
-    Control wires `(busy, stall, done, earlyExitEn, nextCycleCnt)` are bit-identical for ANY two
+/-- **Data-Obliviousness of the Abstract Controller**:
+    Control outputs `(busy, stall, done, earlyExitEn, nextCycleCnt)` are bit-identical for ANY two
     secret operand pairs `(w1, x1)` and `(w2, x2)` (including zero weights). -/
 theorem q411_ctrl_operand_independent (start : Bool) (cyc : Nat) (w1 x1 w2 x2 : Int) :
     q411MacCtrlStep start cyc w1 x1 = q411MacCtrlStep start cyc w2 x2 :=

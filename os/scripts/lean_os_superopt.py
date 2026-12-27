@@ -7,7 +7,7 @@ its contract; a candidate that should fail gets a kernel proof of the contract's
 (`decide +kernel`, no `sorryAx`, `Lean.ofReduceBool`, `bv_decide` or `native_decide`).
 A probe that fails for any other reason is an ERROR, never a REJECTED verdict.
 
-The script then audits the headline theorems with a live `#print axioms`, boots the four
+The script then audits the headline theorems with a live `#print axioms`, boots the five
 winning ROMs in QEMU `virt` when `qemu-system-riscv64` is installed, writes
 `build/lean-os.json` and optionally streams or publishes it to `physproof.thisness.us`.
 A QEMU boot that did not happen is reported as `not_run`, with no UART text.
@@ -661,7 +661,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofOS.RustcValidation",
         "name": "rustc_stage1_contract_end_to_end",
-        "property": "Closing the TCB: 10/10 real rustc 1.100.0 (riscv64gc-unknown-none-elf) compiled firmware functions (90 insns / 360 B, 0 relocs) universally translation-validated in Lean 4",
+        "property": "Three functions as compiled by rustc 1.100.0 (riscv64gc-unknown-none-elf), run in the Lean model on the Stage-1 inputs: they compute the expected locked PMP configuration byte and four PMP addresses, and the compiled W^X and lock check accepts that configuration",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
         "proof_key": "leanos_rustc_validation",
@@ -700,7 +700,7 @@ SECURITY_THEOREMS = [
     {
         "module": "PhysProofISA.Sv39Mmu",
         "name": "sv39_wx_enforced",
-        "property": "3-level Sv39 MMU enforces W^X, hardware SMEP/SMAP, reserved W=1/R=0 rejection, disjoint ASID isolation, and SFENCE.VMA TLB coherence",
+        "property": "Below M-mode with Sv39 on: if no page-table entry is both writable and executable, no virtual address translates for both a write and a fetch",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
@@ -769,7 +769,7 @@ SECURITY_THEOREMS = [
         "module": "PhysProofOS.FirmwareRefinement",
         "package": "os-aeneas",
         "name": "rust_wc_mac_block_refines_wcMac61",
-        "property": "Charon+Aeneas Rust->Lean refinement: #![no_std] firmware/src/lib.rs PMP, OTP, capabilities, Sv39 guards & 128-bit wc_mac_block proven panic-free & bit-exact to Lean specs (verified in isolated os-aeneas CI job)",
+        "property": "Charon+Aeneas Rust->Lean refinement: wc_mac_block of the #![no_std] firmware/src/lib.rs never panics and returns the same tag as the Lean function wcMac61 on the inputs modulo 2^61-1, for all 64-bit keys and messages (verified in isolated os-aeneas CI job)",
         "axioms": ["propext", "Classical.choice", "Quot.sound"],
         "sorrys": 0,
     },
@@ -929,7 +929,7 @@ def build_candidates() -> list[Candidate]:
 
 
 def boot_winning_roms() -> dict[str, dict[str, object]]:
-    """Boot the four winning ROMs; keys are the `lean-os.json` UART fields."""
+    """Boot the five winning ROMs; keys are the `lean-os.json` UART fields."""
     return {
         "qemu_uart": run_qemu_elf(ROOT / "build" / "boot_superopt.elf", "OK\n"),
         "qemu_isolation_uart": run_qemu_elf(ROOT / "build" / "boot_isolation_superopt.elf", "PMP_OK\n"),

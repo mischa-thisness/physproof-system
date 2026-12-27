@@ -18,6 +18,10 @@ with locked-PMP `CtMModePmpReady` dynamic `collectCtTrace` noninterference and `
 | `poly1305_reduce` ($\mathbb{F}_{2^{130}-5}$ 5x26-bit) | 67 insns (268 B) | 55 insns (220 B) | -17.9% | 0 -> 0 | Locked-PMP CT |
 | **Combined ChaCha20-Poly1305 Suite** | **92 insns (368 B)** | **76 insns (304 B)** | **-17.4%** | **0 -> 0** | **100% Kernel-Checked** |
 
+The baselines are the `ref_*` words written in this file. Nothing here ties them to the output of a
+compiler, so the compression says nothing about compiled code. The four instructions saved in `chacha20_qr` are register moves
+(`addi a3, a6, 0` / `addi a1, a6, 0`) that only this baseline needs, because it computes into `a6`.
+
 Includes the official RFC 8439 §2.1.1 quarter-round test vector, exact $\mathbb{F}_{2^{130}-5}$
 modular congruence and canonical `[0, 2^130 - 5)` bounds, and **4 constructive kernel-rejected
 mutants**: (1) 1-bit ChaCha20 rotation error (`rotl 15` vs `16`), (2) secret-dependent `beq`
@@ -693,7 +697,8 @@ def opt_chacha20_qr_words : List (BitVec 32) := [
   0x00008067#32   -- +50: ret
 ]
 
-/-- Baseline unoptimized RV64IM ChaCha20 quarter-round (25 insns / 100 B, 7 regs `a0..a6`). -/
+/-- Baseline RV64IM ChaCha20 quarter-round written for this file, not taken from a compiler (25 insns /
+    100 B, 7 regs `a0..a6`). Four of its instructions are register moves out of `a6`. -/
 def ref_chacha20_qr_words : List (BitVec 32) := [
   0x00B5053B#32,  -- +00: addw a0, a0, a1
   0x00A6C833#32,  -- +04: xor a6, a3, a0

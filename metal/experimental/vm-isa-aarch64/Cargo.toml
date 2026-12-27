@@ -3,7 +3,7 @@ name = "vm-isa-aarch64"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Clean-room ARMv8-A A64 decoder/encoder, cycle-accurate EL2/EL0 Stage-2 firewall emulator, and static machine-code verifier for .pcbm bundles."
+description = "Clean-room ARMv8-A A64 decoder/encoder, EL2/EL0 Stage-2 firewall emulator (instruction-accurate, no timing model), and static machine-code verifier for .pcbm bundles."
 
 [features]
 default = ["std"]

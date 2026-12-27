@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Single-threaded browser-equivalent `kernel.wasm` (`nanoda_lib 0.4.33`) proof verifier
+ * Single-threaded runner for the `nanoda_lib 0.4.33` kernel of `scripts/nanoda-wasm` (not the `kernel.wasm` of the site)
  * and 3-axis resource meter (raw NDJSON bytes, peak 1T Wasm linear memory, 1T verify ms).
  *
  * Runs one isolated `WebAssembly.Instance` per invocation so Wasm linear memory

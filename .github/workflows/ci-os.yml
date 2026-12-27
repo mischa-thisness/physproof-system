@@ -18,6 +18,12 @@ on:
       - 'scripts/audit_env.lean'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
+      - 'scripts/run_bwrap_lake.sh'
+      - 'scripts/system_sim_ledger.py'
+      - 'scripts/export_proofs.py'
+      - 'silicon/PhysProofSoC/Mac61Tile.lean'
+      - 'silicon/PhysProofSoC/RtlIr.lean'
+      - 'silicon/PhysProofSoC/CtMulMutantArena.lean'
       - 'lean-toolchain'
       - '.github/workflows/ci-os.yml'
   pull_request:
@@ -36,6 +42,12 @@ on:
       - 'scripts/audit_env.lean'
       - 'scripts/epistemic_gate_core.lean'
       - 'scripts/run_epistemic_sweep.py'
+      - 'scripts/run_bwrap_lake.sh'
+      - 'scripts/system_sim_ledger.py'
+      - 'scripts/export_proofs.py'
+      - 'silicon/PhysProofSoC/Mac61Tile.lean'
+      - 'silicon/PhysProofSoC/RtlIr.lean'
+      - 'silicon/PhysProofSoC/CtMulMutantArena.lean'
       - 'lean-toolchain'
       - '.github/workflows/ci-os.yml'
   workflow_dispatch:
@@ -478,6 +490,8 @@ jobs:
           python3 scripts/rv64_superopt_search.py --check-lean PhysProofOS/SuperoptCerts.lean --emit-qemu-elf build/boot_superopt_certs.elf
           python3 scripts/test_rv64_cegis_superopt.py
           python3 scripts/test_rv64_enum_search.py
+          python3 scripts/test_system_sim_ledger.py
+          python3 scripts/test_arena2_spec_digest.py
           python3 scripts/rv64_cegis_superopt.py --check-lean PhysProofOS/SuperoptCryptoCerts.lean --emit-qemu-elf build/boot_superopt_crypto_certs.elf
           python3 scripts/test_boot_roms.py
           python3 scripts/boot_roms.py

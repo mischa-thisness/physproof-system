@@ -483,6 +483,19 @@ fn push_step_predicate(out: &mut String, name: &str, transitions: &[&HcdTransiti
     }
 }
 
+/// Defines `name` as the predicate that holds for the addresses of `registers`.
+fn push_register_predicate<'a>(
+    out: &mut String,
+    name: &str,
+    registers: impl Iterator<Item = &'a HcdRegister>,
+) {
+    let _ = write!(out, "(define-fun {name} ((addr (_ BitVec 64))) Bool\n  (or false");
+    for reg in registers {
+        let _ = write!(out, " (= addr #x{:016x})", reg.phys_addr);
+    }
+    out.push_str("))\n\n");
+}
+
 /// Deterministic `QF_ABV` SMT-LIB2 exporter compiling an [`HcdContract`] directly into
 /// bitvector-and-array formal constraints for `metal-smt` or Z3.
 pub fn export_hcd_smtlib(contract: &HcdContract) -> String {
@@ -552,6 +565,7 @@ pub fn export_hcd_smtlib(contract: &HcdContract) -> String {
     out.push_str("(declare-const dma_len (_ BitVec 64))\n");
     out.push_str("(declare-const barrier_pre Bool)\n");
     out.push_str("(declare-const iommu_locked Bool)\n");
+    out.push_str("(declare-const is_mmio_write Bool)\n");
     out.push_str("(declare-const is_doorbell_write Bool)\n");
     out.push_str("(declare-const is_dma_base_write Bool)\n");
     out.push_str("(declare-const irq_pending_mask (_ BitVec 32))\n");
@@ -644,6 +658,13 @@ pub fn export_hcd_smtlib(contract: &HcdContract) -> String {
         out.push_str("))\n\n");
     }
 
+    let of_class = |class: HcdRegisterClass| contract.registers.iter().filter(move |r| r.class == class);
+    push_register_predicate(&mut out, "is_doorbell_reg", of_class(HcdRegisterClass::Doorbell));
+    push_register_predicate(&mut out, "is_dma_base_reg", of_class(HcdRegisterClass::DmaRingBase));
+    let registers = contract.registers.iter();
+    push_register_predicate(&mut out, "reg_requires_pre_barrier", registers.clone().filter(|r| r.requires_pre_barrier));
+    push_register_predicate(&mut out, "reg_requires_iommu_lock", registers.filter(|r| r.requires_iommu_lock));
+
     // 8. Core contract assertions
     out.push_str("; --- Contract Safety Invariants ---\n");
     out.push_str("(assert (bvult cur_state #x");
@@ -654,9 +675,15 @@ pub fn export_hcd_smtlib(contract: &HcdContract) -> String {
         "(assert (or (learned_safe_step cur_state action_id next_state)\n            \
                      (learned_fault_step cur_state action_id next_state)))\n",
     );
+    // The kind of a write follows from the register it goes to
+    out.push_str("(assert (= is_doorbell_write (and is_mmio_write (is_doorbell_reg mmio_addr))))\n");
+    out.push_str("(assert (= is_dma_base_write (and is_mmio_write (is_dma_base_reg mmio_addr))))\n");
     out.push_str(
         "(assert (=> (not (is_fault_state next_state))\n            \
                      (and (in_mmio_aperture mmio_addr mmio_width)\n                 \
+                          (is_classified_reg mmio_addr)\n                 \
+                          (=> (and is_mmio_write (reg_requires_pre_barrier mmio_addr)) barrier_pre)\n                 \
+                          (=> (and is_mmio_write (reg_requires_iommu_lock mmio_addr)) iommu_locked)\n                 \
                           (=> is_doorbell_write (and barrier_pre iommu_locked))\n                 \
                           (=> is_dma_base_write\n                     \
                               (and iommu_locked\n                          \
@@ -696,4 +723,69 @@ pub fn export_hcd_smtlib(contract: &HcdContract) -> String {
 
     out.push_str("\n(check-sat)\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smt_contract_ties_accesses_to_the_classified_registers() {
+        let register = |phys_addr, class, requires_pre_barrier, requires_iommu_lock| HcdRegister {
+            name: String::from("REG"),
+            phys_addr,
+            offset: phys_addr - 0x1000_1000,
+            width_bytes: 4,
+            class,
+            readable: true,
+            writable: true,
+            requires_pre_barrier,
+            requires_iommu_lock,
+            confidence_pct: 99,
+        };
+        let smt = export_hcd_smtlib(&HcdContract {
+            schema_version: HCD_SCHEMA_VERSION,
+            device_id: String::from("dev"),
+            compatible: String::from("dev"),
+            target_arch: TargetArch::Rv64gc,
+            mmio_base: 0x1000_1000,
+            mmio_size: 0x1000,
+            iommu_aperture_base: 0x8020_0000,
+            iommu_aperture_size: 0x10_0000,
+            stage0_monitor_base: 0x8000_0000,
+            stage0_monitor_size: 0x1_0000,
+            initial_state: 0,
+            state_count: 1,
+            states: Vec::new(),
+            registers: Vec::from([
+                register(0x1000_1050, HcdRegisterClass::Doorbell, true, true),
+                register(0x1000_1070, HcdRegisterClass::ConfigCtrl, true, false),
+                register(0x1000_1080, HcdRegisterClass::DmaRingBase, false, true),
+            ]),
+            transitions: Vec::new(),
+            invariants: Vec::new(),
+            contract_crc32: 0,
+        });
+        let addresses_of = |name: &str| {
+            let (_, rest) = smt.split_once(&format!("(define-fun {name} ")).unwrap();
+            let body = rest.split_once("\n\n").unwrap().0;
+            [0x50, 0x70, 0x80].map(|o| body.contains(&format!("(= addr #x{:016x})", 0x1000_1000u64 + o)))
+        };
+        assert_eq!(addresses_of("is_doorbell_reg"), [true, false, false]);
+        assert_eq!(addresses_of("is_dma_base_reg"), [false, false, true]);
+        assert_eq!(addresses_of("reg_requires_pre_barrier"), [true, true, false]);
+        assert_eq!(addresses_of("reg_requires_iommu_lock"), [true, false, true]);
+
+        let asserted = smt.split_once("; --- Contract Safety Invariants ---").unwrap().1;
+        for text in [
+            "(= is_doorbell_write (and is_mmio_write (is_doorbell_reg mmio_addr)))",
+            "(= is_dma_base_write (and is_mmio_write (is_dma_base_reg mmio_addr)))",
+            "(is_classified_reg mmio_addr)",
+            "(=> (and is_mmio_write (reg_requires_pre_barrier mmio_addr)) barrier_pre)",
+            "(=> (and is_mmio_write (reg_requires_iommu_lock mmio_addr)) iommu_locked)",
+        ] {
+            assert!(asserted.contains(text), "{text}");
+        }
+        assert_eq!(smt.matches('(').count(), smt.matches(')').count());
+    }
 }
