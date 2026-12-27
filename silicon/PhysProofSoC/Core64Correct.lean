@@ -196,22 +196,25 @@ theorem step_eq {k : Nat} (hh : st.halted = false) (hf : bumpWalk (counted st) =
 def Fetched (s : State R M) (st : Stage3State) (k t : Nat) : Prop :=
   (∃ pa, translateStage3 { counted st with mmuWalks := k } st.pc 4 .exec = .ok pa ∧ inDramRange pa 4 = true ∧
     Ready (core.step (core.step (core.run t s))) { counted st with mmuWalks := k } (readU32 st.mem pa) ∧
-    sent t s = [] ∧ tx (core.run t s) = [] ∧ tx (core.step (core.run t s)) = []) ∨
+    sent t s = [] ∧ tx (core.run t s) = [] ∧ tx (core.step (core.run t s)) = [] ∧ Calm (t + 2) s) ∨
   ((∀ pa, translateStage3 { counted st with mmuWalks := k } st.pc 4 .exec = .ok pa → inDramRange pa 4 = false) ∧
     Trapped (core.step (core.run t s)) { counted st with mmuWalks := k } (stepStage3 st) ∧
-    sent t s = [] ∧ tx (core.run t s) = [])
+    sent t s = [] ∧ tx (core.run t s) = [] ∧ Calm (t + 1) s)
 
 theorem last_fetch {k t : Nat} {pa : BitVec 64} {st0 : Stage3State} (hh : st.halted = false) (hpc : jumpMisaligned st.pc = false)
     (hf : bumpWalk (counted st) = { counted st with mmuWalks := k })
     (htr : translateStage3 { counted st with mmuWalks := k } st.pc 4 .exec = if fetchOk st pa then .ok pa else .accessFault)
-    (low : pa.extractLsb' 0 12 = st.pc.extractLsb' 0 12) (ht : sent t s = [])
+    (low : pa.extractLsb' 0 12 = st.pc.extractLsb' 0 12) (ht : sent t s = []) (hm : Calm t s)
     (h1 : (core.run t s).reg .phase = Phase.fetch) (h2 : Rel (core.run t s) st0) (h3 : Rel (core.step (core.run t s)) (counted st))
     (h4 : tx (core.run t s) = []) (hl : CsrLegal st0) (e : st0.pc = st.pc) (e' : st0.mem = st.mem)
     (e'' : fetchOk st0 pa = fetchOk st pa)
     (hq : (core.run t s).reg .physical = 0#1 ∧ isDirect st0 = true ∧ pa = st0.pc ∨
       (core.run t s).reg .physical = 1#1 ∧ ((core.run t s).reg .pa).zeroExtend 64 = pa) : Fetched s st k t := by
+  have hm1 : Calm (t + 1) s := hm.add (.one (no_store (by rw [h1]; decide)))
+  have hm2 (x : (core.step (core.run t s)).reg .phase = Phase.decode) : Calm (t + 2) s :=
+    hm.add (.two (by rw [h1]; decide) (by rw [x]; decide))
   unfold Fetched
-  generalize core.run t s = s1 at *
+  generalize core.run t s = s1 at h1 h2 h3 h4 hq hm2 ⊢
   obtain ⟨_, m2, m3⟩ := step_fetch_fault hh hf
   obtain ⟨c1, c2⟩ := fetch_cycle h1 h2 h3 hl (by rw [e]; exact hpc) hq (by rw [e]; exact low)
   rw [e''] at c1 c2
@@ -219,17 +222,17 @@ theorem last_fetch {k t : Nat} {pa : BitVec 64} {st0 : Stage3State} (hh : st.hal
   rw [e] at c2
   cases o1 : fetchOk st pa
   · rw [o1] at htr
-    refine .inr ⟨fun _ x => (by rw [htr] at x; cases x), ?_, ht, h4⟩
+    refine .inr ⟨fun _ x => (by rw [htr] at x; cases x), ?_, ht, h4, hm1⟩
     rw [m2 htr]
     exact (c2 (by rw [o1]; rfl)).walks
   · rw [o1] at htr
     cases o2 : inDramRange pa 4
-    · refine .inr ⟨fun _ x => (by rw [htr] at x; cases x; exact o2), ?_, ht, h4⟩
+    · refine .inr ⟨fun _ x => (by rw [htr] at x; cases x; exact o2), ?_, ht, h4, hm1⟩
       rw [m3 pa htr o2]
       exact (c2 (by rw [o1, o2]; rfl)).walks
     · obtain ⟨d1, d2⟩ := c1 o1 o2
       obtain ⟨d3, d4⟩ := decode_cycle (st := { counted st with mmuWalks := k }) d1 hh h3.walks d2
-      exact .inl ⟨pa, htr, o2, d3, ht, h4, d4⟩
+      exact .inl ⟨pa, htr, o2, d3, ht, h4, d4, hm2 d1⟩
 
 /-- **Fetch and decode** give what the model gives, `transTime` cycles for the translation of the program counter included. -/
 theorem fetched (h : s.reg .phase = Phase.fetch) (hq : s.reg .physical = 0#1) (hr : Rel s st) (hl : CsrLegal st)
@@ -252,20 +255,20 @@ theorem fetched (h : s.reg .phase = Phase.fetch) (hq : s.reg .physical = 0#1) (h
     cases hp : place (counted st) st.pc .exec with
     | ok pa =>
       rw [hp] at e htr
-      obtain ⟨a, b⟩ := e
+      obtain ⟨a, m, b⟩ := e
       obtain ⟨_, f2, _, f4⟩ := fetch_rel b.phase b.rel
-      exact last_fetch hh ha hf htr (place_low hp) a b.phase b.rel (f2 b.phys) f4 hl rfl rfl rfl (.inr ⟨b.phys, b.pa⟩)
+      exact last_fetch hh ha hf htr (place_low hp) a m b.phase b.rel (f2 b.phys) f4 hl rfl rfl rfl (.inr ⟨b.phys, b.pa⟩)
     | pageFault =>
       rw [hp] at e htr
-      obtain ⟨a, b⟩ := e
+      obtain ⟨a, m, b⟩ := e
       rw [sent_add, List.append_eq_nil_iff, sent, sent, List.append_nil] at a
-      refine .inr ⟨fun _ x => (by rw [htr] at x; cases x), ?_, a.1, a.2⟩
+      refine .inr ⟨fun _ x => (by rw [htr] at x; cases x), ?_, a.1, a.2, m⟩
       rw [m1 htr]; rw [run_add] at b; exact b.walks
     | accessFault =>
       rw [hp] at e htr
-      obtain ⟨a, b⟩ := e
+      obtain ⟨a, m, b⟩ := e
       rw [sent_add, List.append_eq_nil_iff, sent, sent, List.append_nil] at a
-      refine .inr ⟨fun _ x => (by rw [htr] at x; cases x), ?_, a.1, a.2⟩
+      refine .inr ⟨fun _ x => (by rw [htr] at x; cases x), ?_, a.1, a.2, m⟩
       rw [m2 htr]; rw [run_add] at b; exact b.walks
     | misaligned => rw [hp] at e; exact e.elim
   · have hd' : isDirect (counted st) = true := hd
@@ -274,7 +277,7 @@ theorem fetched (h : s.reg .phase = Phase.fetch) (hq : s.reg .physical = 0#1) (h
     obtain ⟨f1, _, _, f4⟩ := fetch_rel h hr
     rw [ht]
     rw [hp] at htr
-    exact last_fetch (t := 0) hh ha hf htr rfl rfl h hr (f1 hq) f4 hl rfl rfl rfl (.inl ⟨hq, hd, rfl⟩)
+    exact last_fetch (t := 0) hh ha hf htr rfl rfl .zero h hr (f1 hq) f4 hl rfl rfl rfl (.inl ⟨hq, hd, rfl⟩)
 
 /-- The instruction that the model runs in `st`, if it can be fetched. -/
 def instruction (st : Stage3State) : Option Stage3Instr :=
@@ -288,36 +291,37 @@ structure Did (s : State R M) (st st' : Stage3State) (c : Nat) : Prop where
   phase : (core.run c s).reg .phase = if st'.halted then Phase.halted else Phase.fetch
   phys  : st'.halted = false → (core.run c s).reg .physical = 0#1
   sent  : st'.uartTx = st.uartTx ++ sent c s
+  once  : Once c s
 
-theorem trap_did {t : Nat} {st0 st' : Stage3State} (x : Trapped (core.run (t + 1) s) st0 st') (y : sent (t + 1) s = [])
+theorem trap_did {t : Nat} {st0 st' : Stage3State} (x : Trapped (core.run (t + 1) s) st0 st') (y : sent (t + 1) s = []) (m : Calm t s)
     (hu : st0.uartTx = st.uartTx) (hp : st0.halted = false) : Did s st st' (t + 2) := by
   obtain ⟨c1, c2, c3⟩ := trap_cycle x
   have xo := x.out
   have hh : st'.halted = false := by rw [xo, trap3_halted]; exact hp
-  refine ⟨by rw [run_add (t + 1) 1]; exact c2, by rw [run_add (t + 1) 1, hh]; exact c1, fun _ => ?_, ?_⟩
+  refine ⟨by rw [run_add (t + 1) 1]; exact c2, by rw [run_add (t + 1) 1, hh]; exact c1, fun _ => ?_, ?_, m.last2 (by rw [x.phase]; decide)⟩
   · rw [run_add (t + 1) 1]; exact phys_fetch (by rw [x.phase]; decide) (by rw [x.phase]; decide) c1
   · rw [sent_add (t + 1) 1, y, sent, sent, c3, xo, trap3_uart, hu]; exact (List.append_nil _).symm
 
-theorem outcome_did {t : Nat} {st0 st' : Stage3State} (y : sent t s = []) (hu : st0.uartTx = st.uartTx)
+theorem outcome_did {t : Nat} {st0 st' : Stage3State} (y : sent t s = []) (m : Calm t s) (hu : st0.uartTx = st.uartTx)
     (hp : st0.halted = false) (o : Outcome (core.run t s) st0 st') : ∃ c, t + 1 ≤ c ∧ c ≤ t + 2 ∧ Did s st st' c := by
   have r1 : core.run (t + 1) s = core.step (core.run t s) := by rw [run_add]; rfl
   have r2 : core.run (t + 2) s = core.step (core.step (core.run t s)) := by rw [run_add]; rfl
   have s1 : sent (t + 1) s = tx (core.run t s) := by rw [sent_add, y, sent, sent]; exact List.append_nil _
   cases o with
   | went x xp =>
-    refine ⟨t + 1, Nat.le_refl _, by omega, by rw [r1]; exact x.rel, by rw [r1, xp]; exact x.phase, fun _ => ?_, ?_⟩
+    refine ⟨t + 1, Nat.le_refl _, by omega, by rw [r1]; exact x.rel, by rw [r1, xp]; exact x.phase, fun _ => ?_, ?_, m.last⟩
     · rw [r1]; exact phys_fetch (by rw [x.exec]; decide) (by rw [x.exec]; decide) x.phase
     · rw [s1, ← hu]; exact x.sent
   | loaded x1 y1 y2 x2 xr xu xp =>
-    refine ⟨t + 2, by omega, Nat.le_refl _, by rw [r2]; exact xr, by rw [r2, xp]; exact x2, fun _ => ?_, ?_⟩
+    refine ⟨t + 2, by omega, Nat.le_refl _, by rw [r2]; exact xr, by rw [r2, xp]; exact x2, fun _ => ?_, ?_, m.last2 (by rw [r1, x1]; decide)⟩
     · rw [r2]; exact phys_fetch (by rw [x1]; decide) (by rw [x1]; decide) x2
     · rw [sent_add (t + 1) 1, s1, y1, r1, sent, sent, y2, xu, hu]; exact (List.append_nil _).symm
   | halted x xr xh xu xt =>
-    refine ⟨t + 1, Nat.le_refl _, by omega, by rw [r1]; exact xr, by rw [r1, xh]; exact x, fun e => ?_, ?_⟩
+    refine ⟨t + 1, Nat.le_refl _, by omega, by rw [r1]; exact xr, by rw [r1, xh]; exact x, fun e => ?_, ?_, m.last⟩
     · rw [xh] at e; cases e
     · rw [s1, xt, xu, hu]; exact (List.append_nil _).symm
   | trapped x xt xu xp =>
-    exact ⟨t + 2, by omega, Nat.le_refl _, trap_did (by rw [r1]; exact x) (by rw [s1, xt]) (xu.trans hu) (xp.trans hp)⟩
+    exact ⟨t + 2, by omega, Nat.le_refl _, trap_did (by rw [r1]; exact x) (by rw [s1, xt]) m (xu.trans hu) (xp.trans hp)⟩
 
 /-- **One instruction**, from the state after its translation, fetch and decode. -/
 theorem did_step (h : Sync s st) (hh : st.halted = false) :
@@ -337,7 +341,7 @@ theorem did_step (h : Sync s st) (hh : st.halted = false) :
   have fu : stf.uartTx = st.uartTx := by rw [← hk]
   have fh : stf.halted = false := by rw [← hk]; exact hh
   have fl : CsrLegal stf := by rw [← hk]; exact h.legal
-  rcases F with ⟨pa, e1, e2, r, t1, t2, t3⟩ | ⟨e1, x, t1, t2⟩
+  rcases F with ⟨pa, e1, e2, r, t1, t2, t3, m⟩ | ⟨e1, x, t1, t2, m⟩
   · have hq : stepStage3 st = s3ExecBody stf stf (readU32 st.mem pa) (decodeStage3 (readU32 st.mem pa)) := by
       subst hk; exact step_eq hh hf e1 e2
     have hx := exec_all r fl
@@ -353,20 +357,38 @@ theorem did_step (h : Sync s st) (hh : st.halted = false) :
       | mulDiv => exact absurd hm (hs _ rfl)
       | quick =>
         rw [hm] at hx
-        obtain ⟨j, j1, j2, j3⟩ := hx
+        obtain ⟨j, j1, j2, j4, j3⟩ := hx
+        have m' := m.add j4
         rw [← run_add] at j3
-        obtain ⟨c, c1, c2, c3⟩ := outcome_did (t := t + 2 + j) (st := st) (st0 := stf) (by rw [sent_add, s2, j2]; rfl) fu fh j3
+        obtain ⟨c, c1, c2, c3⟩ := outcome_did (t := t + 2 + j) (st := st) (st0 := stf) (by rw [sent_add, s2, j2]; rfl) m' fu fh j3
         exact ⟨c, by omega, by omega, c3⟩
     · rintro _ rfl hm
       rw [hm] at hx
-      obtain ⟨x1, x0, x2, x3, x4, x5⟩ := hx
+      obtain ⟨x1, x0, x2, x3, x4, x5, x7⟩ := hx
       rw [← run_add] at x1 x0 x2
       have x6 : sent (t + 2 + 66) s = [] := by rw [sent_add, s2, x3]; rfl
+      have once : Once (t + 2 + 66) s := by
+        refine ⟨t + 2, by omega, m, fun i i1 i2 a => ?_⟩
+        -- The unit does not write to the RAM.
+        have late : ∀ d, 0 < 66 - d → d ≤ 65 → ramByte (core.run (t + 2 + (66 - d)) s) a = ramByte (core.run (t + 2 + 66) s) a := by
+          intro d d0 d1
+          induction d with
+          | zero => rfl
+          | succ d ih =>
+            rw [← ih (by omega) (by omega), show 66 - d = (66 - (d + 1)) + 1 by omega, ← Nat.add_assoc, run_add _ 1]
+            refine (step_ram_same (no_store ?_) a).symm
+            rw [run_add, x7 _ (by omega) (by omega)]; decide
+        obtain ⟨d, rfl⟩ : ∃ d, i = t + 2 + (66 - d) := ⟨t + 2 + 66 - i, by omega⟩
+        by_cases e : 66 - d = 0
+        · omega
+        · by_cases e' : d ≤ 65
+          · exact late d (by omega) e'
+          · omega
       rw [show t + 68 = t + 2 + 66 by omega]
-      exact ⟨⟨x2, by rw [x5]; exact x1, fun _ => x0, by rw [x4, x6, fu]; exact (List.append_nil _).symm⟩, x5, x6⟩
+      exact ⟨⟨x2, by rw [x5]; exact x1, fun _ => x0, by rw [x4, x6, fu]; exact (List.append_nil _).symm, once⟩, x5, x6⟩
   · constructor
     · intro _
-      exact ⟨t + 2, by omega, by omega, trap_did (st0 := stf) (by rw [run_add]; exact x) (by rw [sent_add, t1, sent, sent, t2]; rfl) fu fh⟩
+      exact ⟨t + 2, by omega, by omega, trap_did (st0 := stf) (by rw [run_add]; exact x) (by rw [sent_add, t1, sent, sent, t2]; rfl) (m.mono (Nat.le_succ _)) fu fh⟩
     · intro i hi _
       exfalso
       split at hi
@@ -389,18 +411,19 @@ theorem stopped_stays (h : s.reg .phase = Phase.halted) (hr : Rel s st) :
   rw [idle_phase p1 p2 (by rw [h]; decide), hd, p4, pt, h]; rfl
 
 /-- **One step of the model.** From the same state, the processor does in at most 75 cycles what the model does, exceptions and
-    address translation included, and sends the same bytes. After `wfi` both stand still. -/
-theorem core_step (h : Sync s st) :
-    ∃ c, 1 ≤ c ∧ c ≤ 75 ∧ Sync (core.run c s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ++ sent c s := by
+    address translation included, and sends the same bytes. After `wfi` both stand still. In between, the RAM changes at most
+    once (`Once`). -/
+theorem core_window (h : Sync s st) :
+    ∃ c, 1 ≤ c ∧ c ≤ 75 ∧ Sync (core.run c s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ++ sent c s ∧ Once c s := by
   cases hh : st.halted
   · obtain ⟨d1, d2⟩ := did_step h hh
     by_cases hm : ∃ i, instruction st = some i ∧ support i = .mulDiv
     · obtain ⟨i, i1, i2⟩ := hm
       have := transTime_le (counted st) st.pc .exec
       obtain ⟨d, _⟩ := d2 i i1 i2
-      exact ⟨_, by omega, by omega, d.sync h, d.sent⟩
+      exact ⟨_, by omega, by omega, d.sync h, d.sent, d.once⟩
     · obtain ⟨c, c1, c2, d⟩ := d1 fun i i1 i2 => hm ⟨i, i1, i2⟩
-      exact ⟨c, by omega, by omega, d.sync h, d.sent⟩
+      exact ⟨c, by omega, by omega, d.sync h, d.sent, d.once⟩
   · have e : stepStage3 st = st := by
       have hs : st.stopped = true := hh
       unfold stepStage3; simp only [hs, ↓reduceIte]
@@ -408,7 +431,14 @@ theorem core_step (h : Sync s st) :
     obtain ⟨x1, x2, x3⟩ := stopped_stays hp h.rel
     rw [e]
     exact ⟨1, Nat.le_refl _, by decide, ⟨x2, by rw [hh]; exact x1, fun x => (by rw [hh] at x; cases x), h.legal, h.pc⟩,
-      by rw [sent, sent, x3]; exact (List.append_nil _).symm⟩
+      by rw [sent, sent, x3]; exact (List.append_nil _).symm, Calm.zero.last⟩
+
+/-- **One step of the model.** From the same state, the processor does in at most 75 cycles what the model does, exceptions and
+    address translation included, and sends the same bytes. After `wfi` both stand still. -/
+theorem core_step (h : Sync s st) :
+    ∃ c, 1 ≤ c ∧ c ≤ 75 ∧ Sync (core.run c s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ++ sent c s := by
+  obtain ⟨c, c1, c2, c3, c4, _⟩ := core_window h
+  exact ⟨c, c1, c2, c3, c4⟩
 
 /-- **A multiplication or division always finishes.** From the same state, with one of these instructions at the program
     counter, the processor needs exactly 68 cycles for the step of the model, and up to 7 more if the address of the instruction

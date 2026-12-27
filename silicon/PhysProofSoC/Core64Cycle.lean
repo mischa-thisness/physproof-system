@@ -1054,6 +1054,52 @@ theorem went_load (h : s.reg .phase = Phase.exec) (hx : val s .startWalk = 0#1) 
     (by rw [inTrap_eq, hph]; rfl) (by rw [hph]; decide) (by rw [hph]; decide) hd hpc hrd' hres
   exact ⟨hph, tx_nil h f (by decide), e3, e1, e2⟩
 
+/-! ### Cycles that leave the memory alone -/
+
+/-- For `k` cycles from `s` on the RAM keeps its contents. -/
+def Calm (k : Nat) (s : State R M) : Prop := ∀ i, i ≤ k → ∀ a, ramByte (core.run i s) a = ramByte s a
+
+/-- Only the phase `exec` writes to the RAM. -/
+theorem no_store (h : s.reg .phase ≠ Phase.exec) : val s .store = 0#1 := by
+  have : val s .inExec = 0#1 := by
+    rw [val_eq]; change BitVec.ofBool (s.reg .phase == Phase.exec) = _; rw [beq_eq_false_iff_ne.mpr h]; rfl
+  rw [val_eq]; change val s .inExec &&& val s .isStore &&& (val s .permitted &&& val s .inRam) = _; rw [this]; simp
+
+theorem Calm.zero : Calm 0 s := fun i hi a => by obtain rfl := Nat.le_zero.mp hi; rfl
+
+theorem Calm.one (h : val s .store = 0#1) : Calm 1 s := by
+  intro i hi a
+  obtain rfl | rfl : i = 0 ∨ i = 1 := by omega
+  · rfl
+  · exact step_ram_same h a
+
+theorem Calm.add {j k : Nat} (h : Calm j s) (h' : Calm k (core.run j s)) : Calm (j + k) s := by
+  intro i hi a
+  by_cases x : i ≤ j
+  · exact h i x a
+  · obtain ⟨d, rfl⟩ : ∃ d, i = j + d := ⟨i - j, by omega⟩
+    rw [run_add, h' d (by omega) a, h j (Nat.le_refl _) a]
+
+theorem Calm.mono {j k : Nat} (h : Calm k s) (hj : j ≤ k) : Calm j s := fun i hi => h i (by omega)
+
+theorem Calm.two (h : s.reg .phase ≠ Phase.exec) (h' : (core.step s).reg .phase ≠ Phase.exec) : Calm 2 s :=
+  Calm.add (j := 1) (.one (no_store h)) (.one (no_store h'))
+
+/-- The RAM changes at most once in `c` cycles: up to a cycle `j` it is as in `s`, and after it as at the end. -/
+def Once (c : Nat) (s : State R M) : Prop :=
+  ∃ j, j ≤ c ∧ Calm j s ∧ ∀ i, j < i → i ≤ c → ∀ a, ramByte (core.run i s) a = ramByte (core.run c s) a
+
+theorem Calm.last {j : Nat} (h : Calm j s) : Once (j + 1) s :=
+  ⟨j, by omega, h, fun i h1 h2 a => by obtain rfl : i = j + 1 := by omega
+                                       rfl⟩
+
+/-- … if the last cycle does not write, one earlier. -/
+theorem Calm.last2 {j : Nat} (h : Calm j s) (h' : (core.run (j + 1) s).reg .phase ≠ Phase.exec) : Once (j + 2) s := by
+  refine ⟨j, by omega, h, fun i h1 h2 a => ?_⟩
+  obtain rfl | rfl : i = j + 1 ∨ i = j + 2 := by omega
+  · rw [show j + 2 = (j + 1) + 1 from rfl, run_add (j + 1) 1]; exact (step_ram_same (no_store h') a).symm
+  · rfl
+
 end
 
 end PhysProofSoC.Core64

@@ -299,19 +299,19 @@ theorem access_result {ir : BitVec 32} (r : Ready s st ir) (hl : CsrLegal st) {k
     have ht := transTime_le st.dataView va acc
     refine ⟨_, ht, ?_⟩
     generalize transTime st.dataView va acc = t at e
-    have split1 {st0 : Stage3State} (h : sent (t + 1) s = [] ∧ Trapped (core.run (t + 1) s) st st0) :
-        sent t s = [] ∧ Outcome (core.run t s) st st0 := by
-      obtain ⟨a, b⟩ := h
+    have split1 {st0 : Stage3State} (h : sent (t + 1) s = [] ∧ Calm (t + 1) s ∧ Trapped (core.run (t + 1) s) st st0) :
+        sent t s = [] ∧ Calm t s ∧ Outcome (core.run t s) st st0 := by
+      obtain ⟨a, m, b⟩ := h
       rw [sent_add, List.append_eq_nil_iff] at a
       rw [run_add] at b
-      refine ⟨a.1, .trapped b ?_⟩
+      refine ⟨a.1, m.mono (Nat.le_succ _), .trapped b ?_⟩
       have := a.2
       rwa [sent, sent, List.append_nil] at this
     cases hp : place st.dataView va acc with
     | ok pa =>
       rw [hp] at e
-      obtain ⟨a, b⟩ := e
-      refine ⟨a, h3 _ pa ⟨by rw [b.phase, ite_eq_right hne], b.rel, hl.satp, hp, ?_, .inr ⟨b.phys, hd, b.pa⟩⟩ b.holds⟩
+      obtain ⟨a, m, b⟩ := e
+      refine ⟨a, m, h3 _ pa ⟨by rw [b.phase, ite_eq_right hne], b.rel, hl.satp, hp, ?_, .inr ⟨b.phys, hd, b.pa⟩⟩ b.holds⟩
       have hs : Asks s .read va → True := fun _ => trivial
       have q : Asks s acc va := by
         refine ⟨fun _ => ?_, by rw [ite_eq_right hne]; exact hva⟩

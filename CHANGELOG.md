@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the two programs of the Stage-3 kernel cannot read or change each other's memory, and only one message passes)
+- **Isolation for any two programs (`os/PhysProofOS/Isolation*.lean`, 2026-12-27):** the machine is `stepStage3`, the kernel `bootStage3SuperoptRom`, and the four pages of the programs `A` and `B` can hold anything. For every number of instructions:
+  - `integrity`, `B_stays_as_loaded`, `B_untouched`: neither program changes the memory of the other one or of the kernel, except for the 16 bytes of the mailbox. Of all calls and exceptions only the one call with which `A` sends its message leaves the mailbox changed (`handlerRuns`), and while `B` runs it stays as it is (`mailbox_stays`).
+  - `A_learns_nothing`: until `B` runs, the program counter, the registers, all memory outside `B`'s pages and the sent bytes don't depend on `B`.
+  - `B_learns_only_the_message`: from its first instruction on, the same holds for `B`: the program counter, the registers, all memory outside `A`'s pages and the bytes sent from then on depend on `A` only through one 64-bit message (`the_message`).
+- **What one program can still do to the other (`IsolationLimits.lean`):** `A` can keep `B` from ever running (`a_stops_b`, `a_loops`). `B` can have the kernel confirm a message that differs from the sent one, because the tag covers it only modulo `2^61 - 1` (`tampered_message_accepted`). `A` too can make the kernel print `MMU_` (`forged_text`).
+- **The same on the circuit (`integration/PhysProofSystem/CoreIsolation.lean`):** integrity in every clock cycle, confidentiality at the start of every instruction and for the sent bytes. That the mailbox stays as it is while `B` runs is stated for the starts of `B`'s instructions (`core_mailbox_stays`). For this `core_window` in `Core64Correct.lean` says that an instruction changes the memory of the core at most once. The statements of `core_step` and `core64_correct` are as before.
+- Not covered: time as seen from outside, a flow from `B` back to `A` (`A` never runs again after `B` has started, `course`), the other kernel image `bootStage3BaselineRom`, interrupts, and a start in which the registers `x1` to `x31` or the memory outside the kernel image and the two programs are not 0. A reset clears neither.
+
 ### Added (the operating system boots on the processor)
 - **Address translation in `Core64` (`silicon/PhysProofSoC/{Core64Walk,Core64Mmu,Core64Access}.lean` and the other `Core64*.lean`, 2026-12-26):**
   - The core translates addresses with Sv39 page tables: pages of 4 KB, 2 MB and 1 GB, `SUM`, `MXR`, accessed and dirty bits, `MPRV`, and memory protection for the page tables too. It reads the tables again for every access and keeps no translations.

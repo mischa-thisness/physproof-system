@@ -5,6 +5,7 @@ defaultTargets = [
   "PhysProofSystem.BootVerification",
   "PhysProofSystem.Custom0Lowering",
   "PhysProofSystem.CoreBoot",
+  "PhysProofSystem.CoreIsolation",
   "emit_soc"
 ]
 
@@ -26,7 +27,8 @@ roots = [
   "PhysProofSystem",
   "PhysProofSystem.BootVerification",
   "PhysProofSystem.Custom0Lowering",
-  "PhysProofSystem.CoreBoot"
+  "PhysProofSystem.CoreBoot",
+  "PhysProofSystem.CoreIsolation"
 ]
 
 [[lean_exe]]
