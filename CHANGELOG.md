@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (publishing without asking each time)
+- **Standing Permission to Publish (`AGENTS.md`, 2026-12-27):** the same rule in all four repositories says what Claude and Gemini may commit, merge and publish without asking, and what they still ask Mischa first. The checks are unchanged.
+
 ### Added (which changed messages the kernel confirms, and a second kernel that confirms none)
 - **What the published kernel confirms (`os/PhysProofOS/StrictMac.lean`, 2026-12-27):** `confirmed_exactly`: if the mailbox of `bootStage3SuperoptRom` holds a message with its tag, the kernel confirms another number to `B` if and only if it leaves the same remainder modulo `2^61 - 1`. `remainder_list`: it lists them; for each message there are 7 or 8 others. `example_confirmed`: for the message 1, the number `2^61` is one of them.
 - **A second kernel beside it, `bootStage3StrictRom` (`StrictMacStep.lean`):** it refuses messages of `2^61 - 1` or more in both calls. Two jumps of the published kernel are changed and four instructions appended.
