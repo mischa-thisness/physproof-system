@@ -41,13 +41,13 @@ inductive Outcome (s : State R M) (st st' : Stage3State) : Prop where
 
 /-- The result of the phase `exec`. For a load or store the translation of its address can come first. -/
 def Result (s : State R M) (st st' : Stage3State) : Support → Prop
-  | .quick   => ∃ k, k ≤ 7 ∧ sent k s = [] ∧ Outcome (core.run k s) st st'
+  | .quick   => ∃ k, k ≤ 7 ∧ sent k s = [] ∧ Calm k s ∧ Outcome (core.run k s) st st'
   | .mulDiv  => (core.run 66 s).reg .phase = Phase.fetch ∧ (core.run 66 s).reg .physical = 0#1 ∧ Rel (core.run 66 s) st' ∧ sent 66 s = [] ∧
-      st'.uartTx = st.uartTx ∧ st'.halted = false
+      st'.uartTx = st.uartTx ∧ st'.halted = false ∧ ∀ c, 0 < c → c < 66 → (core.run c s).reg .phase = Phase.mulDiv
 
 variable {s : State R M}
 
-theorem Outcome.now {st st' : Stage3State} (h : Outcome s st st') : Result s st st' .quick := ⟨0, by decide, rfl, h⟩
+theorem Outcome.now {st st' : Stage3State} (h : Outcome s st st') : Result s st st' .quick := ⟨0, by decide, rfl, .zero, h⟩
 
 theorem Result.went {st st' : Stage3State} (h : Went s (core.step s) st st') (hp : st'.halted = false) :
     Result s st st' .quick := (Outcome.went h hp).now
@@ -179,7 +179,7 @@ theorem muldiv_result (h : s.reg .phase = Phase.exec) (hp : st.halted = false) (
   have h4 : (core.run 66 s).reg .physical = 0#1 := by
     rw [run_add 65 1] at h1 ⊢
     exact phys_fetch (by rw [h65]; decide) (by rw [h65]; decide) h1
-  exact ⟨h1, h4, h2, h3, writeReg3_uart _ _ _, runs_write hp _ _ _⟩
+  exact ⟨h1, h4, h2, h3, writeReg3_uart _ _ _, runs_write hp _ _ _, h0⟩
 
 theorem exec_reg (r : Ready s st w) (hop : w.extractLsb' 0 7 = 0b0110011#7) : Runs s st (decodeStage3 w) := by
   have hi := runs_illegal r
