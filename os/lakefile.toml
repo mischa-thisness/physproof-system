@@ -20,6 +20,8 @@ defaultTargets = [
   "PhysProofOS.Stage3Regression",
   "PhysProofOS.Isolation",
   "PhysProofOS.IsolationLimits",
+  "PhysProofOS.StrictMac",
+  "PhysProofOS.StrictMacBoot",
   "PhysProofOS.Stage0LratValidation",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0"
@@ -51,6 +53,8 @@ roots = [
   "PhysProofOS.Stage3Regression",
   "PhysProofOS.Isolation",
   "PhysProofOS.IsolationLimits",
+  "PhysProofOS.StrictMac",
+  "PhysProofOS.StrictMacBoot",
   "PhysProofOS.Stage0LratValidation",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0"
