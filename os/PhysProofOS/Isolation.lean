@@ -6,13 +6,14 @@ import PhysProofOS.IsolationHandlerSame
 import PhysProofOS.IsolationSend
 
 /-!
-# PhysProofOS.Isolation — the two programs cannot interfere, except by the message
+# PhysProofOS.Isolation — the two programs cannot read or change each other's memory, and only one message passes
 
 The machine is `stepStage3`, the kernel `bootStage3SuperoptRom`, and the two programs are arbitrary: all bytes of their four
 pages (`Loaded`). For every number of instructions after reset:
 
-* `integrity`, `B_stays_as_loaded`, `mailbox_stays`: no program changes a byte of the other one or of the kernel. Only the call with
-  which `A` sends its message makes the kernel write 16 bytes, the mailbox.
+* `integrity`, `B_stays_as_loaded`: no program changes a byte of the other one or of the kernel, except for the 16 bytes of the
+  mailbox. Of all calls and exceptions only the one call with which `A` sends its message leaves the mailbox changed
+  (`handlerRuns`), and while `B` runs it stays as it is (`mailbox_stays`).
 * `A_learns_nothing`: while only `A` has run, nothing that an instruction can see depends on the memory of `B`.
 * `B_learns_only_the_message`: from its first instruction on, nothing that `B` can see depends on the program `A`, its data or its
   history, except for the 64-bit message that `A` hands to the kernel with `SYS_IPC_SEND_MAC` (`the_message`).
@@ -24,9 +25,10 @@ What may still flow, and what is not covered (the first three with a proved exam
 * The message, and whether and when `A` sends it. If `A` never sends it, or stops the machine by an exception, `B` never runs.
 * The kernel's text on the UART does not say which program caused it.
 * The tag covers the message only modulo `2^61 - 1`, so a changed message can pass `SYS_IPC_VERIFY_MAC`.
-* `A` does not run again after `B` has started, so there is no statement about a flow from `B` back to `A`.
+* `A` does not run again after `B` has started (`course`), so there is no statement about a flow from `B` back to `A`.
 * Time: a program cannot read a clock in this model. What an observer outside sees of the timing is not covered.
-* All registers are 0 at reset, as the model has it. The kernel does not clear all of them before `A` starts.
+* The registers `x1` to `x31` and all memory outside the kernel image and the two programs are 0 at the start (`start`, `Loaded`).
+  A real reset clears neither, and the kernel does not clear all registers before `A` starts.
 * The other kernel image, `bootStage3BaselineRom`. Interrupts and devices other than the UART, which the model does not have.
 -/
 
@@ -377,7 +379,7 @@ private theorem UserState.isRunning {d : Dom} {st : Stage3State} (h : UserState 
 
 /-- **`A` learns nothing about `B`.** Start the machine twice with the same program `A` and any two programs `B`. As long as `B`
     has not run, both machines agree after every instruction, those of the kernel included, in the program counter, all registers,
-    all control registers, all memory outside `B`'s pages, and the bytes sent. -/
+    the control registers in `Same`, all memory outside `B`'s pages, and the bytes sent. -/
 theorem A_learns_nothing (m m' : BitVec 64 → BitVec 8) (h : Loaded m) (h' : Loaded m') (he : ∀ a, Dom.A.own a = true → m a = m' a)
     (k : Nat) (hk : ∀ j, j ≤ k → ¬ Running .B (after j m)) : Same Dom.B.own [] [] (after k m) (after k m') := by
   have hs := bootSame m m' Dom.B.own h h' (fun a x => .inr x) fun a h1 h2 => by
@@ -466,6 +468,20 @@ theorem B_stays_as_loaded (hm : Loaded m) {j : Nat} (h : BStarts j m) :
     (∀ a, Dom.B.own a = true → (after j m).mem a = m a) ∧ (after j m).regs = (fun _ => 0#64) ∧ (after j m).pc = DOMB_VA_CODE :=
   have x := start_of_B hm h
   ⟨x.2.2.2.2.2.2.1, x.2.2.1, x.2.1⟩
+
+/-- **`B` is as it was loaded until it runs.** After any number of instructions before which `B` has not run, those of the kernel
+    included, the memory of `B` is as it was loaded. This also covers the time in which the kernel hands over to `B`. -/
+theorem B_untouched (hm : Loaded m) {k : Nat} (hk : ∀ i, i < k → ¬ Running .B (after i m)) (a : BitVec 64)
+    (ha : Dom.B.own a = true) : (after k m).mem a = m a := by
+  induction k with
+  | zero => exact ((bootRuns m hm).2.2.2 0 (Nat.zero_le _)).2.2 a (.inr (.inl ha))
+  | succ k ih =>
+    rcases Nat.lt_or_ge k BOOT_STEPS with x | x
+    · exact ((bootRuns m hm).2.2.2 (k + 1) x).2.2 a (.inr (.inl ha))
+    · rcases course hm k x with y | ⟨j, hj, ⟨_, _, _, _, _, _, hu⟩, _, _⟩
+      · rw [((y k x (Nat.le_refl _)).step hm x).2 a (not_mailbox (.inr (.inl ha))) (own_data (by decide) ha),
+          ih fun i hi => hk i (by omega)]
+      · exact absurd hu.isRunning (hk j (by omega))
 
 /-- **What the message is.** `B` starts only because `A` has called `SYS_IPC_SEND_MAC`, and the message is what `A` had in `a0`. -/
 theorem the_message (hm : Loaded m) {j : Nat} (h : BStarts j m) : ∃ i, i < j ∧ TrapState .A (after i m) ∧

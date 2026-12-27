@@ -1,7 +1,7 @@
 import PhysProofOS.Stage3Sv39Ipc
 
 /-!
-# PhysProofOS.IsolationDefs — what it means that the two programs cannot interfere
+# PhysProofOS.IsolationDefs — what is said about the two programs of the Stage-3 kernel
 
 Vocabulary for `PhysProofOS.Isolation`. The kernel is `bootStage3SuperoptRom`. The two programs are arbitrary: a program is
 whatever the four pages of its domain hold at reset (one page of code and one page of data for each of the two domains).

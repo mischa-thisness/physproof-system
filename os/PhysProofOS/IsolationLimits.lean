@@ -20,6 +20,8 @@ its statements are not empty and where the independence of the two programs ends
 * `mac_exact`, `mac_same_iff`, `mac_two_flips`, `tampered_message_accepted`: the tag is that of the message modulo `2^61 - 1`. If
   bits 0 and 61 of a message differ, the message with both flipped has the same tag, and the kernel confirms it.
 * `forged_text`: `A` too can make the kernel send `MMU_`. The text on the UART does not say which program caused it.
+
+Timing is not covered here either.
 -/
 
 namespace PhysProofOS.Isolation
@@ -340,7 +342,8 @@ theorem a_loops (m : BitVec 64 → BitVec 8) (h : Loaded m) (hw : readU32 m 0x80
 def sends0 : List (BitVec 32) := [encAddi 17#5 0#5 3#12, encEcall]
 /-- `A` sends 1. -/
 def sends1 : List (BitVec 32) := [encAddi 10#5 0#5 1#12, encAddi 17#5 0#5 3#12, encEcall]
-/-- `B` asks the kernel whether the tag fits the message with the bits 0 to 60 flipped, and stops with the answer in `a0`. -/
+/-- `B` asks the kernel whether the tag fits the message with the bits 0 to 60 flipped, and stops with the answer in `a0`. `B` never
+    gets the message itself: it gives a mask in `a0`, the kernel XORs it into the stored message and answers only yes or no. -/
 def asks : List (BitVec 32) :=
   [encAddi 10#5 0#5 0xFFF#12, encSrli 10#5 10#5 3#6, encAddi 17#5 0#5 4#12, encEcall, encEbreak]
 /-- `B` asks the same for the message with bits 0 and 61 flipped. -/

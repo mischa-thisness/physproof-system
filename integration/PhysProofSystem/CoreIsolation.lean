@@ -3,12 +3,13 @@ import PhysProofOS.IsolationLimits
 import PhysProofSoC.Core64Correct
 
 /-!
-# PhysProofSystem.CoreIsolation — the isolation of the two programs, on the processor
+# PhysProofSystem.CoreIsolation — what the two programs can and cannot do to each other, on the processor
 
 `PhysProofOS.Isolation` is about the ISA model. Here the same is said of the circuit `PhysProofSoC.Core64.core` that starts from
 reset with the kernel and two arbitrary programs in its memory.
 
-* Integrity holds in every clock cycle, not only between two instructions.
+* Integrity holds in every clock cycle, not only between two instructions. Only the statement about the mailbox
+  (`core_mailbox_stays`) is about the starts of instructions of the second program.
 * Confidentiality is about the states in which an instruction starts, and about the bytes sent to the UART.
 
 The model's side is `PhysProofOS.Isolation`. The circuit's side is `core_window`: one instruction changes the RAM at most once.
@@ -16,9 +17,11 @@ The model's side is `PhysProofOS.Isolation`. The circuit's side is `core_window`
 What this does not say:
 
 * **Time.** Nothing here says that the two runs in a confidentiality theorem take the same number of cycles. Instruction `n` can
-  start in different cycles, and a program that measures time is not covered.
+  start in different cycles. A program cannot read a clock, but what an observer outside sees of the timing is not covered.
+* The limits of `PhysProofOS.Isolation` hold here too: the first program can keep the second one from ever running, and the kernel
+  confirms some changed messages, because its tag covers the message only modulo `2^61 - 1` (`PhysProofOS.IsolationLimits`).
 * Registers of the circuit that no instruction can read, such as the outputs of the memory banks, are not compared.
-* The registers `x1` to `x31` are 0 at the start. A reset does not clear them.
+* The registers `x1` to `x31` and all memory outside the kernel image and the two programs are 0 at the start. A reset clears neither.
 -/
 
 namespace PhysProofSystem.CoreIsolation
@@ -183,7 +186,8 @@ theorem core_code (hm : Loaded m) (S : Schedule s m b) (c : Nat) {a : BitVec 64}
   exact (integrity m hm k).2.2.1 a ha
 
 /-- **The first program cannot change the second one.** Up to the start of any instruction `n` before which the kernel has not
-    switched to the second program, the memory of that program is as it was loaded, in every cycle. -/
+    switched to the second program, the memory of that program is as it was loaded, in every cycle. `core_B_untouched` covers the
+    time from the switch to the first instruction of that program. -/
 theorem core_integrity_B (hm : Loaded m) (S : Schedule s m b) {n : Nat}
     (hn : ∀ i, i ≤ n → (core.run (b i) s).reg (.csr .satp) ≠ SATP_DOMB) {c : Nat} (hc : c ≤ b n) {a : BitVec 64}
     (ha : Dom.B.own a = true) : ramByte (core.run c s) a = m a := by
@@ -219,8 +223,8 @@ def kernelCsr : Csr → Bool
   | .mstatus | .mtvec | .mepc | .mcause | .mtval | .pmpcfg0 | .pmpaddr _ | .satp => true
   | _ => false
 
-/-- Two circuits at the start of an instruction agree in phase, program counter, registers, mode, control registers and all
-    memory outside `hid`. -/
+/-- Two circuits at the start of an instruction agree in phase, program counter, registers, mode, the control registers in
+    `kernelCsr` and all memory outside `hid`. -/
 structure SameCore (hid : BitVec 64 → Bool) (s t : State R M) : Prop where
   phase : s.reg .phase = t.reg .phase
   pc    : s.reg .pc = t.reg .pc
@@ -294,6 +298,21 @@ theorem core_B_learns_only_the_message (hm : Loaded m) (hm' : Loaded m')
   have e := B_learns_only_the_message m m' hm hm' he j j' (bStarts S hj) (bStarts S' hj') hw k
   obtain ⟨x, x1, x2⟩ := e.uart
   exact ⟨sameCore (S.sync _) (S'.sync _) e, x, by rw [← S.sent, ← S.sent, x1], by rw [← S'.sent, ← S'.sent, x2]⟩
+
+/-- **The second program is as it was loaded until it runs**, in every cycle up to the start of its first instruction `j`. -/
+theorem core_B_untouched (hm : Loaded m) (S : Schedule s m b) {j : Nat} (hj : CoreBStarts s b j) {c : Nat} (hc : c ≤ b j)
+    {a : BitVec 64} (ha : Dom.B.own a = true) : ramByte (core.run c s) a = m a := by
+  obtain ⟨k, _, k2, h⟩ := S.every (i := 0) (by rw [S.zero]; exact Nat.zero_le _) hc
+  rw [h a (own_dram ha)]
+  exact B_untouched hm (fun i hi => (bStarts S hj).2 i (by omega)) a ha
+
+/-- **The mailbox stays as it is while the second program runs**: at the start of each of its instructions, the memory outside its
+    data page is as it was at the start of any earlier one. -/
+theorem core_mailbox_stays (hm : Loaded m) (S : Schedule s m b) {j k : Nat} (hjk : j ≤ k) (hj : CoreRunning .B (core.run (b j) s))
+    (hk : CoreRunning .B (core.run (b k) s)) {a : BitVec 64} (hd : inDram a = true) (ha : Dom.B.data a = false) :
+    ramByte (core.run (b k) s) a = ramByte (core.run (b j) s) a := by
+  rw [(S.sync k).rel.ram a hd, (S.sync j).rel.ram a hd]
+  exact mailbox_stays hm hjk ((running_iff (S.sync j) .B).mp hj) ((running_iff (S.sync k) .B).mp hk) a ha
 
 /-- There is a circuit in which the second program starts, so the theorems about it are not empty. -/
 theorem core_reaches_B : ∃ s m b j, Loaded m ∧ PoweredOn s m ∧ Schedule s m b ∧ CoreBStarts s b j := by

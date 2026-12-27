@@ -411,7 +411,8 @@ theorem stopped_stays (h : s.reg .phase = Phase.halted) (hr : Rel s st) :
   rw [idle_phase p1 p2 (by rw [h]; decide), hd, p4, pt, h]; rfl
 
 /-- **One step of the model.** From the same state, the processor does in at most 75 cycles what the model does, exceptions and
-    address translation included, and sends the same bytes. After `wfi` both stand still. -/
+    address translation included, and sends the same bytes. After `wfi` both stand still. In between, the RAM changes at most
+    once (`Once`). -/
 theorem core_window (h : Sync s st) :
     ∃ c, 1 ≤ c ∧ c ≤ 75 ∧ Sync (core.run c s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ++ sent c s ∧ Once c s := by
   cases hh : st.halted
@@ -432,7 +433,8 @@ theorem core_window (h : Sync s st) :
     exact ⟨1, Nat.le_refl _, by decide, ⟨x2, by rw [hh]; exact x1, fun x => (by rw [hh] at x; cases x), h.legal, h.pc⟩,
       by rw [sent, sent, x3]; exact (List.append_nil _).symm, Calm.zero.last⟩
 
-/-- **One step of the model**, without the contents of the RAM in between. -/
+/-- **One step of the model.** From the same state, the processor does in at most 75 cycles what the model does, exceptions and
+    address translation included, and sends the same bytes. After `wfi` both stand still. -/
 theorem core_step (h : Sync s st) :
     ∃ c, 1 ≤ c ∧ c ≤ 75 ∧ Sync (core.run c s) (stepStage3 st) ∧ (stepStage3 st).uartTx = st.uartTx ++ sent c s := by
   obtain ⟨c, c1, c2, c3, c4, _⟩ := core_window h
