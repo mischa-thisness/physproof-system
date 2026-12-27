@@ -1,4 +1,5 @@
 import PhysProofSoC.SocCore
+import PhysProofISA.Stage3Interrupts
 
 /-!
 # Traces of the Lean machine models for the lockstep test
@@ -8,6 +9,11 @@ the Lean models and prints one line per step. `scripts/lockstep/README.md` descr
 
 - `lean-isa` is `PhysProofISA.Stage3Isa.stepStage3`.
 - `lean-soc` is `PhysProofSoC.SocCore.rtlStep`, four clock cycles per line.
+
+`lake exe lockstep_trace lean-irq <programs> <lines>` does the same for `PhysProofISA.Stage3Irq.stepIrq`. The file `<lines>` has
+one line `<program> <digits>` for each program. Digit `i` is the value of the interrupt lines at the beginning of step `i`, and
+the number of digits is the number of steps. In place of the instruction word the trace has `irq` if the step takes an
+interrupt, `wake` if it ends a `wfi`, and `idle` if the machine goes on waiting.
 
 This is a test program. No theorem depends on it and no default target of the package builds it. Its
 output is as good as the Lean compiler; the theorems do not rely on compiled code.
@@ -22,6 +28,7 @@ open PhysProofISA.Rv64
 open PhysProofISA.Sv39Mmu
 open PhysProofISA.Stage3Isa
 open PhysProofSoC.SocCore
+open PhysProofISA.Stage3Irq
 
 namespace PhysProofSoC.LockstepTrace
 
@@ -126,6 +133,42 @@ structure Program where
   steps : Nat
   image : ByteArray
 
+/-- The changes of registers, memory, UART and CSRs in the step from `a` to `b`, the memory after it and the registers. -/
+def changes (name : String) (a b : Stage3State) (written : List (BitVec 64)) (image : ByteArray) (checkAll : Bool) :
+    IO (String × ByteArray × Array (BitVec 64)) := do
+  let mut image := image
+  let mut out := ""
+  if b.pc != a.pc + 4#64 then out := out ++ s!" pc={hex b.pc.toNat}"
+  if b.privMode != a.privMode then out := out ++ s!" priv={b.privMode.toNat}"
+  let regs := (Array.range 32).map fun i => readReg3 b (BitVec.ofNat 5 i)
+  for i in [1:32] do
+    let v := regs.getD i 0#64
+    if v != readReg3 a (BitVec.ofNat 5 i) then out := out ++ s!" x{i}={hex v.toNat}"
+  if checkAll then
+    for i in [0:dramBytes] do
+      let addr := DRAM_BASE + BitVec.ofNat 64 i
+      if b.mem addr != imageByte image addr && !written.contains (addr &&& ~~~7#64) then
+        throw <| IO.userError s!"{name}: unexpected write to {hex addr.toNat} at pc {hex a.pc.toNat}"
+  for addr in written.mergeSort (fun x y => x.toNat ≤ y.toNat) do
+    let v := readU64 b.mem addr
+    if v != readU64 a.mem addr then
+      out := out ++ s!" [{hex addr.toNat}]={hex v.toNat}"
+      image := writeBytes image addr v.toNat 8
+  for byte in b.uartTx.drop a.uartTx.length do out := out ++ s!" uart={hex byte.toNat}"
+  for ((name, old), (_, new)) in (archCsrs a).zip (archCsrs b) do
+    if new != old then out := out ++ s!" {name}={hex new.toNat}"
+  return (out, image, regs)
+
+/-- `b` with registers and memory taken from arrays. -/
+def rebuilt (b : Stage3State) (image : ByteArray) (regs : Array (BitVec 64)) : Stage3State :=
+  { b with regs := (fun r => regs.getD r.toNat 0#64), mem := imageByte image }
+
+/-- Address, word and mode of the instruction in the step from `a` to `b`, and the exception if there was one. -/
+def instructionText (a b : Stage3State) (word : BitVec 32) : String :=
+  let trap := tookTrap a b
+  s!"{hex a.pc.toNat} {if trap && fetchFailed a b then "-" else hexWord word} {a.privMode.toNat}" ++
+    if trap then s!" trap={b.mcause.toNat}:{hex b.mtval.toNat}" else ""
+
 def runProgram (m : Model) (p : Program) (checkAll : Bool) : IO String := do
   let mut image := p.image
   let mut s := m.init (let img := image; { mem := imageByte img })
@@ -136,37 +179,49 @@ def runProgram (m : Model) (p : Program) (checkAll : Bool) : IO String := do
     let s' := m.step s
     let b := m.arch s'
     let word := m.word s s'
-    let trap := tookTrap a b
-    let noWord := trap && fetchFailed a b
-    out := out ++ s!"{hex a.pc.toNat} {if noWord then "-" else hexWord word} {a.privMode.toNat}"
-    if trap then out := out ++ s!" trap={b.mcause.toNat}:{hex b.mtval.toNat}"
-    if b.pc != a.pc + 4#64 then out := out ++ s!" pc={hex b.pc.toNat}"
-    if b.privMode != a.privMode then out := out ++ s!" priv={b.privMode.toNat}"
-    let regs := (Array.range 32).map fun i => readReg3 b (BitVec.ofNat 5 i)
-    for i in [1:32] do
-      let v := regs.getD i 0#64
-      if v != readReg3 a (BitVec.ofNat 5 i) then out := out ++ s!" x{i}={hex v.toNat}"
-    let written := if noWord then [] else writtenDwords a word
-    if checkAll then
-      for i in [0:dramBytes] do
-        let addr := DRAM_BASE + BitVec.ofNat 64 i
-        if b.mem addr != imageByte image addr && !written.contains (addr &&& ~~~7#64) then
-          throw <| IO.userError s!"{p.name}: unexpected write to {hex addr.toNat} at pc {hex a.pc.toNat}"
-    for addr in written.mergeSort (fun x y => x.toNat ≤ y.toNat) do
-      let v := readU64 b.mem addr
-      if v != readU64 a.mem addr then
-        out := out ++ s!" [{hex addr.toNat}]={hex v.toNat}"
-        image := writeBytes image addr v.toNat 8
-    for byte in b.uartTx.drop a.uartTx.length do out := out ++ s!" uart={hex byte.toNat}"
-    for ((name, old), (_, new)) in (archCsrs a).zip (archCsrs b) do
-      if new != old then out := out ++ s!" {name}={hex new.toNat}"
-    out := out ++ "\n"
-    s := m.setArch s' { b with regs := (fun r => regs.getD r.toNat 0#64), mem := (let img := image; imageByte img) }
+    let written := if tookTrap a b && fetchFailed a b then [] else writtenDwords a word
+    let (text, image', regs) ← changes p.name a b written image checkAll
+    out := out ++ instructionText a b word ++ text ++ "\n"
+    image := image'
+    s := m.setArch s' (rebuilt b image regs)
     if b.halted then
       result := "halt"
       break
   let totals := (m.totals s).map fun (name, n) => s!" {name}={hex (n % 2 ^ 64)}"
   return out ++ s!"end {result}" ++ String.join totals ++ "\n"
+
+/-- The machine with interrupts. Step `i` sees the interrupt lines `lines[i]`. -/
+def runIrqProgram (p : Program) (lines : List Char) : IO String := do
+  let mut image := p.image
+  let mut m : IrqState := { base := (let img := image; { mem := imageByte img }) }
+  let mut out := s!"program {p.name}\n"
+  for c in lines do
+    let l := BitVec.ofNat 3 (c.toNat - '0'.toNat)
+    let a := m.base
+    let m' := stepIrq l m
+    let b := m'.base
+    if a.halted then
+      out := out ++ s!"{hex a.pc.toNat} {if b.halted then "idle" else "wake"} {a.privMode.toNat}"
+      if b.pc != a.pc then throw <| IO.userError s!"{p.name}: `wfi` changes the program counter"
+    let mut word := none
+    if !a.halted then
+      match m.taken l with
+      | some code => out := out ++ s!"{hex a.pc.toNat} irq {a.privMode.toNat} code={code.toNat}"
+      | none =>
+        word := some (leanIsa.word a a)
+        out := out ++ instructionText a b (leanIsa.word a a)
+    let written := match word with
+      | some w => if tookTrap a b && fetchFailed a b then [] else writtenDwords a w
+      | none => []
+    -- A step without an instruction does not go on to the next one.
+    let (text, image', regs) ← changes p.name (if a.halted then { a with pc := a.pc - 4#64 } else a) b written image false
+    out := out ++ text
+    if m'.mie != m.mie then out := out ++ s!" mie={hex m'.mie.toNat}"
+    if m'.soft != m.soft then out := out ++ s!" soft={hex m'.soft.toNat}"
+    out := out ++ s!" cycle={hex (readCsr3 b CSR_MCYCLE).toNat} instret={hex (readCsr3 b CSR_MINSTRET).toNat}\n"
+    image := image'
+    m := { m' with base := rebuilt b image regs }
+  return out ++ "end lines\n"
 
 /-! ### Programs -/
 
@@ -191,7 +246,8 @@ def parseLine (ps : Array Program) (line : String) : Except String (Array Progra
       addr := addr + 4
     return ps.pop.push { p with image }
 
-def run (m : Model) (label path : String) (checkEvery : Nat) : IO Unit := do
+/-- Runs `one` for every program in the file, with its number. -/
+def run (label path : String) (one : Program → Nat → IO String) : IO Unit := do
   let out ← IO.getStdout
   out.putStr s!"# lockstep trace 1 {label}\n"
   let file ← IO.FS.Handle.mk path .read
@@ -204,26 +260,40 @@ def run (m : Model) (label path : String) (checkEvery : Nat) : IO Unit := do
     let line := line.trimAsciiEnd.toString
     if line.startsWith "program " then
       for p in pending do
-        out.putStr (← runProgram m p (checkEvery != 0 && count % checkEvery == 0))
+        out.putStr (← one p count)
         count := count + 1
       pending := #[]
     match parseLine pending line with
     | .ok ps => pending := ps
     | .error e => throw <| IO.userError s!"{path}: {e}"
   for p in pending do
-    out.putStr (← runProgram m p (checkEvery != 0 && count % checkEvery == 0))
+    out.putStr (← one p count)
+
+def runModel (m : Model) (label path : String) (checkEvery : Nat) : IO Unit :=
+  run label path fun p count => runProgram m p (checkEvery != 0 && count % checkEvery == 0)
+
+def runIrqs (path linesPath : String) : IO Unit := do
+  let samples := (← IO.FS.lines linesPath).map (·.splitOn " ")
+  run "lean-irq" path fun p count => do
+    let some [name, digits] := samples[count]? | throw <| IO.userError s!"{linesPath}: nothing for {p.name}"
+    unless name == p.name do throw <| IO.userError s!"{linesPath}: {name} in place of {p.name}"
+    runIrqProgram p digits.toList
 
 end PhysProofSoC.LockstepTrace
 
 open PhysProofSoC.LockstepTrace in
 def main (args : List String) : IO UInt32 := do
-  let usage := "usage: lockstep_trace lean-isa|lean-soc <programs> [compare all memory in every n-th program]"
+  let usage := "usage: lockstep_trace lean-isa|lean-soc <programs> [compare all memory in every n-th program]\n\
+    \x20      lockstep_trace lean-irq <programs> <lines>"
+  if let ["lean-irq", path, lines] := args then
+    runIrqs path lines
+    return 0
   let some (model, path, every) := (match args with
     | [m, p] => some (m, p, 0)
     | [m, p, n] => n.toNat?.map (m, p, ·)
     | _ => none) | do IO.eprintln usage; return 2
   match model with
-  | "lean-isa" => run leanIsa model path every
-  | "lean-soc" => run leanSoc model path every
+  | "lean-isa" => runModel leanIsa model path every
+  | "lean-soc" => runModel leanSoc model path every
   | _ => do IO.eprintln usage; return 2
   return 0
