@@ -59,6 +59,7 @@ A new difference is a bug in one of the models or a new entry in `isa/DEVIATIONS
 - `rv64.py`: encoder, decoder and disassembler.
 - `compare.py`: reading of traces, the rules, the comparison.
 - `sail.py`: runs the simulator of the Sail model and converts its log.
+- `irq_sail.py`: the comparison of the ISA model with interrupts and the simulator ([below](#interrupts-irq_sailpy)).
 - `lockstep.py`: runs the models, minimises failing programs, checks the coverage.
 - `faults.py`: the faults for `lockstep.py faults`. In some of them the changed `soc-wasm` takes the place of a Lean
   model, to show that the test finds an error that `SocCore` and `soc-wasm` have in common, or one of `Stage3Isa`.
@@ -158,6 +159,27 @@ counters. A line of the log that it does not know is an error.
 and the simulator make different choices. The results of `pp.mac61`, `pp.zeroize` and the devices of the core are not checked here. Only the comparison
 with `soc-wasm` does that. [`isa/DEVIATIONS.md`](../../isa/DEVIATIONS.md#comparison-with-the-official-sail-model)
 lists what the comparison has shown.
+
+## Interrupts: `irq_sail.py`
+
+`lean-isa` and `lean-soc` have no interrupts. `PhysProofISA.Stage3Irq.stepIrq` puts them around `stepStage3`, and `irq_sail.py` compares it, step by
+step, with the same simulator. It is a separate program, and neither the CI run nor `check.py` starts it:
+
+```text
+(cd silicon && lake build lockstep_trace)
+python3 scripts/lockstep/irq_sail.py --sail PATH --seed 1 --programs 1000
+```
+
+The programs take all six interrupts from M-, S- and U-mode, with direct and vectored `mtvec`, one at a time and together, wait with `wfi`,
+and write `mie`, `mip`, `mideleg`, `sie` and `sip`. The simulator has a CLINT and an interrupt generator, which the programs use to
+drive the lines. `stepIrq` has the lines as an input, so it gets their values from the log of the simulator, and its program has a `nop` in the place of
+each store to a device. The start of the file says what is compared and how the simulator is configured. The run
+fails if one of the events in `REQUIRED` did not occur.
+
+For this, `lockstep_trace lean-irq-sail` reads one more line in a program, `lines <digits>`: for each step one digit with the values of the
+lines, software = 1, timer = 2, external = 4. A step is an instruction, a trap, an interrupt, a step of waiting or the end of `wfi`. The trace has no
+instruction words. It has `irq=<code>` if an interrupt is taken, `halted=1` if the machine waits after the step, `mie`, and the
+three bits of `mip` that software writes.
 
 ## Adding another reference
 
