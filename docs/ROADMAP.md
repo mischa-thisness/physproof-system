@@ -9,16 +9,16 @@ The weakest point is not a proof but what the proofs are about: a hand-written I
 Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.py run --sail PATH` compares `stepStage3` and `SocCore` with the simulator of the official Sail model, as the council decision `CNL-20261209-2612` asked. Every difference it finds is listed in [`isa/DEVIATIONS.md`](../isa/DEVIATIONS.md).
 
 - **Done so far:** jumps to addresses that are not a multiple of 4 (005b), CSRs that do not exist (part of 008), reserved bits of page-table entries and of `pmpcfg` (002 to 004), reserved `fence` words (006), illegal values in CSRs (017), the interrupt bits and `MPRV` in traps and returns (026), the memory and trap bits of `mstatus` (007), `mscratch` and `FIOM` (008), the whole M extension (013), the S-mode CSRs and `sret` (014), a trap with `mtvec = 0` (016), the counters (018), and `mtval` of misaligned accesses (024). The older walker keeps its difference on purpose; the vault theorem now also holds for a strict translation with `A`, `D` and `MXR` (023).
-- **Next:** no entry has the status `open` any more. What is left are things the model leaves out on purpose: interrupts (015), delegated traps, a TLB (step 4), and the smaller machine `stepSecure`, which is not compared with the simulator itself (020). Interrupts and delegation are worth adding when a kernel image uses them.
+- **Next:** no entry has the status `open` any more. What is left are things the model leaves out on purpose: interrupts in `stepStage3` (015; `stepIrq` has them, with the limits in 028 to 031), delegated traps, a TLB (step 4), and the smaller machine `stepSecure`, which is not compared with the simulator itself (020). Interrupts and delegation are worth adding when a kernel image uses them.
 - **CI (done on 2026-12-24):** the job `compare-with-sail` in `ci-silicon.yml` downloads a pinned release of the simulator (3.2 MB) and runs the comparison, so a new difference fails a pull request.
 - **Cost:** local CPU, about a minute per run. A change of `stepStage3` means that the kernel proofs have to be rebuilt.
 
 ## 2. Isolation of the two domains on the machine
 
-`two_domain_ipc_isolation` is about an abstract scheduler with two separate memories. No theorem says that Domain A cannot change or read Domain B on the RV64 model under Sv39.
+**Done for the shortened Stage-3 image** (`os/PhysProofOS/Isolation*.lean`, and `CoreIsolation.lean` for the circuit): for any two programs and any number of instructions, neither changes the memory of the other one or of the kernel except the mailbox, and Domain B learns only one 64-bit message about Domain A. `IsolationLimits.lean` has runs that show what remains possible.
 
-- **Work:** first let the boot code write every entry of both page tables. It clears one unused entry of Domain B now, so after a reset that keeps the RAM an old entry can still map a page of Domain A. Then prove which tag `SYS_IPC_SEND_MAC` writes and which verdict `SYS_IPC_VERIFY_MAC` returns; the present theorems only say that there is one. Then prove integrity (no U-mode run of A changes B's pages), then confidentiality. Move the Stage-3 lemmas on low-equivalent states from `silicon/` to `isa/`, and build on `translateStage3_ok_bytewise`.
-- **Done when:** these theorems hold for every U-mode program and any number of steps, and a page table that maps one page of B into A refutes the statement.
+- **Still open:** let the boot code write every entry of both page tables. It clears one unused entry of Domain B now, so after a reset that keeps the RAM an old entry can still map a page of Domain A. The isolation theorems therefore assume that all memory outside the kernel image and the two programs is 0 at the start. Then the same theorems for the core with interrupts (`Core64Irq.lean`), for a kernel that uses them.
+- **Done when:** the theorems need no assumption about the memory after a reset, and hold on `stepIrq` for a kernel that switches programs by timer.
 
 ## 3. One kernel image with compiled Rust
 
@@ -55,7 +55,7 @@ Trained controllers already ship as RV64 payloads, with closed-loop theorems abo
 3. **Keys:** load them through pins, only if a tapeout is planned. They are constants now.
 4. **Netlist:** compare the SKY130 netlist with the RTL, not only a generic synthesis.
 5. **Layout sweep:** clock, synthesis strategy and density with LibreLane.
-6. **Extend the RV64IM core.** `Core64.lean` is a processor with printed Verilog and a proof that it follows `stepStage3`, with CSRs, exceptions, three modes, PMP and Sv39. The Stage-3 kernel boots on it (`CoreBoot.lean`). Next steps: interrupts, which the ISA model needs first; a run on an FPGA; a printer with a proof. The core with the vault and `custom-0` (`SocCore`) still exists only as a Lean model.
+6. **Extend the RV64IM core.** `Core64.lean` is a processor with printed Verilog and a proof that it follows `stepStage3`, with CSRs, exceptions, three modes, PMP and Sv39. The Stage-3 kernel boots on it (`CoreBoot.lean`). `Core64Irq.lean` puts timer, software and external interrupts around it, with a proof against `stepIrq`, and `Core64Clint.lean` a timer that programs can set. Next steps: Verilog of the layer with the timer; a kernel that uses the timer; a run on an FPGA; a printer with a proof. The core with the vault and `custom-0` (`SocCore`) still exists only as a Lean model.
 7. **A verified printer:** give the printed subset of Verilog a meaning in Lean and prove that `Module.verilog` keeps it. Now only `core_lockstep.py` tests the printer.
 
 ## 8. Refine the official model

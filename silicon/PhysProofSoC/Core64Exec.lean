@@ -124,8 +124,8 @@ theorem Result.of_walks {st1 st' : Stage3State} (e : bumpDataWalk st = st1) (h :
     Result s st st' .quick := by
   have hu : st1.uartTx = st.uartTx := by rw [← e]; unfold bumpDataWalk; split <;> rfl
   have hh : st1.halted = st.halted := by rw [← e]; unfold bumpDataWalk; split <;> rfl
-  obtain ⟨k, hk, ht, o⟩ := h
-  refine ⟨k, hk, ht, ?_⟩
+  obtain ⟨k, hk, ht, hm, o, hw⟩ := h
+  refine ⟨k, hk, ht, hm, ?_, hw⟩
   cases o with
   | went h hp => exact .went ⟨h.exec, h.phase, h.rel, by rw [h.sent, hu]⟩ hp
   | loaded a b c d r u p => exact .loaded a b c d r (u.trans hu) p
