@@ -1044,8 +1044,10 @@ import PhysProofOS.SuperoptEquiv
 
 Generated deterministically by `os/scripts/rv64_superopt_search.py` (zero LLM, zero external
 SMT solver in the Lean kernel). Every synthesized RV64I kernel is proved against the live
-`rustc 1.100.0` machine-word definitions in `PhysProofOS.RustcValidation` under the strengthened
-C-ABI frame-preserving & constant-time template `PhysProofOS.SuperoptEquiv.LeafFuncAbiCtEquiv`:
+`rustc 1.100.0` machine-word definitions in `PhysProofOS.RustcValidation` under the C-ABI
+frame-preserving & constant-time template `PhysProofOS.SuperoptEquiv.LeafFuncAbiCtEquiv`. The trace
+part of this older template assumes `pmpcfg0 = 0`, so for the four kernels of this file nothing is stated
+about traces once the PMP is locked (`LeafFuncSysCtEquiv` covers that for other kernels):
 
 | Target Routine | `rustc 1.100.0` | Synthesized | Compression | Branches | CT & C-ABI Frame |
 | :--- | ---: | ---: | ---: | ---: | :---: |
@@ -1603,9 +1605,10 @@ theorem mutant_napot_clobber_s1_rejected :
 /-- **Headline Bundle (`superopt_certs_headline_bundle`):**
     Combines all 4 newly synthesized pure-RV64I constant-time, C-ABI frame-preserving
     superoptimization certificates against live `rustc 1.100.0` binaries (`encode_pmp_napot_4k` 6→5,
-    `syscall_authorized` 12→5, `syscall_required_cap` 9→7, `stage1_pmpcfg0_is_wx_locked` 25→12;
-    together with `sv39_pte_is_valid_leaf` 12→6: `64 → 35` insns, `-45.3%` total size reduction),
-    plus 3 kernel-verified rejected mutants (wrong shift, dropped bounds check, callee-saved `s1` clobber). -/
+    `syscall_authorized` 12→5, `syscall_required_cap` 9→7, `stage1_pmpcfg0_is_wx_locked` 25→12),
+    plus 3 kernel-verified rejected mutants (wrong shift, dropped bounds check, callee-saved `s1` clobber).
+    The statement contains no instruction counts, and for constant time only the static check
+    `checkBlockCtOk`. `sv39_pte_is_valid_leaf` (12→6) is not part of it: see `SuperoptEquiv`. -/
 theorem superopt_certs_headline_bundle :
     LeafFuncEquiv rv64_encode_pmp_napot_4k_words opt_encode_pmp_napot_4k_words 12 8 10#5
       (fun regs => regs 1#5 = RustcValidation.RET_ADDR) ∧
