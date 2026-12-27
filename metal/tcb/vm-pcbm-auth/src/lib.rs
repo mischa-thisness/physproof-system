@@ -7,6 +7,8 @@
 //! pinning `ENGINE_ATTEST_PUBKEY` over the domain-separated transcript
 //! `PCA1_ED25519_DOMAIN || pca1_hdr[..16] || raw_pcbm` (binding `magic`, `version`,
 //! `flags`, and `key_id`).
+//!
+//! The MAC is a one-time MAC: use a [`WcP61Key`] for one bundle only.
 
 use vm_pcbm_format::{PCBM_HEADER_SIZE, PcbmBundle, PcbmError, PcbmHeader};
 
@@ -29,6 +31,10 @@ pub const ENGINE_ATTEST_PUBKEY: [u8; 32] = [
     0xa1, 0xa0, 0x7c, 0xc1, 0xc3, 0xd6, 0x66, 0x80, 0x60, 0xf9, 0x08, 0x71, 0xb3, 0xec, 0x43, 0x13,
 ];
 
+/// One-time key. The tag is `H_k1(bundle, header) + k2` and nothing in it differs from message to
+/// message, so tags for different bundles under one key give away `k1` and `k2`, and whoever has
+/// them can authenticate any bundle. Take a fresh random key for every bundle. The crate does not
+/// notice a key that is used twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WcP61Key {
     pub key_id: u64,
@@ -188,6 +194,7 @@ pub fn encode_ed25519_transcript_into(
     Ok(required)
 }
 
+/// Computes the trailer for `pcbm`. Use each `key` for one bundle only, see [`WcP61Key`].
 pub const fn build_wc61_trailer(pcbm: &[u8], flags: u16, key: &WcP61Key) -> [u8; PCA1_BASE_LEN] {
     let mut out = [0u8; PCA1_BASE_LEN];
     let meta = build_pca1_header(flags, key.key_id);
@@ -198,6 +205,7 @@ pub const fn build_wc61_trailer(pcbm: &[u8], flags: u16, key: &WcP61Key) -> [u8;
     out
 }
 
+/// Appends the trailer to `pcbm`. Use each `key` for one bundle only, see [`WcP61Key`].
 pub fn encode_wc61_envelope_into(pcbm: &[u8], key: &WcP61Key, out: &mut [u8]) -> Result<usize, PcbmAuthError> {
     if !key.is_valid() { return Err(PcbmAuthError::InvalidKey); }
     PcbmBundle::parse(pcbm)?;
@@ -208,6 +216,7 @@ pub fn encode_wc61_envelope_into(pcbm: &[u8], key: &WcP61Key, out: &mut [u8]) ->
     Ok(required)
 }
 
+/// Appends the MAC trailer and the signature. Use each `key` for one bundle only, see [`WcP61Key`].
 pub fn encode_dual_envelope_into(
     pcbm: &[u8], key: &WcP61Key, ed25519_pubkey: &[u8; 32], ed25519_sig: &[u8; 64], out: &mut [u8],
 ) -> Result<usize, PcbmAuthError> {

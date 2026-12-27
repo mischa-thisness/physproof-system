@@ -595,6 +595,7 @@ def basic_programs() -> list[Program]:
 
     programs.append(machine_program("end-of-dram", across(DRAM + DRAM_SIZE)))
     programs.append(machine_program("start-of-dram", across(DRAM)))
+    programs[-1].steps = 600  # nearly all of its accesses trap, so 400 steps are not enough
 
     def address_space_end(b: Builder) -> None:
         b.li(20, MASK64)

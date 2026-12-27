@@ -1,8 +1,12 @@
 //! High-throughput parallel `U3` scale-up fuzzing & verification harness for Verified Metal:
 //! 1. Parallel `metal-smt` (`QF_ABV` + dual slice/binary `stage0-lrat-check`) differential fuzzing
 //!    with 1:1 SMT-LIB2 export for parallel `Z3 5.5.0` oracle cross-checking (target: `100,000` formulas).
-//! 2. Parallel `1,000,000` fast 3-ISA (`RV64IM` + `AArch64` + `x86_64`) structural/bitvec
-//!    CDCL + `stage0-lrat-check` + Stage-0 VCG + `VMP1` equivalence checks.
+//! 2. Parallel `1,000,000` load rounds. Each one encodes and decodes one instruction form of
+//!    `RV64IM`, `AArch64`, or `x86_64`, and separately refutes one of at most 256 fixed
+//!    propositional formulas with CDCL + `stage0-lrat-check`. The formula says nothing about the
+//!    instruction or the ISA: this is a stress test of the solver and the LRAT checker, not an
+//!    equivalence check between ISAs. Every 1,000th round replays the Stage-0 VCG + `VMP1` gate
+//!    on the same fixed bundle.
 //! 3. `100,000` Interleaved BBC Active $L^*$ conformance walks across `VirtIO-Net`, `VirtIO-Blk`,
 //!    `NVMe`, and `SMMUv3`/`VT-d` + `4/4` buggy device mutant kills.
 
@@ -575,7 +579,8 @@ fn gen_and_solve_qf_abv(
     }
 }
 
-/// Fast genuine 3-ISA structural/bitvec CDCL + `stage0-lrat-check` + Stage-0 VCG equivalence check.
+/// Round trips of one instruction form, unrelated small CDCL + `stage0-lrat-check` refutations,
+/// and Stage-0 VCG replays of one fixed bundle. Proves nothing about the ISA.
 fn run_isa_structural_batch(
     isa_id: usize, // 0=RV64IM, 1=AArch64, 2=x86_64
     count: usize,
@@ -607,7 +612,7 @@ fn run_isa_structural_batch(
     let mut forged_buf = [0u8; 96];
 
     for iter in 0..count {
-        // 1. Real ISA instruction encode/decode equivalence check on randomized operands
+        // 1. Encode/decode round trip of one instruction form with random operands
         match isa_id {
             0 => {
                 let rd = 1 + (rng.range(31) as u8);
@@ -642,9 +647,9 @@ fn run_isa_structural_batch(
             }
         }
 
-        // 2. Real 2WL CDCL bitvec/structural obligation refutation + stage0-lrat-check!
-        //    Encodes a randomized 4-bit capability containment / equivalence contradiction (UNSAT)
-        //    with variable polarity flips so CDCL performs genuine unit propagation & resolution!
+        // 2. CDCL refutation + stage0-lrat-check of an implication chain over 6 variables. Signs
+        //    (64 patterns) and one extra clause (4 choices) vary, so there are at most 256
+        //    formulas, the same for every ISA. Unit propagation alone refutes each of them.
         let mut solver = CdclSolver::new();
         let n_vars = 6usize;
         solver.ensure_vars(n_vars);
@@ -652,7 +657,7 @@ fn run_isa_structural_batch(
         let lit = |v: i32| -> i32 {
             if ((flip >> (v - 1)) & 1) != 0 { -v } else { v }
         };
-        // Randomized unsatisfiable Horn/implication chain:
+        // Unsatisfiable implication chain:
         // l1, (~l1 | l2), (~l2 | l3), (~l3 | l4), (~l4 | l5), (~l5 | l6), (~l6 | ~l1)
         solver.add_clause_dimacs(&[lit(1)]);
         solver.add_clause_dimacs(&[-lit(1), lit(2)]);
@@ -883,7 +888,7 @@ fn main() {
     let smt_elapsed_s = t_smt.elapsed().as_secs_f64();
 
     // =========================================================================
-    // Stage 2: Parallel 1,000,000 3-ISA structural/bitvec CDCL+LRAT+VCG checks
+    // Stage 2: Parallel 1,000,000 instruction round trips + small CDCL+LRAT refutations
     // =========================================================================
     let t_isa = Instant::now();
     let per_isa = [

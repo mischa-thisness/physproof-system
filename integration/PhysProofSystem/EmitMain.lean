@@ -18,7 +18,7 @@ Emits:
 2. `build/roms_manifest.json` — Exact 32-bit machine words for all 10 verified ROMs directly
    from Lean (`bootBaselineRom`..`bootStage3SuperoptRom`, `socTileSelfTestRom`, `custom0SelfTestRom`).
 3. `build/ledger.json` — Compile-time `SiliconScopeLedger` (`v01Ledger`) and the
-   unified 18-edge Theory <-> OS <-> Silicon chain (`theoremToSiliconChain`).
+   unified 19-edge Theory <-> OS <-> Silicon chain (`theoremToSiliconChain`).
 -/
 
 open PhysProofSoC.RtlIr
@@ -235,8 +235,13 @@ endmodule
 
 // =============================================================================
 // PhysProof-SoC v0.1 — Compact Tiny Tapeout Tile Wrapper (SKY130 / IHP SG13G2)
-// Exposes verified pp_vault_gate + 4x pp_pmp_lock_byte + shift-loaded pp_mac61_unit
-// over the standard Tiny Tapeout 8-bit ui_in / uo_out / uio interface.
+// Exposes pp_vault_gate + one pp_pmp_lock_byte + pp_mac61_unit over the standard
+// Tiny Tapeout 8-bit ui_in / uo_out / uio interface.
+// - All uio pins are inputs (uio_oe = 0). The vault read data drives uio_out only,
+//   so it reaches no pin: the gating of the read data cannot be seen on the chip.
+//   The control signals in_vault, vault_ce, vault_we and vault_zeroize_en can (uo_out).
+// - Only the MAC message is shift-loaded. The keys k1 and k2 keep their reset
+//   values 7 and 13, and the expected tag is the constant 307.
 // =============================================================================
 module tt_um_physproof_guard (
     input  wire [7:0] ui_in,

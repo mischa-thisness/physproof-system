@@ -3996,6 +3996,11 @@ def emit_cegis_system_sim_ledger(
     import system_sim_ledger as sim_mod  # type: ignore[import-not-found]
 
     ledger = sim_mod.seed_ledger_from_cegis_results(results, policy_model=policy_model)
+    # No model runs here: the programs come from the fixed candidate lists in this file
+    for problem in ledger.problems:
+        for attempt in problem["attempts"]:
+            attempt["policy_model"] = None
+            attempt["candidate_source"] = "fixed candidate list"
     sha = ledger.save(out_path)
     return {
         "schema": sim_mod.SCHEMA_SYSTEM_SIM,
@@ -4031,7 +4036,7 @@ def main() -> int:
     ap.add_argument(
         "--policy-model",
         default="Gemini Neon (High)",
-        help="Validated >= Neon policy model for SystemSIM provenance",
+        help="Model policy (>= Neon) named in the header of the SystemSIM ledger; no model proposes the programs",
     )
     args = ap.parse_args()
 
@@ -4141,7 +4146,7 @@ def main() -> int:
         print(
             f"[sim-ledger] Wrote {args.sim_ledger} "
             f"(sha256={sim_info['sim_ledger_sha256'][:16]}..., "
-            f"model={sim_info['policy_model']}, problems={sim_info['problem_count']})"
+            f"model policy={sim_info['policy_model']}, no model ran, problems={sim_info['problem_count']})"
         )
 
     return 0

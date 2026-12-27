@@ -1,7 +1,10 @@
 //! Hermetic single-threaded WebAssembly (`wasm32-unknown-unknown`) Lean 4 independent kernel
 //! wrapping upstream `nanoda_lib 0.4.33` (`rev 7aa17cf6d5aca6a298db935f5a317076db2d1e25`),
-//! matching `physproof-live/crates/physproof-kernel` (`kernel.wasm`) for deterministic CI 3-axis
-//! gating (raw NDJSON size, peak 1T Wasm linear memory, and single-threaded verify time).
+//! for the 3-axis CI gate (raw NDJSON size, peak 1T Wasm linear memory, and single-threaded verify time).
+//!
+//! This is not the `kernel.wasm` of the site. That one, `physproof-live/crates/physproof-kernel`, wraps the same
+//! `nanoda_lib` and does more work: it checks the file before parsing, checks the types of the axioms and collects the
+//! axioms below the target. A closure just under a limit here can be over it there.
 
 use nanoda_lib::env::{Declar, EnvLimit};
 use nanoda_lib::parser::parse_export_file;

@@ -129,7 +129,9 @@ private def natToHex (n : Nat) : String :=
 private def fmtWidth (w : Nat) : String :=
   if w <= 1 then "" else s!"[{w - 1}:0] "
 
-/-- Pretty-print an `RtlExpr` into clean, strictly parenthesized Verilog-2005 syntax. -/
+/-- Pretty-print an `RtlExpr` into clean, strictly parenthesized Verilog-2005 syntax.
+    Verilog-2005 allows a part-select on a name only. A slice of any other expression is printed as a
+    shift and a mask, as in `evalExpr`. The 128-bit mask keeps a carry out of the operands. -/
 def emitExpr : RtlExpr → String
   | .wire name     => name
   | .const w v     => s!"{w}'h{natToHex v}"
@@ -149,11 +151,13 @@ def emitExpr : RtlExpr → String
   | .slice (.wire name) hi lo =>
     if hi == lo then s!"{name}[{lo}]"
     else s!"{name}[{hi}:{lo}]"
-  | .slice a hi lo =>
-    if hi == lo then s!"({emitExpr a})[{lo}]"
-    else s!"({emitExpr a})[{hi}:{lo}]"
+  | .slice a hi lo => s!"(({emitExpr a} >> {lo}) & 128'h{natToHex (2 ^ (hi - lo + 1) - 1)})"
   | .zext pad a    => s!"\{{pad}'d0, {emitExpr a}}"
   | .mux c t f     => s!"({emitExpr c} ? {emitExpr t} : {emitExpr f})"
+
+#guard emitExpr (.slice (.wire "a") 7 4) == "a[7:4]"
+#guard emitExpr (.slice (.add (.wire "a") (.wire "b")) 7 4) == "(((a + b) >> 4) & 128'hF)"
+#guard emitExpr (.slice (.add (.wire "a") (.wire "b")) 8 8) == "(((a + b) >> 8) & 128'h1)"
 
 /-- Emit a complete Verilog-2005 module from an `RtlModule`. -/
 def emitVerilogModule (m : RtlModule) : String :=
@@ -231,7 +235,7 @@ def pmpVaultGateModule : RtlModule :=
       ]
   }
 
-/-- Hardware 4-Entry `L=1` Immutable PMP Config Latch (`pp_pmp_lock_byte`).
+/-- Next-state logic of one `L=1` immutable PMP config byte (`pp_pmp_lock_byte`).
     Once `old_cfg[7] == 1`, hardware unconditionally preserves `old_cfg` until reset. -/
 def pmpLockByteModule : RtlModule :=
   { name := "pp_pmp_lock_byte"
@@ -699,8 +703,10 @@ theorem ir_ct_mul_ctrl_fixed_latency_schedule (env : String → BitVec 128) :
 
 /-- **IR `SOC-015` `Q4.11` Systolic MAC Constant-Time Operand-Independence Theorem**:
     For ANY two environments `env1`, `env2` agreeing on `(rst_n, op_valid, cycle_cnt)` and
-    carrying arbitrary secret neural weights/activations `(w_q411, x_q411, acc_in)`, EVERY timing
-    wire (`mac_busy`, `mac_stall`, `mac_done`, `early_exit_en = 0`, `next_cycle_cnt`) is bit-identical. -/
+    carrying arbitrary secret data `(prod_in, acc_in)`, EVERY timing wire (`mac_busy`, `mac_stall`,
+    `mac_done`, `early_exit_en = 0`, `next_cycle_cnt`) of `pp_q411_mac_ctrl` is bit-identical. The
+    weight and the activation are inputs of the separate multiplier `q411Mul16Module`, which has no
+    timing wires; only their product `prod_in` enters this module. -/
 theorem ir_q411_mac_tile_ct_operand_independent (env1 env2 : String → BitVec 128)
     (hRst   : env1 "rst_n"     = env2 "rst_n")
     (hValid : env1 "op_valid"  = env2 "op_valid")

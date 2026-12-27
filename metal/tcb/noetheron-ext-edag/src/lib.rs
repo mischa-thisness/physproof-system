@@ -44,6 +44,9 @@ pub enum EdagError {
     HeaderCrcMismatch,
     TrailingBytes,
     InvalidEpistemicClass(u16),
+    InvalidCausalStatus(u8),
+    UnknownFlags(u8),
+    InvalidBranchDisposition(u8),
     DimensionMismatch,
     VacuousDimensionlessRejected,
     ZeroAnalogSystematicRejected,
@@ -55,6 +58,8 @@ pub enum EdagError {
     ArbBallNotStrictlyPositive,
     InvalidSaviFactor { channel: u8 },
     SaviThresholdNotMet,
+    /// Denominator zero, or a Class A threshold of at most 1, which needs no evidence.
+    InvalidSaviThreshold,
     Overflow,
     TooManyChannels,
     TooManyAncestors,
@@ -141,7 +146,8 @@ pub fn rat_ge(a_num: u128, a_den: u128, b_num: u128, b_den: u128) -> Result<bool
 ///   - `13`:     `num_channels` (`1..=16`)
 ///   - `14..16`: `adc_bit_depth` (`> 0`)
 ///   - `16..24`: `analog_systematic_half_width` (`u64`, `> 0`)
-///   - `24..32`: `savi_threshold_num` (`u64`)
+///   - `24..32`: `savi_threshold_num` (`u64`, greater than the denominator in Class A). The issuer
+///     picks the threshold. Compare the wealth in the receipt with your own.
 ///   - `32..40`: `savi_threshold_den` (`u64`, `> 0`)
 ///   - `40..48`: `arb_mid` (`i64`)
 ///   - `48..52`: `header_crc32` (`crc32_ieee(&bytes[0..48])`)
@@ -172,6 +178,15 @@ pub fn verify_edag_slice(bytes: &[u8]) -> Result<EdagReceipt, EdagError> {
     let causal_status = cur.read_u8().map_err(|_| EdagError::Truncated)?;
     let flags = cur.read_u8().map_err(|_| EdagError::Truncated)?;
     let branch_disposition = cur.read_u8().map_err(|_| EdagError::Truncated)?;
+    if !(CAUSAL_RETROSPECTIVE_CANONICAL..=CAUSAL_UNREGISTERED_EXPLORATORY).contains(&causal_status) {
+        return Err(EdagError::InvalidCausalStatus(causal_status));
+    }
+    if (flags & !0b11) != 0 {
+        return Err(EdagError::UnknownFlags(flags));
+    }
+    if branch_disposition > BRANCH_QUARANTINED_TENSION {
+        return Err(EdagError::InvalidBranchDisposition(branch_disposition));
+    }
     let num_channels = cur.read_u8().map_err(|_| EdagError::Truncated)?;
     let adc_bit_depth = cur.read_u16_le().map_err(|_| EdagError::Truncated)?;
     let analog_sys = cur.read_u64_le().map_err(|_| EdagError::Truncated)?;
@@ -181,6 +196,12 @@ pub fn verify_edag_slice(bytes: &[u8]) -> Result<EdagReceipt, EdagError> {
     let header_crc = cur.read_u32_le().map_err(|_| EdagError::Truncated)?;
     if crc32_ieee(&bytes[0..48]) != header_crc {
         return Err(EdagError::HeaderCrcMismatch);
+    }
+
+    if savi_thresh_den == 0
+        || (epistemic_class == CLASS_A_GREEN && savi_thresh_num <= savi_thresh_den)
+    {
+        return Err(EdagError::InvalidSaviThreshold);
     }
 
     // ApparatusModel pre-ADC systematic & ADC non-degeneracy checks

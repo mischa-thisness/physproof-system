@@ -146,7 +146,7 @@ Most formal verification projects stop at an abstract C/Rust model, assume the C
 <!-- oled-neon:showcase:start -->
 ## Live Observatory Showcase
 
-> Inspect every verified ROM, trigger live adversarial faults (Vault read, PMP lock bypass, W^X data exec, forged `ECALL` capability, cross-domain Sv39/MAC tamper), step the cycle-accurate 240Hz `soc.wasm` logic analyzer, run live `#soc` bare-metal `metal-smt`/`metal-trace`/`stage0_lrat` Wasm proofs, zoom the 5,692-cell SKY130A die (`1×`–`16×`), trace the 18-edge Theory↔Silicon chain, and re-check all proof closures of this repository and `PhysProof` in browser WebAssembly via `nanoda_lib 0.4.33` at [**`https://physproof.thisness.us/#os`**](https://physproof.thisness.us/#os) and [**`https://physproof.thisness.us/#soc`**](https://physproof.thisness.us/#soc).
+> Inspect every verified ROM, trigger live adversarial faults (Vault read, PMP lock bypass, W^X data exec, forged `ECALL` capability, cross-domain Sv39/MAC tamper), step the cycle-accurate 240Hz `soc.wasm` logic analyzer, run live `#soc` bare-metal `metal-smt`/`metal-trace`/`stage0_lrat` Wasm proofs, zoom the 5,692-cell SKY130A die (`1×`–`16×`), trace the 19-edge Theory↔Silicon chain, and re-check all proof closures of this repository and `PhysProof` in browser WebAssembly via `nanoda_lib 0.4.33` at [**`https://physproof.thisness.us/#os`**](https://physproof.thisness.us/#os) and [**`https://physproof.thisness.us/#soc`**](https://physproof.thisness.us/#soc).
 
 <p align="center">
   <a href="https://physproof.thisness.us/#os">
@@ -504,9 +504,9 @@ Every closure is deterministically exported from `isa/`, `os/`, `silicon/`, or `
 | `cmos0_landauer_sky130` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Cmos0.cmos0_landauer_slice_sky130_300k` |
 | `soc_lrat0_stage0_cic0` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Lrat0.lrat0_stage0_cic0_headline_bundle` |
 | `stage0_lrat_rv64_cic0` | `os` (`CIC_0 {}`) | `PhysProofOS.Stage0LratValidation.stage0_lrat_rv64_validation_cic0_bundle` |
-| `soc_q411_mac_tile_cic0` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Q411MacTile.q411_mac_tile_cic0_headline_bundle` |
-| `leanos_pcc_wire_gate_cic0` | `os` (`CIC_0 {}`) | `PhysProofOS.PccWireGate0.pcc_wire_gate_cic0_headline_bundle` |
-| `leanos_q411_pcbm_compiler_cic0` | `os` (`CIC_0 {}`) | `PhysProofOS.Q411PcbmCompiler0.q411_pcbm_compiler_cic0_headline_bundle` |
+| `soc_q411_mac_tile_cic0` | `silicon` (`CIC_0 {}`) | `PhysProofSoC.Q411MacTile.soc015_q411_mac_tile_headline_bundle` |
+| `leanos_pcc_wire_gate_cic0` | `os` (`CIC_0 {}`) | `PhysProofOS.PccWireGate0.pcc_wire_gate0_headline_bundle` |
+| `leanos_q411_pcbm_compiler_cic0` | `os` (`CIC_0 {}`) | `PhysProofOS.Q411PcbmCompiler0.q411_pcbm_compiler0_headline_bundle` |
 | `leanos_p61_prime` | `isa` | `PhysProofISA.ItsCrypto.p61_prime` |
 | `leanos_wc_mac61` | `isa` | `PhysProofISA.ItsCrypto.wcMac61_universal_unique_key` |
 | `leanos_wc_poly_bound` | `isa` | `PhysProofISA.ItsCrypto.wcPolyMac61_forgery_keys_le` |
@@ -675,7 +675,7 @@ python3 scripts/export_proofs.py --out-dir build/proofs
 | [`.github/workflows/ci-os.yml`](.github/workflows/ci-os.yml) | `isa/**`, `os/**`, `os-aeneas/**`, `lean-toolchain` | 5-pkg `lean-toolchain` parity · zero-Mathlib core manifest & `check_trust_surface.py` · axiom audit and kernel replay of every `isa/` and `os/` module (`proof_gate.py`), forged-proof tests · `run_epistemic_sweep.py` · `cargo test` · live `rustc 1.100.0` RV64GC parity (`12/12`) · `12`-ROM QEMU `virt` boot (incl. `SOPT_OK`, `SPLICE_OK`, `CEGIS_OK`, `PCC_REJ_GATE_OK`) · superopt tests & R2 sync |
 | [`.github/workflows/ci-silicon.yml`](.github/workflows/ci-silicon.yml) | `isa/**`, `os/**`, `silicon/**`, `integration/**`, any `.lean` file or lakefile | 5-pkg `lean-toolchain` parity · strict zero-`os/` & zero-Mathlib diamond check · axiom audit and kernel replay of every `silicon/` and `integration/` module · `run_epistemic_sweep.py` · `15` RTL mutants, each with a control and a proved counterexample, and `6` CMOS mutants · `soc.wasm` · Verilator `-Wall` (`6` tops) · Icarus `9/9` · Yosys ECP5 + `11/11` `equiv` · RTL-gated LibreLane `3.0.17` SKY130A GDSII |
 | [`.github/workflows/ci-metal.yml`](.github/workflows/ci-metal.yml) | `metal/**`, `scripts/check_trust_surface.py` | 4-way mechanical `metal/{tcb,experimental,synth,integration}/` TCB boundary (`0` external deps, `0` `tcb -> experimental/synth` edges, `#![no_std]` + `#![forbid(unsafe_code)]`), asked from Cargo and rustc · tests of all crates · gate regressions and gate-versus-emulator fuzzing · QEMU boots, recorded as evidence for `metal-status.json` · `verify_pcbm_demo.py --self-test` (`5/5` mutants) |
-| [`.github/workflows/ci-proofs.yml`](.github/workflows/ci-proofs.yml) | `isa/**`, `os/**`, `silicon/**`, `scripts/**`, `v*` tags | Zero-secret elaboration · `ndjson_signature_gate.py --self-test` (`11/11` mutants) · `test_export_proofs_gate.py` and `test_publish_release.py` · `lean4export 3.1.0` export + native & isolated 1T `kernel.wasm` 3-axis gate (`<=25 MiB / 256 MB / 5s`, `0` legacy pins) · `arithmetic_gate.py` (refuses 3 forged closures and tests both kernels first) · deterministic `SHA256SUMS.txt` · isolated `publish-r2` & GitHub Release publishing |
+| [`.github/workflows/ci-proofs.yml`](.github/workflows/ci-proofs.yml) | `isa/**`, `os/**`, `silicon/**`, `scripts/**`, `v*` tags | Zero-secret elaboration · `ndjson_signature_gate.py --self-test` (`19/19` mutants) · `test_export_proofs_gate.py` and `test_publish_release.py` · `lean4export 3.1.0` export + native & isolated 1T `kernel.wasm` 3-axis gate (`<=25 MiB / 256 MB / 5s`, `0` legacy pins) · `arithmetic_gate.py` (refuses 3 forged closures and tests both kernels first) · deterministic `SHA256SUMS.txt` · isolated `publish-r2` & GitHub Release publishing |
 
 ---
 

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Cycle-accurate bare-metal ARMv8-A (`A64`) EL2/EL0 Stage-2 hardware-firewall
+//! Instruction-accurate bare-metal ARMv8-A (`A64`) EL2/EL0 Stage-2 hardware-firewall
 //! (`VTTBR_EL2` / `HCR_EL2.VM`) + ARM PL011 UART0 emulator.
 //!
 //! [`Aarch64Core`] is 100% `#![no_std]` and zero-heap (compiles cleanly on
@@ -240,7 +240,7 @@ pub struct Aarch64Core {
     pub nzcv: Nzcv,
     /// Current Exception Level (`EL0`, `EL1`, or `EL2`).
     pub el: ExceptionLevel,
-    /// Executed cycle counter (`CNTVCT_EL0`).
+    /// Executed instruction counter (`CNTVCT_EL0`): one per instruction, there is no timing model.
     pub cycles: u64,
 
     // EL2 Hypervisor & Stage-2 MMU system registers.
@@ -357,7 +357,7 @@ impl Aarch64Core {
         }
     }
 
-    /// Execute a single cycle-accurate 32-bit A64 instruction against `ram`.
+    /// Execute a single 32-bit A64 instruction against `ram`.
     pub fn step(&mut self, ram: &mut [u8]) -> Option<HaltReason> {
         let pc = self.pc;
         self.cycles = self.cycles.wrapping_add(1);
@@ -690,13 +690,18 @@ impl Aarch64Core {
             return Some(HaltReason::Trap { cause, pc, far, esr });
         }
 
-        self.elr_el2 = pc;
+        // `SVC` and `HVC` return to the next instruction, every other trap to the trapping one.
+        self.elr_el2 = match cause {
+            TrapCause::SvcFromEl0 | TrapCause::HvcFromLowerEl => pc.wrapping_add(4),
+            _ => pc,
+        };
         self.esr_el2 = esr;
         self.far_el2 = far;
         self.spsr_el2 = self.nzcv.to_sysreg_bits() | ((self.el as u64) << 2);
-        self.el = ExceptionLevel::El2;
         // Synchronous exception from lower EL using AArch64 routes to VBAR_EL2 + 0x400 (or +0x000 if EL2).
-        self.pc = self.vbar_el2;
+        let vector_offset = if self.el == ExceptionLevel::El2 { 0 } else { 0x400 };
+        self.el = ExceptionLevel::El2;
+        self.pc = self.vbar_el2.wrapping_add(vector_offset);
         None
     }
 
@@ -766,8 +771,8 @@ impl Aarch64Core {
 
     fn translate_stage2_byte(&self, ipa: u64, kind: AccessKind) -> Option<u64> {
         if self.el == ExceptionLevel::El2 {
-            // EL2 monitor has direct physical access to EL2 RAM/UART, while locked W^X still
-            // prevents EL2 from accidentally executing Arena or writing over Code if configured.
+            // Stage-2 does not apply to EL2, as in the architecture: the monitor has unchecked
+            // physical access, so W^X does not stop EL2 from executing Arena or writing over Code.
             return Some(ipa);
         }
         if (self.hcr_el2 & HCR_EL2_VM) == 0 || self.vttbr_el2 == 0 {
@@ -987,5 +992,59 @@ impl Aarch64Emulator {
             cycles,
             uart_tx: self.core.uart_output().to_vec(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::encode_const;
+
+    const VBAR: u64 = STAGE0_EL2_MONITOR_BASE + 0x800;
+
+    /// Machine at `el` with `code` at `EL0_CODE_BASE` and a lone `ERET` as the lower-EL vector.
+    fn machine(el: ExceptionLevel, code: &[Instruction]) -> Aarch64Emulator {
+        let mut emu = Aarch64Emulator::new();
+        for (i, inst) in code.iter().enumerate() {
+            let word = encode_const(*inst).to_le_bytes();
+            emu.load_ram(EL0_CODE_BASE + 4 * i as u64, &word).unwrap();
+        }
+        let eret = encode_const(Instruction::Eret).to_le_bytes();
+        emu.load_ram(VBAR + 0x400, &eret).unwrap();
+        emu.configure_stage2_firewall();
+        emu.core.vbar_el2 = VBAR;
+        emu.core.el = el;
+        emu.core.pc = EL0_CODE_BASE;
+        emu
+    }
+
+    #[test]
+    fn eret_after_svc_or_hvc_continues_at_the_next_instruction() {
+        for (el, call) in [
+            (ExceptionLevel::El0, Instruction::Svc { imm16: 7 }),
+            (ExceptionLevel::El1, Instruction::Hvc { imm16: 7 }),
+        ] {
+            let mut emu = machine(el, &[call, Instruction::Nop]);
+            emu.run(1);
+            assert_eq!(emu.core.el, ExceptionLevel::El2);
+            assert_eq!(emu.core.pc, VBAR + 0x400);
+            assert_eq!(emu.core.elr_el2, EL0_CODE_BASE + 4);
+            emu.run(1);
+            assert_eq!(emu.core.el, el);
+            assert_eq!(emu.core.pc, EL0_CODE_BASE + 4);
+        }
+    }
+
+    #[test]
+    fn other_traps_save_the_trapping_instruction() {
+        let mut emu = machine(ExceptionLevel::El0, &[Instruction::Smc { imm16: 0 }]);
+        emu.run(1);
+        assert_eq!(emu.core.elr_el2, EL0_CODE_BASE);
+        assert_eq!(emu.core.pc, VBAR + 0x400);
+
+        let mut emu = machine(ExceptionLevel::El2, &[Instruction::Smc { imm16: 0 }]);
+        emu.run(1);
+        assert_eq!(emu.core.elr_el2, EL0_CODE_BASE);
+        assert_eq!(emu.core.pc, VBAR);
     }
 }

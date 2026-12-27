@@ -6,14 +6,14 @@ zero Lean execution, 0 B Wasm closure bloat).
 
 Audits every exported `lean4export 3.1.0` `.ndjson.gz` proof closure in `physproof-system`:
   1. Verifies strict safety & standard axioms (`<= {propext, Classical.choice, Quot.sound}`, 0 unsafe decls).
-  2. Recursively unfolds user `def`/`abbrev`, `And`/`Prod`/`Exists`/`Subtype`, and 1-constructor `structure`
-     fields in hypothesis binder positions to reject:
+  2. Recursively unfolds user `def`/`abbrev` with their arguments, `And`/`Prod`/`Exists`/`Subtype`, functions from
+     types that are visibly inhabited, and 1-constructor `structure` fields in hypothesis binder positions to reject:
        - vacuous contradictions (`False`, `Empty`, `PEmpty`, `Not True`), even smuggled inside helper defs/structs;
        - leaked internal static-checker hypotheses (`checkBlockCt`, `checkBlockCtOk`)
          on non-soundness headline theorems;
        - vacuous conclusions (`True`, `Exists _ True`, syntactic `a = a`) and restated hypotheses (`P -> P`).
   3. Computes alpha-invariant canonical SHA-256 digests of BOTH the target theorem type (`target_type_sha256`)
-     and its transitive `PhysProof*` definition cone (`target_type_cone_sha256`), ignoring alpha-renamable
+     and its transitive `PhysProof*` definition cone, private definitions included (`target_type_cone_sha256`), ignoring alpha-renamable
      binder names so benign variable renames produce 0% false-positive churn while any semantic signature or
      upstream helper-definition drift fails closed against `scripts/headline_signature_pins.json`.
 """
@@ -74,6 +74,10 @@ FORBIDDEN_CHECKER_HYP_CONSTS = frozenset(
 VACUOUS_FALSE_CONSTS = frozenset({"False", "Empty", "PEmpty"})
 CONJUNCTIVE_CONSTS = frozenset({"And", "Prod", "PProd"})
 EXISTENTIAL_CONSTS = frozenset({"Exists", "Sigma", "PSigma", "Subtype"})
+# Types with a value for all arguments. `_is_inhabited` finds that for other types in their constructors.
+INHABITED_CONSTS = frozenset({"Nat", "Bool", "Char", "String", "BitVec"})
+# Lean calls a private definition `_private.<module>.0.<name>`.
+CONE_PREFIXES = ("PhysProof", "_private.PhysProof")
 
 
 def _format_name_segment(seg: str) -> str:
@@ -102,6 +106,8 @@ class NdjsonExport:
         self.unknown_expr_kinds: list[str] = []
         self.duplicate_decls: list[str] = []
         self.schema_violations: list[str] = []
+        self._loose: dict[int, int] = {}
+        self._fresh_id: int | None = None
 
     @classmethod
     def load_bytes(cls, raw: bytes) -> "NdjsonExport":
@@ -352,6 +358,151 @@ class NdjsonExport:
             n += 1
         return cur
 
+    @staticmethod
+    def _children(kind: str, val: Any) -> list[tuple[str, int]]:
+        """The keys of the subexpressions of a node, each with the number of variables that the node binds there."""
+        if kind == "app":
+            return [("fn", 0), ("arg", 0)]
+        if kind in ("lam", "forallE"):
+            return [("type", 0), ("body", 1)]
+        if kind == "letE":
+            return [("type", 0), ("value", 0), ("body", 1)]
+        return [("struct", 0)] if kind == "proj" else [("expr", 0)] if kind == "mdata" else []
+
+    def _loose_bound(self, eid: int) -> int:
+        """One more than the greatest free de Bruijn index, or 0 if the expression is closed."""
+        stack = [eid]
+        while stack:
+            cur = stack[-1]
+            kind, val = self.exprs[cur]
+            children = self._children(kind, val)
+            todo = [val[key] for key, _ in children if val[key] not in self._loose]
+            if cur not in self._loose and todo:
+                stack += todo
+                continue
+            stack.pop()
+            self._loose[cur] = val + 1 if kind == "bvar" else max((self._loose[val[key]] - n for key, n in children), default=0)
+            self._loose[cur] = max(self._loose[cur], 0)
+        return self._loose[eid]
+
+    def _add_expr(self, kind: str, val: Any) -> int:
+        if self._fresh_id is None:
+            self._fresh_id = max(self.exprs, default=0)
+        self._fresh_id += 1
+        self.exprs[self._fresh_id] = (kind, val)
+        return self._fresh_id
+
+    def _instantiate(self, eid: int, args: list[int]) -> int:
+        """Replace the innermost `len(args)` free variables by `args`; the last one replaces variable 0."""
+        done: dict[tuple[int, int], int] = {}
+        stack = [(eid, 0)]
+        while stack:
+            cur, depth = node = stack[-1]
+            kind, val = self.exprs[cur]
+            if self._loose_bound(cur) <= depth:
+                done[node] = cur
+            elif kind == "bvar":
+                i = val - depth
+                done[node] = self._lift(args[-1 - i], depth) if i < len(args) else self._add_expr("bvar", val - len(args))
+            else:
+                children = [(key, (val[key], depth + n)) for key, n in self._children(kind, val)]
+                todo = [child for _, child in children if child not in done]
+                if todo:
+                    stack += todo
+                    continue
+                done[node] = self._add_expr(kind, {**val, **{key: done[child] for key, child in children}})
+            stack.pop()
+        return done[eid, 0]
+
+    def _lift(self, eid: int, by: int) -> int:
+        """Rename the free variables for use under `by` more binders."""
+        n = self._loose_bound(eid)
+        if by == 0 or n == 0:
+            return eid
+        return self._instantiate(eid, [self._add_expr("bvar", i + by) for i in reversed(range(n))])
+
+    def _apply(self, fn: int, args: list[int]) -> int:
+        """Apply `fn` to `args` and reduce its leading lambdas."""
+        fn, rest = self.unwrap_mdata(fn), args
+        while rest and self.exprs[fn][0] == "lam":
+            body, n = fn, 0
+            while n < len(rest) and self.exprs[body][0] == "lam":
+                body = self.unwrap_mdata(self.exprs[body][1]["body"])
+                n += 1
+            fn, rest = self.unwrap_mdata(self._instantiate(body, rest[:n])), rest[n:]
+        for arg in rest:
+            fn = self._add_expr("app", {"fn": fn, "arg": arg})
+        return fn
+
+    def _ctor_field_types(self, ind: dict[str, Any], ctor: dict[str, Any], args: list[int]) -> list[dict[str, Any]]:
+        """The fields of a constructor, with the parameters of the inductive type replaced by `args`."""
+        n_params = int(ind.get("numParams", 0))
+        cur = self.unwrap_mdata(ctor["type"])
+        for _ in range(n_params):
+            if self.exprs[cur][0] != "forallE":
+                return []
+            cur = self.unwrap_mdata(self.exprs[cur][1]["body"])
+        if len(args) >= n_params > 0:
+            cur = self._instantiate(cur, args[:n_params])
+        return self.peel_forall(cur)[0]
+
+    def _is_inhabited(self, eid: int, depth: int = 0, seen: frozenset[str] = frozenset()) -> bool:
+        """Whether the type visibly has a value, whatever its free variables stand for. `False` means unknown."""
+        if depth > 12 or eid not in self.exprs:
+            return False
+        cur = self.unwrap_mdata(eid)
+        kind, val = self.exprs[cur]
+        if kind == "sort" or self._is_true_expr(cur):
+            return True
+        if kind == "forallE":
+            return self._is_inhabited(val["body"], depth + 1, seen)
+        fn, args = self.get_app_fn_args(cur)
+        if self.exprs[fn][0] != "const":
+            return False
+        cname = self.names[self.exprs[fn][1]["name"]]
+        if cname in INHABITED_CONSTS:
+            return True
+        if cname in self.defs:
+            return self._is_inhabited(self._apply(self.defs[cname]["value"], args), depth + 1, seen)
+        ind = self.inductives.get(cname)
+        if ind is None or cname in seen or len(args) != ind["numParams"] or ind["type_rec"].get("numIndices"):
+            return False
+        return any(
+            all(self._is_inhabited(f["type"], depth + 1, seen | {cname}) for f in self._ctor_field_types(ind, ctor, args))
+            for ctor in ind["ctors"]
+            if ctor.get("induct", ind["type_rec"]["name"]) == ind["type_rec"]["name"]
+        )
+
+    def _restates(self, hyp: int, conclusion: int, shift: int) -> bool:
+        """Whether the hypothesis, moved under `shift` more binders, is the conclusion. Binder names don't count."""
+        lvl_cache: dict[int, str] = {}
+        seen: set[tuple[int, int, int]] = set()
+        stack = [(hyp, conclusion, 0)]
+        while stack:
+            a, b, depth = stack.pop()
+            a, b = self.unwrap_mdata(a), self.unwrap_mdata(b)
+            if (a, b, depth) in seen:
+                continue
+            seen.add((a, b, depth))
+            (kind, x), (kind_b, y) = self.exprs[a], self.exprs[b]
+            if kind != kind_b:
+                return False
+            if kind == "bvar":
+                same = y == (x if x < depth else x + shift)
+            elif kind == "sort":
+                same = self.level_canon(x, lvl_cache) == self.level_canon(y, lvl_cache)
+            elif kind == "const":
+                levels = [[self.level_canon(u, lvl_cache) for u in c.get("us", [])] for c in (x, y)]
+                same = self.names[x["name"]] == self.names[y["name"]] and levels[0] == levels[1]
+            elif kind == "proj":
+                same = self.names[x["typeName"]] == self.names[y["typeName"]] and x["idx"] == y["idx"]
+            else:
+                same = kind not in ("natVal", "strVal") or x == y
+            if not same:
+                return False
+            stack += [(x[key], y[key], depth + n) for key, n in self._children(kind, x)]
+        return True
+
     def peel_forall(self, eid: int) -> tuple[list[dict[str, Any]], int]:
         binders: list[dict[str, Any]] = []
         cur = self.unwrap_mdata(eid)
@@ -373,7 +524,7 @@ class NdjsonExport:
         cur = self.unwrap_mdata(eid)
         kind, val = self.exprs[cur]
         if kind == "letE":
-            return self._is_true_expr(val["body"], depth + 1, seen_defs)
+            return self._is_true_expr(self._instantiate(val["body"], [val["value"]]), depth + 1, seen_defs)
         fn, args = self.get_app_fn_args(cur)
         if fn not in self.exprs or self.exprs[fn][0] != "const":
             return False
@@ -384,9 +535,9 @@ class NdjsonExport:
             return self._is_true_expr(args[0], depth + 1, seen_defs) and self._is_true_expr(
                 args[1], depth + 1, seen_defs
             )
-        if cname in self.defs and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
-            body = self.strip_lams(self.defs[cname]["value"], len(args))
-            return self._is_true_expr(body, depth + 1, seen_defs | {cname})
+        if cname in self.defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+            body = self._apply(self.defs[cname]["value"], args)
+            return self._is_true_expr(body, depth + 1, seen_defs)
         return False
 
     def _is_vacuous_conclusion(self, eid: int, depth: int = 0, seen_defs: frozenset[str] = frozenset()) -> str | None:
@@ -395,7 +546,7 @@ class NdjsonExport:
         cur = self.unwrap_mdata(eid)
         kind, val = self.exprs[cur]
         if kind == "letE":
-            return self._is_vacuous_conclusion(val["body"], depth + 1, seen_defs)
+            return self._is_vacuous_conclusion(self._instantiate(val["body"], [val["value"]]), depth + 1, seen_defs)
         if self._is_true_expr(cur, depth, seen_defs):
             return "conclusion unfolds to `True`"
         fn, args = self.get_app_fn_args(cur)
@@ -410,9 +561,9 @@ class NdjsonExport:
                 pred_body = self.strip_lams(args[-1], 1)
                 if self._is_true_expr(pred_body, depth + 1, seen_defs):
                     return f"conclusion is vacuous existential `{cname} _ True`"
-            if cname in self.defs and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
-                body = self.strip_lams(self.defs[cname]["value"], len(args))
-                return self._is_vacuous_conclusion(body, depth + 1, seen_defs | {cname})
+            if cname in self.defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+                body = self._apply(self.defs[cname]["value"], args)
+                return self._is_vacuous_conclusion(body, depth + 1, seen_defs)
         return None
 
     def _inspect_hyp_expr(
@@ -433,7 +584,7 @@ class NdjsonExport:
 
         if kind == "letE":
             self._inspect_hyp_expr(
-                val["body"],
+                self._instantiate(val["body"], [val["value"]]),
                 allow_checker_hyps=allow_checker_hyps,
                 path=path,
                 depth=depth + 1,
@@ -443,14 +594,16 @@ class NdjsonExport:
             return
 
         if kind == "forallE":
-            # A hypothesis of shape `P -> False` (i.e., `¬ P`) is valid unless `P` unfolds to `True`.
-            codomain = self.unwrap_mdata(val["body"])
-            if codomain in self.exprs and self.exprs[codomain][0] == "const":
-                cod_name = self.names[self.exprs[codomain][1]["name"]]
-                if cod_name in VACUOUS_FALSE_CONSTS:
-                    if self._is_true_expr(val["type"]):
-                        findings.append(f"{path}: vacuous contradiction `True -> {cod_name}`")
-                    return
+            # `P -> False` (i.e., `¬ P`) is valid unless `P` has a proof or a value, as `True` and `Nat` do.
+            if self._is_inhabited(val["type"]):
+                self._inspect_hyp_expr(
+                    val["body"],
+                    allow_checker_hyps=allow_checker_hyps,
+                    path=f"{path}.codomain",
+                    depth=depth + 1,
+                    seen_defs=seen_defs,
+                    findings=findings,
+                )
             return
 
         fn, args = self.get_app_fn_args(cur)
@@ -520,33 +673,31 @@ class NdjsonExport:
             return
 
         # 7. Unfold user-defined `def`/`abbrev` wrappers (`def SafePre s := Ok s ∧ False`)
-        if cname in self.defs and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
-            body = self.strip_lams(self.defs[cname]["value"], len(args))
+        if cname in self.defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+            body = self._apply(self.defs[cname]["value"], args)
             self._inspect_hyp_expr(
                 body,
                 allow_checker_hyps=allow_checker_hyps,
                 path=f"{path}->{cname}",
                 depth=depth + 1,
-                seen_defs=seen_defs | {cname},
+                seen_defs=seen_defs,
                 findings=findings,
             )
             return
 
         # 8. Unfold single-constructor user `structure` wrappers (`structure EvilWrap where ok : Ok; boom : False`)
-        if cname in self.inductives and cname not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
+        applied = f"{cname} {args}"  # the same type again, but not `Wrap (Wrap False)`
+        if cname in self.inductives and applied not in seen_defs and not cname.startswith(("Init.", "Std.", "Lean.")):
             ind = self.inductives[cname]
             ctors = ind.get("ctors", [])
             if len(ctors) == 1:
-                ctor = ctors[0]
-                ctor_binders, _ = self.peel_forall(ctor["type"])
-                n_params = int(ind.get("numParams", 0))
-                for f_idx, fb in enumerate(ctor_binders[n_params:]):
+                for f_idx, fb in enumerate(self._ctor_field_types(ind, ctors[0], args)):
                     self._inspect_hyp_expr(
                         fb["type"],
                         allow_checker_hyps=allow_checker_hyps,
                         path=f"{path}->{cname}.{fb['name'] or f'f{f_idx}'}",
                         depth=depth + 1,
-                        seen_defs=seen_defs | {cname},
+                        seen_defs=seen_defs | {applied},
                         findings=findings,
                     )
 
@@ -557,7 +708,7 @@ class NdjsonExport:
         self._collect_consts(target_type_ie, seed_consts, set())
 
         visited: set[str] = set()
-        queue = sorted(c for c in seed_consts if c.startswith("PhysProof"))
+        queue = sorted(c for c in seed_consts if c.startswith(CONE_PREFIXES))
         cone_records: list[str] = [f"TARGET:{root_hash}"]
 
         while queue:
@@ -585,7 +736,7 @@ class NdjsonExport:
                 th = self.expr_canon_hash(op["type"], expr_cache, lvl_cache, extra)
                 cone_records.append(f"OPQ:{cname}:{th}")
             for nxt in sorted(extra):
-                if nxt.startswith("PhysProof") and nxt not in visited:
+                if nxt.startswith(CONE_PREFIXES) and nxt not in visited:
                     queue.append(nxt)
 
         cone_records.sort()
@@ -954,7 +1105,6 @@ def audit_ndjson_bytes(
     allow_checker_hyps = decl in ALLOWED_CHECKER_SOUNDNESS_META_THEOREMS
 
     # Recursive hypothesis binder inspection
-    hyp_hashes: list[tuple[str, str]] = []
     for idx, b in enumerate(binders):
         b_label = f"binder[{idx}:{b['name']}]"
         exp._inspect_hyp_expr(
@@ -965,17 +1115,14 @@ def audit_ndjson_bytes(
             seen_defs=frozenset(),
             findings=findings,
         )
-        if b["binderInfo"] == "default":
-            hyp_hashes.append((b_label, exp.expr_canon_hash(b["type"], expr_cache, lvl_cache)))
 
     # Vacuous conclusion & restated hypothesis (`P -> P`) checks
     vac_err = exp._is_vacuous_conclusion(conclusion_ie)
     if vac_err:
         findings.append(f"vacuous conclusion: {vac_err}")
-    concl_hash = exp.expr_canon_hash(conclusion_ie, expr_cache, lvl_cache)
-    for b_label, h_hash in hyp_hashes:
-        if h_hash == concl_hash:
-            findings.append(f"restated hypothesis conclusion (`P -> P`): conclusion matches {b_label}")
+    for idx, b in enumerate(binders):
+        if b["binderInfo"] == "default" and exp._restates(b["type"], conclusion_ie, len(binders) - idx):
+            findings.append(f"restated hypothesis conclusion (`P -> P`): conclusion matches binder[{idx}:{b['name']}]")
 
     # Optional canonical digest pin enforcement
     if expected_pin is not None:
@@ -1098,10 +1245,46 @@ def _build_synthetic_ndjson(
         {"ie": 60, "forallE": {"name": 11, "type": 19, "body": 11, "binderInfo": "default"}},
         {"ie": 61, "forallE": {"name": 11, "type": 2, "body": 60, "binderInfo": "default"}},
         # Mutant 4: restated hypothesis conclusion (RealProp s -> RealProp s)
-        {"ie": 70, "forallE": {"name": 11, "type": 11, "body": 11, "binderInfo": "default"}},
+        {"ie": 68, "bvar": 1},
+        {"ie": 69, "app": {"fn": 9, "arg": 68}},     # RealProp #1
+        {"ie": 70, "forallE": {"name": 11, "type": 11, "body": 69, "binderInfo": "default"}},
         {"ie": 71, "forallE": {"name": 11, "type": 2, "body": 70, "binderInfo": "default"}},
+        # Honest: forall x, RealProp x -> forall y, RealProp y
+        {"ie": 73, "forallE": {"name": 11, "type": 2, "body": 11, "binderInfo": "default"}},
+        {"ie": 74, "forallE": {"name": 11, "type": 11, "body": 73, "binderInfo": "default"}},
+        {"ie": 75, "forallE": {"name": 11, "type": 2, "body": 74, "binderInfo": "default"}},
         # Mutant 5: vacuous True conclusion
         {"ie": 80, "forallE": {"name": 11, "type": 2, "body": 4, "binderInfo": "default"}},
+    ]
+    # Mutants 6: contradictions that only the arguments of a wrapper or a premise with a value show
+    records += [
+        {"in": 21, "str": {"pre": 9, "str": "Wrap"}},
+        {"in": 22, "str": {"pre": 9, "str": "WrapStruct"}},
+        {"in": 23, "str": {"pre": 22, "str": "mk"}},
+        {"ie": 81, "lam": {"name": 11, "type": 0, "body": 10, "binderInfo": "default"}},
+        {"ie": 82, "forallE": {"name": 11, "type": 0, "body": 0, "binderInfo": "default"}},
+        {"def": {"name": 21, "all": [21], "levelParams": [], "type": 82, "value": 81, "hints": "abbrev", "safety": "safe"}},
+        {"ie": 83, "const": {"name": 21, "us": []}},
+        {"ie": 84, "app": {"fn": 83, "arg": 5}},     # Wrap False
+        {"ie": 85, "app": {"fn": 83, "arg": 84}},    # Wrap (Wrap False)
+        {"ie": 86, "const": {"name": 22, "us": []}},
+        {"ie": 87, "app": {"fn": 86, "arg": 68}},
+        {"ie": 88, "forallE": {"name": 11, "type": 10, "body": 87, "binderInfo": "default"}},
+        {"ie": 89, "forallE": {"name": 11, "type": 0, "body": 88, "binderInfo": "default"}},
+        {
+            "inductive": {
+                "types": [{"name": 22, "levelParams": [], "type": 82, "numParams": 1, "isUnsafe": False}],
+                "ctors": [{"name": 23, "induct": 22, "cidx": 0, "numParams": 1, "numFields": 1, "type": 89, "isUnsafe": False}],
+            }
+        },
+        {"ie": 209, "app": {"fn": 86, "arg": 5}},
+        {"ie": 200, "app": {"fn": 86, "arg": 209}},  # WrapStruct (WrapStruct False)
+        {"ie": 201, "forallE": {"name": 11, "type": 2, "body": 5, "binderInfo": "default"}},   # Nat -> False
+        {"ie": 202, "forallE": {"name": 11, "type": 2, "body": 201, "binderInfo": "default"}},  # Nat -> Nat -> False
+        {"ie": 203, "app": {"fn": 83, "arg": 13}},   # Wrap (OkPred #0)
+        {"ie": 204, "forallE": {"name": 11, "type": 13, "body": 5, "binderInfo": "default"}},  # OkPred #0 -> False
+        *({"ie": 210 + i, "forallE": {"name": 11, "type": hyp, "body": 69, "binderInfo": "default"}} for i, hyp in enumerate((85, 200, 202, 203, 204))),
+        *({"ie": 220 + i, "forallE": {"name": 11, "type": 2, "body": 210 + i, "binderInfo": "default"}} for i in range(5)),
     ]
     if extra_records:
         records.extend(extra_records)
@@ -1143,7 +1326,12 @@ def run_self_test() -> None:
     assert cic0_ok["ok"] and cic0_ok["target_is_proof"], f"Clean CIC_0 fixture failed zero_axiom: {cic0_ok}"
     assert cic0_ok["axioms"] == [] and cic0_ok["quots"] == [] and cic0_ok["opaques"] == []
 
-    # Negative controls: all 6 adversarial mutants MUST be killed (100% kill rate)
+    # Honest theorems: `forall x, P x -> forall y, P y`, and hypotheses `Wrap (Q x)` and `Q x -> False`
+    for tie in (75, 223, 224):
+        res = audit_ndjson_bytes(_build_synthetic_ndjson(target_type_ie=tie), decl)
+        assert res["ok"], f"Honest theorem {tie} rejected: {res['findings']}"
+
+    # Negative controls: all adversarial mutants MUST be killed (100% kill rate)
     mutants = [
         ("direct_false_hyp", 31, "vacuous contradiction hypothesis `False`"),
         ("wrapped_def_false_hyp", 47, "vacuous contradiction hypothesis `False`"),
@@ -1151,12 +1339,36 @@ def run_self_test() -> None:
         ("leaked_checker_hyp", 61, "leaked internal static-checker hypothesis"),
         ("restated_conclusion", 71, "restated hypothesis conclusion"),
         ("vacuous_true_conclusion", 80, "conclusion unfolds to `True`"),
+        ("false_as_def_argument", 220, "vacuous contradiction hypothesis `False`"),
+        ("false_as_struct_argument", 221, "vacuous contradiction hypothesis `False`"),
+        ("function_from_nat_to_false", 222, "vacuous contradiction hypothesis `False`"),
     ]
     for label, tie, expected_substr in mutants:
         res = audit_ndjson_bytes(_build_synthetic_ndjson(target_type_ie=tie), decl)
         assert not res["ok"], f"Mutant `{label}` SURVIVED Layer 1 audit!"
         joined = " | ".join(res["findings"])
         assert expected_substr in joined, f"Mutant `{label}` failed with wrong reason: {joined}"
+
+    # The cone digest covers a private definition below a public one, and what lies below the private one
+    def cone_with_leaf(leaf_value: int) -> str:
+        records: list[dict[str, Any]] = [
+            {"in": 300, "str": {"pre": 0, "str": "_private"}},
+            {"in": 301, "str": {"pre": 300, "str": "PhysProofOS"}},
+            {"in": 302, "num": {"pre": 301, "i": 0}},
+            {"in": 303, "str": {"pre": 9, "str": "Public"}},
+            {"in": 304, "str": {"pre": 302, "str": "hidden"}},
+            {"in": 305, "str": {"pre": 9, "str": "Leaf"}},
+            *({"ie": 300 + i, "const": {"name": 303 + i, "us": []}} for i in range(3)),
+            {"ie": 303, "forallE": {"name": 11, "type": 300, "body": 11, "binderInfo": "default"}},
+            *(
+                {"def": {"name": 303 + i, "all": [303 + i], "levelParams": [], "type": 0, "value": value, "hints": "abbrev", "safety": "safe"}}
+                for i, value in enumerate((301, 302, leaf_value))
+            ),
+        ]
+        res = audit_ndjson_bytes(_build_synthetic_ndjson(target_type_ie=303, extra_records=records), decl)
+        return res["target_type_cone_sha256"]
+
+    assert cone_with_leaf(4) == cone_with_leaf(4) != cone_with_leaf(9), "Cone digest misses drift below a private definition!"
 
     # Zero-axiom (CIC_0) & canonical standard-axiom negative controls:
     # 1. Canonical propext passes kernel_pure and fails zero_axiom
@@ -1309,7 +1521,7 @@ def _audit_gz_worker(task: tuple[str, str, str, dict[str, Any] | None, str]) -> 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Layer 1 pure-Python lean4export 3.1.0 NDJSON signature & binder gate")
     ap.add_argument("--self-test", action="store_true", help="Run adversarial negative-control mutant suite")
-    ap.add_argument("--audit-dir", type=pathlib.Path, default=None, help="Audit all 33 closures in directory")
+    ap.add_argument("--audit-dir", type=pathlib.Path, default=None, help="Audit the closures of all system proofs in directory")
     ap.add_argument("--pins", type=pathlib.Path, default=DEFAULT_PINS_PATH, help="Canonical digest pin JSON path")
     ap.add_argument("--update-pins", action="store_true", help="Write/refresh canonical digest pins after passing audit")
     ap.add_argument(
@@ -1324,14 +1536,17 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     if args.self_test:
         run_self_test()
-        print("Layer 1 NDJSON signature gate --self-test PASSED (15/15 adversarial mutants killed, 0% rename churn).")
+        print("Layer 1 NDJSON signature gate --self-test PASSED (19/19 adversarial mutants killed, 0% rename churn).")
 
     if args.audit_dir is not None:
         sys.path.insert(0, str(REPO_ROOT / "scripts"))
         import export_proofs as ep  # noqa: E402
 
         pins_doc: dict[str, Any] = {}
-        if args.pins.is_file() and not args.update_pins:
+        if not args.update_pins:
+            if not args.pins.is_file():
+                print(f"Layer 1 NDJSON signature gate FAILED: no pin file {args.pins}", file=sys.stderr)
+                return 1
             pins_doc = json.loads(args.pins.read_text(encoding="utf-8")).get("proofs", {})
 
         tasks = [
@@ -1339,7 +1554,7 @@ def main(argv: list[str] | None = None) -> int:
                 spec["key"],
                 spec["decl"],
                 str(args.audit_dir / f"{spec['key']}.ndjson.gz"),
-                pins_doc.get(spec["key"]) if pins_doc else None,
+                pins_doc.get(spec["key"]),
                 resolve_entry_tier(spec, args.tier),
             )
             for spec in ep.SYSTEM_PROOFS
@@ -1353,6 +1568,8 @@ def main(argv: list[str] | None = None) -> int:
         new_pins: dict[str, Any] = {}
         failures: list[str] = []
         for key, decl, res in results:
+            if not args.update_pins and key not in pins_doc:
+                failures.append(f"{key} ({decl}): no signature pin in {args.pins}")
             if not res["ok"]:
                 for f in res["findings"]:
                     failures.append(f"{key} ({decl}): {f}")

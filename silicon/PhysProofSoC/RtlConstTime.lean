@@ -145,7 +145,7 @@ theorem socCtLowEquiv_mono {m1 m2 : TaintMask} {s1 s2 : SocState}
 
 /-- Generalized cycle-accurate RTL low-equivalence at instruction fetch boundary under taint
     mask `m` and ANY active M-mode PMP configuration (`CtMModePmpReady`: unlocked PMP, locked
-    Stage-1 PMP, or 7-entry locked Stage-3 `stage3PmpActive` with Bare or live Sv39 `satp`).
+    Stage-1 PMP, or Stage-3 `stage3PmpActive` (entries 2 to 6 locked) with Bare or live Sv39 `satp`).
     Requires `s1.arch.pmpcfg0 = s2.arch.pmpcfg0` so hardware `pmpLockBits` wires match identically
     on every clock cycle. Secret registers, secret DRAM buffers, `satp` (in M-mode), stale latches,
     and Landauer switching counters may differ arbitrarily. -/
@@ -181,8 +181,8 @@ theorem socCtLowEquivPmp_of_stage3PmpActive {m : TaintMask} {s1 s2 : SocState}
 /-! ### Section 2: `decodeSoc` & `RefinementProof.isStandardStage3Step` Compatibility -/
 
 /-- Any 32-bit word that decodes to a valid (non-illegal) `Stage3Instr` decodes identically under
-    the extended `SocCore.decodeSoc` decoder (since `custom-0`, `sret`, and extended RV64M all
-    occupy opcodes that `Stage3Isa.decodeStage3` decodes as `.base (.illegal w)`). -/
+    the extended `SocCore.decodeSoc` decoder. The two decoders differ only for the opcode
+    `custom-0`, and `Stage3Isa.decodeStage3` decodes every such word as `.base (.illegal w)`. -/
 theorem decodeSoc_eq_stage3_of_not_illegal (w : BitVec 32)
     (hNotIll : decodeStage3 w ≠ .base (.illegal w)) :
     decodeSoc w = .stage3 (decodeStage3 w) := by
@@ -745,7 +745,7 @@ private theorem rtl_step_ctStep_sound (m m' : TaintMask) (w : BitVec 32) (s1 s2 
     Any straight-line constant-time block (`ALU + ld`, zero internal branches) certified by
     `PhysProofISA.ConstTime.checkBlockCt` executes over `4 * ws.length` synchronous clock cycles
     on `SocCore` RTL under ANY active M-mode PMP configuration (`SocCtLowEquivPmp`: unlocked PMP,
-    locked Stage-1 PMP, or 7-entry locked Stage-3 `stage3PmpActive` with Bare or live Sv39 `satp`)
+    locked Stage-1 PMP, or Stage-3 `stage3PmpActive` (entries 2 to 6 locked) with Bare or live Sv39 `satp`)
     with BIT-IDENTICAL cycle-by-cycle `collectRtlCtTrace`, preserved PMP CSRs (`PmpRegsEq`),
     architectural refinement to `runStage3`, and preserved `SocCtLowEquivPmp m'`. -/
 theorem rtl_checkBlockCt_trace_sound_pmp (ws : List (BitVec 32)) :
@@ -871,7 +871,7 @@ theorem rtl_checkBlockCt_trace_sound (ws : List (BitVec 32)) :
     Any `ret`/`jalr`-terminated branchless leaf function `pre ++ [retWord]` certified by
     `PhysProofISA.ConstTime.checkBlockCt` executes over `4 * (pre.length + 1)` synchronous clock
     cycles on `SocCore` RTL under ANY active M-mode PMP configuration (`SocCtLowEquivPmp`:
-    unlocked PMP, Stage-1 locked PMP, or 7-entry locked Stage-3 `stage3PmpActive` with Bare or
+    unlocked PMP, Stage-1 locked PMP, or Stage-3 `stage3PmpActive` (entries 2 to 6 locked) with Bare or
     live Sv39 `satp`) with BIT-IDENTICAL cycle-by-cycle `collectRtlCtTrace`, preserved PMP CSRs
     (`PmpRegsEq`), and exact architectural refinement to `runStage3`. The return address is a multiple
     of 4 (`hRetAl`), as the ABI requires; the core traps on any other, and the trace then shows the
@@ -1005,7 +1005,7 @@ theorem rtl_checkLeafCt_trace_sound (pre : List (BitVec 32)) (retWord : BitVec 3
          h.2.2.1, h.2.2.2.1⟩
 
 /-- **Locked Stage-3 PMP Leaf RTL CT Corollary (`rtl_checkLeafCt_trace_sound_stage3Pmp`):**
-    Direct specialization of `rtl_checkLeafCt_trace_sound_pmp` to active 7-entry locked Stage-3
+    Direct specialization of `rtl_checkLeafCt_trace_sound_pmp` to active 7-entry Stage-3
     PMP (`stage3PmpActive`, `pmpLockBits = 0x7C`) with arbitrary `satp` (Bare or live Sv39). -/
 theorem rtl_checkLeafCt_trace_sound_stage3Pmp (pre : List (BitVec 32)) (retWord : BitVec 32)
     (rd rs1 : BitVec 5) (imm12 : BitVec 12) (m m' : TaintMask) (s1 s2 : SocState)
@@ -1038,7 +1038,7 @@ theorem rtl_checkLeafCt_trace_sound_stage3Pmp (pre : List (BitVec 32)) (retWord 
     Any multi-iteration loop `preBody ++ [backBranch]` certified by `PhysProofISA.ConstTime.checkLoopCt`
     executes over `4 * (iters * (preBody.length + 1))` synchronous clock cycles on `SocCore` RTL
     under ANY active M-mode PMP configuration (`SocCtLowEquivPmp`: unlocked PMP, Stage-1 locked PMP,
-    or 7-entry locked Stage-3 `stage3PmpActive` with Bare or live Sv39 `satp`) with BIT-IDENTICAL
+    or Stage-3 `stage3PmpActive` (entries 2 to 6 locked) with Bare or live Sv39 `satp`) with BIT-IDENTICAL
     cycle-by-cycle `collectRtlCtTrace`, preserved `SocCtLowEquivPmp mInv`, preserved PMP CSRs
     (`PmpRegsEq`), and exact architectural refinement to `runStage3`. The loop starts at a multiple of 4
     (`hAlign`), as every instruction the core reaches does (`stepStage3_pc_aligned`). -/
@@ -1302,7 +1302,7 @@ theorem rtl_checkLoopCt_trace_sound (mInit mInv : TaintMask) (preBody : List (Bi
          h.2.2.1, h.2.2.2.1⟩
 
 /-- **Locked Stage-3 PMP Loop RTL CT Corollary (`rtl_checkLoopCt_trace_sound_stage3Pmp`):**
-    Direct specialization of `rtl_checkLoopCt_trace_sound_pmp` to active 7-entry locked Stage-3
+    Direct specialization of `rtl_checkLoopCt_trace_sound_pmp` to active 7-entry Stage-3
     PMP (`stage3PmpActive`, `pmpLockBits = 0x7C`) with arbitrary `satp` (Bare or live Sv39). -/
 theorem rtl_checkLoopCt_trace_sound_stage3Pmp (mInit mInv : TaintMask) (preBody : List (BitVec 32))
     (backBranch : BitVec 32)
@@ -1341,7 +1341,7 @@ theorem rtl_checkLoopCt_trace_sound_stage3Pmp (mInit mInv : TaintMask) (preBody 
 /-- **Generalized Headline Theorem 4 (`rtl_custom0_mac61_ct_trace_sound_pmp`):**
     Executing the verified `custom-0` (`0x0B`) hardware MAC instruction `pp.mac61 rd, rs1, rs2, rs3`
     over 4 synchronous clock cycles on `SocCore` RTL under ANY active M-mode PMP configuration
-    (`SocCtLowEquivPmp`, including locked Stage-3 `stage3PmpActive` with Bare or live Sv39 `satp`)
+    (`SocCtLowEquivPmp`, including Stage-3 `stage3PmpActive` with Bare or live Sv39 `satp`)
     emits a BIT-IDENTICAL cycle-by-cycle `collectRtlCtTrace 4`, preserves PMP CSRs (`PmpRegsEq`),
     and retires exact `PhysProofISA.ItsCrypto.wcMac61`. -/
 theorem rtl_custom0_mac61_ct_trace_sound_pmp (m : TaintMask) (rd rs1 rs2 rs3 : BitVec 5)
@@ -1518,7 +1518,7 @@ theorem rtl_custom0_mac61_ct_trace_sound (m : TaintMask) (rd rs1 rs2 rs3 : BitVe
           h.2.2.2.2.1.1.trans hLow.2.2.2.1, h.2.2.2.2.2.1.trans hLow.2.2.2.2⟩⟩
 
 /-- **Locked Stage-3 PMP `custom-0` `pp.mac61` RTL CT Corollary (`rtl_custom0_mac61_ct_trace_sound_stage3Pmp`):**
-    Direct specialization of `rtl_custom0_mac61_ct_trace_sound_pmp` to active 7-entry locked Stage-3
+    Direct specialization of `rtl_custom0_mac61_ct_trace_sound_pmp` to active 7-entry Stage-3
     PMP (`stage3PmpActive`, `pmpLockBits = 0x7C`) with arbitrary `satp` (Bare or live Sv39). -/
 theorem rtl_custom0_mac61_ct_trace_sound_stage3Pmp (m : TaintMask) (rd rs1 rs2 rs3 : BitVec 5)
     (k1a k2a msga k1b k2b msgb : Fin P61) (s1 s2 : SocState)
@@ -1734,7 +1734,7 @@ theorem rtl_ct_wasm_bundle :
 def STAGE3_LIVE_SV39_SATP : BitVec 64 :=
   (8#64 <<< 60) ||| (STAGE3_PT_BASE >>> 12)
 
-/-- Concrete M-mode ROM test harness under ACTIVE 7-entry hardware-locked Stage-3 PMP
+/-- Concrete M-mode ROM test harness under ACTIVE 7-entry Stage-3 PMP, entries 2 to 6 locked
     (`STAGE3_PMPCFG0 = 0x00999B9D9B9D1818`, `pmpLockBits = 0x7C`) AND live Sv39 `satp`
     (`STAGE3_LIVE_SV39_SATP`), executing `mul a0, a0, a1` (`a0` = secret, `a1 = 7`) followed
     by `nop`. -/
@@ -1757,7 +1757,7 @@ def earlyExitMulStage3Zero : SocState := mkEarlyExitMulStateStage3Pmp 0#64 STAGE
 def earlyExitMulStage3One  : SocState := mkEarlyExitMulStateStage3Pmp 1#64 STAGE3_LIVE_SV39_SATP
 
 /-- **Headline Theorem 6 (`rtl_early_exit_mul_mutant_breaks_ct_stage3Pmp`):**
-    Under ACTIVE 7-entry locked Stage-3 PMP (`stage3PmpActive`, hardware lock bus `0x7C`) AND
+    Under ACTIVE 7-entry Stage-3 PMP (`stage3PmpActive`, hardware lock bus `0x7C`) AND
     live Sv39 `satp` (`satpMode = SATP_MODE_SV39`), two `SocCtLowEquivPmp SECRET_A0_MASK` states
     differing ONLY in secret `a0` (`0` vs `1`) produce BIT-IDENTICAL 4-cycle `collectRtlCtTrace`
     on verified fixed-latency `SocCore` RTL, whereas `rtlStepEarlyExitMul` emits DISTINCT traces. -/
@@ -1787,7 +1787,7 @@ theorem rtl_early_exit_mul_mutant_breaks_ct_stage3Pmp :
          by decide, by decide⟩
 
 /-- **Phase 3 Locked Stage-3 PMP Headline Bundle (`rtl_const_time_stage3Pmp_headline_bundle`):**
-    Unified cycle-accurate RTL constant-time certificate under ACTIVE 7-entry locked Stage-3 PMP
+    Unified cycle-accurate RTL constant-time certificate under ACTIVE 7-entry Stage-3 PMP
     (`STAGE3_PMPCFG0 = 0x00999B9D9B9D1818`, `pmpLockBits = 0x7C`, Bare or live Sv39 `satp`):
     1. `rtl_checkLeafCt_trace_sound_stage3Pmp` (all `ConstTime`-certified RV64 leaf kernels),
     2. `rtl_checkLoopCt_trace_sound_stage3Pmp` (all `ConstTime`-certified loops w/ DRAM loads),
@@ -1874,7 +1874,7 @@ theorem rtl_const_time_stage3Pmp_headline_bundle :
 /-- **Phase 3 Browser Wasm-Budget Bundle (`rtl_ct_stage3Pmp_wasm_bundle`):**
     Self-contained `<= 22 MiB` browser `nanoda_lib` Wasm32 closure proving cycle-accurate
     `custom-0` `pp.mac61` RTL CT noninterference AND fixed-latency vs broken early-exit
-    multiplier separation under ACTIVE 7-entry locked Stage-3 PMP (`STAGE3_PMPCFG0`,
+    multiplier separation under ACTIVE 7-entry Stage-3 PMP (`STAGE3_PMPCFG0`,
     `pmpLockBits = 0x7C`) + live Sv39 `satp`. -/
 theorem rtl_ct_stage3Pmp_wasm_bundle :
     (∀ m rd rs1 rs2 rs3 k1a k2a msga k1b k2b msgb s1 s2,

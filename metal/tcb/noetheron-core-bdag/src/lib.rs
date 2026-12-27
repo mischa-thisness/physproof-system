@@ -334,7 +334,7 @@ pub fn verify_bdag_with_scratch(
                     }
                 } else if Some(parent) == idx_classical && sbytes == b"choice" {
                     KIND_CHOICE
-                } else if sbytes == b"rec" || sbytes.strip_prefix(b"rec_").is_some_and(|n| n.iter().all(u8::is_ascii_digit)) {
+                } else if sbytes == b"rec" || sbytes.strip_prefix(b"rec_").is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit)) {
                     KIND_RECURSOR
                 } else {
                     NAME_STR
@@ -597,7 +597,8 @@ pub fn verify_bdag_with_scratch(
                 let num_fields_ctor0 = cur.read_u16_le()?;
                 let is_nested = cur.read_u8()?;
                 let is_mutual = cur.read_u8()?;
-                // #100 / #101 fail-closed guard against unverified mutual/self-nested inductives
+                // #100 / #101: nested and mutual inductives are accepted, but not checked. They
+                // set `FLAG_LEAN_COMPAT`. Only bytes other than 0 and 1 are refused.
                 if is_nested > 1 || is_mutual > 1 {
                     return Err(BdagError::UnsupportedNestedOrMutualInductive { decl_index: di });
                 }

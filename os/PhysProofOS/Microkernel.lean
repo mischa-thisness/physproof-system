@@ -1542,7 +1542,8 @@ private theorem microkernel_baseline_contract_ok :
 /-- Stage-2 ROM Theorem 1 (`microkernel_baseline_boots_ok`): Baseline microkernel ROM (98 insns /
     392 B) satisfies the Stage-2 contract (syscall probes, boot `allRegsZero`, all 5 `M → U` returns
     scrubbed, OTP seal + zeroization, `"SYS_OK\n"` UART output, PMP fault `mcause = 5`, `mtval = 0x8000_1000`)
-    and halts cleanly in 157 cycles. -/
+    and halts cleanly within 165 cycles. (Evaluating the model shows that it halts at cycle 157; the
+    theorem does not state that number.) -/
 theorem microkernel_baseline_boots_ok :
     passesMicrokernelContract bootMicrokernelRom = true ∧
     observeMicrokernel (runSecure 165 (mkSecureState bootMicrokernelRom umodeMicrokernelPayload)) =
@@ -1917,7 +1918,8 @@ private theorem microkernel_superopt_contract_ok :
     mkSup_probe4, Bool.and_self]
 
 /-- Stage-2 ROM Theorem 2 (`microkernel_superopt_boots_ok`): Superoptimized microkernel ROM
-    (75 insns / 300 B) satisfies the same Stage-2 contract; its boot run takes 131 cycles. -/
+    (75 insns / 300 B) satisfies the same Stage-2 contract and halts within 165 cycles. (It halts at
+    cycle 131, see `mkSupS131`; the theorem does not state that number.) -/
 theorem microkernel_superopt_boots_ok :
     passesMicrokernelContract bootMicrokernelSuperoptRom = true ∧
     observeMicrokernel (runSecure 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload)) =
@@ -1935,9 +1937,10 @@ theorem microkernel_superopt_equiv_baseline :
   rw [microkernel_superopt_boots_ok.2, microkernel_baseline_boots_ok.2]
 
 set_option maxRecDepth 32768 in
-/-- Stage-2 ROM Theorem 4 (`microkernel_superopt_strictly_faster`): Strict size reduction
-    (`75 < 98` insns = `-23.5%` / `-92` B) AND strict cycle reduction (`131 < 157` cycles = `-16.6%`)
-    of `bootMicrokernelSuperoptRom` over `bootMicrokernelRom`. -/
+/-- Stage-2 ROM Theorem 4 (`microkernel_superopt_strictly_faster`): `bootMicrokernelSuperoptRom` has
+    fewer instructions than `bootMicrokernelRom` and takes fewer cycles to halt. The theorem states only
+    the two `<`. The numbers behind them are `75 < 98` insns (`-23.5%` / `-92` B) and, from evaluating
+    the model, `131 < 157` cycles (`-16.6%`). -/
 theorem microkernel_superopt_strictly_faster :
     bootMicrokernelSuperoptRom.length < bootMicrokernelRom.length ∧
     (runSecure 165 (mkSecureState bootMicrokernelSuperoptRom umodeMicrokernelPayload)).mcycle <
@@ -1952,8 +1955,10 @@ def strippedMicrokernelRom : List (BitVec 32) :=
   let nop := encAddi x0 x0 0#12
   ((bootMicrokernelSuperoptRom.set (0xA0 / 4) nop).set (0xBC / 4) nop).set (0xC8 / 4) nop
 
-/-- The superopt ROM with one word changed: a refused or unknown syscall returns the canary byte from
-    the vault instead of -1 (`0xF0`, where `t0 = 0x8000108C`). -/
+/-- The superopt ROM with one word changed (`0xF0`): a refused `SYS_OTP_SEAL` or an unknown syscall
+    returns the canary byte from the vault instead of -1, because `t0 = 0x8000108C` there. A refused
+    `SYS_UART_PUTC` arrives with `t0 = 0`: the load goes to `0xFFFFFFFFFFFFFF74` and faults, and the
+    handler prints `"_OK\n"` and halts. That call is the first probe, so it already fails the probes. -/
 def backdoorMicrokernelRom : List (BitVec 32) :=
   bootMicrokernelSuperoptRom.set (0xF0 / 4) (encLbu a0 t0 0xF74#12)
 
@@ -2013,7 +2018,7 @@ theorem leaky_rom_rejected :
 /-! ### Part 2.3: Non-Vacuity Witness for Stage-2 Round-Trip `ECALL` Noninterference -/
 
 /-- Minimal U-mode round-trip `SYS_UART_PUTC` payload for non-vacuity verification:
-    emits `'S'` via `ECALL`, then halts at an illegal vault load (`mcause = 5`). -/
+    emits `'S'` and `'!'` via two `ECALL`s, then spins in user mode. -/
 def roundtripWitnessPayload : List (BitVec 32) :=
   [ encAddi  a7 x0 1#12        -- 80002000: a7 = SYS_UART_PUTC (1)
   , encAddi  a0 x0 0x053#12    -- 80002004: a0 = 'S'

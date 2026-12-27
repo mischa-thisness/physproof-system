@@ -11,10 +11,12 @@ Strictly pure Calculus of Inductive Constructions (`CIC_0`):
 Bridges [`verified-metal`](https://github.com/mischa-thisness/verified-metal)'s `#![no_std]` zero-heap
 M-mode `Stage-0` admission pipeline (`stage0-lrat-check` + `vm_isa_rv64::stage0_vcg`) directly into
 `physproof-system` (`Lean v4.37.0` `silicon/`):
-1. **Linear-Time RUP + `Add`/`Delete` Proof Checker (`verifyLrat0`)**:
-   Mirrors `stage0-lrat-check/src/lib.rs` (`check_hint_lit`, `finish_hint`, `delete_active`,
+1. **RUP + `Add`/`Delete` Proof Checker (`verifyLrat0`)**:
+   Models `stage0-lrat-check/src/lib.rs` (`check_hint_lit`, `finish_hint`, `delete_active`,
    monotonic `Add` IDs, and empty-clause termination) and proves universal unsatisfiability
-   soundness (`verifyLrat0_sound_unsat`) over all `v : Nat → Bool`.
+   soundness (`verifyLrat0_sound_unsat`) over all `v : Nat → Bool`. It is not an exact copy: the Rust
+   checker also rejects tautological added clauses, literals out of range and capacity overruns, and
+   the model scans lists, so its running time is not that of the Rust code.
 2. **Stage-0 In-TCB `VCG -> CNF` Exact Clause-Binding Gate (`verifyStage0VcgLrat0`)**:
    Mirrors `verify_vmp_container_against_vcg_cnf_with_scratch` (`vmp.rs`) and proves universal
    soundness (`verifyStage0VcgLrat0_sound_unsat`), certifying the exact 6-obligation, 7-clause
@@ -191,7 +193,7 @@ theorem allLitsTrue_negateClause_of_evalClause_false (v : Nat → Bool) :
       rw [hNeg, hRest]
       rfl
 
-/-! ### Epoch Mark Store & Linear-Time RUP Hint Propagation (`stage0-lrat-check`) -/
+/-! ### Epoch Mark Store & RUP Hint Propagation (`stage0-lrat-check`) -/
 
 def litMarked (marks : List Lit0) (target : Lit0) : Bool :=
   match marks with
@@ -636,7 +638,8 @@ theorem verifyLrat0_sound_unsat (orig : List (List Lit0)) (steps : List StepKind
 
 /-! ### Stage-0 In-TCB `VCG -> CNF + VMP1` Exact Clause-Binding Gate -/
 
-/-- Exact functional mirror of `verify_vmp_container_against_vcg_cnf` (`stage0-lrat-check/src/vmp.rs`):
+/-- Model of `verify_vmp_container_against_vcg_cnf` (`stage0-lrat-check/src/vmp.rs`), without the checks
+    of the Rust code that `verifyLrat0` leaves out (see the file header):
     enforces `expectedVcgCnf == containerCnf` BEFORE accepting the LRAT stream. -/
 def verifyStage0VcgLrat0
     (expectedVcgCnf : List (List Lit0))

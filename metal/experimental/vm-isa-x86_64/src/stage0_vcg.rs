@@ -13,6 +13,17 @@
 //! 5. Counted/acyclic loops & proved total WCET `<= header.wcet_cycles`.
 //! 6. Authorized guest termination (`VMCALL` / `HLT` with `RAX == 93`).
 //!
+//! One sweep in address order starts at `header.entry_offset`. Control flow it accepts:
+//! - Forward branches and jumps. Their state is joined in at the target. Code that no path
+//!   reaches is decoded but never runs, so it does not touch the state.
+//! - Loops `head..=back` closed by `CMP iv, bound; JB head`, neither nested nor overlapping,
+//!   and entered only at `head`. `bound` is a known constant that the body never writes. The
+//!   body writes `iv` only by adding positive immediates, at least one of them on every path
+//!   from `head` to `back`. At `head` everything else the body can change becomes unknown and
+//!   secret, so one pass over the body covers all iterations and all ways out of it.
+//!
+//! A load from memory where a secret may have been stored is secret. Memory at entry is public.
+//!
 //! Emits the exact 19-byte canonical packed refutation CNF (`num_vars = 6`, `num_orig_clauses = 7`)
 //! bound to `stage0_lrat_check::vmp::verify_vmp_container_against_vcg_cnf` — deterministically
 //! closing the `VMP1` dummy-CNF substitution vector (`arXiv:2611.28704`) on x86-64.
@@ -65,6 +76,7 @@ pub enum Stage0VcgError {
     VtdDmaOutOfBounds { pc: u64, dma_gpa: u64, dma_len: u64 },
     FallthroughPastEnd,
     UnboundedBackwardBranch { pc: u64 },
+    CfgJoinTableOverflow { pc: u64 },
     WcetBudgetExceeded { proved: u64, budget: u64 },
     MonitorVaultOverlap { pc: u64, lo: u64, hi: u64 },
     UnauthorizedMemoryWindow { pc: u64, lo: u64, hi: u64 },
@@ -109,20 +121,231 @@ impl RegState {
     }
 }
 
-#[derive(Clone, Copy)]
+/// Operands of the `CMP` that set the current flags, while neither register has changed since.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LastCmp {
     None,
-    RegImm { lhs: u8, rhs_val: u64, secret: bool },
-    RegReg { lhs: u8, rhs: u8, secret: bool },
+    RegImm { lhs: u8, rhs_val: u64 },
+    RegReg { lhs: u8, rhs: u8 },
 }
 
-impl LastCmp {
-    const fn is_secret(self) -> bool {
-        match self {
-            Self::None => false,
-            Self::RegImm { secret, .. } | Self::RegReg { secret, .. } => secret,
+/// Everything the sweep knows before one instruction.
+#[derive(Clone, Copy)]
+struct GuestState {
+    regs: [RegState; 16],
+    last_cmp: LastCmp,
+    flags_secret: bool,
+    spec_fence_required: bool,
+    mfence_armed: bool,
+    staged_dma_gpa: Option<RegState>,
+    staged_dma_len: Option<RegState>,
+    /// Smallest range `[lo, hi)` around every address where a secret may have been stored.
+    secret_mem: Option<(u64, u64)>,
+}
+
+impl GuestState {
+    /// `RDI` enters as secret input; every other register enters as untrusted public input.
+    const fn entry() -> Self {
+        let mut regs = [RegState::top(false); 16];
+        regs[reg::RDI as usize] = RegState::top(true);
+        Self {
+            regs,
+            last_cmp: LastCmp::None,
+            flags_secret: false,
+            spec_fence_required: false,
+            mfence_armed: false,
+            staged_dma_gpa: None,
+            staged_dma_len: None,
+            secret_mem: None,
         }
     }
+
+    fn set_reg(&mut self, r: u8, val: RegState) {
+        self.regs[r as usize] = val;
+        let stale = match self.last_cmp {
+            LastCmp::None => false,
+            LastCmp::RegImm { lhs, .. } => lhs == r,
+            LastCmp::RegReg { lhs, rhs } => lhs == r || rhs == r,
+        };
+        if stale {
+            self.last_cmp = LastCmp::None;
+        }
+    }
+
+    /// Result of an ALU instruction that also sets the flags from that result.
+    fn set_alu(&mut self, r: u8, val: RegState) {
+        self.set_reg(r, val);
+        self.last_cmp = LastCmp::None;
+        self.flags_secret = val.secret;
+    }
+
+    fn join(&mut self, other: &Self) {
+        for (a, b) in self.regs.iter_mut().zip(&other.regs) {
+            *a = a.join(*b);
+        }
+        if self.last_cmp != other.last_cmp {
+            self.last_cmp = LastCmp::None;
+        }
+        self.flags_secret |= other.flags_secret;
+        self.spec_fence_required |= other.spec_fence_required;
+        self.mfence_armed &= other.mfence_armed;
+        self.staged_dma_gpa = join_staged(self.staged_dma_gpa, other.staged_dma_gpa);
+        self.staged_dma_len = join_staged(self.staged_dma_len, other.staged_dma_len);
+        if let Some((lo, hi)) = other.secret_mem {
+            self.taint_mem(lo, hi);
+        }
+    }
+
+    fn taint_mem(&mut self, lo: u64, hi: u64) {
+        self.secret_mem = Some(match self.secret_mem {
+            Some((a, b)) => (a.min(lo), b.max(hi)),
+            None => (lo, hi),
+        });
+    }
+}
+
+fn join_staged(a: Option<RegState>, b: Option<RegState>) -> Option<RegState> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.join(b)),
+        _ => None,
+    }
+}
+
+/// Fixed capacity for states that wait at the target of a forward branch.
+const MAX_PENDING_JOINS: usize = 12;
+
+/// States that wait at the target of a forward branch.
+struct PendingJoins {
+    slots: [(usize, GuestState); MAX_PENDING_JOINS],
+    count: usize,
+}
+
+impl PendingJoins {
+    fn record(&mut self, target_idx: usize, st: &GuestState, pc: u64) -> Result<(), Stage0VcgError> {
+        for slot in &mut self.slots[..self.count] {
+            if slot.0 == target_idx {
+                slot.1.join(st);
+                return Ok(());
+            }
+        }
+        if self.count >= MAX_PENDING_JOINS {
+            return Err(Stage0VcgError::CfgJoinTableOverflow { pc });
+        }
+        self.slots[self.count] = (target_idx, *st);
+        self.count += 1;
+        Ok(())
+    }
+
+    fn take(&mut self, idx: usize) -> Option<GuestState> {
+        let i = self.slots[..self.count].iter().position(|s| s.0 == idx)?;
+        let st = self.slots[i].1;
+        self.count -= 1;
+        self.slots[i] = self.slots[self.count];
+        Some(st)
+    }
+
+    fn any_up_to(&self, last: usize) -> bool {
+        self.slots[..self.count].iter().any(|s| s.0 <= last)
+    }
+}
+
+/// Destination register of an instruction, if it writes one.
+const fn insn_dest_reg(insn: Instruction) -> Option<u8> {
+    match insn {
+        Instruction::MovReg { dst, .. }
+        | Instruction::MovImm64 { dst, .. }
+        | Instruction::MovImm32 { dst, .. }
+        | Instruction::Cmov { dst, .. }
+        | Instruction::AddReg { dst, .. }
+        | Instruction::AddImm { dst, .. }
+        | Instruction::SubReg { dst, .. }
+        | Instruction::SubImm { dst, .. }
+        | Instruction::XorReg { dst, .. }
+        | Instruction::XorImm { dst, .. }
+        | Instruction::AndReg { dst, .. }
+        | Instruction::AndImm { dst, .. }
+        | Instruction::OrReg { dst, .. }
+        | Instruction::ShlImm { dst, .. }
+        | Instruction::ShrImm { dst, .. }
+        | Instruction::Load8 { dst, .. }
+        | Instruction::Load32 { dst, .. }
+        | Instruction::Load64 { dst, .. } => Some(dst),
+        _ => None,
+    }
+}
+
+/// Loop `head..=back` whose `CMP` compares `iv`. `written` has a bit for every register
+/// written in the body.
+#[derive(Clone, Copy)]
+struct CountedLoop {
+    head: usize,
+    back: usize,
+    iv: u8,
+    cmp: LastCmp,
+    written: u16,
+    stores: bool,
+}
+
+/// Find the first backward `Jcc` at or after `from` and check the part of the loop rule that
+/// needs no register state.
+fn next_counted_loop(
+    insns: &[Instruction],
+    offsets: &[u32; STAGE0_MAX_INSNS],
+    lengths: &[u8; STAGE0_MAX_INSNS],
+    code_base: u64,
+    from: usize,
+) -> Result<Option<CountedLoop>, Stage0VcgError> {
+    for back in from..insns.len() {
+        let Instruction::JccRel32 { cond, rel } = insns[back] else {
+            continue;
+        };
+        if rel >= 0 {
+            continue;
+        }
+        let pc = code_base + (offsets[back] as u64);
+        let target = (offsets[back] as i128) + (lengths[back] as i128) + (rel as i128);
+        let head = if target < 0 {
+            None
+        } else {
+            find_insn_by_off(offsets, insns.len(), target as u32)
+        };
+        let Some(head) = head else {
+            return Err(Stage0VcgError::InvalidControlFlowTarget { pc, target });
+        };
+        if cond != Cond::B || head < from {
+            return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
+        }
+        let mut found = None;
+        let mut written = 0u16;
+        let mut stores = false;
+        for &insn in &insns[head..back] {
+            match insn {
+                Instruction::CmpReg { lhs, rhs } => found = Some((lhs, LastCmp::RegReg { lhs, rhs })),
+                Instruction::CmpImm { lhs, imm } => {
+                    found = Some((lhs, LastCmp::RegImm { lhs, rhs_val: (imm as i64) as u64 }));
+                }
+                Instruction::Store8 { .. } | Instruction::Store32 { .. } | Instruction::Store64 { .. } => {
+                    stores = true;
+                }
+                _ => {}
+            }
+            if let Some(r) = insn_dest_reg(insn) {
+                written |= 1 << r;
+            }
+        }
+        let Some((iv, cmp)) = found else {
+            return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
+        };
+        let only_counts_up = insns[head..back].iter().all(|&insn| {
+            insn_dest_reg(insn) != Some(iv) || matches!(insn, Instruction::AddImm { imm, .. } if imm > 0)
+        });
+        let bound_written = matches!(cmp, LastCmp::RegReg { rhs, .. } if (written >> rhs) & 1 != 0);
+        if !only_counts_up || bound_written {
+            return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
+        }
+        return Ok(Some(CountedLoop { head, back, iv, cmp, written, stores }));
+    }
+    Ok(None)
 }
 
 #[inline]
@@ -270,6 +493,87 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
         )
     };
 
+    let vtd_end = VTD_DMA_BASE + VTD_DMA_SIZE;
+    let check_doorbell = |pc: u64, st: &GuestState| {
+        if !st.mfence_armed {
+            return Err(Stage0VcgError::MissingDmaFence { pc });
+        }
+        let (Some(gpa), Some(dlen)) = (st.staged_dma_gpa, st.staged_dma_len) else {
+            return Err(Stage0VcgError::VtdDmaOutOfBounds {
+                pc,
+                dma_gpa: 0,
+                dma_len: 0,
+            });
+        };
+        if gpa.secret || dlen.secret || dlen.lo == 0 {
+            return Err(Stage0VcgError::VtdDmaOutOfBounds {
+                pc,
+                dma_gpa: gpa.lo,
+                dma_len: dlen.hi,
+            });
+        }
+        let Some(dma_end) = gpa.hi.checked_add(dlen.hi) else {
+            return Err(Stage0VcgError::VtdDmaOutOfBounds {
+                pc,
+                dma_gpa: gpa.hi,
+                dma_len: dlen.hi,
+            });
+        };
+        if ranges_overlap(gpa.lo, dma_end, monitor_base, mon_end)
+            || gpa.lo < VTD_DMA_BASE
+            || dma_end > vtd_end
+        {
+            return Err(Stage0VcgError::VtdDmaOutOfBounds {
+                pc,
+                dma_gpa: gpa.lo,
+                dma_len: dlen.hi,
+            });
+        }
+        Ok(())
+    };
+
+    let check_load = |pc: u64, st: &mut GuestState, dst: u8, base: u8, disp: i32, width: u64| {
+        if st.spec_fence_required {
+            return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
+        }
+        let (_, _, lo, hi_end) = check_mem(pc, st.regs[base as usize], disp, width, false)?;
+        let hi = if width < 8 { (1u64 << (width * 8)) - 1 } else { u64::MAX };
+        let secret = st.secret_mem.is_some_and(|(a, b)| ranges_overlap(lo, hi_end, a, b));
+        st.set_reg(dst, RegState { lo: 0, hi, secret });
+        st.spec_fence_required = true;
+        Ok(())
+    };
+
+    let check_store = |pc: u64, st: &mut GuestState, base: u8, disp: i32, src: u8, width: u64| {
+        if st.spec_fence_required {
+            return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
+        }
+        let (_, is_mmio, lo, hi_end) = check_mem(pc, st.regs[base as usize], disp, width, true)?;
+        let val = st.regs[src as usize];
+        if is_mmio {
+            let doorbell = header.mmio_base.saturating_add(DMA_DOORBELL_OFFSET);
+            // Any width rings the doorbell, so every store that may touch it is checked.
+            if ranges_overlap(lo, hi_end, doorbell, doorbell.saturating_add(4)) {
+                check_doorbell(pc, st)?;
+            }
+        }
+        for (field, staged) in [
+            (VTD_DMA_BASE + 0x10, &mut st.staged_dma_gpa),
+            (VTD_DMA_BASE + 0x18, &mut st.staged_dma_len),
+        ] {
+            if lo == field && hi_end == field + 8 && width == 8 {
+                *staged = Some(val);
+            } else if ranges_overlap(lo, hi_end, field, field + 8) {
+                *staged = None;
+            }
+        }
+        if val.secret {
+            st.taint_mem(lo, hi_end);
+        }
+        st.mfence_armed = false;
+        Ok(())
+    };
+
     // Pass 1: Zero-heap decode of all x86-64 variable-length instructions and byte offsets
     let mut insns = [Instruction::Nop; STAGE0_MAX_INSNS];
     let mut offsets = [0u32; STAGE0_MAX_INSNS];
@@ -295,323 +599,308 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
         cursor += len;
     }
 
+    let entry_off = header.entry_offset;
+    let Some(entry_idx) = find_insn_by_off(&offsets, n_insns, entry_off) else {
+        return Err(Stage0VcgError::InvalidControlFlowTarget {
+            pc: code_base,
+            target: entry_off as i128,
+        });
+    };
+
     // Pass 2: Abstract constant-time, LFENCE, EPT W^X, VT-d DMA, and WCET verification
-    let mut regs = [RegState::top(false); 16];
-    // RDI enters as secret input; RSI enters as untrusted public index
-    regs[reg::RDI as usize] = RegState::top(true);
-    regs[reg::RSI as usize] = RegState::top(false);
-
-    let mut guard_restore: Option<(usize, u8, RegState)> = None;
-    let mut last_cmp = LastCmp::None;
-    let mut spec_fence_required = false;
-    let mut mfence_armed = false;
-    let mut staged_dma_gpa: Option<RegState> = None;
-    let mut staged_dma_len: Option<RegState> = None;
+    let mut st = GuestState::entry();
+    let mut joins = PendingJoins {
+        slots: [(usize::MAX, st); MAX_PENDING_JOINS],
+        count: 0,
+    };
+    joins.record(entry_idx, &st, code_base)?;
+    // Whether any path reaches the current instruction.
+    let mut live = false;
     let mut extra_loop_cycles: u64 = 0;
-    let mut terminal_exit = false;
 
-    let vtd_end = VTD_DMA_BASE + VTD_DMA_SIZE;
+    let insns = &insns[..n_insns];
+    let mut next_loop = next_counted_loop(insns, &offsets, &lengths, code_base, 0)?;
+    let mut loop_entered = false;
+    let mut iv_advanced = false;
 
-    let mut idx = 0usize;
-    while idx < n_insns {
-        if let Some((end_idx, greg, prev_b)) = guard_restore
-            && idx >= end_idx
-        {
-            regs[greg as usize] = prev_b;
-            guard_restore = None;
+    for (idx, &insn) in insns.iter().enumerate() {
+        if next_loop.is_some_and(|lp| lp.back < idx) {
+            next_loop = next_counted_loop(insns, &offsets, &lengths, code_base, idx)?;
+            loop_entered = false;
+            iv_advanced = false;
+        }
+        if let Some(incoming) = joins.take(idx) {
+            if live {
+                st.join(&incoming);
+            } else {
+                st = incoming;
+                live = true;
+            }
+        }
+        if !live {
+            continue;
         }
 
         let off = offsets[idx] as usize;
         let len = lengths[idx] as usize;
         let pc = code_base + (off as u64);
-        let insn = insns[idx];
 
-        // Allow trailing NOP alignment padding after a terminal VMCALL/HLT
-        if terminal_exit && matches!(insn, Instruction::Nop) {
-            idx += 1;
-            continue;
+        if let Some(lp) = next_loop
+            && idx == lp.head
+        {
+            let limit = match lp.cmp {
+                LastCmp::RegReg { rhs, .. } => st.regs[rhs as usize].is_exact().unwrap_or(0),
+                LastCmp::RegImm { rhs_val, .. } => rhs_val,
+                LastCmp::None => 0,
+            };
+            if limit == 0 || limit > (header.wcet_cycles as u64) || joins.any_up_to(lp.back) {
+                return Err(Stage0VcgError::UnboundedBackwardBranch {
+                    pc: code_base + (offsets[lp.back] as u64),
+                });
+            }
+            let iv = st.regs[lp.iv as usize];
+            for r in 0..16 {
+                if (lp.written >> r) & 1 != 0 {
+                    st.regs[r] = RegState::top(true);
+                }
+            }
+            st.regs[lp.iv as usize] = RegState {
+                lo: 0,
+                hi: iv.hi.max(limit - 1),
+                secret: iv.secret,
+            };
+            // The back edge arrives with the flags of the loop's `CMP`, which must be public
+            // there, and with an open speculation window.
+            st.last_cmp = LastCmp::None;
+            st.spec_fence_required = true;
+            st.mfence_armed = false;
+            if lp.stores {
+                st.staged_dma_gpa = None;
+                st.staged_dma_len = None;
+                st.secret_mem = Some((0, u64::MAX));
+            }
+            loop_entered = true;
+            iv_advanced = false;
+            // `iv` may start above `limit` and wrap once, so up to `limit + 1` iterations.
+            extra_loop_cycles = extra_loop_cycles
+                .saturating_add(((lp.back - lp.head + 1) as u64).saturating_mul(limit));
         }
-        terminal_exit = false;
+        if let Some(lp) = next_loop
+            && loop_entered
+            && insn_dest_reg(insn) == Some(lp.iv)
+            && !joins.any_up_to(lp.back)
+        {
+            iv_advanced = true;
+        }
 
         match insn {
             Instruction::MovReg { dst, src } => {
-                regs[dst as usize] = regs[src as usize];
+                st.set_reg(dst, st.regs[src as usize]);
             }
             Instruction::MovImm64 { dst, imm } => {
-                regs[dst as usize] = RegState::exact(imm, false);
+                st.set_reg(dst, RegState::exact(imm, false));
             }
             Instruction::MovImm32 { dst, imm } => {
-                regs[dst as usize] = RegState::exact((imm as i64) as u64, false);
+                st.set_reg(dst, RegState::exact((imm as i64) as u64, false));
             }
             Instruction::Cmov { dst, src, .. } => {
-                let mut merged = regs[dst as usize].join(regs[src as usize]);
-                merged.secret = merged.secret || last_cmp.is_secret();
-                regs[dst as usize] = merged;
+                let mut merged = st.regs[dst as usize].join(st.regs[src as usize]);
+                merged.secret = merged.secret || st.flags_secret;
+                st.set_reg(dst, merged);
             }
             Instruction::AddReg { dst, src } => {
-                let a = regs[dst as usize];
-                let b = regs[src as usize];
+                let a = st.regs[dst as usize];
+                let b = st.regs[src as usize];
                 let secret = a.secret || b.secret;
                 if let (Some(lo), Some(hi)) = (a.lo.checked_add(b.lo), a.hi.checked_add(b.hi)) {
-                    regs[dst as usize] = RegState { lo, hi, secret };
+                    st.set_alu(dst, RegState { lo, hi, secret });
                 } else {
-                    regs[dst as usize] = RegState::top(secret);
+                    st.set_alu(dst, RegState::top(secret));
                 }
             }
             Instruction::AddImm { dst, imm } => {
-                let a = regs[dst as usize];
+                let a = st.regs[dst as usize];
                 let k = (imm as i64) as u64;
                 if let Some(c) = a.is_exact() {
-                    regs[dst as usize] = RegState::exact(c.wrapping_add(k), a.secret);
+                    st.set_alu(dst, RegState::exact(c.wrapping_add(k), a.secret));
                 } else if imm >= 0 {
                     if let Some(hi) = a.hi.checked_add(imm as u64) {
-                        regs[dst as usize] = RegState {
+                        st.set_alu(dst, RegState {
                             lo: a.lo + (imm as u64),
                             hi,
                             secret: a.secret,
-                        };
+                        });
                     } else {
-                        regs[dst as usize] = RegState::top(a.secret);
+                        st.set_alu(dst, RegState::top(a.secret));
                     }
                 } else {
-                    regs[dst as usize] = RegState::top(a.secret);
+                    st.set_alu(dst, RegState::top(a.secret));
                 }
             }
             Instruction::SubReg { dst, src } => {
-                let a = regs[dst as usize];
-                let b = regs[src as usize];
+                let a = st.regs[dst as usize];
+                let b = st.regs[src as usize];
                 let secret = a.secret || b.secret;
                 if let (Some(ca), Some(cb)) = (a.is_exact(), b.is_exact()) {
-                    regs[dst as usize] = RegState::exact(ca.wrapping_sub(cb), secret);
+                    st.set_alu(dst, RegState::exact(ca.wrapping_sub(cb), secret));
                 } else if a.lo >= b.hi {
-                    regs[dst as usize] = RegState {
+                    st.set_alu(dst, RegState {
                         lo: a.lo - b.hi,
                         hi: a.hi - b.lo,
                         secret,
-                    };
+                    });
                 } else {
-                    regs[dst as usize] = RegState::top(secret);
+                    st.set_alu(dst, RegState::top(secret));
                 }
             }
             Instruction::SubImm { dst, imm } => {
-                let a = regs[dst as usize];
+                let a = st.regs[dst as usize];
                 let k = (imm as i64) as u64;
                 if let Some(c) = a.is_exact() {
-                    regs[dst as usize] = RegState::exact(c.wrapping_sub(k), a.secret);
+                    st.set_alu(dst, RegState::exact(c.wrapping_sub(k), a.secret));
                 } else if imm >= 0 && a.lo >= (imm as u64) {
                     let d = imm as u64;
-                    regs[dst as usize] = RegState {
+                    st.set_alu(dst, RegState {
                         lo: a.lo - d,
                         hi: a.hi - d,
                         secret: a.secret,
-                    };
+                    });
                 } else {
-                    regs[dst as usize] = RegState::top(a.secret);
+                    st.set_alu(dst, RegState::top(a.secret));
                 }
             }
             Instruction::XorReg { dst, src } => {
                 if dst == src {
                     // `XOR r, r` deterministically zeroes & declassifies register r!
-                    regs[dst as usize] = RegState::exact(0, false);
+                    st.set_alu(dst, RegState::exact(0, false));
                 } else {
-                    let a = regs[dst as usize];
-                    let b = regs[src as usize];
+                    let a = st.regs[dst as usize];
+                    let b = st.regs[src as usize];
                     let secret = a.secret || b.secret;
                     if let (Some(ca), Some(cb)) = (a.is_exact(), b.is_exact()) {
-                        regs[dst as usize] = RegState::exact(ca ^ cb, secret);
+                        st.set_alu(dst, RegState::exact(ca ^ cb, secret));
                     } else {
-                        regs[dst as usize] = RegState::top(secret);
+                        st.set_alu(dst, RegState::top(secret));
                     }
                 }
             }
             Instruction::XorImm { dst, imm } => {
-                let a = regs[dst as usize];
+                let a = st.regs[dst as usize];
                 if let Some(ca) = a.is_exact() {
-                    regs[dst as usize] = RegState::exact(ca ^ ((imm as i64) as u64), a.secret);
+                    st.set_alu(dst, RegState::exact(ca ^ ((imm as i64) as u64), a.secret));
                 } else {
-                    regs[dst as usize] = RegState::top(a.secret);
+                    st.set_alu(dst, RegState::top(a.secret));
                 }
             }
             Instruction::AndReg { dst, src } => {
-                let a = regs[dst as usize];
-                let b = regs[src as usize];
+                let a = st.regs[dst as usize];
+                let b = st.regs[src as usize];
                 let secret = a.secret || b.secret;
                 if let (Some(ca), Some(cb)) = (a.is_exact(), b.is_exact()) {
-                    regs[dst as usize] = RegState::exact(ca & cb, secret);
+                    st.set_alu(dst, RegState::exact(ca & cb, secret));
                 } else {
-                    regs[dst as usize] = RegState {
+                    st.set_alu(dst, RegState {
                         lo: 0,
                         hi: a.hi.min(b.hi),
                         secret,
-                    };
+                    });
                 }
             }
             Instruction::AndImm { dst, imm } => {
-                let a = regs[dst as usize];
+                let a = st.regs[dst as usize];
                 let mask = (imm as i64) as u64;
                 if let Some(ca) = a.is_exact() {
-                    regs[dst as usize] = RegState::exact(ca & mask, a.secret);
+                    st.set_alu(dst, RegState::exact(ca & mask, a.secret));
                 } else {
-                    regs[dst as usize] = RegState {
+                    st.set_alu(dst, RegState {
                         lo: 0,
                         hi: a.hi.min(mask),
                         secret: a.secret,
-                    };
+                    });
                 }
             }
             Instruction::OrReg { dst, src } => {
-                let a = regs[dst as usize];
-                let b = regs[src as usize];
+                let a = st.regs[dst as usize];
+                let b = st.regs[src as usize];
                 let secret = a.secret || b.secret;
                 if let (Some(ca), Some(cb)) = (a.is_exact(), b.is_exact()) {
-                    regs[dst as usize] = RegState::exact(ca | cb, secret);
+                    st.set_alu(dst, RegState::exact(ca | cb, secret));
                 } else {
-                    regs[dst as usize] = RegState::top(secret);
+                    st.set_alu(dst, RegState::top(secret));
                 }
             }
             Instruction::ShlImm { dst, shift } => {
-                let a = regs[dst as usize];
+                let a = st.regs[dst as usize];
                 let s = shift & 63;
+                // A shift by 0 leaves the flags as they were.
+                let kept_secret = s == 0 && st.flags_secret;
                 if let Some(ca) = a.is_exact() {
-                    regs[dst as usize] = RegState::exact(ca << s, a.secret);
+                    st.set_alu(dst, RegState::exact(ca << s, a.secret));
                 } else if a.hi <= (u64::MAX >> s) {
-                    regs[dst as usize] = RegState {
+                    st.set_alu(dst, RegState {
                         lo: a.lo << s,
                         hi: a.hi << s,
                         secret: a.secret,
-                    };
+                    });
                 } else {
-                    regs[dst as usize] = RegState::top(a.secret);
+                    st.set_alu(dst, RegState::top(a.secret));
                 }
+                st.flags_secret |= kept_secret;
             }
             Instruction::ShrImm { dst, shift } => {
-                let a = regs[dst as usize];
+                let a = st.regs[dst as usize];
                 let s = shift & 63;
-                regs[dst as usize] = RegState {
+                // A shift by 0 leaves the flags as they were.
+                let kept_secret = s == 0 && st.flags_secret;
+                st.set_alu(dst, RegState {
                     lo: a.lo >> s,
                     hi: a.hi >> s,
                     secret: a.secret,
-                };
+                });
+                st.flags_secret |= kept_secret;
             }
             Instruction::CmpReg { lhs, rhs } => {
-                let secret = regs[lhs as usize].secret || regs[rhs as usize].secret;
-                last_cmp = LastCmp::RegReg { lhs, rhs, secret };
+                st.flags_secret = st.regs[lhs as usize].secret || st.regs[rhs as usize].secret;
+                st.last_cmp = LastCmp::RegReg { lhs, rhs };
             }
             Instruction::CmpImm { lhs, imm } => {
-                let secret = regs[lhs as usize].secret;
-                last_cmp = LastCmp::RegImm {
+                st.flags_secret = st.regs[lhs as usize].secret;
+                st.last_cmp = LastCmp::RegImm {
                     lhs,
                     rhs_val: (imm as i64) as u64,
-                    secret,
                 };
             }
 
             // Loads: require prior LFENCE if speculation window open, then open post-load window!
             Instruction::Load8 { dst, base, disp } => {
-                if spec_fence_required {
-                    return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
-                }
-                check_mem(pc, regs[base as usize], disp, 1, false)?;
-                regs[dst as usize] = RegState {
-                    lo: 0,
-                    hi: 0xFF,
-                    secret: false,
-                };
-                spec_fence_required = true;
+                check_load(pc, &mut st, dst, base, disp, 1)?;
             }
             Instruction::Load32 { dst, base, disp } => {
-                if spec_fence_required {
-                    return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
-                }
-                check_mem(pc, regs[base as usize], disp, 4, false)?;
-                regs[dst as usize] = RegState {
-                    lo: 0,
-                    hi: 0xFFFF_FFFF,
-                    secret: false,
-                };
-                spec_fence_required = true;
+                check_load(pc, &mut st, dst, base, disp, 4)?;
             }
             Instruction::Load64 { dst, base, disp } => {
-                if spec_fence_required {
-                    return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
-                }
-                check_mem(pc, regs[base as usize], disp, 8, false)?;
-                regs[dst as usize] = RegState::top(false);
-                spec_fence_required = true;
+                check_load(pc, &mut st, dst, base, disp, 8)?;
             }
 
             // Stores: enforce LFENCE, EPT W^X bounds, VT-d descriptor tracking, and MFENCE before doorbell!
-            Instruction::Store8 { base, disp, .. } => {
-                if spec_fence_required {
-                    return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
-                }
-                check_mem(pc, regs[base as usize], disp, 1, true)?;
-                mfence_armed = false;
+            Instruction::Store8 { base, disp, src } => {
+                check_store(pc, &mut st, base, disp, src, 1)?;
             }
-            Instruction::Store32 { base, disp, .. } => {
-                if spec_fence_required {
-                    return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
-                }
-                let (_, is_mmio, lo, _) = check_mem(pc, regs[base as usize], disp, 4, true)?;
-                if is_mmio && lo == header.mmio_base + DMA_DOORBELL_OFFSET {
-                    if !mfence_armed {
-                        return Err(Stage0VcgError::MissingDmaFence { pc });
-                    }
-                    let (Some(gpa), Some(dlen)) = (staged_dma_gpa, staged_dma_len) else {
-                        return Err(Stage0VcgError::VtdDmaOutOfBounds {
-                            pc,
-                            dma_gpa: 0,
-                            dma_len: 0,
-                        });
-                    };
-                    if gpa.secret || dlen.secret || dlen.lo == 0 {
-                        return Err(Stage0VcgError::VtdDmaOutOfBounds {
-                            pc,
-                            dma_gpa: gpa.lo,
-                            dma_len: dlen.hi,
-                        });
-                    }
-                    let Some(dma_end) = gpa.hi.checked_add(dlen.hi) else {
-                        return Err(Stage0VcgError::VtdDmaOutOfBounds {
-                            pc,
-                            dma_gpa: gpa.hi,
-                            dma_len: dlen.hi,
-                        });
-                    };
-                    if ranges_overlap(gpa.lo, dma_end, monitor_base, mon_end)
-                        || gpa.lo < VTD_DMA_BASE
-                        || dma_end > vtd_end
-                    {
-                        return Err(Stage0VcgError::VtdDmaOutOfBounds {
-                            pc,
-                            dma_gpa: gpa.lo,
-                            dma_len: dlen.hi,
-                        });
-                    }
-                }
-                mfence_armed = false;
+            Instruction::Store32 { base, disp, src } => {
+                check_store(pc, &mut st, base, disp, src, 4)?;
             }
             Instruction::Store64 { base, disp, src } => {
-                if spec_fence_required {
-                    return Err(Stage0VcgError::MissingSpeculationBarrier { pc });
-                }
-                let (_, _, lo, hi_end) = check_mem(pc, regs[base as usize], disp, 8, true)?;
-                if lo == VTD_DMA_BASE + 0x10 && hi_end == VTD_DMA_BASE + 0x18 {
-                    staged_dma_gpa = Some(regs[src as usize]);
-                } else if lo == VTD_DMA_BASE + 0x18 && hi_end == VTD_DMA_BASE + 0x20 {
-                    staged_dma_len = Some(regs[src as usize]);
-                }
-                mfence_armed = false;
+                check_store(pc, &mut st, base, disp, src, 8)?;
             }
 
             // Barriers
             Instruction::Nop => {}
             Instruction::Lfence => {
-                spec_fence_required = false;
+                st.spec_fence_required = false;
             }
             Instruction::Mfence => {
-                spec_fence_required = false;
-                mfence_armed = true;
+                st.spec_fence_required = false;
+                st.mfence_armed = true;
             }
 
             // Control Flow & Constant-Time Enforcement
@@ -620,15 +909,17 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 if target < 0 || (target as usize) >= text.len() {
                     return Err(Stage0VcgError::InvalidControlFlowTarget { pc, target });
                 }
-                if find_insn_by_off(&offsets, n_insns, target as u32).is_none() {
+                let Some(target_idx) = find_insn_by_off(&offsets, n_insns, target as u32) else {
                     return Err(Stage0VcgError::InvalidControlFlowTarget { pc, target });
-                }
+                };
                 if rel <= 0 {
                     return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
                 }
+                joins.record(target_idx, &st, pc)?;
+                live = false;
             }
             Instruction::JccRel32 { cond, rel } => {
-                if last_cmp.is_secret() {
+                if st.flags_secret {
                     return Err(Stage0VcgError::SecretDependentBranch { pc, cond });
                 }
                 let target = (off as i128) + (len as i128) + (rel as i128);
@@ -638,103 +929,33 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 let Some(target_idx) = find_insn_by_off(&offsets, n_insns, target as u32) else {
                     return Err(Stage0VcgError::InvalidControlFlowTarget { pc, target });
                 };
+                // Either way opens a Spectre-v1 speculation window requiring LFENCE!
+                st.spec_fence_required = true;
                 if target_idx <= idx {
-                    // Counted backward loop: require `CMP iv, bound; JB loop` with monotone `ADD iv, 1`
-                    if cond != Cond::B {
+                    // Counted backward loop: `CMP iv, bound; JB loop`, checked by `next_counted_loop`
+                    // and at its head. Here the flags must still be those of that `CMP`.
+                    let counted = next_loop.is_some_and(|lp| lp.back == idx && lp.cmp == st.last_cmp);
+                    if !counted || !loop_entered || !iv_advanced {
                         return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                    }
-                    let (iv_reg, limit) = match last_cmp {
-                        LastCmp::RegReg { lhs, rhs, .. } => {
-                            let Some(lim) = regs[rhs as usize].is_exact() else {
-                                return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                            };
-                            (lhs, lim)
-                        }
-                        LastCmp::RegImm { lhs, rhs_val, .. } => (lhs, rhs_val),
-                        LastCmp::None => {
-                            return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                        }
-                    };
-                    if limit == 0 || limit > (header.wcet_cycles as u64) {
-                        return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                    }
-                    let mut has_inc = false;
-                    let mut scan = target_idx;
-                    while scan < idx {
-                        if let Instruction::AddImm { dst, imm: 1 } = insns[scan]
-                            && dst == iv_reg
-                        {
-                            has_inc = true;
-                        }
-                        scan += 1;
-                    }
-                    if !has_inc {
-                        return Err(Stage0VcgError::UnboundedBackwardBranch { pc });
-                    }
-                    let body_len = (idx - target_idx + 1) as u64;
-                    extra_loop_cycles =
-                        extra_loop_cycles.saturating_add(body_len.saturating_mul(limit - 1));
-
-                    // Widen induction reg to `[0, limit - 1]` and re-verify body memory accesses
-                    regs[iv_reg as usize] = RegState {
-                        lo: 0,
-                        hi: limit - 1,
-                        secret: false,
-                    };
-                    let mut b_idx = target_idx;
-                    while b_idx < idx {
-                        let bpc = code_base + (offsets[b_idx] as u64);
-                        match insns[b_idx] {
-                            Instruction::MovReg { dst, src } => {
-                                regs[dst as usize] = regs[src as usize];
-                            }
-                            Instruction::AddReg { dst, src } => {
-                                let ra = regs[dst as usize];
-                                let rb = regs[src as usize];
-                                if let (Some(lo), Some(hi)) =
-                                    (ra.lo.checked_add(rb.lo), ra.hi.checked_add(rb.hi))
-                                {
-                                    regs[dst as usize] = RegState {
-                                        lo,
-                                        hi,
-                                        secret: ra.secret || rb.secret,
-                                    };
-                                } else {
-                                    regs[dst as usize] = RegState::top(ra.secret || rb.secret);
-                                }
-                            }
-                            Instruction::Load8 { base, disp, .. } => {
-                                check_mem(bpc, regs[base as usize], disp, 1, false)?;
-                            }
-                            Instruction::Store8 { base, disp, .. } => {
-                                check_mem(bpc, regs[base as usize], disp, 1, true)?;
-                            }
-                            _ => {}
-                        }
-                        b_idx += 1;
                     }
                 } else {
-                    // Forward bounds-check branch: opens Spectre-v1 speculation window requiring LFENCE!
-                    spec_fence_required = true;
+                    joins.record(target_idx, &st, pc)?;
                     if cond == Cond::Ae {
-                        let narrowed = match last_cmp {
-                            LastCmp::RegImm { lhs, rhs_val, .. } if rhs_val > 0 => {
-                                Some((lhs, rhs_val))
-                            }
-                            LastCmp::RegReg { lhs, rhs, .. } => regs[rhs as usize]
+                        let narrowed = match st.last_cmp {
+                            LastCmp::RegImm { lhs, rhs_val } if rhs_val > 0 => Some((lhs, rhs_val)),
+                            LastCmp::RegReg { lhs, rhs } => st.regs[rhs as usize]
                                 .is_exact()
                                 .filter(|&v| v > 0)
                                 .map(|v| (lhs, v)),
                             _ => None,
                         };
                         if let Some((lhs, bound)) = narrowed {
-                            let prev = regs[lhs as usize];
-                            regs[lhs as usize] = RegState {
+                            let prev = st.regs[lhs as usize];
+                            st.regs[lhs as usize] = RegState {
                                 lo: prev.lo.min(bound - 1),
                                 hi: prev.hi.min(bound - 1),
                                 secret: prev.secret,
                             };
-                            guard_restore = Some((target_idx, lhs, prev));
                         }
                     }
                 }
@@ -743,10 +964,10 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
                 return Err(Stage0VcgError::UnprovedIndirectJump { pc });
             }
             Instruction::Vmcall | Instruction::Hlt => {
-                if regs[reg::RAX as usize].is_exact() != Some(PCBM_VMCALL_EXIT_SYSCALL) {
+                if st.regs[reg::RAX as usize].is_exact() != Some(PCBM_VMCALL_EXIT_SYSCALL) {
                     return Err(Stage0VcgError::UnauthorizedExit { pc });
                 }
-                terminal_exit = true;
+                live = false;
             }
             Instruction::Rdtsc
             | Instruction::Rdmsr
@@ -762,10 +983,9 @@ pub fn emit_x86_64_stage0_vcg_packed_cnf(
             }
         }
 
-        idx += 1;
     }
 
-    if !terminal_exit {
+    if live {
         return Err(Stage0VcgError::FallthroughPastEnd);
     }
 

@@ -9,6 +9,9 @@ Wegman–Carter universal hash MAC `PhysProofISA.ItsCrypto.wcMac61` over the Poc
 Mersenne prime `P61 = 2^61 - 1`, inheriting unconditional $1/(2^{61}-1)$ forgery security
 even against an unbounded `P = NP` or `P = BQP` adversary.
 
+The proofs are for keys and messages below `P61`. The unit takes 64-bit inputs and drops bits 61 to 63 of
+each: messages that differ only in these bits get the same tag. A caller must reject `msg >= P61`.
+
 Strict kernel bar: **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, **0 custom axioms**
 (`⊆ [propext, Classical.choice, Quot.sound]`).
 -/
@@ -32,16 +35,22 @@ def hwMersenne61Fold (x : BitVec 128) : BitVec 64 :=
   if P61_BV64 <= s2 then s2 - P61_BV64 else s2
 
 /-- Constant-time hardware Wegman–Carter MAC over $\mathbb{F}_{2^{61}-1}$:
-    computes `(k1 * msg + k2) mod (2^61 - 1)` in fixed combinational/1-cycle hardware latency. -/
+    computes `(k1 * msg + k2) mod (2^61 - 1)` in fixed combinational/1-cycle hardware latency, where
+    `k1`, `k2` and `msg` are the low 61 bits of the inputs (bits 61 to 63 are ignored). -/
 def hwMac61 (k1 k2 msg : BitVec 64) : BitVec 64 :=
   let acc : BitVec 128 :=
     (k1 &&& P61_BV64).zeroExtend 128 * (msg &&& P61_BV64).zeroExtend 128 +
     (k2 &&& P61_BV64).zeroExtend 128
   hwMersenne61Fold acc
 
-/-- Constant-time hardware tag verification (`1#64` iff authentic, `0#64` iff tampered). -/
+/-- Constant-time hardware tag verification: `1#64` iff `expectedTag` is the tag of the low 61 bits of
+    `msg`, else `0#64`. It does not notice a change in bits 61 to 63 of `msg`. -/
 def hwMac61Verify (k1 k2 msg expectedTag : BitVec 64) : BitVec 64 :=
   if hwMac61 k1 k2 msg == expectedTag then 1#64 else 0#64
+
+/-- The limit above: `42` and `42 + 2^61` have the same tag. -/
+example : hwMac61Verify 7#64 13#64 (42#64 + (1#64 <<< 61)) (hwMac61 7#64 13#64 42#64) = 1#64 := by
+  decide
 
 /-! ### Pure Kernel Arithmetic Proofs (`0 sorry`, `0 ofReduceBool`) -/
 

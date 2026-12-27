@@ -26,6 +26,9 @@ Enforces across every CI-audited theorem:
   6. Hypotheses that cheap tactics refute, such as `n < 0`, `n = 0` with `n = 1`, or `Fin 0`. This is
      a search, not a decision procedure: a theorem that passes may still have impossible hypotheses.
      Only a witness theorem shows that they can hold.
+
+Rules 3 to 6 also look inside the parts of a conclusion `(∀ x, H x → P x) ∧ Q`, at any depth. They do
+not look below `∃`, `↔` or a definition in the conclusion.
 -/
 
 namespace PhysProofSystem.EpistemicGate
@@ -35,10 +38,17 @@ open Lean Meta Elab Command
 structure AuditConfig where
   theorems : Array Name
   forbiddenCheckerHeads : Array Name := #[
+    `PhysProofISA.ConstTime.checkInstrCt,
     `PhysProofISA.ConstTime.checkBlockCt,
-    `PhysProofISA.ConstTime.checkBlockCtOk
+    `PhysProofISA.ConstTime.checkBlockCtOk,
+    `PhysProofISA.ConstTime.checkLoopCt
   ]
   allowedCheckerMetaTheorems : Array Name := #[
+    `PhysProofISA.ConstTime.checkInstrCt_event_sound,
+    `PhysProofISA.ConstTime.checkInstrCt_step_alu_sound,
+    `PhysProofISA.ConstTime.checkInstrCt_step_load_sound,
+    `PhysProofISA.ConstTime.checkInstrCt_step_jalr_sound,
+    `PhysProofISA.ConstTime.checkInstrCt_step_branch_sound,
     `PhysProofISA.ConstTime.checkBlockCt_append_step,
     `PhysProofISA.ConstTime.checkBlockCt_trace_sound,
     `PhysProofISA.ConstTime.checkLeafCt_trace_sound,
@@ -54,7 +64,10 @@ structure AuditConfig where
     `PhysProofSoC.RtlConstTime.rtl_checkLeafCt_trace_sound,
     `PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound,
     `PhysProofSoC.RtlConstTime.rtl_checkLeafCt_trace_sound_stage3Pmp,
-    `PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound_stage3Pmp
+    `PhysProofSoC.RtlConstTime.rtl_checkLoopCt_trace_sound_stage3Pmp,
+    -- These two bundles repeat the soundness theorems above as parts of a conjunction.
+    `PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle,
+    `PhysProofSoC.RtlConstTime.rtl_const_time_stage3Pmp_headline_bundle
   ]
   pinnedUnderscorePropDecls : Array String := #[]
   pinnedUnusedAnonPropDecls : Array String := #[]
@@ -517,6 +530,76 @@ private def refuteHypotheses? (type : Expr) : MetaM (Option String) :=
       if refuted then return some label
     return none
 
+/-- Rules 3 and 4 and the restated conclusion `P → P`, for the hypotheses `xs` of the conclusion `ty`. -/
+private def findBadHypothesis? (cfg : AuditConfig) (allowChecker : Bool) (declName : Name)
+    (xs : Array Expr) (ty : Expr) : MetaM (Option String) := do
+  let tyr ← withReducible (whnf ty)
+  for x in xs do
+    let d ← x.fvarId!.getDecl
+    if let some cHit ← findContradictionHyp 16 #[] d.type then
+      return some s!"vacuous contradiction in hypothesis `{d.userName}` of `{declName}`: {cHit}"
+    if !allowChecker then
+      if let some chkHit ← findForbiddenCheckerInHyp 16 #[] cfg.forbiddenCheckerHeads d.type then
+        return some s!"leaked internal checker `{chkHit}` in hypothesis `{d.userName}` of `{declName}`"
+    if ← isProp d.type then
+      let dtyr ← withReducible (whnf d.type)
+      if d.binderInfo.isExplicit && dtyr == tyr then
+        return some s!"syntactic restated implication `P → P` via hypothesis `{d.userName}` in `{declName}`"
+  return none
+
+/-- Replace a proof `helper a b` by the body of the theorem `helper`, so that its binders can be read. -/
+private partial def unfoldTheoremHead (fuel : Nat) (e : Expr) : MetaM Expr := do
+  let e := e.consumeMData.headBeta
+  if fuel == 0 then return e
+  if let .const c us := e.getAppFn then
+    if let some (.thmInfo val) := (← getEnv).find? c then
+      return ← unfoldTheoremHead (fuel - 1)
+        ((val.value.instantiateLevelParams val.levelParams us).beta e.getAppArgs)
+  return e
+
+/--
+Apply rules 3 to 6 to the hypotheses inside each part of a conclusion `A ∧ B`, at any depth. Unused
+hypotheses are only found where the proof of the part can be read off: from `And.intro`, directly or
+through a helper theorem.
+-/
+private partial def auditConjuncts (cfg : AuditConfig) (allowChecker : Bool) (declName : Name)
+    (type : Expr) (proof? : Option Expr) : MetaM (Option String × Bool × Bool) :=
+  forallTelescope type fun xs concl => do
+    let some (lhs, rhs) := (← withReducible (whnf concl)).app2? ``And | return (none, false, false)
+    let (lhsPf?, rhsPf?) ← do
+      let some proof := proof? | pure (none, none)
+      let proof ← unfoldTheoremHead 8 (proof.beta xs)
+      match proof.app4? ``And.intro with
+      | some (_, _, a, b) => pure (some a, some b)
+      | none => pure (none, none)
+    let mut hasUnder := false
+    let mut hasAnon := false
+    for (part, partPf?) in [(lhs, lhsPf?), (rhs, rhsPf?)] do
+      let part ← withReducible (whnf part)
+      if part.isForall then
+        let err? ← forallTelescope part fun ys ty => do
+          -- `¬ P` is a conclusion here, so `P` is not a hypothesis.
+          if (← withReducible (whnf ty)).isAppOf ``Not then
+            findBadHypothesis? cfg allowChecker declName ys ty
+          else
+            forallTelescopeSafe ty fun zs ty => findBadHypothesis? cfg allowChecker declName (ys ++ zs) ty
+        if err?.isSome then return (err?, hasUnder, hasAnon)
+        if let some tac ← refuteHypotheses? part then
+          return (some s!"impossible hypotheses in a part of the conclusion of `{declName}`: `{tac}` derives `False` from them",
+                  hasUnder, hasAnon)
+        if let some partPf := partPf? then
+          let usage ← analyzeHypUsage part (← unfoldTheoremHead 8 partPf)
+          hasUnder := hasUnder || usage.hasUnderscoreProp
+          hasAnon := hasAnon || usage.hasUnusedAnonProp
+          if !usage.unusedNamed.isEmpty then
+            return (some s!"unused explicit Prop hypothesis/hypotheses {usage.unusedNamed.toList} in a part of the conclusion of `{declName}`",
+                    hasUnder, hasAnon)
+      let (err?, u, a) ← auditConjuncts cfg allowChecker declName part partPf?
+      hasUnder := hasUnder || u
+      hasAnon := hasAnon || a
+      if err?.isSome then return (err?, hasUnder, hasAnon)
+    return (none, hasUnder, hasAnon)
+
 def auditSingleTheorem (cfg : AuditConfig) (declName : Name) : MetaM (Option String × Bool × Bool) := do
   let env ← getEnv
   let some info := env.find? declName
@@ -542,19 +625,7 @@ def auditSingleTheorem (cfg : AuditConfig) (declName : Name) : MetaM (Option Str
       return some s!"vacuous `∃ _, True` conclusion in `{declName}`"
     if ← hasReflExistsBody ty then
       return some s!"vacuous `∃ x, x = x` conclusion in `{declName}`"
-    let tyr ← withReducible (whnf ty)
-    for x in xs do
-      let d ← x.fvarId!.getDecl
-      if let some cHit ← findContradictionHyp 16 #[] d.type then
-        return some s!"vacuous contradiction in hypothesis `{d.userName}` of `{declName}`: {cHit}"
-      if !allowChecker then
-        if let some chkHit ← findForbiddenCheckerInHyp 16 #[] cfg.forbiddenCheckerHeads d.type then
-          return some s!"leaked internal checker `{chkHit}` in hypothesis `{d.userName}` of `{declName}`"
-      if ← isProp d.type then
-        let dtyr ← withReducible (whnf d.type)
-        if d.binderInfo.isExplicit && dtyr == tyr then
-          return some s!"syntactic restated implication `P → P` via hypothesis `{d.userName}` in `{declName}`"
-    return none
+    findBadHypothesis? cfg allowChecker declName xs ty
   if let some err := stmtErr? then
     return (some err, false, false)
   if let some tac ← refuteHypotheses? val.type then
@@ -563,12 +634,19 @@ def auditSingleTheorem (cfg : AuditConfig) (declName : Name) : MetaM (Option Str
   if !usage.unusedNamed.isEmpty then
     return (some s!"unused explicit Prop hypothesis/hypotheses {usage.unusedNamed.toList} in `{declName}`",
             usage.hasUnderscoreProp, usage.hasUnusedAnonProp)
-  return (none, usage.hasUnderscoreProp, usage.hasUnusedAnonProp)
+  let (partErr?, partUnder, partAnon) ← auditConjuncts cfg allowChecker declName val.type val.value
+  return (partErr?, usage.hasUnderscoreProp || partUnder, usage.hasUnusedAnonProp || partAnon)
 
 def runAuditSuite (label : String) (cfg : AuditConfig) : MetaM Unit := do
   let mut failures : Array String := #[]
   let mut foundUnder : Array String := #[]
   let mut foundAnon : Array String := #[]
+  -- A checker name that no longer exists would silently forbid nothing.
+  let env ← getEnv
+  if (env.getModuleIdx? `PhysProofISA.ConstTime).isSome then
+    for chk in cfg.forbiddenCheckerHeads do
+      unless env.contains chk do
+        failures := failures.push s!"forbidden checker `{chk}` does not exist"
   for thm in cfg.theorems do
     let (err?, hasU, hasA) ← auditSingleTheorem cfg thm
     if let some err := err? then
@@ -638,16 +716,19 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
 
   let cfg : AuditConfig := AuditConfig.mk #[] #[fakeChecker] #[] #[] #[]
 
-  let assertKilled := fun (lbl : String) (nm : Name) => (do
+  -- `reason` starts the expected error, so that another rule cannot kill the mutant instead.
+  let assertKilledBy := fun (reason lbl : String) (nm : Name) => (do
     let (err?, _, _) ← auditSingleTheorem cfg nm
-    unless err?.isSome do
-      throwError s!"Layer 2 self-test FAILED: mutant `{lbl}` ({nm}) slipped past gate!" : MetaM Unit)
+    let some err := err?
+      | throwError s!"Layer 2 self-test FAILED: mutant `{lbl}` ({nm}) slipped past gate!"
+    unless err.startsWith reason do
+      throwError s!"Layer 2 self-test FAILED: mutant `{lbl}` ({nm}) was rejected for another reason: {err}" : MetaM Unit)
 
   -- Mutant 1: direct `(h : False)` + `False.elim`
   let m1Ty ← elabClosed (← `(False → (0 : Nat) = 1))
   let m1Val ← elabClosed (← `(fun h => False.elim h)) (some m1Ty)
   addTestThm `_m1_direct_false m1Ty m1Val
-  assertKilled "direct (h : False)" `_m1_direct_false
+  assertKilledBy "vacuous contradiction" "direct (h : False)" `_m1_direct_false
 
   -- Mutant 2: wrapper `def SafePre (n : Nat) := n = n ∧ False`
   let m2Ty := Expr.forallE `n (mkConst ``Nat)
@@ -661,7 +742,7 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
           (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) (.bvar 1) (.bvar 1))
           (mkConst ``False) (.bvar 0))) .default) .default
   addTestThm `_m2_wrapped_def_false m2Ty m2Val
-  assertKilled "wrapper def SafePre := ... ∧ False" `_m2_wrapped_def_false
+  assertKilledBy "vacuous contradiction" "wrapper def SafePre := ... ∧ False" `_m2_wrapped_def_false
 
   -- Mutant 3: `structure BadWrap` smuggling `False` in field (via `cases` / recursor)
   let m3Ty := Expr.forallE `n (mkConst ``Nat)
@@ -679,7 +760,7 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
     (Expr.lam `h (mkApp (mkConst badStructName) (.bvar 0))
       (mkAppN m3Rec #[.bvar 1, m3Motive, m3Minor, .bvar 0]) .default) .default
   addTestThm `_m3_wrapped_struct_false m3Ty m3Val
-  assertKilled "wrapper structure BadWrap with False field" `_m3_wrapped_struct_false
+  assertKilledBy "vacuous contradiction" "wrapper structure BadWrap with False field" `_m3_wrapped_struct_false
 
   -- Mutant 4: leaked direct `checkBlockCtOk n = true`
   let m4Ty := Expr.forallE `n (mkConst ``Nat)
@@ -692,7 +773,7 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
         (mkApp (mkConst fakeChecker) (.bvar 0)) (mkConst ``Bool.true))
       (mkApp (mkConst ``Nat.add_zero) (.bvar 1)) .default) .default
   addTestThm `_m4_leaked_checker_direct m4Ty m4Val
-  assertKilled "leaked checkBlockCtOk = true (direct)" `_m4_leaked_checker_direct
+  assertKilledBy "leaked internal checker" "leaked checkBlockCtOk = true (direct)" `_m4_leaked_checker_direct
 
   -- Mutant 5: leaked `checkBlockCtOk` inside wrapper `def`
   let m5Ty := Expr.forallE `n (mkConst ``Nat)
@@ -703,31 +784,31 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
     (Expr.lam `hw (mkApp (mkConst wrappedChkName) (.bvar 0))
       (mkApp (mkConst ``Nat.add_zero) (.bvar 1)) .default) .default
   addTestThm `_m5_leaked_checker_wrapped m5Ty m5Val
-  assertKilled "leaked checkBlockCtOk = true (wrapped def)" `_m5_leaked_checker_wrapped
+  assertKilledBy "leaked internal checker" "leaked checkBlockCtOk = true (wrapped def)" `_m5_leaked_checker_wrapped
 
   -- Mutant 6: restated conclusion `P → P`
   let m6Ty ← elabClosed (← `(∀ P : Prop, P → P))
   let m6Val ← elabClosed (← `(fun (_ : Prop) (h : _) => h)) (some m6Ty)
   addTestThm `_m6_restated_imp m6Ty m6Val
-  assertKilled "restated conclusion P → P" `_m6_restated_imp
+  assertKilledBy "syntactic restated implication" "restated conclusion P → P" `_m6_restated_imp
 
   -- Mutant 7: vacuous `True` conclusion
   let m7Ty ← elabClosed (← `(∀ _n : Nat, True))
   let m7Val ← elabClosed (← `(fun _ => trivial)) (some m7Ty)
   addTestThm `_m7_vacuous_true m7Ty m7Val
-  assertKilled "vacuous True conclusion" `_m7_vacuous_true
+  assertKilledBy "vacuous `True` conclusion" "vacuous True conclusion" `_m7_vacuous_true
 
   -- Mutant 8: vacuous `∃ n, n = n`
   let m8Ty ← elabClosed (← `(∃ n : Nat, n = n))
   let m8Val ← elabClosed (← `(⟨0, rfl⟩)) (some m8Ty)
   addTestThm `_m8_exists_refl m8Ty m8Val
-  assertKilled "vacuous ∃ n, n = n" `_m8_exists_refl
+  assertKilledBy "vacuous `∃ x, x = x` conclusion" "vacuous ∃ n, n = n" `_m8_exists_refl
 
   -- Mutant 9: syntactic `a = a`
   let m9Ty ← elabClosed (← `(∀ n : Nat, n = n))
   let m9Val ← elabClosed (← `(fun n => rfl)) (some m9Ty)
   addTestThm `_m9_eq_refl m9Ty m9Val
-  assertKilled "syntactic a = a" `_m9_eq_refl
+  assertKilledBy "syntactic reflexivity" "syntactic a = a" `_m9_eq_refl
 
   -- Mutant 10: unused explicit Prop hyp with dead `let _ := hUnused` (clean binder name, no macro scopes)
   let (m10Ty, m10Val) ← withLocalDeclD `n (mkConst ``Nat) fun n => do
@@ -738,7 +819,7 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
       let deadLet := Expr.letE `_ gt hUnused proof true
       pure (← mkForallFVars #[n, hUnused] concl, ← mkLambdaFVars #[n, hUnused] deadLet)
   addTestThm `_m10_unused_prop_dead_let m10Ty m10Val
-  assertKilled "unused explicit Prop hyp (dead let)" `_m10_unused_prop_dead_let
+  assertKilledBy "unused explicit Prop" "unused explicit Prop hyp (dead let)" `_m10_unused_prop_dead_let
 
   -- Mutant 11: unallowlisted `_`-prefixed Prop hyp caught by two-sided confinement
   let (m11Ty, m11Val) ← withLocalDeclD `n (mkConst ``Nat) fun n => do
@@ -781,6 +862,38 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
     unless (err?.getD "").startsWith "impossible hypotheses" do
       throwError s!"Layer 2 self-test FAILED: impossible hypotheses `{label}` were not detected ({err?})"
 
+  -- Mutants 19 to 23: the same faults inside one part of a conjunction.
+  let fakeOk := mkIdent fakeChecker
+  let hUnused := mkIdent `hUnused  -- a clean name, without macro scopes
+  let mut inConjunct := 0
+  for (label, reason, stx) in [
+      ("n < 0", "impossible hypotheses",
+        ← `((⟨fun n h => absurd h (Nat.not_lt_zero n), Nat.add_zero⟩ :
+              (∀ n : Nat, n < 0 → n = 7) ∧ (∀ n : Nat, n + 0 = n)))),
+      ("False, two levels deep", "vacuous contradiction",
+        ← `((⟨Nat.add_zero, Nat.zero_add, fun _ h => h.elim⟩ :
+              (∀ n : Nat, n + 0 = n) ∧ (∀ n : Nat, 0 + n = n) ∧ (∀ n : Nat, False → n = 7)))),
+      ("leaked checker", "leaked internal checker",
+        ← `((⟨Nat.add_zero, fun n _ => Nat.zero_add n⟩ :
+              (∀ n : Nat, n + 0 = n) ∧ (∀ n : Nat, $fakeOk n = true → 0 + n = n)))),
+      ("restated conclusion", "syntactic restated implication",
+        ← `((⟨Nat.add_zero, fun _ h => h⟩ : (∀ n : Nat, n + 0 = n) ∧ (∀ n : Nat, n = 7 → n = 7)))),
+      ("unused hypothesis", "unused explicit Prop",
+        ← `((⟨Nat.add_zero, fun n _ => Nat.zero_add n⟩ :
+              (∀ n : Nat, n + 0 = n) ∧ (∀ (n : Nat) ($hUnused : n = 7), 0 + n = n))))] do
+    inConjunct := inConjunct + 1
+    let val ← elabClosed stx
+    let nm := (`_in_conjunct).appendIndexAfter inConjunct
+    addTestThm nm (← inferType val) val
+    assertKilledBy reason s!"{label} inside a conjunct" nm
+
+  -- Clean control: a used, satisfiable hypothesis inside a conjunct MUST PASS.
+  let partVal ← elabClosed (← `((⟨Nat.add_zero, fun _ h => Nat.succ_lt_succ h⟩ :
+    (∀ n : Nat, n + 0 = n) ∧ (∀ n : Nat, n < 7 → n + 1 < 8))))
+  addTestThm `_clean_conjunct (← inferType partVal) partVal
+  if let (some err, _, _) ← auditSingleTheorem cfg `_clean_conjunct then
+    throwError s!"Layer 2 self-test FAILED: clean conjunct control rejected: {err}"
+
   -- Clean control: a theorem may conclude `False` from hypotheses that contradict each other.
   let absurdVal ← elabClosed (← `((fun n h => Nat.not_lt_zero n h : ∀ n : Nat, n < 0 → False)))
   addTestThm `_clean_concludes_false (← inferType absurdVal) absurdVal
@@ -804,6 +917,6 @@ def runSelfTests : TermElabM Unit := withoutModifyingEnv do
   if cU || cA then
     throwError "Layer 2 self-test FAILED: clean control falsely flagged underscore/anon hyp"
 
-  IO.println "Layer 2 Epistemic Gate self-test PASSED: 18/18 adversarial mutants killed, 2/2 clean controls passed."
+  IO.println "Layer 2 Epistemic Gate self-test PASSED: 23/23 adversarial mutants killed, 3/3 clean controls passed."
 
 end PhysProofSystem.EpistemicGate

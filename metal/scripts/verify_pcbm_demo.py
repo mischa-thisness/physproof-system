@@ -3,21 +3,26 @@
 Verified Metal — Reference Proof-Carrying Bare-Metal (PCBM) Symbolic Verifier & Mutant Gate.
 
 Demonstrates how Verified Metal bypasses Rice's Theorem on bare-metal hardware transitions
-by restricting execution to Total Bounded State Machines and verifying 100% of the symbolic
-input space via quantifier-free bitvector & memory-region interval/SMT refutation (using
-z3-solver when available, plus a built-in zero-dependency exhaustive symbolic bitvector
-abstract/SMT refutation engine so CI runs cleanly anywhere).
+by restricting execution to Total Bounded State Machines and bounding every address for all inputs.
+
+Two engines check the same hand-written model of the workload (not machine code):
+  - z3 (only if the `z3-solver` package is installed) solves bitvector formulas over all inputs.
+  - The built-in engine (no dependency, always there) compares the largest value of each address with
+    the limit of its region. It solves no formulas.
+The output says which one ran. CI has no z3, so it runs the built-in engine only; `--require-z3` makes a
+missing z3 an error.
 
 Workload modeled:
   Zero-OS network-frame -> spatial filter -> MMIO framebuffer DMA state transition
   under strict Capability Envelope C = (ArenaRAM, FramebufferMMIO, NicRxRing, NicTxRing, WCET).
 
-Adversarial Mutant Gate (5/5 must be killed with concrete breaking inputs):
+Adversarial Mutant Gate (5/5 must be rejected; each mutant is the same model with one flag changed):
   - Mutant01_UncheckedPacketLen    : Drops packet payload bound check -> Arena -> MMIO/Vault overflow
   - Mutant02_RogueMmioPoke         : Writes outside authorized Framebuffer MMIO into Power/Boot control MMIO
   - Mutant03_DmaRingAlias          : Sets NIC DMA TX descriptor physical pointer into Stage-0 Monitor RAM
-  - Mutant04_UnboundedBackEdge     : Introduces packet-controlled backward loop without ranking witness
-  - Mutant05_CoordProjectionWrap   : Unsigned 32-bit multiply overflow pushes pixel write past framebuffer end
+  - Mutant04_UnboundedBackEdge     : Introduces packet-controlled backward loop without ranking witness.
+                                     No solving: both engines reject every model without that witness
+  - Mutant05_CoordProjectionWrap   : 16-bit coordinates without clamping push the pixel write past framebuffer end
 """
 
 from __future__ import annotations
@@ -204,9 +209,9 @@ def verify_with_z3(cand: TransitionCandidate, cap: CapabilityManifest, z3) -> Ve
 
 def verify_with_builtin_symbolic_bv(cand: TransitionCandidate, cap: CapabilityManifest) -> VerificationResult:
     """
-    Zero-dependency exact bitvector interval & modular boundary refutation engine.
-    Soundly bounds every 32->64 bitvector expression over [0, 2^32 - 1] and constructs
-    exact concrete 32-bit counterexamples whenever an upper/lower capability bound is violated.
+    Zero-dependency interval check: the largest value of each address expression against the limit of
+    its region, with a concrete counterexample when it is beyond the limit. The missing ranking witness
+    (step 0) is a property of the model and is not computed here.
     """
     u32_max = 0xFFFF_FFFF
     u64_mask = 0xFFFF_FFFF_FFFF_FFFF
@@ -246,9 +251,9 @@ def verify_with_builtin_symbolic_bv(cand: TransitionCandidate, cap: CapabilityMa
         )
 
     # 2. Framebuffer MMIO Isolation across all (coord_x, coord_y) in [0, 2^32 - 1]^2
-    if cand.clamp_pixel_coords:
-        max_pixel_off = ((1023 * 1024) + 1023) * 4
-    else:
+    max_coord = 1023 if cand.clamp_pixel_coords else 0xFFFF  # 0xFFFF: no 32-bit wrap in the offset yet
+    max_pixel_off = ((max_coord * 1024) + max_coord) * 4
+    if not cap.fb_mmio.contains(cap.fb_mmio.base + max_pixel_off, 4):
         # At coord_x = 0x0400, coord_y = 0x0400 -> (1024*1024 + 1024)*4 = 0x0040_1000 >= 0x0040_0000
         cx, cy = 0x0000_0400, 0x0000_0400
         off32 = (((cy * 1024) + cx) * 4) & u32_max
@@ -266,9 +271,6 @@ def verify_with_builtin_symbolic_bv(cand: TransitionCandidate, cap: CapabilityMa
                     "fb_mmio_limit": f"0x{cap.fb_mmio.limit:08x}",
                 },
             )
-        max_pixel_off = 0xFFFF_FFFC
-
-    if not cap.fb_mmio.contains(cap.fb_mmio.base + max_pixel_off, 4):
         return VerificationResult(
             candidate=cand.name,
             expected_safe=not cand.is_mutant,
@@ -381,8 +383,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Verified Metal PCBM Symbolic Verifier & Mutant Gate")
     parser.add_argument("--self-test", action="store_true", help="Run full verification & 5/5 mutant kill gate")
     parser.add_argument("--builtin-only", action="store_true", help="Force zero-dependency builtin symbolic BV engine")
+    parser.add_argument("--require-z3", action="store_true", help="Fail if z3-solver is not installed")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report")
     args = parser.parse_args()
+    if args.require_z3 and (args.builtin_only or _try_import_z3() is None):
+        print("ERROR: --require-z3, but z3 is not installed or --builtin-only is set", file=sys.stderr)
+        return 1
 
     ok, results = run_suite(prefer_z3=not args.builtin_only)
 
@@ -394,10 +400,12 @@ def main() -> int:
                 ok = False
         ok = ok and ok_builtin
 
+    used_z3 = bool(results) and results[0].solver_backend == "z3-qf_bv"
     if args.json:
         print(
             json.dumps(
                 {
+                    "z3_used": used_z3,
                     "status": "PASS" if ok else "FAIL",
                     "verified_kernels": sum(1 for r in results if r.expected_safe and r.verified_safe),
                     "killed_mutants": sum(1 for r in results if not r.expected_safe and not r.verified_safe),
@@ -410,19 +418,26 @@ def main() -> int:
     else:
         backend = results[0].solver_backend if results else "none"
         print(f"=== Verified Metal PCBM Symbolic Verifier ({backend}) ===")
+        if not used_z3:
+            print("  z3 was not used: address ranges were compared, no formula was solved")
         for r in results:
             if r.expected_safe and r.verified_safe:
-                print(f"  [PROVED UNSAT] {r.candidate} -> 100% capability-safe & WCET-bounded")
+                print(f"  [{'PROVED UNSAT' if used_z3 else 'IN BOUNDS   '}] {r.candidate} -> 100% capability-safe & WCET-bounded")
             elif not r.expected_safe and not r.verified_safe:
+                if r.violated_invariant == "TOTAL_BOUNDED_WCET":
+                    how = "NO WITNESS  "
+                else:
+                    how = "KILLED SAT  " if used_z3 else "OUT OF RANGE"
                 print(
-                    f"  [KILLED SAT  ] {r.candidate} -> rejected ({r.violated_invariant}) "
+                    f"  [{how}] {r.candidate} -> rejected ({r.violated_invariant}) "
                     f"cex={json.dumps(r.counterexample)}"
                 )
             else:
                 print(f"  [GATE FAILURE] {r.candidate} -> expected_safe={r.expected_safe}, got={r.verified_safe}")
         killed = sum(1 for r in results if not r.expected_safe and not r.verified_safe)
         total_m = sum(1 for r in results if not r.expected_safe)
-        print(f"Summary: 1/1 PCBM state machine proved, {killed}/{total_m} adversarial mutants killed -> {'PASS' if ok else 'FAIL'}")
+        proved = sum(1 for r in results if r.expected_safe and r.verified_safe)
+        print(f"Summary: {proved}/1 PCBM model accepted, {killed}/{total_m} mutants rejected -> {'PASS' if ok else 'FAIL'}")
 
     return 0 if ok else 1
 

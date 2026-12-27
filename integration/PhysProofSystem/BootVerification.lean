@@ -420,7 +420,9 @@ private theorem rtl_custom0_contract_ok : passesCustom0Contract = true := by
     Verifies end-to-end on the 4-phase RTL core (`4 * 70 = 280` cycles) that:
     1. `pp.mac61` computes the exact 97-bit folded $\mathbb{F}_{2^{61}-1}$ Wegman–Carter tag
        `0x0031_0008_0000_0133` in 1 instruction (matching `wcMac61`).
-    2. Signed RV64M/W (`div`, `rem`, `mulw`, `addiw`) execute identically to RISC-V spec.
+    2. One run of signed RV64M/W `div`, `rem`, `mulw` on `-7` and `2`, and `addiw` with 14 on the
+       product, gives the values of the RISC-V spec (`-3`, `-1`, `-14`, then `0`). Other operands are
+       not covered here.
     3. M-mode `pp.zeroize` clears `Vault[0x8000_1008] -> 0` and returns `popcount64(0x5A5) = 6`.
     4. Untrusted U-mode `pp.zeroize` traps with `mcause = 2` (`CAUSE_ILLEGAL_INSN`) and
        `mtval = encPpZeroize rA6 rT1` while Vault canary `0x8000_1000 = 0xA5` remains intact.

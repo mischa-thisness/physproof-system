@@ -257,7 +257,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Compiler TCB",
         "module": "PhysProofOS.RustcValidation",
         "decl": "PhysProofOS.RustcValidation.rustc_stage1_contract_end_to_end",
-        "summary": "Closing the TCB: 10/10 real rustc 1.100.0 (riscv64gc-unknown-none-elf) compiled firmware functions (90 insns / 360 B, 0 relocs) universally translation-validated in Lean 4.",
+        "summary": "Three functions as compiled by rustc 1.100.0 (riscv64gc-unknown-none-elf), run in the Lean model on the Stage-1 inputs: they compute the expected locked PMP configuration byte and four PMP addresses, and the compiled W^X and lock check accepts that configuration.",
     },
     {
         "key": "leanos_rustc_crypto",
@@ -313,7 +313,7 @@ SYSTEM_PROOFS: list[dict[str, Any]] = [
         "tier": "PhysProof OS · Superopt & CT",
         "module": "PhysProofOS.SuperoptChaChaPoly",
         "decl": "PhysProofOS.SuperoptChaChaPoly.superopt_chacha20_headline_bundle",
-        "summary": "RFC 8439 ChaCha20 ARX quarter-round constant-time RV64IM superopt certificate: 25->21 insns (-16.0%), official RFC 8439 §2.1.1 test vector, locked-PMP LeafFuncSysCtEquiv across all 4 words + 2 kernel-rejected mutants (rotl 15, secret beq branch; 0 bv_decide).",
+        "summary": "RFC 8439 ChaCha20 ARX quarter-round constant-time RV64IM superopt certificate: 25->21 insns (-16.0%, against a baseline written for this proof, not compiler output), official RFC 8439 §2.1.1 test vector, locked-PMP LeafFuncSysCtEquiv across all 4 words + 2 kernel-rejected mutants (rotl 15, secret beq branch; 0 bv_decide).",
     },
     {
         "key": "leanos_superopt_poly1305",
@@ -658,6 +658,8 @@ def format_wasm_telemetry_markdown(rows: list[dict[str, Any]]) -> str:
         f"**Budget:** Raw `<= 25.00 MiB` (warn `> 22.00 MiB`) · Peak 1T Wasm RAM `<= 256.0 MB` · 1T Verify `<= 5,000 ms` — "
         f"**{passed}/{len(rows)} cleared** (`{warns}` warn, `{fails}` fail)."
     )
+    lines.append("")
+    lines.append("Measured with `scripts/nanoda-wasm`. The `kernel.wasm` of the site does more work, so it can need more time and memory.")
     return "\n".join(lines) + "\n"
 
 
@@ -748,7 +750,8 @@ def verify_export_dir(out_dir: pathlib.Path, keys: list[str]) -> dict[str, Any]:
     Raises unless
       1. `SHA256SUMS.txt` exists, covers every expected system proof key, and matches
          every `.ndjson.gz` byte-for-byte.
-      2. `wasm-gate-report.json` exists, has `passed == True`, `failures == []`, and
+      2. `wasm-gate-report.json` exists, has `passed == True`, `failures == []`, was judged
+         with a time limit of at most `WASM_TIME_MAX_MS`, and
          covers every expected proof key with status in `{"PASS", "WARN"}`. Its arithmetic
          gate result must name the same SHA-256, so it was reached for these very bytes.
       3. `system-proofs.json` exists and lists exactly the expected proof keys.
@@ -783,6 +786,9 @@ def verify_export_dir(out_dir: pathlib.Path, keys: list[str]) -> dict[str, Any]:
     gate_doc = json.loads(gate_path.read_text(encoding="utf-8"))
     if gate_doc.get("passed") is not True or gate_doc.get("failures"):
         raise RuntimeError(f"Refusing to publish: wasm-gate-report.json did not pass ({gate_doc.get('failures')})")
+    max_ms = (gate_doc.get("budgets") or {}).get("verify_max_ms")
+    if not isinstance(max_ms, (int, float)) or not max_ms <= WASM_TIME_MAX_MS:
+        raise RuntimeError(f"Refusing to publish: wasm-gate-report.json has a time limit of {max_ms} ms, the gate allows {WASM_TIME_MAX_MS:.0f} ms")
     gate_by_key = {row.get("key"): row for row in gate_doc.get("proofs", []) if isinstance(row, dict)}
     for key in keys:
         row = gate_by_key.get(key)
@@ -832,7 +838,7 @@ def main() -> int:
     ap.add_argument("--skip-build", action="store_true", help="Skip `lake build` before exporting")
     ap.add_argument("--skip-wasm-gate", action="store_true", help="Skip single-threaded kernel.wasm 3-axis verification gate (not permitted in CI)")
     ap.add_argument("--wasm-path", type=pathlib.Path, default=None, help="Optional prebuilt nanoda_lib 0.4.33 kernel.wasm binary")
-    ap.add_argument("--wasm-max-ms", type=float, default=WASM_TIME_MAX_MS, help="Override 1T Wasm verify ceiling in ms (default: 5000)")
+    ap.add_argument("--wasm-max-ms", type=float, default=WASM_TIME_MAX_MS, help="Override 1T Wasm verify ceiling in ms (default: 5000; not above it with --publish)")
     ap.add_argument("--summary-md", type=pathlib.Path, default=None, help="Optional Markdown file to append 3-axis telemetry table (also auto-appends to $GITHUB_STEP_SUMMARY)")
     ap.add_argument("--jobs", type=int, default=4, help="Closures to export and natively verify at a time (default: 4)")
     ap.add_argument("--publish", action="store_true", help="PUT all verified closures and their entries in the list of proofs to R2 (blocked if 3-axis Wasm gate fails)")
@@ -867,6 +873,9 @@ def main() -> int:
 
     if args.publish and args.no_pin_check:
         raise SystemExit("ERROR: --publish cannot be combined with --no-pin-check")
+
+    if args.publish and not args.wasm_max_ms <= WASM_TIME_MAX_MS:
+        raise SystemExit(f"ERROR: --publish cannot be combined with --wasm-max-ms above {WASM_TIME_MAX_MS:.0f}")
 
     lake = find_bin("lake", [pathlib.Path.home() / ".elan" / "bin"])
     cargo_extra = [pathlib.Path.home() / ".cargo" / "bin"]

@@ -8,7 +8,7 @@ Executes the deterministic hardware verification conveyor:
   3. Deterministic Verilog-2005 & ROM emission (`lake exe emit_soc`)
   4. Cycle-accurate `#![no_std]` Rust/Wasm twin verification (`cargo test` + `wasm32`)
   5. Linux EDA (when available on Colab / GitHub Actions): Verilator lint, Icarus Verilog TB,
-     Yosys Lattice ECP5 synthesis + real LUT/FF/DSP counts, and compositional `yosys equiv` (9/9)
+     Yosys Lattice ECP5 synthesis + real LUT/FF/DSP counts, and compositional `yosys equiv` (11 modules)
   6. Emits `build/soc.json` (zero fake data) and optionally streams live to `physproof.thisness.us`
 
 An EDA stage whose tool is missing is reported as `skipped`, never as passed. `--require-eda`
@@ -686,8 +686,10 @@ def stage_linux_eda() -> dict[str, Any]:
         eda["yosys_ecp5"] = {"status": "pass" if ecp5_ok else "fail", "modules": ecp5_stats}
 
         # 2. Compositional gate-level equivalence (`yosys equiv`) between RTL and synthesized gates
-        # Leaf cells are checked flat; hierarchical parents treat verified leaf cells as blackboxes
+        # Leaf cells are checked flat; hierarchical parents treat their submodules as blackboxes
         # (compositional transitivity avoids monolithic 64-bit popcount/adder CDCL blowup).
+        # A blackbox that has no line of its own here is compared nowhere: `not_compared` names it in the report.
+        # That is the multiplier pp_q411_mul16, whose Lean IR has the proof `ir_q411_mul16_signed`.
         equiv_specs: list[tuple[str, list[str]]] = [
             ("pp_vault_gate", []),
             ("pp_pmp_lock_byte", []),
@@ -701,6 +703,7 @@ def stage_linux_eda() -> dict[str, Any]:
             ("pp_pmp_firewall", ["pp_pmp_entry"]),
             ("pp_pmp_firewall8", ["pp_pmp_entry"]),
         ]
+        compared = {mod for mod, _ in equiv_specs}
         equiv_results: dict[str, Any] = {}
         equiv_ok = True
         for mod, blackboxes in equiv_specs:
@@ -722,6 +725,7 @@ def stage_linux_eda() -> dict[str, Any]:
                 "status": "proved_equiv" if rc == 0 else "fail",
                 "elapsed_s": dt,
                 "compositional_submodules": blackboxes,
+                "not_compared": [b for b in blackboxes if b not in compared],
                 **({"diagnostic": scrub(out.strip())[:300]} if rc != 0 else {}),
             }
         eda["yosys_equiv"] = {"status": "pass" if equiv_ok else "fail", "modules": equiv_results}
@@ -807,8 +811,10 @@ def main(argv: list[str] | None = None) -> int:
     require_eda = args.require_eda or args.publish
 
     sync_token = os.environ.get("PHYSPROOF_SYNC_TOKEN") or os.environ.get("SYNC_TOKEN") or ""
-    live_token = os.environ.get("PHYSPROOF_LIVE_TOKEN") or os.environ.get("LIVE_INGEST_TOKEN") or sync_token
+    live_token = os.environ.get("PHYSPROOF_LIVE_TOKEN") or os.environ.get("LIVE_INGEST_TOKEN") or ""
     do_stream = args.stream and bool(live_token)
+    if args.stream and not live_token:
+        print("[stream warn] --stream needs PHYSPROOF_LIVE_TOKEN; nothing is streamed", file=sys.stderr)
     if args.publish and not sync_token:
         print("ERROR: --publish needs PHYSPROOF_SYNC_TOKEN", file=sys.stderr)
         return 1

@@ -10,21 +10,29 @@ Strictly pure Calculus of Inductive Constructions (`CIC_0`):
 
 Eliminates Python codegen trust (`0%` compiler TCB) between `physproof-forge`'s `Q4.11` integer
 ReLU MLP + Simplex fallback emitter (`simplex_pcbm_emit.py`) and bare-metal RV64IM `.pcbm` words:
-1. **Pure-`CIC_0` Straight-Line RV64IM Semantics (`Rv64Op0` / `execRv64Prog0`):**
+1. **Pure-`CIC_0` Straight-Line RV64IM Subset over Unbounded Integers (`Rv64Op0` / `execRv64Prog0`):**
    Branchless constant-time RV64IM subset (`li`, `addi`, `add`, `mul`, `sltZero`, `ctClampZero`,
    `ctSelect`, `ecallExit`) over an O(1)-reducing flat architectural register file (`RegFile0`).
+   **Registers are `Int`, so `li`, `addi`, `add` and `mul` never wrap here. Real RV64 registers wrap
+   at 64 bits.** All results named in 2 and 3 are about this unbounded model. They carry over to
+   wrapping registers only for inputs where no intermediate result leaves the signed 64-bit range
+   (`noWrapRun0`, `compileQ411Simplex0_refines_spec_of_noWrap`). Outside that range the emitted words
+   can differ from the spec: with `deltaV = 2^63 - 1` they return the neural output where the spec
+   returns the certified fallback (see the example in Part 3). No range check on the inputs
+   is modelled or emitted.
 2. **Verified `Q4.11` Neuron & Branchless ReLU + Simplex Lowering (`compileQ411Simplex0`):**
-   Proves universally over ALL input register files `rf` and ALL `(w0, w1, bias, epsOde)` that
-   the emitted RV64IM machine sequence computes exact `evalQ411SimplexSpec` with strictly `0`
+   Proves for all `Int` input register files `rf` and all `(w0, w1, bias, epsOde)` that, in the
+   unbounded model, the emitted sequence computes exact `evalQ411SimplexSpec` with strictly `0`
    conditional branches (`isBranchlessProg0 = true`) and exits via authorized `ECALL (a7 = 93)`.
 3. **Independent Translation Validator (`validateQ411Pcbm0`) & `3/3` Compiler Mutants Refuted:**
-   - Proves `validateQ411Pcbm0 spec prog = true -> prog` refines `evalQ411SimplexSpec spec` bit-for-bit;
+   - Proves `validateQ411Pcbm0 spec prog = true -> prog` refines `evalQ411SimplexSpec spec` in the
+     unbounded model;
    - Constructively rejects `1-LSB` weight tamper (`+1`), dropped ReLU clamp, and bypassed Simplex fallback.
 -/
 
 namespace PhysProofOS.Q411PcbmCompiler0
 
-/-! ### Part 1: Pure `CIC_0` Architectural Register File & Straight-Line RV64IM Model -/
+/-! ### Part 1: Pure `CIC_0` Architectural Register File & Straight-Line RV64IM Model (Unbounded `Int`) -/
 
 def intEq (a b : Int) : Bool :=
   match a with
@@ -106,7 +114,8 @@ theorem and_right : ∀ {a b}, (a && b) = true → b = true
   | true, false, h => Bool.noConfusion h
   | false, _, h => Bool.noConfusion h
 
-/-- Flat O(1)-reducing architectural register file (`x0` hardwired to 0). -/
+/-- Flat O(1)-reducing architectural register file (`x0` hardwired to 0). The values are unbounded
+    integers, not 64-bit words. -/
 structure RegFile0 where
   t0   : Int
   t1   : Int
@@ -355,6 +364,7 @@ def isBranchlessProg0 : List Rv64Op0 → Bool
   | [] => true
   | op :: rest => isBranchlessOp0 op && isBranchlessProg0 rest
 
+/-- One instruction over unbounded integers: no wraparound at 64 bits (`stepRv64Op0Wrap` wraps). -/
 def stepRv64Op0 (op : Rv64Op0) (rf : RegFile0) : RegFile0 :=
   match op with
   | .li rd imm => rfSet rf rd imm
@@ -418,10 +428,11 @@ def compileQ411Simplex0 (spec : Q411SimplexSpec) : List Rv64Op0 :=
 def validateQ411Pcbm0 (spec : Q411SimplexSpec) (candidate : List Rv64Op0) : Bool :=
   isBranchlessProg0 candidate && progEq candidate (compileQ411Simplex0 spec)
 
-/-- **Universal `Q4.11 -> RV64IM` Lowering Correctness Theorem**:
-    For EVERY `Q411SimplexSpec` and EVERY input register file `rf`, executing `compileQ411Simplex0 spec`
+/-- **`Q4.11 -> RV64IM` Lowering Correctness Theorem over Unbounded Integers**:
+    For every `Q411SimplexSpec` and every `Int` input register file `rf`, executing `compileQ411Simplex0 spec`
     lands with `a0 = evalQ411SimplexSpec spec rf.x0In rf.x1In rf.a1 rf.a2` and `a7 = 93`,
-    with strictly zero branches! -/
+    with strictly zero branches. `execRv64Prog0` does not wrap at 64 bits; for wrapping registers see
+    `compileQ411Simplex0_refines_spec_of_noWrap`. -/
 theorem compileQ411Simplex0_refines_spec (spec : Q411SimplexSpec) (rf : RegFile0) :
     let rf' := execRv64Prog0 (compileQ411Simplex0 spec) rf
     rfGet rf' .rA0 = evalQ411SimplexSpec spec rf.x0In rf.x1In rf.a1 rf.a2 ∧
@@ -436,7 +447,8 @@ theorem compileQ411Simplex0_refines_spec (spec : Q411SimplexSpec) (rf : RegFile0
 /-- **Headline Zero-Trust Translation Validation Soundness (`validateQ411Pcbm0_sound`)**:
     For ANY untrusted candidate instruction stream `prog` (e.g., emitted by Python or an LLM),
     if `validateQ411Pcbm0 spec prog = true`, then `prog` is strictly branchless, ends with
-    authorized `a7 = 93`, and computes exact `evalQ411SimplexSpec spec` on ALL inputs! -/
+    authorized `a7 = 93`, and computes exact `evalQ411SimplexSpec spec` on all `Int` inputs of the
+    unbounded model `execRv64Prog0` (no 64-bit wraparound). -/
 theorem validateQ411Pcbm0_sound (spec : Q411SimplexSpec) (prog : List Rv64Op0)
     (hValid : validateQ411Pcbm0 spec prog = true) (rf : RegFile0) :
     rfGet (execRv64Prog0 prog rf) .rA0 =
@@ -447,9 +459,89 @@ theorem validateQ411Pcbm0_sound (spec : Q411SimplexSpec) (prog : List Rv64Op0)
   rw [heq]
   exact compileQ411Simplex0_refines_spec spec rf
 
+/-- Two's-complement signed 64-bit value of `v`: what an RV64 register holds after writing `v`. -/
+def wrapI64 (v : Int) : Int :=
+  (v + 9223372036854775808) % 18446744073709551616 - 9223372036854775808
+
+/-- `stepRv64Op0` with RV64 wraparound of the written value. -/
+def stepRv64Op0Wrap (op : Rv64Op0) (rf : RegFile0) : RegFile0 :=
+  match op with
+  | .li rd imm => rfSet rf rd (wrapI64 imm)
+  | .addi rd rs1 imm => rfSet rf rd (wrapI64 (rfGet rf rs1 + imm))
+  | .add rd rs1 rs2 => rfSet rf rd (wrapI64 (rfGet rf rs1 + rfGet rf rs2))
+  | .mul rd rs1 rs2 => rfSet rf rd (wrapI64 (rfGet rf rs1 * rfGet rf rs2))
+  | .sltZero rd rs1 => stepRv64Op0 (.sltZero rd rs1) rf
+  | .ctClampZero rd rs1 m => stepRv64Op0 (.ctClampZero rd rs1 m) rf
+  | .ctSelect rd c t f => stepRv64Op0 (.ctSelect rd c t f) rf
+  | .ecallExit => rf
+  | .rogueBranch _ _ => rf
+
+def execRv64Prog0Wrap : List Rv64Op0 → RegFile0 → RegFile0
+  | [], rf => rf
+  | op :: rest, rf => execRv64Prog0Wrap rest (stepRv64Op0Wrap op rf)
+
+/-- The value that `op` writes fits a signed 64-bit register. -/
+def noWrapOp0 (op : Rv64Op0) (rf : RegFile0) : Prop :=
+  match op with
+  | .li _ imm => wrapI64 imm = imm
+  | .addi _ rs1 imm => wrapI64 (rfGet rf rs1 + imm) = rfGet rf rs1 + imm
+  | .add _ rs1 rs2 => wrapI64 (rfGet rf rs1 + rfGet rf rs2) = rfGet rf rs1 + rfGet rf rs2
+  | .mul _ rs1 rs2 => wrapI64 (rfGet rf rs1 * rfGet rf rs2) = rfGet rf rs1 * rfGet rf rs2
+  | .sltZero _ _ => True
+  | .ctClampZero _ _ _ => True
+  | .ctSelect _ _ _ _ => True
+  | .ecallExit => True
+  | .rogueBranch _ _ => True
+
+/-- No instruction of the run from `rf` overflows a signed 64-bit register. -/
+def noWrapRun0 : List Rv64Op0 → RegFile0 → Prop
+  | [], _ => True
+  | op :: rest, rf => noWrapOp0 op rf ∧ noWrapRun0 rest (stepRv64Op0 op rf)
+
+theorem stepRv64Op0Wrap_eq (op : Rv64Op0) (rf : RegFile0) (h : noWrapOp0 op rf) :
+    stepRv64Op0Wrap op rf = stepRv64Op0 op rf := by
+  cases op with
+  | li rd _ => exact congrArg (rfSet rf rd) h
+  | addi rd _ _ => exact congrArg (rfSet rf rd) h
+  | add rd _ _ => exact congrArg (rfSet rf rd) h
+  | mul rd _ _ => exact congrArg (rfSet rf rd) h
+  | sltZero _ _ => rfl
+  | ctClampZero _ _ _ => rfl
+  | ctSelect _ _ _ _ => rfl
+  | ecallExit => rfl
+  | rogueBranch _ _ => rfl
+
+theorem execRv64Prog0Wrap_eq : ∀ (p : List Rv64Op0) (rf : RegFile0),
+    noWrapRun0 p rf → execRv64Prog0Wrap p rf = execRv64Prog0 p rf
+  | [], _, _ => rfl
+  | op :: rest, rf, ⟨hOp, hRest⟩ => by
+    unfold execRv64Prog0Wrap execRv64Prog0
+    rw [stepRv64Op0Wrap_eq op rf hOp]
+    exact execRv64Prog0Wrap_eq rest _ hRest
+
+/-- The lowering is also correct on wrapping 64-bit registers, for inputs on which no intermediate
+    result overflows. Without that hypothesis it is false (see the example below). -/
+theorem compileQ411Simplex0_refines_spec_of_noWrap (spec : Q411SimplexSpec) (rf : RegFile0)
+    (h : noWrapRun0 (compileQ411Simplex0 spec) rf) :
+    rfGet (execRv64Prog0Wrap (compileQ411Simplex0 spec) rf) .rA0 =
+      evalQ411SimplexSpec spec rf.x0In rf.x1In rf.a1 rf.a2 := by
+  rw [execRv64Prog0Wrap_eq _ rf h]
+  exact (compileQ411Simplex0_refines_spec spec rf).1
+
 /-! ### Part 3: 3/3 Constructively Refuted Compiler Mutants -/
 
 def demoSpec : Q411SimplexSpec := { w0 := -2048, w1 := 1024, bias := 512, epsOde := 64 }
+
+-- Overflow: with `x0 = x1 = 0`, fallback 7 and `deltaV = 2^63 - 1`, the spec answers the fallback 7,
+-- but on wrapping registers `deltaV + 64` is negative and the code returns the neural output 512.
+-- With `deltaV = -1000` nothing overflows (the hypothesis `noWrapRun0` can be met).
+example :
+    let rf : RegFile0 :=
+      { t0 := 0, t1 := 0, t2 := 0, a0 := 0, a1 := 7, a2 := 9223372036854775807, x0In := 0, x1In := 0, a7 := 0 }
+    evalQ411SimplexSpec demoSpec 0 0 7 9223372036854775807 = 7 ∧
+    rfGet (execRv64Prog0Wrap (compileQ411Simplex0 demoSpec) rf) .rA0 = 512 ∧
+    noWrapRun0 (compileQ411Simplex0 demoSpec) { rf with a2 := -1000 } :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, trivial, trivial, rfl, rfl, trivial, trivial, rfl, trivial, trivial⟩
 
 /-- Mutant C1: 1-LSB weight tamper (`w0 = -2047` instead of `-2048`). -/
 def mutantC1_weightTamper : List Rv64Op0 :=

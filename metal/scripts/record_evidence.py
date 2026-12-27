@@ -4,8 +4,9 @@
     python3 scripts/record_evidence.py cargo-test -- cargo test --workspace --release
 
 prints the output of the command, writes `build/evidence/cargo-test.json` and exits with the exit
-code of the command. The record names the source state (commit and local changes under `metal/`), so
-a result from other source is not taken for a result of the present one.
+code of the command. The record names the source state (commit and local changes under `metal/`) at the
+start of the command, so a result from other source is not taken for a result of the present one. If the
+source changes while the command runs, nothing is recorded.
 
 Pure Python standard library.
 """
@@ -78,10 +79,20 @@ def parse_cargo_tests(output: str) -> dict[str, dict[str, Any]]:
     return targets
 
 
-def write_evidence(name: str, record: dict[str, Any], directory: pathlib.Path = EVIDENCE_DIR) -> pathlib.Path:
+def write_evidence(
+    name: str,
+    record: dict[str, Any],
+    directory: pathlib.Path = EVIDENCE_DIR,
+    source_at_start: dict[str, str | None] | None = None,
+) -> pathlib.Path | None:
+    """Writes the record for the present source, or nothing if it is no longer `source_at_start`."""
+    source = source_state()
+    if source_at_start is not None and source != source_at_start:
+        print(f"ERROR: the source changed during {name}; no result was recorded", file=sys.stderr)
+        return None
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{name}.json"
-    doc = {"schema": SCHEMA, "name": name, "source": source_state(), **record}
+    doc = {"schema": SCHEMA, "name": name, "source": source, **record}
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -92,6 +103,7 @@ def discard_evidence(name: str, directory: pathlib.Path = EVIDENCE_DIR) -> None:
 
 def run(name: str, command: list[str], directory: pathlib.Path = EVIDENCE_DIR) -> int:
     discard_evidence(name, directory)
+    source = source_state()
     started = dt.datetime.now(dt.timezone.utc)
     t0 = time.monotonic()
     lines: list[str] = []
@@ -114,7 +126,7 @@ def run(name: str, command: list[str], directory: pathlib.Path = EVIDENCE_DIR) -
         "elapsed_s": round(time.monotonic() - t0, 1),
         "cargo_tests": parse_cargo_tests("".join(lines)),
     }
-    write_evidence(name, record, directory)
+    write_evidence(name, record, directory, source)
     return proc.returncode
 
 

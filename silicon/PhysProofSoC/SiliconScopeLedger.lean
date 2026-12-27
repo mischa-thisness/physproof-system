@@ -27,7 +27,7 @@ structure LedgerEntry where
   honestScope  : String
   deriving DecidableEq, Repr
 
-/-- Canonical PhysProof-SoC Silicon Scope Ledger (14 entries, `SOC-001..SOC-014`) audited at
+/-- Canonical PhysProof-SoC Silicon Scope Ledger (15 entries, `SOC-001..SOC-015`) audited at
     compile time and mirrored to `physproof.thisness.us/#soc`. -/
 def v01Ledger : List LedgerEntry :=
   [ { id := "SOC-001"
@@ -70,15 +70,15 @@ def v01Ledger : List LedgerEntry :=
     , claim := "Cycle-accurate wire-level noninterference under live 3-level Sv39 + 8-PMP + custom-0: U-mode signals, registers, UART, mmuWalks, and merasure/mtoggle leak 0 bits of the 4 KB Secret Vault"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_cycle_vault_noninterference"
-    , toolGate := "Lean 4.37 kernel + 11 mandatory failing HW mutants + nanoda_lib Wasm"
+    , toolGate := "Lean 4.37 kernel + 15 mandatory failing HW mutants + nanoda_lib Wasm"
     , honestScope := "Covers the signals of the Lean core model, Sv39 PTW reads, and cycle counts, up to the first trap; analog EM/DPA power channels are Physical TCB" }
   , { id := "SOC-007"
     , layer := "Gate Synthesis"
     , claim := "Emitted Verilog-2005 (including pp_pmp_firewall8, pp_custom0_dec, and pp_ct_mul_ctrl) matches its generic Yosys gate netlist"
     , tier := .equivalenceChecked
     , leanTheorem := "(Yosys equiv / SymbiYosys)"
-    , toolGate := "yosys equiv_make / equiv_simple / equiv_status (9/9 modules)"
-    , honestScope := "Checked by the Yosys SAT engine, outside the Lean kernel. Not compared: the ECP5 and SKY130 netlists, pp_mac61_unit, tt_um_physproof_guard, and the Verilog text with the Lean IR. Six of the eleven modules are hand-written Verilog" }
+    , toolGate := "yosys equiv_make / equiv_simple / equiv_status (11 of the 14 modules)"
+    , honestScope := "Checked by the Yosys SAT engine, outside the Lean kernel. Not compared: the ECP5 and SKY130 netlists, pp_mac61_unit, pp_q411_mul16, tt_um_physproof_guard, and the Verilog text with the Lean IR. Seven of the 14 modules are hand-written Verilog" }
   , { id := "SOC-008"
     , layer := "Physical Silicon"
     , claim := "OpenROAD placement/routing, foundry lithography, analog ring-oscillator TRNG entropy, and EM/DPA side channels"
@@ -99,28 +99,28 @@ def v01Ledger : List LedgerEntry :=
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RefinementProof.rtl_sv39_separates_page_fault_from_vault_pmp_fault"
     , toolGate := "Lean 4.37 kernel + Mutant07 + Mutant08 + nanoda_lib Wasm"
-    , honestScope := "Proved for all 4096-byte unmapped Domain-A VAs and all 4096-byte adversarial Vault-alias VAs under 8-entry locked PMP" }
+    , honestScope := "Proved for all 4096-byte unmapped Domain-A VAs and all 4096-byte adversarial Vault-alias VAs under the Stage-3 PMP setup (entries 2 to 6 locked)" }
   , { id := "SOC-011"
     , layer := "Cycle-Accurate RTL Constant-Time"
     , claim := "Hoisted PhysProofISA.ConstTime routines (blocks, leaf kernels, multi-iteration DRAM-load loops) and custom-0 pp.mac61 execute on SocCore RTL with secret-independent cycle-by-cycle PC, FSM phase, bus address, and control strobes"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlConstTime.rtl_const_time_headline_bundle"
-    , toolGate := "Lean 4.37 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time)"
+    , toolGate := "Lean 4.37 kernel + Mutant10 (15/15 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time)"
     , honestScope := "M-mode ROM (pmpcfg0=0) digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
   , { id := "SOC-012"
     , layer := "RTL IR Constant-Time"
     , claim := "Synthesizable Zkt RV64M / pp.mac61 multiply controller (pp_ct_mul_ctrl) enforces a fixed 4-cycle schedule (0->1->2->3->0) with operand-independent mul_busy/mul_stall/mul_done/next_cycle_cnt and hardwired early_exit_en = 0"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlIr.ir_ct_mul_ctrl_operand_independent"
-    , toolGate := "Lean 4.37 kernel + Mutant11 (11/11 killed) + yosys equiv (9/9) + 3-axis nanoda_lib Wasm (soc_rtl_ir_ct_mul)"
+    , toolGate := "Lean 4.37 kernel + Mutant11 (15/15 killed) + yosys equiv of pp_ct_mul_ctrl + 3-axis nanoda_lib Wasm (soc_rtl_ir_ct_mul)"
     , honestScope := "Proved over exact AST emitted to Verilog-2005 pp_ct_mul_ctrl across arbitrary (rs1_val, rs2_val); gate equivalence via Yosys SAT (SOC-007); analog EM/DPA stays Physical TCB (SOC-008)" }
   , { id := "SOC-013"
     , layer := "Locked-PMP RTL Constant-Time"
-    , claim := "Cycle-accurate SocCore digital RTL constant-time noninterference generalizes to active 7-entry hardware-locked STAGE3_PMPCFG0 and arbitrary Bare/Sv39 satp across blocks, leaf routines, DRAM-load loops, and custom-0 pp.mac61"
+    , claim := "Cycle-accurate SocCore digital RTL constant-time noninterference generalizes to the active 7-entry PMP setup STAGE3_PMPCFG0 (entries 2 to 6 locked; entry 0 for the ROM and entry 1 for the Secret Vault not locked) and arbitrary Bare/Sv39 satp across blocks, leaf routines, DRAM-load loops, and custom-0 pp.mac61"
     , tier := .leanKernelProved
     , leanTheorem := "PhysProofSoC.RtlConstTime.rtl_const_time_stage3Pmp_headline_bundle"
-    , toolGate := "Lean 4.37 kernel + Mutant10 (11/11 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time_pmp)"
-    , honestScope := "Active locked-PMP M-mode ROM digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
+    , toolGate := "Lean 4.37 kernel + Mutant10 (15/15 killed) + 3-axis nanoda_lib Wasm (soc_rtl_const_time_pmp)"
+    , honestScope := "Active Stage-3 PMP, M-mode ROM digital timing/control/bus wires; Hamming switching counters (erasureDelta/toggleDelta), M-mode vaultRdataBus, and analog EM/DPA stay Tier-3 Physical TCB (SOC-008)" }
   , { id := "SOC-014"
     , layer := "CMOS Static Discipline (CIC_0)"
     , claim := "Stratified pure-CIC_0 (0 axioms, 0 Quot, 0 opaque) CMOS silicon spine (L0 Nat-mV static discipline & zero DC shoot-through -> L0.5 4-valued contention/metastability lattice & Buridan No-Go -> L1 restoring cells, dual-phase DFF & >500,000x Landauer switching floor -> L2 Fin-indexed pp_vault_gate, pp_pmp_lock_byte, pp_custom0_dec & Landauer slice) with 6/6 killed hardware mutants and Tier-1 RtlIr/LandauerTile observational bridge"
@@ -146,7 +146,7 @@ theorem ledger_has_all_three_tiers :
 theorem ledger_count_exact : v01Ledger.length = 15 := by
   decide
 
-/-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (18 Edges) -/
+/-! ### Unified Theory <-> OS <-> Silicon Traceability Chain (19 Edges) -/
 
 /-- Single audited edge tracing a `PhysProof` theory module through `PhysProofISA` / `PhysProofOS`
     and a kernel-verified `PhysProofSoC` / `PhysProofSystem` theorem to a synthesized hardware RTL block.
@@ -189,9 +189,9 @@ def validSocProofKeys : List String :=
   , "soc_q411_mac_tile_cic0"
   ]
 
-/-- Canonical 18-edge Theory <-> OS <-> Silicon chain unifying all 18 `PhysProof.*`
+/-- Canonical 19-edge Theory <-> OS <-> Silicon chain unifying 19 `PhysProof.*`
     silicon/ISA-grounded theory modules (`6` primary hardware-block edges first, followed by
-    `12` extended theory-grounding and L6<->L2/L3 kernel bridge edges) with zero Python/JS duplication. -/
+    `13` extended theory-grounding and L6<->L2/L3 kernel bridge edges) with zero Python/JS duplication. -/
 def theoremToSiliconChain : List SiliconChainEdge :=
   [ -- Primary 6 hardware-block edges (1-to-1 with published nanoda_lib RTL closures)
     { leanTheorem     := "PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode"
@@ -248,7 +248,7 @@ def theoremToSiliconChain : List SiliconChainEdge :=
     , leanosModule    := "PhysProofOS.Stage3Sv39Ipc"
     , ppTag           := none
     , primary         := true }
-    -- Extended 7 theory-grounding edges covering all 13 PhysProof silicon modules
+    -- Extended 13 theory-grounding edges
   , { leanTheorem     := "PhysProofSystem.BootVerification.rtl_stage3_superopt_boots_ok"
     , block           := "uart0_mmio"
     , label           := "Stage-3 RTL Boot FSM"

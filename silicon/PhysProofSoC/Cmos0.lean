@@ -15,7 +15,7 @@ Executive Council Ruling `CNL-20261214-7FEF`:
    positive noise margins, zero DC shoot-through, and finite-fanout resistive-divider bounds.
 2. **`L0.5` 4-Valued Contention/Metastability Switch Lattice (`SwitchVal4`)**: monotone
    switch join `join4`, complementary PMOS/NMOS conduction networks (`evalPmos`, `evalNmos`,
-   `evalCmosPull`), L0-to-L0.5 soundness (`l0_to_l05_sound`), and constructive **Buridan's
+   `evalCmosPull`), L0-to-L0.5 classification of voltages (`l0_to_l05_sound`), and constructive **Buridan's
    Metastability No-Go** (`buridan_metastable_no_go`) over arbitrary-depth monotone `GateNet`s.
 3. **`L1` Restoring Standard Cells, Dual-Phase Master-Slave `DFF` & Nodal Switching Energy**:
    complementary `cmosInv`, `cmosNand2`, `cmosNor2`, `cmosMux2`, non-overlapping two-phase
@@ -770,12 +770,14 @@ def voltBandToSwitch4 (b : VoltBand) : SwitchVal4 :=
   | .conflictBand => .shortConflict
 
 /-- **L0 -> L0.5 Soundness Theorem (`l0_to_l05_sound`)**:
-    Links physical `Nat`-mV static-discipline voltages and terminal-relative MOSFET conduction
-    to `SwitchVal4` and `evalPmos`/`evalNmos`:
+    Links physical `Nat`-mV static-discipline voltages to `SwitchVal4`, and restoring output levels
+    also to terminal-relative MOSFET conduction (`pmosConducts`/`nmosConducts`):
     1. Restoring output-low (`v <= V_OL`) classifies to `.low0` with PMOS ON and NMOS strictly OFF.
     2. Restoring output-high (`V_OH <= v <= V_DD`) classifies to `.high1` with NMOS ON and PMOS strictly OFF.
     3. Any voltage in the forbidden band (`V_IL < v < V_IH`) classifies to `.metaX`.
-    4. Any over-rail conflict voltage (`V_DD < v`) classifies to `.shortConflict`. -/
+    4. Any over-rail conflict voltage (`V_DD < v`) classifies to `.shortConflict`.
+    The theorem does not mention `evalPmos`/`evalNmos`. Inside the input bands these can differ from the
+    voltage model: at 580 mV in `sky130Corner` (low band) `evalNmos` says off, `nmosConducts` says on. -/
 theorem l0_to_l05_sound (c : ProcessCornerSpec) (v : Nat) :
     (isOutputLow c v →
       voltBandToSwitch4 (classifyVolt c v) = .low0 ∧

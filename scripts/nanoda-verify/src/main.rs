@@ -1,6 +1,8 @@
 //! Standalone native independent Lean 4 kernel verifier using exact upstream `nanoda_lib 0.4.33`
 //! (`rev 7aa17cf6d5aca6a298db935f5a317076db2d1e25`, matching `physproof-live/crates/physproof-kernel`).
 
+mod standard_axioms;
+
 use flate2::read::GzDecoder;
 use nanoda_lib::env::{Declar, EnvLimit};
 use nanoda_lib::parser::parse_export_file;
@@ -106,6 +108,7 @@ fn verify_bytes(raw: &[u8], target: &str) -> VerifyReport {
     let total = export_file.declars.len();
     let mut theorems = 0usize;
     let mut axioms: Vec<String> = Vec::new();
+    let mut forged_axioms: Vec<String> = Vec::new();
     let mut target_found = false;
     let mut target_is_proof = false;
 
@@ -114,7 +117,12 @@ fn verify_bytes(raw: &[u8], target: &str) -> VerifyReport {
         let d_name =
             export_file.with_ctx(|ctx| format!("{:?}", ctx.debug_print(declar.info().name)));
         match declar {
-            Declar::Axiom { .. } => axioms.push(d_name),
+            Declar::Axiom { info } => {
+                if !export_file.with_ctx(|ctx| standard_axioms::is_canonical_standard_axiom(&export_file, ctx, info)) {
+                    forged_axioms.push(d_name.clone());
+                }
+                axioms.push(d_name);
+            }
             Declar::Theorem { val, .. } => {
                 theorems += 1;
                 if !target.is_empty() && d_name == target {
@@ -137,14 +145,12 @@ fn verify_bytes(raw: &[u8], target: &str) -> VerifyReport {
 
     axioms.sort();
     axioms.dedup();
-    let standard_axioms_only = axioms
-        .iter()
-        .all(|a| matches!(a.as_str(), "propext" | "Classical.choice" | "Quot.sound"));
+    let standard_axioms_only = forged_axioms.is_empty();
     let ok = standard_axioms_only && (target.is_empty() || (target_found && target_is_proof));
     let error = if ok {
         None
     } else if !standard_axioms_only {
-        Some(format!("non-standard axioms: {axioms:?}"))
+        Some(format!("non-standard axioms: {forged_axioms:?}"))
     } else if !target_found {
         Some(format!("target declaration not found: {target}"))
     } else {
@@ -168,33 +174,35 @@ fn verify_bytes(raw: &[u8], target: &str) -> VerifyReport {
     }
 }
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
+/// The input path and the target, which is empty if none is given. An argument that is not understood is an error, so
+/// that a misspelt `--target` cannot switch off the check of the target.
+fn parse_args(args: &[String]) -> Result<(String, String), String> {
     let mut input_path = String::new();
     let mut target = String::new();
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--input" | "-i" => {
-                i += 1;
-                if i < args.len() {
-                    input_path = args[i].clone();
-                }
-            }
-            "--target" | "-t" => {
-                i += 1;
-                if i < args.len() {
-                    target = args[i].clone();
-                }
-            }
-            _ => {}
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        let slot = match flag.as_str() {
+            "--input" | "-i" => &mut input_path,
+            "--target" | "-t" => &mut target,
+            _ => return Err(format!("unknown argument: {flag}")),
+        };
+        match rest.next() {
+            Some(value) if !value.is_empty() && !value.starts_with('-') => *slot = value.clone(),
+            _ => return Err(format!("{flag} needs a value")),
         }
-        i += 1;
     }
     if input_path.is_empty() {
-        eprintln!("Usage: nanoda-verify --input <path.ndjson[.gz]> [--target <DeclName>]");
-        process::exit(2);
+        return Err("--input is missing".to_string());
     }
+    Ok((input_path, target))
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let (input_path, target) = parse_args(&args).unwrap_or_else(|e| {
+        eprintln!("{e}\nUsage: nanoda-verify --input <path.ndjson[.gz]> [--target <DeclName>]");
+        process::exit(2);
+    });
 
     let raw_file = fs::read(&input_path).unwrap_or_else(|e| {
         eprintln!("Failed to read {input_path}: {e}");
@@ -221,5 +229,50 @@ fn main() {
     println!("{}", serde_json::to_string(&report).unwrap());
     if !report.ok {
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(words: &str) -> Result<(String, String), String> {
+        parse_args(&words.split(' ').map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn arguments_that_are_not_understood_are_errors() {
+        assert_eq!(args("--input f.gz"), Ok(("f.gz".into(), String::new())));
+        assert_eq!(args("-i f.gz -t Foo"), Ok(("f.gz".into(), "Foo".into())));
+        for wrong in ["--input f.gz --taget Foo", "--input f.gz --target", "--target --input f.gz", "--target Foo"] {
+            assert!(args(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    /// `theorem claim : ∀ p : Prop, p := name`, where `name` is an axiom of that type.
+    fn proof_of_everything(name: &str) -> String {
+        [
+            r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"","version":"4.37.0"}}}"#,
+            r#"{"in":1,"str":{"pre":0,"str":"p"}}"#,
+            &format!(r#"{{"in":2,"str":{{"pre":0,"str":"{name}"}}}}"#),
+            r#"{"in":3,"str":{"pre":0,"str":"claim"}}"#,
+            r#"{"ie":0,"sort":0}"#,
+            r#"{"ie":1,"bvar":0}"#,
+            r#"{"ie":2,"forallE":{"binderInfo":"default","body":1,"name":1,"type":0}}"#,
+            r#"{"ie":3,"const":{"name":2,"us":[]}}"#,
+            r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":2}}"#,
+            r#"{"thm":{"all":[3],"levelParams":[],"name":3,"type":2,"value":3}}"#,
+        ]
+        .join("\n")
+    }
+
+    #[test]
+    fn an_axiom_with_a_standard_name_needs_the_standard_type() {
+        for name in ["propext", "sorryAx"] {
+            let report = verify_bytes(proof_of_everything(name).as_bytes(), "claim");
+            assert!(report.target_found && report.target_is_proof, "{:?}", report.error);
+            assert!(!report.standard_axioms_only && !report.ok);
+            assert_eq!(report.error, Some(format!("non-standard axioms: [\"{name}\"]")));
+        }
     }
 }

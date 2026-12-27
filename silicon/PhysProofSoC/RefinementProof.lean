@@ -18,7 +18,9 @@ stack with **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
 2. `rtl_inst_refines_stepStage3` & `rtl_inst_refines_stepSecure`: **Instruction-Level Stage-3 &
    Stage-1/2 ISA Refinement** — 4 synchronous clock cycles (`rtlRun 4`) from `.fetch` project
    identically to `PhysProofISA.Stage3Isa.stepStage3` (RV64I + M + W + Zicsr + 8-entry PMP + live Sv39),
-   with Stage-1/2 `stepSecure` backward-compatibility corollary.
+   if the step uses nothing that only the core has (`isStandardStage3Step`: no `custom-0`, no MMIO window
+   of the MAC61 unit and the zeroizer, no telemetry CSR), with Stage-1/2 `stepSecure`
+   backward-compatibility corollary.
 3. `rtl_umode_inst_refines_stepStage3`, `rtl_n_umode_insts_refines_runStage3` &
    `rtl_umode_code_refines_runStage3`: **Stage-3 U-Mode Refinement** — under 8-entry Stage-3 PMP,
    `4 * n` clock cycles give the same architectural state as `runStage3Umode n`, for every `n`, if
@@ -36,14 +38,14 @@ stack with **0 `sorryAx`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
 6. `rtl_custom0_mac61_eq_wcMac61`: **Verified `custom-0` `pp.mac61` Algebraic Exactness** —
    1-instruction R4-type `pp.mac61` equals `PhysProofISA.ItsCrypto.wcMac61` for ALL `k1, k2, msg : Fin P61`.
 7. `rtl_custom0_zeroize_mmode_exact` & `rtl_custom0_zeroize_traps_non_mmode`: **Verified `custom-0`
-   `pp.zeroize` Semantics & Privilege Gate** — clears target 8-byte Vault slot with exact Landauer
-   `popcount64 oldWord` accounting in M-mode; traps `mcause = 2` with `vaultZeroize = false` and
+   `pp.zeroize` Semantics & Privilege Gate** — clears target 8-byte Vault slot in M-mode and returns
+   the exact Landauer count `popcount64 oldWord` in `rd`; traps `mcause = 2` with `vaultZeroize = false` and
    unchanged memory in U/S-mode.
 8. `rtl_vault_zeroize_clears_slot` & `rtl_mac61_mmio_refines_itscrypto`: Hardware Vault Zeroizer
    and MAC61 MMIO exactness theorems.
 9. `rtl_cycle_vault_noninterference`: **Cycle-Accurate Stage-3 + Sv39 + 8-PMP + `custom-0` Wire-Level
    Noninterference** — across ANY `k : Nat` clock cycles of ANY untrusted U-mode binary (including
-   live 3-level Sv39 walks, RV64M/W, and `custom-0`), two `SocState`s agreeing outside the 4 KB
+   live 3-level Sv39 walks, RV64M/W, and `custom-0`), up to the first trap into M-mode, two `SocState`s agreeing outside the 4 KB
    Secret Vault produce bit-for-bit identical architectural state, FSM latches, `merasure`/`mtoggle`,
    and observable `RtlSignals` wires. `rtl_cycle_vault_noninterference_any_aux` is the same for two
    machines that also differ in the registers of `Stage3Aux`, for example in `mscratch`.
@@ -740,7 +742,10 @@ private theorem hwDoStore_nextArch_eq_spec (s : SocState) (stf : Stage3State) (n
 
 set_option maxHeartbeats 1000000 in
 /-- **Headline Theorem 2 (`rtl_inst_refines_stepStage3`)**:
-    Starting in `.fetch` phase, executing 4 hardware clock cycles (`rtlRun 4 s`) retires
+    For a step that uses nothing that only the core has (`isStandardStage3Step`; so not `pp.mac61`,
+    `pp.zeroize`, the MMIO window of the MAC61 unit and the zeroizer, or a telemetry CSR; outside M-mode, PMP must
+    also refuse every read of the Vault):
+    starting in `.fetch` phase, executing 4 hardware clock cycles (`rtlRun 4 s`) retires
     exactly one instruction whose architectural projection `(rtlRun 4 s).arch` is bit-for-bit
     identical to `PhysProofISA.Stage3Isa.stepStage3 s.arch` (full RV64I + M + W + Zicsr + 8-entry PMP +
     live 3-level Sv39 MMU), returning cleanly to `.fetch` phase. -/
@@ -2460,7 +2465,8 @@ theorem rtl_vault_zeroize_clears_slot (mem : BitVec 64 → BitVec 8) (off : BitV
     Executing `pp.zeroize rd, rs1` (`custom-0`, `funct3 = 1`) in M-mode over 4 hardware cycles
     zeroizes the target 8-byte Secret Vault slot `VAULT_BASE + (r rs1 &&& 0xFF8)`, preserves all
     non-targeted memory bytes, writes exact `popcount64 oldWord` into `rd` (when `rd ≠ x0`),
-    and adds exact `popcount64 oldWord` to `merasure`. -/
+    and advances `pc` by 4. The theorem says nothing about `merasure`: that counter grows by
+    `popcount64 oldWord` plus the bits that the same instruction erases in `pc` and `rd`. -/
 theorem rtl_custom0_zeroize_mmode_exact (s : SocState) (pcPa : BitVec 64)
     (rd rs1 : BitVec 5)
     (hPhase : s.phase = .fetch)
@@ -3686,10 +3692,11 @@ private theorem rtlStepWhileUmode_preserves_inv (s1 s2 : SocState)
     exact ⟨hEq, ⟨hPmp, hPend⟩⟩
 
 /-- **Headline Theorem 10 (`rtl_cycle_vault_noninterference`)**:
-    **Unconditional Stage-3 + Sv39 + 8-PMP + `custom-0` Cycle-Accurate Wire-Level Noninterference** —
+    **Stage-3 + Sv39 + 8-PMP + `custom-0` Cycle-Accurate Wire-Level Noninterference** —
     across ANY `k : Nat` individual hardware clock cycles of ANY arbitrary untrusted U-mode binary
-    (including live 3-level Sv39 page-table walks, RV64M/W, and `custom-0` opcodes) under 8-entry
-    Stage-3 PMP, two `SocState`s with arbitrary distinct secrets inside the 4 KB Secret Vault
+    (including live 3-level Sv39 page-table walks, RV64M/W, and `custom-0` opcodes), up to the first
+    trap into M-mode, where `rtlRunUmode` stops, and under the 8-entry Stage-3 PMP setup
+    (`stage3PmpActive`), two `SocState`s with arbitrary distinct secrets inside the 4 KB Secret Vault
     (`0x8000_1000..0x8000_1FFF`) produce bit-for-bit identical observable hardware wires
     (`lastSignals`), Landauer counters (`merasure`, `mtoggle`), registers, CSRs, UART output,
     `mmuWalks`, and non-Vault memory. -/
