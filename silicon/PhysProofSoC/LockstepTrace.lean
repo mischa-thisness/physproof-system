@@ -1,4 +1,5 @@
 import PhysProofSoC.SocCore
+import PhysProofISA.Stage3Interrupts
 
 /-!
 # Traces of the Lean machine models for the lockstep test
@@ -8,6 +9,8 @@ the Lean models and prints one line per step. `scripts/lockstep/README.md` descr
 
 - `lean-isa` is `PhysProofISA.Stage3Isa.stepStage3`.
 - `lean-soc` is `PhysProofSoC.SocCore.rtlStep`, four clock cycles per line.
+- `lean-irq` is `PhysProofISA.Stage3Irq.stepIrq`, for `scripts/lockstep/irq_sail.py`. Its programs have the values of the
+  interrupt lines for every step, and a run does not end at `wfi`.
 
 This is a test program. No theorem depends on it and no default target of the package builds it. Its
 output is as good as the Lean compiler; the theorems do not rely on compiled code.
@@ -20,6 +23,7 @@ compares all of DRAM after every step of each `n`-th program, and fails if anoth
 
 open PhysProofISA.Rv64
 open PhysProofISA.Sv39Mmu
+open PhysProofISA
 open PhysProofISA.Stage3Isa
 open PhysProofSoC.SocCore
 
@@ -125,6 +129,8 @@ structure Program where
   name  : String
   steps : Nat
   image : ByteArray
+  /-- Values of the interrupt lines for `lean-irq`, one for each step. -/
+  lines : Array (BitVec 3) := #[]
 
 def runProgram (m : Model) (p : Program) (checkAll : Bool) : IO String := do
   let mut image := p.image
@@ -168,11 +174,49 @@ def runProgram (m : Model) (p : Program) (checkAll : Bool) : IO String := do
   let totals := (m.totals s).map fun (name, n) => s!" {name}={hex (n % 2 ^ 64)}"
   return out ++ s!"end {result}" ++ String.join totals ++ "\n"
 
+/-! ### Interrupts -/
+
+/-- One line for each step of `stepIrq`: program counter and mode before it, `irq=<code>` if an interrupt is taken, `halted=1`
+    if the machine waits after the step, and what has changed. -/
+def runIrqProgram (p : Program) : IO String := do
+  let mut image := p.image
+  let mut s : Stage3Irq.IrqState := { base := let img := image; { mem := imageByte img } }
+  let mut out := s!"program {p.name}\n"
+  for lines in p.lines do
+    let a := s.base
+    let s' := Stage3Irq.stepIrq lines s
+    let b := s'.base
+    out := out ++ s!"{hex a.pc.toNat} {a.privMode.toNat}"
+    if !a.halted then
+      if let some code := s.taken lines then out := out ++ s!" irq={code.toNat}"
+    if b.halted then out := out ++ " halted=1"
+    if b.pc != a.pc then out := out ++ s!" pc={hex b.pc.toNat}"
+    if b.privMode != a.privMode then out := out ++ s!" priv={b.privMode.toNat}"
+    let regs := (Array.range 32).map fun i => readReg3 b (BitVec.ofNat 5 i)
+    for i in [1:32] do
+      let v := regs.getD i 0#64
+      if v != readReg3 a (BitVec.ofNat 5 i) then out := out ++ s!" x{i}={hex v.toNat}"
+    let word := match translateStage3 a a.pc 4 .exec with
+      | .ok pa => readU32 a.mem pa
+      | _ => 0#32
+    for addr in (writtenDwords a word).mergeSort (fun x y => x.toNat ≤ y.toNat) do
+      let v := readU64 b.mem addr
+      if v != readU64 a.mem addr then
+        out := out ++ s!" [{hex addr.toNat}]={hex v.toNat}"
+        image := writeBytes image addr v.toNat 8
+    let csrs (m : Stage3Irq.IrqState) := archCsrs m.base ++ [("mie", m.mie), ("mip", m.soft)]
+    for ((name, old), (_, new)) in (csrs s).zip (csrs s') do
+      if new != old then out := out ++ s!" {name}={hex new.toNat}"
+    out := out ++ "\n"
+    s := { s' with base := { b with regs := (fun r => regs.getD r.toNat 0#64), mem := (let img := image; imageByte img) } }
+  return out ++ "end limit\n"
+
 /-! ### Programs -/
 
 def emptyImage : ByteArray := ByteArray.mk (Array.replicate dramBytes 0)
 
-/-- `program <name> <steps>` starts a program; `@<address> <word> ...` puts words into its memory. -/
+/-- `program <name> <steps>` starts a program; `@<address> <word> ...` puts words into its memory. `lines <digits>` gives the
+    values of the interrupt lines, one digit for each step. -/
 def parseLine (ps : Array Program) (line : String) : Except String (Array Program) := do
   match (line.splitOn " ").filter (· ≠ "") with
   | [] => return ps
@@ -182,6 +226,9 @@ def parseLine (ps : Array Program) (line : String) : Except String (Array Progra
   | first :: words =>
     if first.startsWith "#" then return ps
     let some p := ps.back? | throw s!"text before the first program: {line}"
+    if first == "lines" then
+      let digits := (String.join words).toList.map fun c => BitVec.ofNat 3 (c.toNat - '0'.toNat)
+      return ps.pop.push { p with lines := digits.toArray }
     unless first.startsWith "@" do throw s!"unknown line: {line}"
     let mut addr ← parseHex (String.ofList (first.toList.drop 1))
     let mut image := p.image
@@ -191,7 +238,8 @@ def parseLine (ps : Array Program) (line : String) : Except String (Array Progra
       addr := addr + 4
     return ps.pop.push { p with image }
 
-def run (m : Model) (label path : String) (checkEvery : Nat) : IO Unit := do
+/-- Prints the traces of all programs in `path`. `trace` gets a program and its number. -/
+def run (trace : Program → Nat → IO String) (label path : String) : IO Unit := do
   let out ← IO.getStdout
   out.putStr s!"# lockstep trace 1 {label}\n"
   let file ← IO.FS.Handle.mk path .read
@@ -204,26 +252,28 @@ def run (m : Model) (label path : String) (checkEvery : Nat) : IO Unit := do
     let line := line.trimAsciiEnd.toString
     if line.startsWith "program " then
       for p in pending do
-        out.putStr (← runProgram m p (checkEvery != 0 && count % checkEvery == 0))
+        out.putStr (← trace p count)
         count := count + 1
       pending := #[]
     match parseLine pending line with
     | .ok ps => pending := ps
     | .error e => throw <| IO.userError s!"{path}: {e}"
   for p in pending do
-    out.putStr (← runProgram m p (checkEvery != 0 && count % checkEvery == 0))
+    out.putStr (← trace p count)
 
 end PhysProofSoC.LockstepTrace
 
 open PhysProofSoC.LockstepTrace in
 def main (args : List String) : IO UInt32 := do
-  let usage := "usage: lockstep_trace lean-isa|lean-soc <programs> [compare all memory in every n-th program]"
+  let usage := "usage: lockstep_trace lean-isa|lean-soc|lean-irq <programs> [compare all memory in every n-th program]"
   let some (model, path, every) := (match args with
     | [m, p] => some (m, p, 0)
     | [m, p, n] => n.toNat?.map (m, p, ·)
     | _ => none) | do IO.eprintln usage; return 2
+  let steps (m : Model) (p : Program) (count : Nat) := runProgram m p (every != 0 && count % every == 0)
   match model with
-  | "lean-isa" => run leanIsa model path every
-  | "lean-soc" => run leanSoc model path every
+  | "lean-isa" => run (steps leanIsa) model path
+  | "lean-soc" => run (steps leanSoc) model path
+  | "lean-irq" => run (fun p _ => runIrqProgram p) model path
   | _ => do IO.eprintln usage; return 2
   return 0
