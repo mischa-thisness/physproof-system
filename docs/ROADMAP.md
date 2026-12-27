@@ -15,10 +15,10 @@ Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.p
 
 ## 2. Isolation of the two domains on the machine
 
-`two_domain_ipc_isolation` is about an abstract scheduler with two separate memories. No theorem says that Domain A cannot change or read Domain B on the RV64 model under Sv39.
+**Done for the shortened Stage-3 image** (`os/PhysProofOS/Isolation*.lean`, and `CoreIsolation.lean` for the circuit): for any two programs and any number of instructions, neither changes the memory of the other one or of the kernel except the mailbox, and Domain B learns only one 64-bit message about Domain A. `IsolationLimits.lean` has runs that show what remains possible.
 
-- **Work:** first let the boot code write every entry of both page tables. It clears one unused entry of Domain B now, so after a reset that keeps the RAM an old entry can still map a page of Domain A. Then prove which tag `SYS_IPC_SEND_MAC` writes and which verdict `SYS_IPC_VERIFY_MAC` returns; the present theorems only say that there is one. Then prove integrity (no U-mode run of A changes B's pages), then confidentiality. Move the Stage-3 lemmas on low-equivalent states from `silicon/` to `isa/`, and build on `translateStage3_ok_bytewise`.
-- **Done when:** these theorems hold for every U-mode program and any number of steps, and a page table that maps one page of B into A refutes the statement.
+- **Still open:** let the boot code write every entry of both page tables. It clears one unused entry of Domain B now, so after a reset that keeps the RAM an old entry can still map a page of Domain A. The isolation theorems therefore assume that all memory outside the kernel image and the two programs is 0 at the start. Then the same theorems for the core with interrupts (`Core64Irq.lean`), for a kernel that uses them.
+- **Done when:** the theorems need no assumption about the memory after a reset, and hold on `stepIrq` for a kernel that switches programs by timer.
 
 ## 3. One kernel image with compiled Rust
 
