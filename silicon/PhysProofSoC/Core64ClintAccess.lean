@@ -308,7 +308,7 @@ theorem reach (h : Sync s st) (hh : st.halted = false) {w : BitVec 32} (hw : fet
   have fl : CsrLegal stf := by rw [← hk0]; exact h.legal
   have fp : stf.privMode = st.privMode := by rw [← hk0]
   have fr (x : BitVec 5) : readReg3 stf x = readReg3 st x := by rw [← hk0]; rfl
-  rcases F0 with ⟨pa, e1, e2, r, t1, t2, t3, tw⟩ | ⟨e1, _⟩
+  rcases F0 with ⟨pa, e1, e2, r, t1, t2, t3, _, tw⟩ | ⟨e1, _⟩
   case inr =>
     exfalso
     split at hw
@@ -382,7 +382,7 @@ theorem reach (h : Sync s st) (hh : st.halted = false) {w : BitVec 32} (hw : fet
   cases hp : place st1.dataView va acc with
   | ok pa' =>
     rw [hp] at e
-    obtain ⟨a, b, wk⟩ := e
+    obtain ⟨a, _, b, wk⟩ := e
     have hph : (core.run u T).reg .phase = Phase.exec := by rw [b.phase, ite_eq_right hne]
     have hir : (core.run u T).reg .ir = w := b.holds.ir.trans r.ir
     refine .inl ⟨t + 2 + u, pa', by omega, by rw [sent_add, s2, hT, a]; rfl, quiet u wk, fun j j0 j1 => ?_, ?_, by rw [← hrun]; exact hir,
@@ -398,8 +398,8 @@ theorem reach (h : Sync s st) (hh : st.halted = false) {w : BitVec 32} (hw : fet
     · rw [← hrun]
       refine ⟨hph, b.rel, hl.satp, hp, ?_, .inr ⟨b.phys, hd, b.pa⟩⟩
       rw [d.off _ hir, b.holds.a, r.a, fr, hva]
-  | pageFault => rw [hp] at e; exact .inr ⟨fun _ x => (by cases x), fault e.2.1 e.2.2⟩
-  | accessFault => rw [hp] at e; exact .inr ⟨fun _ x => (by cases x), fault e.2.1 e.2.2⟩
+  | pageFault => rw [hp] at e; exact .inr ⟨fun _ x => (by cases x), fault e.2.2.1 e.2.2.2⟩
+  | accessFault => rw [hp] at e; exact .inr ⟨fun _ x => (by cases x), fault e.2.2.1 e.2.2.2⟩
   | misaligned => rw [hp] at e; exact e.elim
 
 /-! ### The two cases -/

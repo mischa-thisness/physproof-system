@@ -18,6 +18,8 @@ defaultTargets = [
   "PhysProofOS.SuperoptPQC",
   "PhysProofOS.Stage3Sv39Ipc",
   "PhysProofOS.Stage3Regression",
+  "PhysProofOS.Isolation",
+  "PhysProofOS.IsolationLimits",
   "PhysProofOS.Stage0LratValidation",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0"
@@ -47,6 +49,8 @@ roots = [
   "PhysProofOS.SuperoptPQC",
   "PhysProofOS.Stage3Sv39Ipc",
   "PhysProofOS.Stage3Regression",
+  "PhysProofOS.Isolation",
+  "PhysProofOS.IsolationLimits",
   "PhysProofOS.Stage0LratValidation",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0"

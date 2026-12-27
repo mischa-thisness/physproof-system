@@ -46,15 +46,15 @@ def Waits (s s' : State R M) : Prop :=
 
 /-- The result of the phase `exec`. For a load or store the translation of its address can come first. -/
 def Result (s : State R M) (st st' : Stage3State) : Support → Prop
-  | .quick   => ∃ k, k ≤ 7 ∧ sent k s = [] ∧ Outcome (core.run k s) st st' ∧
+  | .quick   => ∃ k, k ≤ 7 ∧ sent k s = [] ∧ Calm k s ∧ Outcome (core.run k s) st st' ∧
       ∀ j, 0 < j → j ≤ k → Waits s (core.run j s)
   | .mulDiv  => (core.run 66 s).reg .phase = Phase.fetch ∧ (core.run 66 s).reg .physical = 0#1 ∧ Rel (core.run 66 s) st' ∧ sent 66 s = [] ∧
       st'.uartTx = st.uartTx ∧ st'.halted = false ∧ ∀ j, 0 < j → j < 66 → (core.run j s).reg .phase = Phase.mulDiv
 
 variable {s : State R M}
 
-theorem Outcome.now {st st' : Stage3State} (h : Outcome s st st') : Result s st st' .quick := 
-  ⟨0, by decide, rfl, h, fun _ a b => absurd a (by omega)⟩
+theorem Outcome.now {st st' : Stage3State} (h : Outcome s st st') : Result s st st' .quick :=
+  ⟨0, by decide, rfl, .zero, h, fun _ a b => absurd a (by omega)⟩
 
 theorem Result.went {st st' : Stage3State} (h : Went s (core.step s) st st') (hp : st'.halted = false) :
     Result s st st' .quick := (Outcome.went h hp).now
