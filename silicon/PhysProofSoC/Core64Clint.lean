@@ -15,7 +15,8 @@ the input for the interrupt lines.
   this cycle instead: it writes `rd` or the register, and `pc` goes on.
 * The external line is the input that is left (`ext`).
 
-`clint_trace` (`PhysProofSoC.ClintTrace`) compares this circuit with the model on small programs. That is a test.
+`PhysProofSoC.Core64ClintCorrect` proves that this circuit runs every program as the model does. `clint_trace`
+(`PhysProofSoC.ClintTrace`) runs both on small programs, which is a test.
 -/
 
 namespace PhysProofSoC.Hdl

@@ -445,23 +445,41 @@ structure Arrived (s0 s : State R M) (st : Stage3State) (acc : MemAccess) (pa : 
   rel   : Rel s st
   holds : Holds s0 s
 
-/-- After `k` cycles without output the processor has the address that the model has, or is at the same exception. -/
+/-- After `k` cycles without output the processor has the address that the model has, or is at the same exception. In the cycles
+    between, it is in the phases of a walk. -/
 def Ends (s : State R M) (st : Stage3State) (acc : MemAccess) (va : BitVec 64) (k : Nat) : TransResult → Prop
-  | .ok pa => sent k s = [] ∧ Arrived s (core.run k s) st acc pa
-  | .pageFault => sent (k + 1) s = [] ∧ Trapped (core.run (k + 1) s) st (trap3 st (pageCause acc) va)
-  | .accessFault => sent (k + 1) s = [] ∧ Trapped (core.run (k + 1) s) st (trap3 st (accessCause acc) va)
+  | .ok pa => sent k s = [] ∧ Arrived s (core.run k s) st acc pa ∧ ∀ j, 0 < j → j < k → Walks (core.run j s)
+  | .pageFault => sent (k + 1) s = [] ∧ Trapped (core.run (k + 1) s) st (trap3 st (pageCause acc) va) ∧
+      ∀ j, 0 < j → j < k + 1 → Walks (core.run j s)
+  | .accessFault => sent (k + 1) s = [] ∧ Trapped (core.run (k + 1) s) st (trap3 st (accessCause acc) va) ∧
+      ∀ j, 0 < j → j < k + 1 → Walks (core.run j s)
   | .misaligned => False
+
+/-- Cycles in the phases of a walk, in two parts. -/
+theorem walks_after {j k : Nat} (h3 : ∀ i, 0 < i → i ≤ j → Walks (core.run i s))
+    (h : ∀ i, 0 < i → i < k → Walks (core.run i (core.run j s))) (i : Nat) (h0 : 0 < i) (hi : i < j + k) :
+    Walks (core.run i s) := by
+  by_cases hj : i ≤ j
+  · exact h3 i h0 hj
+  · obtain ⟨n, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_le hj)
+    rw [run_add]; exact h n (by omega) (by omega)
 
 /-- Cycles from a state before a result to the result. -/
 theorem Ends.after {acc : MemAccess} {va : BitVec 64} {j k : Nat} (h1 : sent j s = []) (h2 : Holds s (core.run j s))
-    {r : TransResult} (h : Ends (core.run j s) st acc va k r) : Ends s st acc va (j + k) r := by
+    (h3 : ∀ i, 0 < i → i ≤ j → Walks (core.run i s)) {r : TransResult} (h : Ends (core.run j s) st acc va k r) : Ends s st acc va (j + k) r := by
   cases r with
   | ok pa =>
-    obtain ⟨a, b⟩ := h
-    refine ⟨by rw [sent_add, h1, a]; rfl, ?_⟩
+    obtain ⟨a, b, w⟩ := h
+    refine ⟨by rw [sent_add, h1, a]; rfl, ?_, walks_after h3 w⟩
     rw [run_add]; exact ⟨b.phase, b.phys, b.pa, b.rel, h2.trans b.holds⟩
-  | pageFault => obtain ⟨a, b⟩ := h; exact ⟨by rw [Nat.add_assoc, sent_add, h1, a]; rfl, by rw [Nat.add_assoc, run_add]; exact b⟩
-  | accessFault => obtain ⟨a, b⟩ := h; exact ⟨by rw [Nat.add_assoc, sent_add, h1, a]; rfl, by rw [Nat.add_assoc, run_add]; exact b⟩
+  | pageFault => 
+    obtain ⟨a, b, w⟩ := h
+    exact ⟨by rw [Nat.add_assoc, sent_add, h1, a]; rfl, by rw [Nat.add_assoc, run_add]; exact b,
+      walks_after (k := k + 1) h3 w⟩
+  | accessFault => 
+    obtain ⟨a, b, w⟩ := h
+    exact ⟨by rw [Nat.add_assoc, sent_add, h1, a]; rfl, by rw [Nat.add_assoc, run_add]; exact b,
+      walks_after (k := k + 1) h3 w⟩
   | misaligned => exact h
 
 /-- Number of cycles that the walk of the model takes here, from the page table of level `l` on. The last cycle before an
@@ -492,6 +510,12 @@ theorem view_readable (acc : MemAccess) (a : BitVec 64) : entryReadable (view st
 
 theorem two_quiet (h1 : tx s = []) (h2 : tx (core.step s) = []) : sent 2 s = [] := by simp only [sent, h1, h2]; rfl
 
+theorem no_cycle {P : Nat → Prop} (j : Nat) (h0 : 0 < j) (h1 : j < 1) : P j := absurd h1 (by omega)
+
+theorem one_cycle {P : State R M → Prop} (h : P (core.step s)) (j : Nat) (h0 : 0 < j) (h1 : j < 2) : P (core.run j s) := by
+  obtain rfl : j = 1 := by omega
+  exact h
+
 /-- **The walk**, from the page table of level `l` on, ends as the walk of the model. -/
 theorem walk_ends {acc : MemAccess} {va : BitVec 64} {l : Nat} (hl : l ≤ 2) {table : BitVec 44}
     (hu : (view st acc).privMode = PRIV_U ∨ (view st acc).privMode = PRIV_S) (h : Walking s st acc va l Phase.walk)
@@ -503,7 +527,7 @@ theorem walk_ends {acc : MemAccess} {va : BitVec 64} {l : Nat} (hl : l ≤ 2) {t
     unfold walkFrom walkTime walkLevel
     rw [view_readable, view_mem]
     cases hy : entryReadable st (pteAddr table (vpnOf va 0))
-    · exact ⟨by rw [sent, t1]; rfl, c2 hy⟩
+    · exact ⟨by rw [sent, t1]; rfl, c2 hy, no_cycle⟩
     obtain ⟨w, e⟩ := c1 hy
     obtain ⟨t2, h2, d1, d2⟩ := entry_cycle w hl hu e
     cases hf : entryFault (view st acc) acc 0 (readU64 st.mem (pteAddr table (vpnOf va 0)))
@@ -511,14 +535,14 @@ theorem walk_ends {acc : MemAccess} {va : BitVec 64} {l : Nat} (hl : l ≤ 2) {t
       cases hx : pteIsLeaf (readU64 st.mem (pteAddr table (vpnOf va 0)))
       · obtain ⟨k, hk, _⟩ := r4 hx; cases hk
       · obtain ⟨q1, q2⟩ := r3 hx
-        exact ⟨two_quiet t1 t2, q1, r2, congrArg _ q2, r1, h1.trans h2⟩
-    · exact ⟨two_quiet t1 t2, d1 hf⟩
+        exact ⟨two_quiet t1 t2, ⟨q1, r2, congrArg _ q2, r1, h1.trans h2⟩, one_cycle (.inr w.phase)⟩
+    · exact ⟨two_quiet t1 t2, d1 hf, one_cycle (.inr w.phase)⟩
   | succ l ih =>
     obtain ⟨t1, h1, c1, c2⟩ := walk_cycle h ha (pteAddr_low _ _)
     unfold walkFrom walkTime walkLevel
     rw [view_readable, view_mem]
     cases hy : entryReadable st (pteAddr table (vpnOf va (l + 1)))
-    · exact ⟨by rw [sent, t1]; rfl, c2 hy⟩
+    · exact ⟨by rw [sent, t1]; rfl, c2 hy, no_cycle⟩
     obtain ⟨w, e⟩ := c1 hy
     obtain ⟨t2, h2, d1, d2⟩ := entry_cycle w hl hu e
     cases hf : entryFault (view st acc) acc (l + 1) (readU64 st.mem (pteAddr table (vpnOf va (l + 1))))
@@ -526,10 +550,13 @@ theorem walk_ends {acc : MemAccess} {va : BitVec 64} {l : Nat} (hl : l ≤ 2) {t
       cases hx : pteIsLeaf (readU64 st.mem (pteAddr table (vpnOf va (l + 1))))
       · obtain ⟨k, hk, w2, a2⟩ := r4 hx
         cases hk
-        exact Ends.after (j := 2) (two_quiet t1 t2) (h1.trans h2) (ih (by omega) w2 a2)
+        exact Ends.after (j := 2) (two_quiet t1 t2) (h1.trans h2) (fun i i0 i1 => by
+          obtain rfl | rfl : i = 1 ∨ i = 2 := by omega
+          · exact .inr w.phase
+          · exact .inl w2.phase) (ih (by omega) w2 a2)
       · obtain ⟨q1, q2⟩ := r3 hx
-        exact ⟨two_quiet t1 t2, q1, r2, congrArg _ q2, r1, h1.trans h2⟩
-    · exact ⟨two_quiet t1 t2, d1 hf⟩
+        exact ⟨two_quiet t1 t2, ⟨q1, r2, congrArg _ q2, r1, h1.trans h2⟩, one_cycle (.inr w.phase)⟩
+    · exact ⟨two_quiet t1 t2, d1 hf, one_cycle (.inr w.phase)⟩
 
 /-! ### The start of a translation -/
 
@@ -693,12 +720,12 @@ theorem fetch_translates (h : s.reg .phase = Phase.fetch) (hq : s.reg .physical 
   unfold place transTime
   simp only [hd', Bool.false_eq_true, ↓reduceIte]
   cases hc : isCanonicalSv39 st.pc
-  · refine ⟨by rw [sent, t]; rfl, walk_trapped p2 (r1 hq) ?_ (page_cause hds ha.store (by rw [hn]; exact one_or _)) hv⟩
+  · refine ⟨by rw [sent, t]; rfl, walk_trapped p2 (r1 hq) ?_ (page_cause hds ha.store (by rw [hn]; exact one_or _)) hv, no_cycle⟩
     change (if val s .startWalk = 1#1 then _ else if val s .inFetch = 1#1 then
       (if val s .permitted &&& val s .inRam = 1#1 then _ else _) else _) = _
     rw [startWalk_eq hv, hc, p1, waits hn, BitVec.zero_and, show BitVec.ofBool false = 0#1 from rfl, BitVec.and_zero]; rfl
   · obtain ⟨w, a⟩ := start_cycle hr (r1 hq) hh ha hds hw hn hc
-    exact Ends.after (j := 1) (by rw [sent, t]; rfl) hh (walk_ends (Nat.le_refl 2) (walking_mode (acc := .exec) hl hd) w a)
+    exact Ends.after (j := 1) (by rw [sent, t]; rfl) hh (fun i i0 i1 => one_cycle (.inl w.phase) i i0 (by omega)) (walk_ends (Nat.le_refl 2) (walking_mode (acc := .exec) hl hd) w a)
 
 /-- An access that is refused sends nothing. -/
 theorem refused_tx (h : s.reg .phase = Phase.exec) (hz : val s .permitted = 0#1) : tx s = [] := by
@@ -752,7 +779,7 @@ theorem data_translates (h : s.reg .phase = Phase.exec) (hq : s.reg .physical = 
         one_or, one_or, one_or]
       exact two_parts va
     rw [hfv] at hx
-    exact ⟨by rw [sent, refused_tx h hz]; rfl, hx⟩
+    exact ⟨by rw [sent, refused_tx h hz]; rfl, hx, no_cycle⟩
   · have ht : val s .trap = 1#1 := by
       rw [trap_eq, memFault_eq, hz, show val s .isLoad ||| val s .isStore = 1#1 from by
         rw [f.load, f.store]; rcases hk' with rfl | rfl <;> rfl]
@@ -773,6 +800,7 @@ theorem data_translates (h : s.reg .phase = Phase.exec) (hq : s.reg .physical = 
     have hm := walking_mode (st := st) (acc := acc) hl (by rw [hvw]; exact hd)
     have hx := walk_ends (Nat.le_refl 2) hm w a
     rw [hvw] at hx
-    exact Ends.after (j := 1) (by rw [sent, refused_tx h hz]; rfl) hh hx
+    exact Ends.after (j := 1) (by rw [sent, refused_tx h hz]; rfl) hh
+      (fun i i0 i1 => one_cycle (.inl w.phase) i i0 (by omega)) hx
 
 end PhysProofSoC.Core64

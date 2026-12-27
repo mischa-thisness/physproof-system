@@ -411,6 +411,9 @@ theorem result_eq (h : s.reg .phase = Phase.exec) {k : Kind} (f : Flags s k) (hk
 /-- What this cycle sends to the UART. -/
 def tx (s : State R M) : List (BitVec 8) := if val s .uartValid = 1#1 then [val s .uartByte] else []
 
+/-- The processor is in one of the two phases of a walk. -/
+def Walks (s : State R M) : Prop := s.reg .phase = Phase.walk ∨ s.reg .phase = Phase.entry
+
 /-- The processor has executed one instruction and is ready for the next one. `out` was sent. -/
 structure Went (s s' : State R M) (st st' : Stage3State) : Prop where
   exec  : s.reg .phase = Phase.exec

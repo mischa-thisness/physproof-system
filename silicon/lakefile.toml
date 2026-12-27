@@ -18,8 +18,13 @@ defaultTargets = [
   "PhysProofSoC.Hdl",
   "PhysProofSoC.Core64",
   "PhysProofSoC.Core64Correct",
+  "PhysProofSoC.Core64Inside",
   "PhysProofSoC.Core64Irq",
-  "PhysProofSoC.Core64Clint"
+  "PhysProofSoC.Core64IrqSync",
+  "PhysProofSoC.Core64IrqAccess",
+  "PhysProofSoC.Core64IrqCorrect",
+  "PhysProofSoC.Core64Clint",
+  "PhysProofSoC.Core64ClintCorrect"
 ]
 
 [[require]]
@@ -46,8 +51,13 @@ roots = [
   "PhysProofSoC.Hdl",
   "PhysProofSoC.Core64",
   "PhysProofSoC.Core64Correct",
+  "PhysProofSoC.Core64Inside",
   "PhysProofSoC.Core64Irq",
-  "PhysProofSoC.Core64Clint"
+  "PhysProofSoC.Core64IrqSync",
+  "PhysProofSoC.Core64IrqAccess",
+  "PhysProofSoC.Core64IrqCorrect",
+  "PhysProofSoC.Core64Clint",
+  "PhysProofSoC.Core64ClintCorrect"
 ]
 
 # Test program of scripts/lockstep/, which is why it is not a default target.
