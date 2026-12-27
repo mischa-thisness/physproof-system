@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (which changed messages the kernel confirms, and a second kernel that confirms none)
+- **What the published kernel confirms (`os/PhysProofOS/StrictMac.lean`, 2026-12-27):** `confirmed_exactly`: if the mailbox of `bootStage3SuperoptRom` holds a message with its tag, the kernel confirms another number to `B` if and only if it leaves the same remainder modulo `2^61 - 1`. `remainder_list`: it lists them; for each message there are 7 or 8 others. `example_confirmed`: for the message 1, the number `2^61` is one of them.
+- **A second kernel beside it, `bootStage3StrictRom` (`StrictMacStep.lean`):** it refuses messages of `2^61 - 1` or more in both calls. Two jumps of the published kernel are changed and four instructions appended.
+  - `strict_confirms_only_the_message`: if the mailbox holds a message below `2^61 - 1` with its tag, the kernel confirms that message and no other. `strict_send` and `strict_send_refused`: a message below `2^61 - 1` is passed on as before, any other is refused with -1, and `A` goes on. Apart from the keys and the mailbox, these hold for every machine state in which the call begins.
+  - `strict_boots_ok` (`StrictMacBoot.lean`): it meets the contract of the published kernels, with 218 instructions instead of 214 and a boot run of 339 cycles instead of 330.
+- The published kernels, their theorems and the figures about them are unchanged. The isolation theorems, the circuit theorems and the images for the browser and QEMU are about the published kernels, not about the second one. So it is not proved that under the second kernel the mailbox stays as it is between the two calls.
+
 ### Added (the two programs of the Stage-3 kernel cannot read or change each other's memory, and only one message passes)
 - **Isolation for any two programs (`os/PhysProofOS/Isolation*.lean`, 2026-12-27):** the machine is `stepStage3`, the kernel `bootStage3SuperoptRom`, and the four pages of the programs `A` and `B` can hold anything. For every number of instructions:
   - `integrity`, `B_stays_as_loaded`, `B_untouched`: neither program changes the memory of the other one or of the kernel, except for the 16 bytes of the mailbox. Of all calls and exceptions only the one call with which `A` sends its message leaves the mailbox changed (`handlerRuns`), and while `B` runs it stays as it is (`mailbox_stays`).

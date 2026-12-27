@@ -29,7 +29,7 @@ What may still flow, and what is not covered (the first three with a proved exam
 * Time: a program cannot read a clock in this model. What an observer outside sees of the timing is not covered.
 * The registers `x1` to `x31` and all memory outside the kernel image and the two programs are 0 at the start (`start`, `Loaded`).
   A real reset clears neither, and the kernel does not clear all registers before `A` starts.
-* The other kernel image, `bootStage3BaselineRom`. Interrupts and devices other than the UART, which the model does not have.
+* The other kernel images, `bootStage3BaselineRom` and `bootStage3StrictRom`. Interrupts and devices other than the UART, which the model does not have.
 -/
 
 namespace PhysProofOS.Isolation
