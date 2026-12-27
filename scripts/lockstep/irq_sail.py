@@ -734,7 +734,7 @@ def run(
                 if show:
                     print(proc.stdout)
         proc = subprocess.run(
-            [str(LEAN), "lean-irq", str(text)],
+            [str(LEAN), "lean-irq-sail", str(text)],
             capture_output=True,
             text=True,
             check=True,

@@ -15,6 +15,9 @@ one line `<program> <digits>` for each program. Digit `i` is the value of the in
 the number of digits is the number of steps. In place of the instruction word the trace has `irq` if the step takes an
 interrupt, `wake` if it ends a `wfi`, and `idle` if the machine goes on waiting.
 
+`lake exe lockstep_trace lean-irq-sail <programs>` runs `stepIrq` too, for `scripts/lockstep/irq_sail.py`. Here a line
+`lines <digits>` in the program has the values of the interrupt lines.
+
 This is a test program. No theorem depends on it and no default target of the package builds it. Its
 output is as good as the Lean compiler; the theorems do not rely on compiled code.
 
@@ -132,6 +135,8 @@ structure Program where
   name  : String
   steps : Nat
   image : ByteArray
+  /-- Values of the interrupt lines for `lean-irq-sail`, one for each step. -/
+  lines : Array (BitVec 3) := #[]
 
 /-- The changes of registers, memory, UART and CSRs in the step from `a` to `b`, the memory after it and the registers. -/
 def changes (name : String) (a b : Stage3State) (written : List (BitVec 64)) (image : ByteArray) (checkAll : Bool) :
@@ -223,11 +228,47 @@ def runIrqProgram (p : Program) (lines : List Char) : IO String := do
     m := { m' with base := rebuilt b image regs }
   return out ++ "end lines\n"
 
+/-- One line for each step of `stepIrq`: program counter and mode before it, `irq=<code>` if an interrupt is taken, `halted=1`
+    if the machine waits after the step, and what has changed. -/
+def runSailProgram (p : Program) : IO String := do
+  let mut image := p.image
+  let mut s : IrqState := { base := let img := image; { mem := imageByte img } }
+  let mut out := s!"program {p.name}\n"
+  for lines in p.lines do
+    let a := s.base
+    let s' := stepIrq lines s
+    let b := s'.base
+    out := out ++ s!"{hex a.pc.toNat} {a.privMode.toNat}"
+    if !a.halted then
+      if let some code := s.taken lines then out := out ++ s!" irq={code.toNat}"
+    if b.halted then out := out ++ " halted=1"
+    if b.pc != a.pc then out := out ++ s!" pc={hex b.pc.toNat}"
+    if b.privMode != a.privMode then out := out ++ s!" priv={b.privMode.toNat}"
+    let regs := (Array.range 32).map fun i => readReg3 b (BitVec.ofNat 5 i)
+    for i in [1:32] do
+      let v := regs.getD i 0#64
+      if v != readReg3 a (BitVec.ofNat 5 i) then out := out ++ s!" x{i}={hex v.toNat}"
+    let word := match translateStage3 a a.pc 4 .exec with
+      | .ok pa => readU32 a.mem pa
+      | _ => 0#32
+    for addr in (writtenDwords a word).mergeSort (fun x y => x.toNat ≤ y.toNat) do
+      let v := readU64 b.mem addr
+      if v != readU64 a.mem addr then
+        out := out ++ s!" [{hex addr.toNat}]={hex v.toNat}"
+        image := writeBytes image addr v.toNat 8
+    let csrs (m : IrqState) := archCsrs m.base ++ [("mie", m.mie), ("mip", m.soft)]
+    for ((name, old), (_, new)) in (csrs s).zip (csrs s') do
+      if new != old then out := out ++ s!" {name}={hex new.toNat}"
+    out := out ++ "\n"
+    s := { s' with base := { b with regs := (fun r => regs.getD r.toNat 0#64), mem := (let img := image; imageByte img) } }
+  return out ++ "end limit\n"
+
 /-! ### Programs -/
 
 def emptyImage : ByteArray := ByteArray.mk (Array.replicate dramBytes 0)
 
-/-- `program <name> <steps>` starts a program; `@<address> <word> ...` puts words into its memory. -/
+/-- `program <name> <steps>` starts a program; `@<address> <word> ...` puts words into its memory. `lines <digits>` gives the
+    values of the interrupt lines, one digit for each step. -/
 def parseLine (ps : Array Program) (line : String) : Except String (Array Program) := do
   match (line.splitOn " ").filter (· ≠ "") with
   | [] => return ps
@@ -237,6 +278,9 @@ def parseLine (ps : Array Program) (line : String) : Except String (Array Progra
   | first :: words =>
     if first.startsWith "#" then return ps
     let some p := ps.back? | throw s!"text before the first program: {line}"
+    if first == "lines" then
+      let digits := (String.join words).toList.map fun c => BitVec.ofNat 3 (c.toNat - '0'.toNat)
+      return ps.pop.push { p with lines := digits.toArray }
     unless first.startsWith "@" do throw s!"unknown line: {line}"
     let mut addr ← parseHex (String.ofList (first.toList.drop 1))
     let mut image := p.image
@@ -284,7 +328,11 @@ end PhysProofSoC.LockstepTrace
 open PhysProofSoC.LockstepTrace in
 def main (args : List String) : IO UInt32 := do
   let usage := "usage: lockstep_trace lean-isa|lean-soc <programs> [compare all memory in every n-th program]\n\
-    \x20      lockstep_trace lean-irq <programs> <lines>"
+    \x20      lockstep_trace lean-irq <programs> <lines>\n\
+    \x20      lockstep_trace lean-irq-sail <programs>"
+  if ["lean-irq-sail"] == args.take 1 && args.length == 2 then
+    run "lean-irq-sail" (args.getD 1 "") fun p _ => runSailProgram p
+    return 0
   if let ["lean-irq", path, lines] := args then
     runIrqs path lines
     return 0

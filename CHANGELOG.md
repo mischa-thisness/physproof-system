@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the processor answers interrupts)
+- **Interrupts in the instruction-set model (`isa/PhysProofISA/{Stage3Interrupts,Stage3InterruptsSpec,Stage3Clint}.lean`, 2026-12-27):** `stepIrq` puts software, timer and external interrupts around `stepStage3`, which is unchanged. For a program that never touches `mie` and `mip`, both do the same, whatever the lines do (`runIrq_eq_runStage3`). What is missing is in `isa/DEVIATIONS.md`, DEV-ISA-028 to 031: all interrupts go to machine mode, and there are no lines for supervisor mode. `Stage3Clint.lean` adds the registers `msip`, `mtimecmp` and `mtime`.
+- **The core with interrupts (`silicon/PhysProofSoC/Core64Irq*.lean`, 2026-12-27):** `coreIrq` is the unchanged `core` inside a larger circuit. `core64_irq_correct`: after a reset, for every content of the memory, every number of steps and whatever the lines do in each cycle, it has the state of `stepIrq` and sends the same bytes, within 75 cycles per step. `irq_response` bounds the time until an interrupt is taken. `Core64Inside.lean` says what a circuit around `core` may do so that the proof about `core` still holds. `core64_correct` and the Verilog of `core` are unchanged.
+- **A timer that programs can set (`silicon/PhysProofSoC/{Core64Clint,Core64ClintAccess,Core64ClintCorrect}.lean`, 2026-12-27):** a second layer with the same kind of theorems, `core64_clint_correct` and `clint_response`. It has no Verilog.
+- **The kernel on the core with interrupts (`integration/PhysProofSystem/CoreIrqBoot.lean`, 2026-12-27):** `baseline_boots_irq` and `superopt_boots_irq`. The kernel uses no interrupts, so this says only that the new circuit does not disturb it.
+- **Tests (2026-12-27):** `silicon/scripts/core_irq_lockstep.py` compares the printed Verilog (`silicon/rtl/pp_rv64im_irq_core.v`) with `stepIrq` on random programs with random interrupts, and `--faults` plants 28 mistakes. `scripts/lockstep/irq_sail.py` compares `stepIrq` with the simulator of the official Sail model. `lake exe clint_trace` compares the circuit with the timer with its model. With Yosys 0.33 the core grows by 1.1 % in generic cells. It has not run on an FPGA.
+
 ### Added (the operating system boots on the processor)
 - **Address translation in `Core64` (`silicon/PhysProofSoC/{Core64Walk,Core64Mmu,Core64Access}.lean` and the other `Core64*.lean`, 2026-12-26):**
   - The core translates addresses with Sv39 page tables: pages of 4 KB, 2 MB and 1 GB, `SUM`, `MXR`, accessed and dirty bits, `MPRV`, and memory protection for the page tables too. It reads the tables again for every access and keeps no translations.

@@ -176,7 +176,7 @@ drive the lines. `stepIrq` has the lines as an input, so it gets their values fr
 each store to a device. The start of the file says what is compared and how the simulator is configured. The run
 fails if one of the events in `REQUIRED` did not occur.
 
-For this, `lockstep_trace lean-irq` reads one more line in a program, `lines <digits>`: for each step one digit with the values of the
+For this, `lockstep_trace lean-irq-sail` reads one more line in a program, `lines <digits>`: for each step one digit with the values of the
 lines, software = 1, timer = 2, external = 4. A step is an instruction, a trap, an interrupt, a step of waiting or the end of `wfi`. The trace has no
 instruction words. It has `irq=<code>` if an interrupt is taken, `halted=1` if the machine waits after the step, `mie`, and the
 three bits of `mip` that software writes.

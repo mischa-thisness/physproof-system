@@ -4,18 +4,22 @@ import PhysProofISA.Stage3Isa
 # PhysProofISA.Stage3Interrupts — the Stage-3 machine with interrupts
 
 `Stage3Isa.stepStage3` has no interrupts. This file puts them around it and leaves it as it is: `stepIrq` first looks at the
-interrupts, and if it takes none it does what `stepStage3` does. Only instructions that access `mie` or `mip`, which
-`stepStage3` reads as 0, are new.
+interrupts, and if it takes none it does what `stepStage3` does. New besides the interrupts are the end of `wfi` and the
+instructions that access `mie` or `mip`, which `stepStage3` reads as 0.
 
 * **Lines.** Three signals come from outside: software (`msip`), timer (`mtip`) and external (`meip`). The model does not say
-  when they change. `stepIrq` gets their values, one sample per step, so a statement for all samples covers every timer and
-  every interrupt controller.
+  when they change. `stepIrq` gets their values, one sample per step, so a statement for all samples covers whatever drives
+  these three lines. There is no line for S-mode: a controller that sets `SEIP`, or a device that sets `SSIP` or `STIP`, is
+  not covered. There is no `mtime` and `mtimecmp` here either; `Stage3Clint` adds them.
 * **Registers.** `mie` with the six standard bits and `mip`, in which software writes the three bits for S-mode. The bits
   for M-mode show the lines.
 * **No delegation.** `mideleg` is read-only zero, as `medeleg` is, so every interrupt goes to M-mode, and `sie` and `sip` are
   read-only zero.
 * **A step is one event:** an interrupt is taken, `wfi` ends, or an instruction runs. The first two do not count as
-  instructions in `mcycle` and `minstret`.
+  instructions in `mcycle` and `minstret`, so the counters do not show the time that `wfi` waits.
+* **Stricter than the specification.** An enabled interrupt that is pending at the beginning of a step is always taken then, and
+  `wfi` never ends without a reason. The specification lets a processor take its time and end `wfi` at any moment. A proof
+  about a program that uses this strictness does not hold for every RISC-V processor.
 
 Section numbers belong to the RISC-V privileged specification, version 20240411 (machine-level ISA 1.13).
 -/
@@ -59,7 +63,7 @@ def firstIrq (p : BitVec 64) : BitVec 4 :=
 /-- Interrupts for M-mode are on in M-mode if `MIE` is set, and always in the modes below (section 3.1.6.1). -/
 def irqOn (st : Stage3State) : Bool := st.privMode != PRIV_M || st.mstatus.getLsbD 3
 
-/-- The interrupt that the machine takes now. -/
+/-- The interrupt that the machine takes now, unless it waits after `wfi`; then it wakes first. -/
 def IrqState.taken (m : IrqState) (lines : BitVec 3) : Option (BitVec 4) :=
   if irqOn m.base && m.pending lines != 0#64 then some (firstIrq (m.pending lines)) else none
 
@@ -69,7 +73,7 @@ def irqHandler (mtvec : BitVec 64) (code : BitVec 4) : BitVec 64 :=
   (mtvec &&& ~~~3#64) + (if mtvec.getLsbD 0 then code.zeroExtend 64 <<< 2 else 0#64)
 
 /-- The machine takes the interrupt `code`. `mepc` has the address of the instruction that has not run yet, and bit 63 of
-    `mcause` is set. -/
+    `mcause` is set. The record `trapped` is only for exceptions that find no handler, and stays. -/
 def enterIrq (st : Stage3State) (code : BitVec 4) : Stage3State :=
   { st with
       mepc := st.pc, mcause := 1#1 ++ 0#59 ++ code, mtval := 0#64, privMode := PRIV_M

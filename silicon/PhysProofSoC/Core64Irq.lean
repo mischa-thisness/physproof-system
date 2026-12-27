@@ -7,7 +7,10 @@ import PhysProofISA.Stage3Interrupts
 `coreIrq` is the processor `core` of `PhysProofSoC.Core64` with everything that interrupts need. All registers, wires and
 memories of `core` are in it, with their expressions (`lift`). Around them:
 
-* `lines` holds the three interrupt lines. It is an input: every cycle gets its value from outside (`drive`).
+* `lines` holds the three interrupt lines. It is an input: every cycle gets its value from outside (`drive`). The signals have
+  to be synchronous to the clock, so a source with another clock needs a synchronizer in front. They have to stay until they
+  are served: the processor looks at them in the first cycle of an instruction and while it waits after `wfi`, and misses a
+  pulse in between.
 * `mie`, and `soft` for the bits of `mip` that software writes.
 * In the first cycle of an instruction the wire `take` says that an interrupt comes first. Then the processor writes `mepc`,
   `mcause`, `mtval` and `mstatus` and goes to the handler, all in this one cycle, and the instruction does not start.
