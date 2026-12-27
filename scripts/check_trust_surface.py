@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 import lean_packages
@@ -366,6 +367,24 @@ def count_rust_sloc(src: str) -> int:
     return sum(1 for ln in "".join(out).splitlines() if ln.strip())
 
 
+def scan_metal_dependencies(rel: str, txt: str, *, tcb: bool) -> list[str]:
+    """Problems with the dependencies of one `metal/` manifest, in every table and for every target."""
+    try:
+        doc = tomllib.loads(txt)
+    except tomllib.TOMLDecodeError as exc:
+        return [f"{rel}: not valid TOML ({exc})"]
+    findings: list[str] = []
+    for where in (doc, *doc.get("target", {}).values()):
+        for kind in ("dependencies", "dev-dependencies", "dev_dependencies", "build-dependencies", "build_dependencies"):
+            for name, spec in where.get(kind, {}).items():
+                path = spec.get("path") if isinstance(spec, dict) else None
+                if path is None:
+                    findings.append(f"{rel}: external dependency forbidden in metal/ ({name})")
+                elif tcb and re.search(r"(experimental|synth|integration)/", path):
+                    findings.append(f"{rel}: forbidden metal/tcb/ edge outside tcb/ ({name} = {path})")
+    return findings
+
+
 def scan_metal_tcb_boundary(root: Path) -> tuple[int, int, list[str]]:
     """Enforce CNL-20261220-BC75 & PP-0260 mechanical TCB isolation + <2,500-SLOC ratchets across `metal/`.
 
@@ -401,20 +420,7 @@ def scan_metal_tcb_boundary(root: Path) -> tuple[int, int, list[str]]:
             crates_checked += 1
             rel_m = manifest.relative_to(root).as_posix()
             txt = manifest.read_text(encoding="utf-8", errors="replace")
-            in_deps = False
-            for ln, raw in enumerate(txt.splitlines(), 1):
-                line = raw.split("#", 1)[0].strip()
-                if not line:
-                    continue
-                if line.startswith("["):
-                    sec = line.strip("[]").strip()
-                    in_deps = sec in ("dependencies", "dev-dependencies", "build-dependencies")
-                    continue
-                if in_deps and "=" in line:
-                    if "path" not in line:
-                        findings.append(f"{rel_m}:{ln}: external dependency forbidden in metal/ ({line})")
-                    if group == "tcb" and ("experimental/" in line or "synth/" in line or "integration/" in line):
-                        findings.append(f"{rel_m}:{ln}: forbidden metal/tcb/ edge outside tcb/ ({line})")
+            findings += scan_metal_dependencies(rel_m, txt, tcb=group == "tcb")
 
             if group == "tcb":
                 if crate_dir.name not in allowed_tcb:

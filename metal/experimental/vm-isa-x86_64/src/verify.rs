@@ -8,7 +8,8 @@
 //!    `CLI`/`STI`, `INVD`, `VMLAUNCH`/`VMXOFF`, and unproved indirect jumps).
 //! 2. Constant-time secret-taint analysis (`arXiv:2611.28436`): rejects any secret-dependent
 //!    conditional branch `Jcc` (requiring branchless `CMOVcc`) and any secret-dependent
-//!    memory address.
+//!    memory address. A load from memory where a secret may have been stored is secret;
+//!    memory at entry counts as public.
 //! 3. Spectre-v1 / load-value speculation barrier enforcement: mandates `LFENCE` (or `MFENCE`)
 //!    after every conditional branch `Jcc` and every memory load before any subsequent memory
 //!    load/store.
@@ -418,18 +419,8 @@ pub fn verify_bundle_no_std(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CmpTrack {
     None,
-    RegImm { lhs: u8, imm: u64, secret: bool },
-    RegReg { lhs: u8, rhs: u8, secret: bool },
-}
-
-#[cfg(any(feature = "std", test))]
-impl CmpTrack {
-    fn is_secret(self) -> bool {
-        match self {
-            Self::None => false,
-            Self::RegImm { secret, .. } | Self::RegReg { secret, .. } => secret,
-        }
-    }
+    RegImm { lhs: u8, imm: u64 },
+    RegReg { lhs: u8, rhs: u8 },
 }
 
 #[cfg(any(feature = "std", test))]
@@ -437,10 +428,14 @@ impl CmpTrack {
 struct AbsState {
     regs: [AbsVal; 16],
     last_cmp: CmpTrack,
+    /// Whether the current CPU flags depend on a secret.
+    flags_secret: bool,
     spec_fence_required: bool,
     mfence_armed: bool,
     staged_dma_gpa: Option<AbsVal>,
     staged_dma_len: Option<AbsVal>,
+    /// Smallest range (both ends included) around every address where a secret may be stored.
+    secret_mem: Option<(u64, u64)>,
 }
 
 #[cfg(any(feature = "std", test))]
@@ -455,10 +450,12 @@ impl AbsState {
         Self {
             regs,
             last_cmp: CmpTrack::None,
+            flags_secret: false,
             spec_fence_required: false,
             mfence_armed: false,
             staged_dma_gpa: None,
             staged_dma_len: None,
+            secret_mem: None,
         }
     }
 
@@ -473,6 +470,13 @@ impl AbsState {
         }
     }
 
+    /// Result of an ALU instruction that also sets the flags from that result.
+    fn set_alu(&mut self, r: u8, val: AbsVal) {
+        self.set_reg(r, val);
+        self.last_cmp = CmpTrack::None;
+        self.flags_secret = val.secret;
+    }
+
     fn join(&self, other: &Self) -> Self {
         let mut out = *self;
         for i in 0..16 {
@@ -483,6 +487,7 @@ impl AbsState {
         } else {
             CmpTrack::None
         };
+        out.flags_secret = self.flags_secret || other.flags_secret;
         out.spec_fence_required = self.spec_fence_required || other.spec_fence_required;
         out.mfence_armed = self.mfence_armed && other.mfence_armed;
         out.staged_dma_gpa = match (self.staged_dma_gpa, other.staged_dma_gpa) {
@@ -492,6 +497,10 @@ impl AbsState {
         out.staged_dma_len = match (self.staged_dma_len, other.staged_dma_len) {
             (Some(a), Some(b)) => Some(a.join(b)),
             _ => None,
+        };
+        out.secret_mem = match (self.secret_mem, other.secret_mem) {
+            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+            (a, b) => a.or(b),
         };
         out
     }
@@ -506,6 +515,7 @@ impl AbsState {
         } else {
             CmpTrack::None
         };
+        out.flags_secret = self.flags_secret || new.flags_secret;
         out.spec_fence_required = self.spec_fence_required || new.spec_fence_required;
         out.mfence_armed = self.mfence_armed && new.mfence_armed;
         out.staged_dma_gpa = match (self.staged_dma_gpa, new.staged_dma_gpa) {
@@ -515,6 +525,10 @@ impl AbsState {
         out.staged_dma_len = match (self.staged_dma_len, new.staged_dma_len) {
             (Some(a), Some(b)) => Some(AbsVal::widen(a, b)),
             _ => None,
+        };
+        out.secret_mem = match (self.secret_mem, new.secret_mem) {
+            (Some(a), Some(b)) if b.0 < a.0 || b.1 > a.1 => Some((0, u64::MAX)),
+            (a, b) => a.or(b),
         };
         out
     }
@@ -719,6 +733,7 @@ fn verify_bundle_internal(
         || RegionLayout::overlaps(config.code_base, code_end, hdr.mmio_base, mmio_end)
         || RegionLayout::overlaps(config.code_base, code_end, config.monitor_base, monitor_end)
         || RegionLayout::overlaps(hdr.arena_base, arena_end, config.monitor_base, monitor_end)
+        || RegionLayout::overlaps(hdr.mmio_base, mmio_end, config.monitor_base, monitor_end)
         || RegionLayout::overlaps(config.vtd_dma_base, vtd_dma_end, config.monitor_base, monitor_end)
     {
         return Err(VerifyError::CodeRegionOverlap);
@@ -867,56 +882,51 @@ fn verify_bundle_internal(
                 target_pc: hdr_pc,
             });
         }
+        // A loop may be entered only at its header: no jump from outside `header..=tail`,
+        // and no program entry, into the rest of it.
+        let into_middle = |dst: usize| dst > header && dst <= tail;
+        let jumped_into = (0..header).chain(tail + 1..n).any(|src| {
+            color[src] != 0 && succs[src].into_iter().flatten().any(into_middle)
+        });
+        if into_middle(entry_idx) || jumped_into {
+            return Err(VerifyError::UnboundedLoop {
+                back_edge_pc: tail_pc,
+                target_pc: hdr_pc,
+            });
+        }
     }
 
-    // Pass 3A: Pre-loop DAG abstract fixpoint
-    let mut dag_states: Vec<Option<AbsState>> = std::vec![None; n];
-    run_abstract_fixpoint(
-        &slots,
-        &succs,
-        &back_edges,
-        entry_idx,
-        config,
-        &layout,
-        false,
-        &mut dag_states,
-    )?;
+    // Pass 3A: Path-sensitive abstract fixpoint over the complete CFG. `states[i]` holds
+    // before every execution of instruction `i`.
+    let mut states: Vec<Option<AbsState>> = std::vec![None; n];
+    run_abstract_fixpoint(&slots, &succs, entry_idx, config, &layout, &mut states)?;
 
     // Pass 3B: Prove finite loop ranking witness for every back-edge
     let mut proved_loops = Vec::with_capacity(back_edges.len());
     for &(tail, header) in &back_edges {
-        let preheader = dag_states[header].ok_or(VerifyError::UnboundedLoop {
+        let err = VerifyError::UnboundedLoop {
             back_edge_pc: config.code_base + (slots[tail].offset as u64),
             target_pc: config.code_base + (slots[header].offset as u64),
-        })?;
-        let tail_dag = dag_states[tail].ok_or(VerifyError::UnboundedLoop {
-            back_edge_pc: config.code_base + (slots[tail].offset as u64),
-            target_pc: config.code_base + (slots[header].offset as u64),
-        })?;
-        let lp = prove_bounded_loop(
-            &slots,
-            &succs,
-            header,
-            tail,
-            &preheader,
-            &tail_dag,
-            config.code_base,
-        )?;
-        proved_loops.push(lp);
+        };
+        // State in which the loop is entered: join over every edge into the header from
+        // outside the loop. Taken from the full fixpoint, so it covers entries on later
+        // rounds of an enclosing loop.
+        let mut entry = (header == entry_idx).then(|| AbsState::entry(config.secret_input_regs));
+        for src in (0..header).chain(tail + 1..n) {
+            let Some(st) = states[src] else { continue };
+            for (dst, out) in flow(&st, slots[src].inst, succs[src], &layout).into_iter().flatten() {
+                if dst == header {
+                    entry = Some(entry.map_or(out, |e| e.join(&out)));
+                }
+            }
+        }
+        let (Some(entry), Some(tail_st)) = (entry, states[tail]) else {
+            return Err(err);
+        };
+        proved_loops.push(prove_bounded_loop(
+            &slots, &succs, &back_edges, header, tail, &entry, &tail_st, err,
+        )?);
     }
-
-    // Pass 3C: Full CFG path-sensitive abstract fixpoint
-    let mut states: Vec<Option<AbsState>> = std::vec![None; n];
-    run_abstract_fixpoint(
-        &slots,
-        &succs,
-        &back_edges,
-        entry_idx,
-        config,
-        &layout,
-        true,
-        &mut states,
-    )?;
 
     // Pass 4: Enforce constant-time branches, LFENCE, EPT W^X, VT-d DMA, MFENCE, and authorized exit
     let mut mem_obligations = Vec::new();
@@ -937,7 +947,7 @@ fn verify_bundle_internal(
             Instruction::Mfence => mfence_count += 1,
             Instruction::Cmov { .. } => cmov_count += 1,
             Instruction::JccRel32 { cond, .. } => {
-                if st.last_cmp.is_secret() {
+                if st.flags_secret {
                     return Err(VerifyError::SecretDependentBranch { pc, cond });
                 }
             }
@@ -950,63 +960,24 @@ fn verify_bundle_internal(
             Instruction::Load64 { base, disp, .. } => {
                 mem_obligations.push(checked_mem_op(pc, &st, base, disp, 8, MemAccessKind::Load, &layout, config)?);
             }
-            Instruction::Store8 { base, disp, .. } => {
-                mem_obligations.push(checked_mem_op(pc, &st, base, disp, 1, MemAccessKind::Store, &layout, config)?);
-            }
-            Instruction::Store32 { base, disp, .. } => {
-                let ob = checked_mem_op(pc, &st, base, disp, 4, MemAccessKind::Store, &layout, config)?;
+            Instruction::Store8 { base, disp, .. }
+            | Instruction::Store32 { base, disp, .. }
+            | Instruction::Store64 { base, disp, .. } => {
+                let width = match slots[i].inst {
+                    Instruction::Store8 { .. } => 1,
+                    Instruction::Store32 { .. } => 4,
+                    _ => 8,
+                };
+                let ob = checked_mem_op(pc, &st, base, disp, width, MemAccessKind::Store, &layout, config)?;
+                // Any width rings the doorbell, so every store that may touch it is checked.
+                let doorbell = layout.mmio_base.saturating_add(DMA_DOORBELL_OFFSET);
                 if ob.region == AuthorizedRegion::Mmio
-                    && ob.addr_min == layout.mmio_base + DMA_DOORBELL_OFFSET
+                    && ob.addr_min <= doorbell.saturating_add(3)
+                    && ob.addr_max + (width - 1) >= doorbell
                 {
-                    if config.enforce_mfence_dma && !st.mfence_armed {
-                        return Err(VerifyError::MissingDmaFence { pc });
-                    }
-                    let (Some(gpa), Some(dlen)) = (st.staged_dma_gpa, st.staged_dma_len) else {
-                        return Err(VerifyError::VtdDmaOutOfBounds {
-                            pc,
-                            addr_min: 0,
-                            addr_max: 0,
-                        });
-                    };
-                    if gpa.secret || dlen.secret || dlen.min == 0 {
-                        return Err(VerifyError::VtdDmaOutOfBounds {
-                            pc,
-                            addr_min: gpa.min,
-                            addr_max: gpa.max,
-                        });
-                    }
-                    let dma_end = gpa
-                        .max
-                        .checked_add(dlen.max)
-                        .ok_or(VerifyError::AddressOverflow { pc })?;
-                    if RegionLayout::overlaps(
-                        gpa.min,
-                        dma_end,
-                        layout.monitor_base,
-                        layout.monitor_end,
-                    ) || gpa.min < layout.vtd_dma_base
-                        || dma_end > layout.vtd_dma_end
-                    {
-                        return Err(VerifyError::VtdDmaOutOfBounds {
-                            pc,
-                            addr_min: gpa.min,
-                            addr_max: dma_end.saturating_sub(1),
-                        });
-                    }
-                    mem_obligations.push(MemoryObligation {
-                        pc,
-                        kind: MemAccessKind::VtdDmaTransfer,
-                        width_bytes: dlen.max,
-                        addr_min: gpa.min,
-                        addr_max: gpa.max,
-                        provenance: Provenance::VtdDma,
-                        region: AuthorizedRegion::VtdDma,
-                    });
+                    mem_obligations.push(checked_dma_transfer(pc, &st, &layout, config)?);
                 }
                 mem_obligations.push(ob);
-            }
-            Instruction::Store64 { base, disp, .. } => {
-                mem_obligations.push(checked_mem_op(pc, &st, base, disp, 8, MemAccessKind::Store, &layout, config)?);
             }
             Instruction::Vmcall => {
                 let Some(allowed_id) = config.exit_syscall_id else {
@@ -1081,6 +1052,56 @@ fn verify_bundle_internal(
     })
 }
 
+/// Check the staged DMA descriptor and the `MFENCE` before a store that rings the doorbell.
+#[cfg(any(feature = "std", test))]
+fn checked_dma_transfer(
+    pc: u64,
+    st: &AbsState,
+    layout: &RegionLayout,
+    config: &VerifyConfig,
+) -> Result<MemoryObligation, VerifyError> {
+    if config.enforce_mfence_dma && !st.mfence_armed {
+        return Err(VerifyError::MissingDmaFence { pc });
+    }
+    let (Some(gpa), Some(dlen)) = (st.staged_dma_gpa, st.staged_dma_len) else {
+        return Err(VerifyError::VtdDmaOutOfBounds {
+            pc,
+            addr_min: 0,
+            addr_max: 0,
+        });
+    };
+    if gpa.secret || dlen.secret || dlen.min == 0 {
+        return Err(VerifyError::VtdDmaOutOfBounds {
+            pc,
+            addr_min: gpa.min,
+            addr_max: gpa.max,
+        });
+    }
+    let dma_end = gpa
+        .max
+        .checked_add(dlen.max)
+        .ok_or(VerifyError::AddressOverflow { pc })?;
+    if RegionLayout::overlaps(gpa.min, dma_end, layout.monitor_base, layout.monitor_end)
+        || gpa.min < layout.vtd_dma_base
+        || dma_end > layout.vtd_dma_end
+    {
+        return Err(VerifyError::VtdDmaOutOfBounds {
+            pc,
+            addr_min: gpa.min,
+            addr_max: dma_end.saturating_sub(1),
+        });
+    }
+    Ok(MemoryObligation {
+        pc,
+        kind: MemAccessKind::VtdDmaTransfer,
+        width_bytes: dlen.max,
+        addr_min: gpa.min,
+        addr_max: gpa.max,
+        provenance: Provenance::VtdDma,
+        region: AuthorizedRegion::VtdDma,
+    })
+}
+
 #[cfg(any(feature = "std", test))]
 fn dfs_cfg(
     u: usize,
@@ -1124,21 +1145,20 @@ fn inst_dest_reg(inst: Instruction) -> Option<u8> {
     }
 }
 
+/// Prove that the loop `header..=tail` ends and bound the iterations per entry, or return
+/// `err`. `entry` holds whenever the loop is entered from outside, `tail_st` before `tail`.
 #[cfg(any(feature = "std", test))]
+#[allow(clippy::too_many_arguments)]
 fn prove_bounded_loop(
     slots: &[DecodedSlot],
     succs: &[[Option<usize>; 2]],
+    back_edges: &[(usize, usize)],
     header: usize,
     tail: usize,
-    preheader: &AbsState,
-    tail_dag: &AbsState,
-    code_base: u64,
+    entry: &AbsState,
+    tail_st: &AbsState,
+    err: VerifyError,
 ) -> Result<ProvedLoop, VerifyError> {
-    let err = VerifyError::UnboundedLoop {
-        back_edge_pc: code_base + (slots[tail].offset as u64),
-        target_pc: code_base + (slots[header].offset as u64),
-    };
-
     enum Pattern {
         IncLtReg { idx: u8, bound: u8 },
         IncLtImm { idx: u8, bound_val: u64 },
@@ -1146,17 +1166,17 @@ fn prove_bounded_loop(
     }
 
     let pattern = match slots[tail].inst {
-        Instruction::JccRel32 { cond: Cond::B, .. } => match tail_dag.last_cmp {
-            CmpTrack::RegReg { lhs, rhs, secret: false } => {
+        Instruction::JccRel32 { cond: Cond::B, .. } => match tail_st.last_cmp {
+            CmpTrack::RegReg { lhs, rhs } => {
                 Pattern::IncLtReg { idx: lhs, bound: rhs }
             }
-            CmpTrack::RegImm { lhs, imm, secret: false } => {
+            CmpTrack::RegImm { lhs, imm } => {
                 Pattern::IncLtImm { idx: lhs, bound_val: imm }
             }
             _ => return Err(err),
         },
-        Instruction::JccRel32 { cond: Cond::Ne, .. } => match tail_dag.last_cmp {
-            CmpTrack::RegImm { lhs, imm: 0, secret: false } => Pattern::DecNeZero { idx: lhs },
+        Instruction::JccRel32 { cond: Cond::Ne, .. } => match tail_st.last_cmp {
+            CmpTrack::RegImm { lhs, imm: 0 } => Pattern::DecNeZero { idx: lhs },
             _ => return Err(err),
         },
         _ => return Err(err),
@@ -1192,6 +1212,14 @@ fn prove_bounded_loop(
 
     let (upd_pos, step) = update_idx.ok_or(err)?;
 
+    // The update must run at most once per iteration, so it may not sit in an inner loop.
+    let in_inner_loop = back_edges.iter().any(|&(t, h)| {
+        (t, h) != (tail, header) && h >= header && t <= tail && h <= upd_pos && upd_pos <= t
+    });
+    if in_inner_loop {
+        return Err(err);
+    }
+
     let mut vis = std::vec![false; tail - header + 1];
     let mut stack = std::vec![header];
     while let Some(u) = stack.pop() {
@@ -1213,29 +1241,23 @@ fn prove_bounded_loop(
         }
     }
 
-    let init = preheader.regs[idx_reg as usize];
+    // do { idx += step } while (idx < bound): an update that starts below `bound` must not
+    // wrap. Only the first one may start above, and then it can wrap once.
+    let init = entry.regs[idx_reg as usize];
+    let count_up = |bound: u64| {
+        let step_u = step as u64;
+        if step <= 0 || bound.checked_add(step_u).is_none() {
+            return Err(err);
+        }
+        Ok(if init.max.checked_add(step_u).is_none() {
+            1 + bound.div_ceil(step_u)
+        } else {
+            bound.saturating_sub(init.min).div_ceil(step_u).max(1)
+        })
+    };
     let max_iters = match pattern {
-        Pattern::IncLtReg { bound, .. } => {
-            if step <= 0 {
-                return Err(err);
-            }
-            let step_u = step as u64;
-            let bnd = preheader.regs[bound as usize];
-            if bnd.max.checked_add(step_u).is_none() {
-                return Err(err);
-            }
-            bnd.max.saturating_sub(init.min).div_ceil(step_u).max(1)
-        }
-        Pattern::IncLtImm { bound_val, .. } => {
-            if step <= 0 {
-                return Err(err);
-            }
-            let step_u = step as u64;
-            if bound_val.checked_add(step_u).is_none() {
-                return Err(err);
-            }
-            bound_val.saturating_sub(init.min).div_ceil(step_u).max(1)
-        }
+        Pattern::IncLtReg { bound, .. } => count_up(entry.regs[bound as usize].max)?,
+        Pattern::IncLtImm { bound_val, .. } => count_up(bound_val)?,
         Pattern::DecNeZero { .. } => {
             if step != -1 || init.min == 0 || init.max == u64::MAX {
                 return Err(err);
@@ -1253,16 +1275,36 @@ fn prove_bounded_loop(
     })
 }
 
+/// Successors of one instruction with the state that flows along each edge.
 #[cfg(any(feature = "std", test))]
-#[allow(clippy::too_many_arguments)]
+fn flow(
+    st: &AbsState,
+    inst: Instruction,
+    succs: [Option<usize>; 2],
+    layout: &RegionLayout,
+) -> [Option<(usize, AbsState)>; 2] {
+    match inst {
+        Instruction::JccRel32 { cond, .. } => {
+            let (taken, fall) = refine_jcc(st, cond);
+            [succs[0].zip(taken), succs[1].zip(fall)].map(|edge| {
+                edge.map(|(dst, mut next)| {
+                    next.spec_fence_required = true;
+                    (dst, next)
+                })
+            })
+        }
+        // `succs` is empty for VMCALL, HLT, and RET: they leave the payload.
+        _ => [succs[0].map(|dst| (dst, step_abstract(st, inst, layout))), None],
+    }
+}
+
+#[cfg(any(feature = "std", test))]
 fn run_abstract_fixpoint(
     slots: &[DecodedSlot],
     succs: &[[Option<usize>; 2]],
-    back_edges: &[(usize, usize)],
     entry_idx: usize,
     config: &VerifyConfig,
     layout: &RegionLayout,
-    follow_back_edges: bool,
     states: &mut [Option<AbsState>],
 ) -> Result<(), VerifyError> {
     let n = slots.len();
@@ -1288,35 +1330,7 @@ fn run_abstract_fixpoint(
         let Some(st) = states[u] else {
             continue;
         };
-        let inst = slots[u].inst;
-        let mut outs: [Option<(usize, AbsState)>; 2] = [None, None];
-
-        match inst {
-            Instruction::JccRel32 { cond, .. } => {
-                let (taken_st, fall_st) = refine_jcc(&st, cond);
-                if let (Some(tgt), Some(mut ts)) = (succs[u][0], taken_st) {
-                    ts.spec_fence_required = true;
-                    outs[0] = Some((tgt, ts));
-                }
-                if let (Some(fall), Some(mut fs)) = (succs[u][1], fall_st) {
-                    fs.spec_fence_required = true;
-                    outs[1] = Some((fall, fs));
-                }
-            }
-            Instruction::Vmcall | Instruction::Hlt | Instruction::Ret => {}
-            _ => {
-                let next_st = step_abstract(&st, inst, layout);
-                if let Some(dst) = succs[u][0] {
-                    outs[0] = Some((dst, next_st));
-                }
-            }
-        }
-
-        for (dst, next_st) in outs.into_iter().flatten() {
-            let is_back = back_edges.contains(&(u, dst));
-            if is_back && !follow_back_edges {
-                continue;
-            }
+        for (dst, next_st) in flow(&st, slots[u].inst, succs[u], layout).into_iter().flatten() {
             let changed = match states[dst] {
                 None => {
                     states[dst] = Some(next_st);
@@ -1362,6 +1376,45 @@ fn add_u64_abs(v: AbsVal, k: u64, layout: &RegionLayout) -> AbsVal {
     }
 }
 
+/// First and last address an access may touch, or the whole address space if one can wrap.
+#[cfg(any(feature = "std", test))]
+fn touched_range(base: AbsVal, disp: i32, width: u64) -> (u64, u64) {
+    let lo = base.min.checked_add_signed(disp as i64);
+    let last = base
+        .max
+        .checked_add_signed(disp as i64)
+        .and_then(|hi| hi.checked_add(width - 1));
+    lo.zip(last).unwrap_or((0, u64::MAX))
+}
+
+#[cfg(any(feature = "std", test))]
+fn loads_secret(st: &AbsState, base: u8, disp: i32, width: u64) -> bool {
+    let (lo, last) = touched_range(st.regs[base as usize], disp, width);
+    st.secret_mem.is_some_and(|(a, b)| lo <= b && a <= last)
+}
+
+/// Effect of a store on the staged DMA descriptor, the secret memory range, and the fence.
+#[cfg(any(feature = "std", test))]
+fn step_store(next: &mut AbsState, base: u8, disp: i32, src: u8, width: u64, layout: &RegionLayout) {
+    let (lo, last) = touched_range(next.regs[base as usize], disp, width);
+    let val = next.regs[src as usize];
+    for (field, staged) in [
+        (layout.vtd_dma_base.saturating_add(0x10), &mut next.staged_dma_gpa),
+        (layout.vtd_dma_base.saturating_add(0x18), &mut next.staged_dma_len),
+    ] {
+        if width == 8 && lo == field && last == field.saturating_add(7) {
+            *staged = Some(val);
+        } else if lo <= field.saturating_add(7) && last >= field {
+            *staged = None;
+        }
+    }
+    if val.secret {
+        let (a, b) = next.secret_mem.unwrap_or((lo, last));
+        next.secret_mem = Some((a.min(lo), b.max(last)));
+    }
+    next.mfence_armed = false;
+}
+
 #[cfg(any(feature = "std", test))]
 fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> AbsState {
     let mut next = *st;
@@ -1378,7 +1431,7 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
         }
         Instruction::Cmov { dst, src, .. } => {
             let mut merged = st.regs[dst as usize].join(st.regs[src as usize]);
-            merged.secret = merged.secret || st.last_cmp.is_secret();
+            merged.secret = merged.secret || st.flags_secret;
             next.set_reg(dst, merged);
         }
         Instruction::AddReg { dst, src } => {
@@ -1403,7 +1456,7 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
             } else {
                 AbsVal::top(sec)
             };
-            next.set_reg(dst, res);
+            next.set_alu(dst, res);
         }
         Instruction::AddImm { dst, imm } => {
             let a = st.regs[dst as usize];
@@ -1412,7 +1465,7 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
             } else {
                 AbsVal::top(a.secret)
             };
-            next.set_reg(dst, res);
+            next.set_alu(dst, res);
         }
         Instruction::SubReg { dst, src } => {
             let a = st.regs[dst as usize];
@@ -1425,7 +1478,7 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
             } else {
                 AbsVal::top(sec)
             };
-            next.set_reg(dst, res);
+            next.set_alu(dst, res);
         }
         Instruction::SubImm { dst, imm } => {
             let a = st.regs[dst as usize];
@@ -1437,31 +1490,31 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
             } else {
                 AbsVal::top(a.secret)
             };
-            next.set_reg(dst, res);
+            next.set_alu(dst, res);
         }
         Instruction::XorReg { dst, src } => {
             if dst == src {
-                next.set_reg(dst, AbsVal::const_u64(0, Provenance::Scalar, false));
+                next.set_alu(dst, AbsVal::const_u64(0, Provenance::Scalar, false));
             } else {
                 let a = st.regs[dst as usize];
                 let b = st.regs[src as usize];
                 let sec = a.secret || b.secret;
                 if let (Some(ca), Some(cb)) = (a.is_const(), b.is_const()) {
-                    next.set_reg(dst, AbsVal::const_u64(ca ^ cb, Provenance::Scalar, sec));
+                    next.set_alu(dst, AbsVal::const_u64(ca ^ cb, Provenance::Scalar, sec));
                 } else {
-                    next.set_reg(dst, AbsVal::top(sec));
+                    next.set_alu(dst, AbsVal::top(sec));
                 }
             }
         }
         Instruction::XorImm { dst, imm } => {
             let a = st.regs[dst as usize];
             if let Some(ca) = a.is_const() {
-                next.set_reg(
+                next.set_alu(
                     dst,
                     AbsVal::const_u64(ca ^ ((imm as i64) as u64), Provenance::Scalar, a.secret),
                 );
             } else {
-                next.set_reg(dst, AbsVal::top(a.secret));
+                next.set_alu(dst, AbsVal::top(a.secret));
             }
         }
         Instruction::AndReg { dst, src } => {
@@ -1481,7 +1534,7 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
                 }
                 .normalize()
             };
-            next.set_reg(dst, res);
+            next.set_alu(dst, res);
         }
         Instruction::AndImm { dst, imm } => {
             let a = st.regs[dst as usize];
@@ -1499,16 +1552,16 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
                 }
                 .normalize()
             };
-            next.set_reg(dst, res);
+            next.set_alu(dst, res);
         }
         Instruction::OrReg { dst, src } => {
             let a = st.regs[dst as usize];
             let b = st.regs[src as usize];
             let sec = a.secret || b.secret;
             if let (Some(ca), Some(cb)) = (a.is_const(), b.is_const()) {
-                next.set_reg(dst, AbsVal::const_u64(ca | cb, Provenance::Scalar, sec));
+                next.set_alu(dst, AbsVal::const_u64(ca | cb, Provenance::Scalar, sec));
             } else {
-                next.set_reg(dst, AbsVal::top(sec));
+                next.set_alu(dst, AbsVal::top(sec));
             }
         }
         Instruction::ShlImm { dst, shift } => {
@@ -1523,54 +1576,48 @@ fn step_abstract(st: &AbsState, inst: Instruction, layout: &RegionLayout) -> Abs
             } else {
                 AbsVal::top(a.secret)
             };
-            next.set_reg(dst, res);
+            next.set_alu(dst, res);
+            // A shift by 0 leaves the flags as they were.
+            next.flags_secret |= s == 0 && st.flags_secret;
         }
         Instruction::ShrImm { dst, shift } => {
             let a = st.regs[dst as usize];
             let s = (shift & 63) as u32;
-            next.set_reg(
+            next.set_alu(
                 dst,
                 AbsVal::range(a.min >> s, a.max >> s, Provenance::Scalar, a.secret),
             );
+            // A shift by 0 leaves the flags as they were.
+            next.flags_secret |= s == 0 && st.flags_secret;
         }
         Instruction::CmpReg { lhs, rhs } => {
-            let secret = st.regs[lhs as usize].secret || st.regs[rhs as usize].secret;
-            next.last_cmp = CmpTrack::RegReg { lhs, rhs, secret };
+            next.flags_secret = st.regs[lhs as usize].secret || st.regs[rhs as usize].secret;
+            next.last_cmp = CmpTrack::RegReg { lhs, rhs };
         }
         Instruction::CmpImm { lhs, imm } => {
-            let secret = st.regs[lhs as usize].secret;
+            next.flags_secret = st.regs[lhs as usize].secret;
             next.last_cmp = CmpTrack::RegImm {
                 lhs,
                 imm: (imm as i64) as u64,
-                secret,
             };
         }
-        Instruction::Load8 { dst, .. } => {
-            next.set_reg(dst, AbsVal::range(0, 0xFF, Provenance::Scalar, false));
+        Instruction::Load8 { dst, base, disp } => {
+            let secret = loads_secret(st, base, disp, 1);
+            next.set_reg(dst, AbsVal::range(0, 0xFF, Provenance::Scalar, secret));
             next.spec_fence_required = true;
         }
-        Instruction::Load32 { dst, .. } => {
-            next.set_reg(dst, AbsVal::range(0, 0xFFFF_FFFF, Provenance::Scalar, false));
+        Instruction::Load32 { dst, base, disp } => {
+            let secret = loads_secret(st, base, disp, 4);
+            next.set_reg(dst, AbsVal::range(0, 0xFFFF_FFFF, Provenance::Scalar, secret));
             next.spec_fence_required = true;
         }
-        Instruction::Load64 { dst, .. } => {
-            next.set_reg(dst, AbsVal::top(false));
+        Instruction::Load64 { dst, base, disp } => {
+            next.set_reg(dst, AbsVal::top(loads_secret(st, base, disp, 8)));
             next.spec_fence_required = true;
         }
-        Instruction::Store64 { base, disp, src } => {
-            if let Some(b) = st.regs[base as usize].is_const() {
-                let ea = b.wrapping_add((disp as i64) as u64);
-                if ea == layout.vtd_dma_base + 0x10 {
-                    next.staged_dma_gpa = Some(st.regs[src as usize]);
-                } else if ea == layout.vtd_dma_base + 0x18 {
-                    next.staged_dma_len = Some(st.regs[src as usize]);
-                }
-            }
-            next.mfence_armed = false;
-        }
-        Instruction::Store8 { .. } | Instruction::Store32 { .. } => {
-            next.mfence_armed = false;
-        }
+        Instruction::Store8 { base, disp, src } => step_store(&mut next, base, disp, src, 1, layout),
+        Instruction::Store32 { base, disp, src } => step_store(&mut next, base, disp, src, 4, layout),
+        Instruction::Store64 { base, disp, src } => step_store(&mut next, base, disp, src, 8, layout),
         Instruction::Lfence => {
             next.spec_fence_required = false;
         }
@@ -1705,4 +1752,413 @@ fn compute_wcet(
         ans
     }
     longest(entry, succs, back_edges, &weight, states, &mut memo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::encode;
+    use crate::decode::reg::*;
+    use crate::exec::{HaltReason, RunOutcome, X86_64Emulator};
+    use crate::kernel::{
+        GUEST_ARENA_BASE, UART_MMIO_BASE, assemble_x86_64_text,
+        verified_x86_64_dma_vmx_kernel_spec,
+    };
+    use Instruction::*;
+    use std::vec;
+    use vm_pcbm_format::{PcbmSpec, encode_pcbm};
+
+    const EXIT: [Instruction; 2] = [MovImm32 { dst: RAX, imm: 93 }, Vmcall];
+
+    /// Jump and branch whose `rel` is first the index of the target instruction; [`text`]
+    /// turns it into the byte distance.
+    fn jmp(target: usize) -> Instruction {
+        JmpRel32 { rel: target as i32 }
+    }
+    fn jcc(cond: Cond, target: usize) -> Instruction {
+        JccRel32 { cond, rel: target as i32 }
+    }
+
+    fn text(prog: &[Instruction]) -> Vec<u8> {
+        let mut offsets = vec![0i32];
+        for &inst in prog {
+            offsets.push(offsets[offsets.len() - 1] + encode(inst).unwrap().len as i32);
+        }
+        let mut out = prog.to_vec();
+        for (i, inst) in out.iter_mut().enumerate() {
+            if let JmpRel32 { rel } | JccRel32 { rel, .. } = inst {
+                *rel = offsets[*rel as usize] - offsets[i + 1];
+            }
+        }
+        assemble_x86_64_text(&out)
+    }
+
+    type Full = Result<u64, VerifyError>;
+    type Stage0 = Result<(u32, u32, usize), Stage0VcgError>;
+
+    fn check(spec: &PcbmSpec, text: &[u8]) -> (Full, Stage0) {
+        let blob = encode_pcbm(spec, text, &[]).unwrap();
+        let bundle = PcbmBundle::parse(&blob).unwrap();
+        let config = VerifyConfig::default();
+        (
+            verify_bundle(&bundle, &config).map(|r| r.proved_wcet_cycles),
+            verify_bundle_no_std(&bundle, &config),
+        )
+    }
+
+    fn check_prog(prog: &[Instruction]) -> (Full, Stage0) {
+        check(&verified_x86_64_dma_vmx_kernel_spec(), &text(prog))
+    }
+
+    fn run(text: &[u8], secret: u64, public: u64) -> RunOutcome {
+        X86_64Emulator::new().run_guest_payload(text, 0, secret, public, 4096)
+    }
+
+    #[test]
+    fn entry_offset_is_where_the_checks_start() {
+        let mut spec = verified_x86_64_dma_vmx_kernel_spec();
+        let prog = [
+            MovImm64 { dst: R10, imm: GUEST_ARENA_BASE },
+            Nop,
+            Nop,
+            Store8 { base: R10, disp: 0, src: RAX },
+            EXIT[0],
+            EXIT[1],
+        ];
+        let text = text(&prog);
+        assert!(matches!(check(&spec, &text), (Ok(_), Ok(_))));
+        // Inside the 10-byte MOV.
+        spec.entry_offset = 4;
+        assert!(matches!(
+            check(&spec, &text),
+            (
+                Err(VerifyError::InvalidBranchBoundary { .. }),
+                Err(Stage0VcgError::InvalidControlFlowTarget { .. })
+            )
+        ));
+        // After the MOV that sets the store address.
+        spec.entry_offset = 12;
+        assert!(matches!(
+            check(&spec, &text),
+            (Err(_), Err(Stage0VcgError::UnauthorizedMemoryWindow { .. }))
+        ));
+    }
+
+    #[test]
+    fn skipped_code_does_not_set_the_state() {
+        let prog = [
+            jmp(2),
+            MovImm64 { dst: R10, imm: GUEST_ARENA_BASE },
+            Store8 { base: R10, disp: 0, src: RAX },
+            EXIT[0],
+            EXIT[1],
+        ];
+        assert!(matches!(
+            check_prog(&prog),
+            (Err(_), Err(Stage0VcgError::UnauthorizedMemoryWindow { .. }))
+        ));
+    }
+
+    #[test]
+    fn branch_on_flags_from_a_secret_is_rejected() {
+        let and = AndImm { dst: RDI, imm: 1 };
+        let cmp = CmpImm { lhs: RDI, imm: 5 };
+        let clear = MovImm32 { dst: RDI, imm: 0 };
+        for prelude in [
+            vec![and],
+            vec![cmp, clear],
+            vec![ShrImm { dst: RDI, shift: 1 }],
+            vec![SubImm { dst: RDI, imm: 5 }, MovImm32 { dst: RCX, imm: 0 }, ShlImm { dst: RCX, shift: 0 }],
+        ] {
+            let l = prelude.len() + 2;
+            let mut prog = prelude;
+            prog.extend([jcc(Cond::E, l), Nop, EXIT[0], EXIT[1]]);
+            let got = check_prog(&prog);
+            assert!(
+                matches!(
+                    got,
+                    (
+                        Err(VerifyError::SecretDependentBranch { .. }),
+                        Err(Stage0VcgError::SecretDependentBranch { .. })
+                    )
+                ),
+                "{prog:?}: {got:?}"
+            );
+        }
+        // Flags of a public result are public again.
+        let prog = [and, AndImm { dst: RSI, imm: 1 }, jcc(Cond::E, 4), Nop, EXIT[0], EXIT[1]];
+        assert!(matches!(check_prog(&prog), (Ok(_), Ok(_))));
+    }
+
+    #[test]
+    fn a_secret_stays_secret_through_memory() {
+        let prog = |load_disp| {
+            [
+                MovImm64 { dst: R10, imm: GUEST_ARENA_BASE },
+                Store64 { base: R10, disp: 0, src: RDI },
+                Load64 { dst: RAX, base: R10, disp: load_disp },
+                Lfence,
+                CmpImm { lhs: RAX, imm: 0 },
+                jcc(Cond::E, 7),
+                Nop,
+                EXIT[0],
+                EXIT[1],
+            ]
+        };
+        for disp in [0, 7] {
+            assert!(matches!(
+                check_prog(&prog(disp)),
+                (
+                    Err(VerifyError::SecretDependentBranch { .. }),
+                    Err(Stage0VcgError::SecretDependentBranch { .. })
+                )
+            ));
+        }
+        assert!(matches!(check_prog(&prog(8)), (Ok(_), Ok(_))));
+    }
+
+    #[test]
+    fn loops_without_a_real_bound_are_rejected() {
+        let cmp = |lhs, imm| CmpImm { lhs, imm };
+        let mov = |dst, imm| MovImm32 { dst, imm };
+        let add = |dst, imm| AddImm { dst, imm };
+        let sub = |dst, imm| SubImm { dst, imm };
+        // The body sets the counter back.
+        let reset = vec![mov(RCX, 0), mov(RCX, 0), add(RCX, 1), cmp(RCX, 11), jcc(Cond::B, 1)];
+        // The inner loop counts the counter of the outer loop.
+        let shared = vec![
+            mov(RCX, 0),
+            mov(RBX, 0),
+            sub(RCX, 0),
+            add(RBX, 1),
+            cmp(RBX, 3),
+            jcc(Cond::B, 2),
+            mov(RCX, 0),
+            add(RCX, 1),
+            cmp(RCX, 2),
+            jcc(Cond::B, 1),
+        ];
+        // The path through 7 -> 5 skips the counter update at 2.
+        let detour = vec![
+            mov(RCX, 0),
+            Nop,
+            add(RCX, 1),
+            cmp(RSI, 0),
+            jcc(Cond::E, 9),
+            cmp(RCX, 4),
+            jcc(Cond::B, 1),
+            EXIT[0],
+            EXIT[1],
+            Nop,
+            jmp(5),
+        ];
+        // Inner countdown that starts its second round at 0.
+        let nested = vec![
+            mov(RCX, 0),
+            mov(RBX, 3),
+            sub(RBX, 1),
+            cmp(RBX, 0),
+            jcc(Cond::Ne, 2),
+            mov(RBX, 0),
+            add(RCX, 1),
+            cmp(RCX, 2),
+            jcc(Cond::B, 2),
+        ];
+        for mut prog in [reset, shared, detour, nested] {
+            prog.extend(EXIT);
+            let got = check_prog(&prog);
+            assert!(
+                matches!(
+                    got,
+                    (
+                        Err(VerifyError::UnboundedLoop { .. }),
+                        Err(Stage0VcgError::UnboundedBackwardBranch { .. })
+                    )
+                ),
+                "{prog:?}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stage0_loop_checks_every_iteration_of_the_body() {
+        let prog = [
+            MovImm64 { dst: R10, imm: GUEST_ARENA_BASE },
+            MovImm32 { dst: RCX, imm: 0 },
+            Lfence,
+            Store8 { base: R10, disp: 0, src: RCX },
+            AddImm { dst: R10, imm: 0x7000 },
+            AddImm { dst: RCX, imm: 1 },
+            CmpImm { lhs: RCX, imm: 8 },
+            jcc(Cond::B, 2),
+            EXIT[0],
+            EXIT[1],
+        ];
+        let (full, stage0) = check_prog(&prog);
+        assert!(full.is_err());
+        assert!(stage0.is_err());
+    }
+
+    #[test]
+    fn a_counter_that_wraps_first_is_counted_in_full() {
+        let prog = [
+            MovImm32 { dst: RCX, imm: -1 },
+            AddImm { dst: RCX, imm: 1 },
+            CmpImm { lhs: RCX, imm: 11 },
+            jcc(Cond::B, 1),
+            EXIT[0],
+            EXIT[1],
+        ];
+        let text = text(&prog);
+        let cycles = run(&text, 0, 0).cycles;
+        assert_eq!(cycles, 39);
+        let mut spec = verified_x86_64_dma_vmx_kernel_spec();
+        assert_eq!(check(&spec, &text).0, Ok(cycles));
+        spec.wcet_cycles = 38;
+        assert!(matches!(
+            check(&spec, &text),
+            (
+                Err(VerifyError::WcetExceeded { .. }),
+                Err(Stage0VcgError::WcetBudgetExceeded { .. })
+            )
+        ));
+    }
+
+    #[test]
+    fn every_store_that_rings_the_doorbell_is_checked() {
+        let staged = [
+            MovImm64 { dst: R12, imm: VTD_DMA_BASE },
+            MovImm64 { dst: R14, imm: VTD_DMA_BASE + 0x100 },
+            MovImm32 { dst: R15, imm: 64 },
+            Store64 { base: R12, disp: 0x10, src: R14 },
+            Store64 { base: R12, disp: 0x18, src: R15 },
+        ];
+        let ring = |fence, store| {
+            [
+                fence,
+                MovImm64 { dst: RDX, imm: UART_MMIO_BASE },
+                MovImm32 { dst: RAX, imm: 1 },
+                store,
+                EXIT[0],
+                EXIT[1],
+            ]
+        };
+        let (base, disp, src) = (RDX, DMA_DOORBELL_OFFSET as i32, RAX);
+        for store in [
+            Store8 { base, disp, src },
+            Store32 { base, disp, src },
+            Store64 { base, disp, src },
+        ] {
+            assert!(matches!(
+                check_prog(&ring(Nop, store)),
+                (Err(VerifyError::MissingDmaFence { .. }), Err(Stage0VcgError::MissingDmaFence { .. }))
+            ));
+            assert!(matches!(
+                check_prog(&ring(Mfence, store)),
+                (Err(VerifyError::VtdDmaOutOfBounds { .. }), Err(Stage0VcgError::VtdDmaOutOfBounds { .. }))
+            ));
+            let good = [&staged[..], &ring(Mfence, store)].concat();
+            assert!(matches!(check_prog(&good), (Ok(_), Ok(_))));
+            assert_eq!(run(&text(&good), 0, 0).dma_transfers, 1);
+        }
+        // Part of the checked descriptor is overwritten before the doorbell.
+        let store = Store32 { base, disp, src };
+        for overwrite in [
+            Store32 { base: R12, disp: 0x10, src: RSI },
+            Store8 { base: R12, disp: 0x1F, src: RSI },
+            Store64 { base: R12, disp: 0x14, src: RSI },
+        ] {
+            let bad = [&staged[..], &[overwrite], &ring(Mfence, store)].concat();
+            assert!(matches!(
+                check_prog(&bad),
+                (Err(VerifyError::VtdDmaOutOfBounds { .. }), Err(Stage0VcgError::VtdDmaOutOfBounds { .. }))
+            ));
+        }
+    }
+
+    #[test]
+    fn mmio_window_must_not_reach_monitor_ram() {
+        let mut spec = verified_x86_64_dma_vmx_kernel_spec();
+        spec.mmio_base = STAGE0_VMX_MONITOR_BASE - 0x1000;
+        spec.mmio_size = 0x2000;
+        let prog = [
+            MovImm64 { dst: R10, imm: STAGE0_VMX_MONITOR_BASE - 4 },
+            Store64 { base: R10, disp: 0, src: RAX },
+            EXIT[0],
+            EXIT[1],
+        ];
+        assert!(matches!(
+            check(&spec, &text(&prog)),
+            (Err(VerifyError::CodeRegionOverlap), Err(Stage0VcgError::MonitorVaultOverlap { .. }))
+        ));
+    }
+
+    /// Whatever a checker accepts must end cleanly within its budget, with the same trace
+    /// for every secret.
+    #[test]
+    fn accepted_random_programs_run_as_proved() {
+        let mut seed = 0x5EED_0004u64;
+        let mut rng = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % n
+        };
+        let spec = verified_x86_64_dma_vmx_kernel_spec();
+        let budget = spec.wcet_cycles as u64;
+        let (mut full_ok, mut stage0_ok) = (0, 0);
+        for _ in 0..5_000 {
+            const REGS: [u8; 5] = [RCX, RBX, RSI, RDI, R10];
+            let n = 4 + rng(9) as usize;
+            let mut prog = vec![MovImm64 { dst: R10, imm: GUEST_ARENA_BASE }];
+            for _ in 1..n {
+                let mut r = || REGS[rng(5) as usize];
+                let (dst, src) = (r(), r());
+                let imm = [0, 1, 1, 2, 3, 5, -1][rng(7) as usize];
+                let target = rng(n as u64 + 1) as usize;
+                let cond = [Cond::B, Cond::B, Cond::Ne, Cond::E, Cond::Ae][rng(5) as usize];
+                let inst = match rng(20) {
+                    0 | 1 => MovImm32 { dst, imm },
+                    2 | 3 => AddImm { dst, imm },
+                    4 => SubImm { dst, imm },
+                    5 => AndImm { dst, imm: 7 },
+                    6 => AddReg { dst, src },
+                    7 => MovReg { dst, src },
+                    8 => ShrImm { dst, shift: imm as u8 & 3 },
+                    9 => XorReg { dst, src },
+                    10 => Cmov { cond, dst, src },
+                    11 => Load8 { dst, base: R10, disp: imm.max(0) },
+                    12 => Store8 { base: R10, disp: imm.max(0), src },
+                    13 => jmp(target),
+                    14 => jcc(cond, target),
+                    15 | 16 => {
+                        prog.push(CmpImm { lhs: dst, imm: imm.max(0) });
+                        jcc(cond, target.min(prog.len()))
+                    }
+                    17 => CmpReg { lhs: dst, rhs: src },
+                    _ => Lfence,
+                };
+                prog.push(inst);
+            }
+            prog.extend(EXIT);
+            let text = text(&prog);
+            let (full, stage0) = check(&spec, &text);
+            full_ok += full.is_ok() as u32;
+            stage0_ok += stage0.is_ok() as u32;
+            let Some(limit) = full.ok().into_iter().chain(stage0.ok().map(|_| budget)).min() else {
+                continue;
+            };
+            for public in [0, 1, 2, 3, 5, u64::MAX] {
+                let outs = [0, 1, 6, u64::MAX].map(|secret| run(&text, secret, public));
+                for out in &outs {
+                    assert!(
+                        matches!(out.halt, HaltReason::VmcallExit { syscall_id: 93, .. }) && out.cycles <= limit,
+                        "{prog:?} {out:?} limit {limit}"
+                    );
+                    assert_eq!(out.ct_trace_digest, outs[0].ct_trace_digest, "{prog:?}");
+                }
+            }
+        }
+        assert!(full_ok > 0 && stage0_ok > 0);
+    }
 }

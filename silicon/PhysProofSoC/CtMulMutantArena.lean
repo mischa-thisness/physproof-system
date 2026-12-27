@@ -7,13 +7,14 @@ import PhysProofSoC.Mac61Tile
 Self-contained zero-Mathlib Lean 4 (`v4.37.0`) kernel bundle isolating the constant-time
 `Zkt` RV64M / `pp.mac61` multiply controller (`pp_ct_mul_ctrl`), its bit-exact hardware
 Mersenne-61 MAC refinement (`hwMac61_eq_wcMac61`), and **three distinct constructive RTL
-timing-leakage mutant refutations**:
+timing-leakage mutant refutations**. `M1` to `M3` are the names of this file: `Mutant12` and `Mutant13` in
+`PhysProofSoC/Mutants` are other mutants (of the Q4.11 tile), only `M1` is the same fault as `Mutant11` there.
 
-1. **`ctMulMutant_rs1ZeroEarlyExit` (`Mutant11`):** secret `rs1_val == 0` triggers
+1. **`ctMulMutant_rs1ZeroEarlyExit` (`M1`):** secret `rs1_val == 0` triggers
    `early_exit_en = 1`, retiring on `cycle_cnt = 0` instead of stalling through 4 cycles.
-2. **`ctMulMutant_rs2ZeroSkipStall` (`Mutant12`):** secret `rs2_val == 0` suppresses
+2. **`ctMulMutant_rs2ZeroSkipStall` (`M2`):** secret `rs2_val == 0` suppresses
    `mul_stall` and zeroes `next_cycle_cnt`, leaking zero-operand multipliers on cycle 0.
-3. **`ctMulMutant_msbBranchLatency` (`Mutant13`):** secret `rs1_val[63] == 0` forces a
+3. **`ctMulMutant_msbBranchLatency` (`M3`):** secret `rs1_val[63] == 0` forces a
    2-cycle early retirement (`cycle_cnt = 1`), leaking operand sign/MSB timing.
 
 Isolated strictly inside `PhysProofSoC` (`silicon/` -> `isa/` only, zero `os/` dependency)
@@ -54,7 +55,7 @@ def ctMulMutant_rs1ZeroEarlyExit : RtlModule :=
         ]
   }
 
-/-- Mutant M2 (`Mutant12`): secret `rs2_val == 0` suppresses `mul_stall` and skips counter increment. -/
+/-- Mutant M2: secret `rs2_val == 0` suppresses `mul_stall` and skips counter increment. -/
 def ctMulMutant_rs2ZeroSkipStall : RtlModule :=
   { ctMulCtrlModule with
       wires :=
@@ -78,7 +79,7 @@ def ctMulMutant_rs2ZeroSkipStall : RtlModule :=
         ]
   }
 
-/-- Mutant M3 (`Mutant13`): secret `rs1_val[63] == 0` forces 2-cycle early retirement at `cycle_cnt = 1`. -/
+/-- Mutant M3: secret `rs1_val[63] == 0` forces 2-cycle early retirement at `cycle_cnt = 1`. -/
 def ctMulMutant_msbBranchLatency : RtlModule :=
   { ctMulCtrlModule with
       wires :=

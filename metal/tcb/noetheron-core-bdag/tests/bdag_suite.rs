@@ -813,6 +813,7 @@ fn resolves_as_many_constructors_as_the_inductive_declares() {
     assert!(matches!(refer_to(&["a", "b", "c"]), Err(BdagError::UnknownDeclarationRef { .. })));
     // Only `rec` and `rec_<n>` are recursors, `rec_x` uses up a constructor.
     assert!(matches!(refer_to(&["a", "b", "rec_x"]), Err(BdagError::UnknownDeclarationRef { .. })));
+    assert!(matches!(refer_to(&["a", "b", "rec_"]), Err(BdagError::UnknownDeclarationRef { .. })));
 }
 
 #[test]

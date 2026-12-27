@@ -1,6 +1,7 @@
 //! Comprehensive `40 / 40` (`100%`) Noetheron `G1-BETA` Mutant-Kill Verification Suite:
-//! - `17 / 17` `Cmos0` SKY130 transistor/rail/noise-margin/metastable/DFF silicon mutants
-//!   encoded as `RegVM` `.bdag` certificates and rejected fail-closed by `noetheron-core-bdag`.
+//! - `17` pairs of constants (a level or margin and its limit) named after `Cmos0` SKY130 faults. All go
+//!   through one `RegVM` compare-and-assert program, so they are 17 inputs of one check, not 17 kinds of
+//!   fault: nothing here models a transistor or a circuit.
 //! - `15 / 15` `Core-BDAG` wire, CRC, topological, `#94`/`#95`/`#100`/`#101`/`#102`,
 //!   `ConvCert`, `RegVM`, and `stage0-lrat-check` LRAT exploit/tamper mutants.
 //! - `8 / 8` `Ext-EDAG` empirical `Z^7`, `CalAncestors`, `>3 sigma BranchedConstant`,
@@ -12,7 +13,7 @@ use noetheron_core_bdag::conv_cert::{
 use noetheron_core_bdag::regvm::{
     RV_ADD, RV_ASSERT_EQ, RV_CMP_LT, RV_HALT, RV_LOAD_IMM, RV_MOD, RV_SUB,
 };
-use noetheron_core_bdag::wire::{BDAG_HEADER_CRC_OFFSET, BDAG_MAGIC, BDAG_VERSION_1};
+use noetheron_core_bdag::wire::{BDAG_HEADER_CRC_OFFSET, BDAG_MAGIC, BDAG_VERSION_1, BdagError};
 use noetheron_core_bdag::{
     DECL_AXIOM, DECL_INDUCTIVE, DECL_THM, LEVEL_ZERO, NAME_ANON, NAME_STR, VerifyPolicy,
     verify_bdag_alloc,
@@ -134,7 +135,7 @@ fn kills_40_of_40_cmos0_bdag_and_edag_mutants() {
     let mut killed = 0usize;
 
     // =========================================================================
-    // GROUP A: 17 / 17 `Cmos0` SKY130 Silicon Mutants (all killed via RegVM .bdag)
+    // GROUP A: 17 inputs of one RegVM compare-and-assert check (named after `Cmos0` SKY130 faults)
     // SKY130 nominal corner (mV): vdd=1800, vtn=450, vtp=450, vOL=150, vIL=600, vIH=1200, vOH=1650
     // =========================================================================
     // First check genuine SKY130 outputHigh (1800 >= 1650 -> vOH < vdd + 1) passes!
@@ -151,7 +152,7 @@ fn kills_40_of_40_cmos0_bdag_and_edag_mutants() {
     );
     assert!(verify_bdag_alloc(&sky130_valid, VerifyPolicy::default()).is_ok());
 
-    // 17 distinct Cmos0 hardware fault mutants claiming valid logic restoration when violated:
+    // (label, level or margin, limit). The labels only name the numbers; the program is the same for all.
     let cmos_mutants: &[(&str, u64, u64)] = &[
         ("C1a_nmos_pullup_1stage_1350mV_lt_vOH1650", 1350, 1650),
         ("C1b_nmos_cascade_k2_900mV_metaX", 900, 1650),
@@ -173,21 +174,31 @@ fn kills_40_of_40_cmos0_bdag_and_edag_mutants() {
     ];
     assert_eq!(cmos_mutants.len(), 17);
     for &(label, actual_val, required_min) in cmos_mutants {
-        // Each mutant asserts `actual_val >= required_min` (i.e. `actual_val < required_min == 0`)
-        let m_blob = build_regvm_bdag(
-            &[
-                (RV_LOAD_IMM, 1, 0, 0, actual_val),
-                (RV_LOAD_IMM, 2, 0, 0, required_min),
-                (RV_CMP_LT, 3, 1, 2, 0),
-                (RV_LOAD_IMM, 4, 0, 0, 0),
-                (RV_ASSERT_EQ, 0, 3, 4, 0),
-                (RV_HALT, 0, 0, 0, 0),
-            ],
-            &[],
-        );
+        // The program asserts `value >= required_min` (i.e. `value < required_min == 0`)
+        let certificate = |value: u64| {
+            build_regvm_bdag(
+                &[
+                    (RV_LOAD_IMM, 1, 0, 0, value),
+                    (RV_LOAD_IMM, 2, 0, 0, required_min),
+                    (RV_CMP_LT, 3, 1, 2, 0),
+                    (RV_LOAD_IMM, 4, 0, 0, 0),
+                    (RV_ASSERT_EQ, 0, 3, 4, 0),
+                    (RV_HALT, 0, 0, 0, 0),
+                ],
+                &[],
+            )
+        };
         assert!(
-            verify_bdag_alloc(&m_blob, VerifyPolicy::default()).is_err(),
-            "Cmos0 mutant survived: {label}"
+            matches!(
+                verify_bdag_alloc(&certificate(actual_val), VerifyPolicy::default()),
+                Err(BdagError::RegVmFailed { pc: 4, .. })
+            ),
+            "the RegVM assert must reject {label}"
+        );
+        // At the limit the same program passes, so only the comparison decides.
+        assert!(
+            verify_bdag_alloc(&certificate(required_min), VerifyPolicy::default()).is_ok(),
+            "the limit itself must pass: {label}"
         );
         killed += 1;
     }

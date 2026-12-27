@@ -144,6 +144,8 @@ cargo run --release --manifest-path crates/vm-trace-learn/Cargo.toml --features 
 
 ### 4.2 Raw Unguarded QEMU BBC Bug-Hunt (`3/3` Killed, `6` Confirmed Violations)
 
+> **Correction (27 Dec 2026):** the `6` violations below do not show device behaviour. In raw mode the adapter answered `BadRogueDma`, and `BadUnfencedNotify` on a queue that was not armed, with `IllegalOrder` by itself, without asking QEMU, and that answer was counted as a violation. The adapter now sends the command and counts only what the device completes. In all runs of this section, the `LockIommu` step, both fault states and the first `StatusPollBusy` of `virtio-blk` and `nvme` are also flags of the adapter, not device answers. The live runs have not been repeated since.
+
 When `Stage0GuardMode::BypassedRawQemu` disables Stage-0's IOMMU/barrier firewall latch directly against real headless QEMU devices, `InterleavedBbcLearner` + `metal-smt` BMC constructively synthesizes and confirms minimal violating traces on Round 1:
 
 | Raw Live QEMU Device | Violations Confirmed | Property & Confirmed Minimal Witness |

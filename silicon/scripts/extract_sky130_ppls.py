@@ -8,10 +8,11 @@ metrics into:
   1. `build/soc-die.bin` (compact `PPLS` v1 binary for 240Hz WebGPU/Canvas2D DIE zoom)
   2. `build/sky130_metrics.json` (zero-PII real SKY130 PPA & DRC/LVS signoff metrics)
 
-Zero fake/synthetic cell geometry: fails loudly if real DEF/LEF/metrics are absent.
+Zero fake/synthetic cell geometry: stops with an error, and writes no die, if the DEF is absent, a `--lef` file does
+not exist, `resolved.json` cannot be read, or a placed cell has no size in the LEF files.
 
-The signoff status is computed from the metrics (see `signoff_status`). `pass` and `timing_missed`
-exit with 0; `fail` and `incomplete` write the metrics, exit with 3 and publish nothing.
+The signoff status is computed from the metrics and settings of the run (see `signoff_status`). `pass` and
+`timing_missed` exit with 0; `fail` and `incomplete` write the metrics, exit with 3 and publish nothing.
 """
 
 from __future__ import annotations
@@ -84,34 +85,44 @@ def parse_lef_sizes(lef_paths: list[pathlib.Path]) -> dict[str, tuple[float, flo
     return sizes
 
 
+def read_resolved(run_dir: pathlib.Path) -> dict[str, Any]:
+    """The settings that LibreLane used, or {} if the run has no resolved.json."""
+    path = run_dir / "resolved.json"
+    if not path.is_file():
+        return {}
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot read {path}: {exc}")
+    if not isinstance(cfg, dict):
+        raise SystemExit(f"Cannot read {path}: not a JSON object")
+    return cfg
+
+
 def discover_lef_paths(run_dir: pathlib.Path, explicit_lefs: list[str]) -> list[pathlib.Path]:
     found: list[pathlib.Path] = []
     for p in explicit_lefs:
         pp = pathlib.Path(p)
-        if pp.is_file():
-            found.append(pp)
+        if not pp.is_file():
+            raise SystemExit(f"LEF file not found: {pp}")
+        found.append(pp)
 
-    resolved_json = run_dir / "resolved.json"
-    if resolved_json.is_file():
-        try:
-            cfg = json.loads(resolved_json.read_text(encoding="utf-8"))
-            for key in ("CELL_LEFS", "EXTRA_LEFS"):
-                vals = cfg.get(key) or []
-                if isinstance(vals, str):
-                    vals = [vals]
-                for v in vals:
-                    vp = pathlib.Path(str(v))
-                    if vp.is_file() and vp not in found:
-                        found.append(vp)
-            pdk_root = cfg.get("PDK_ROOT")
-            pdk = cfg.get("PDK", "sky130A")
-            scl = cfg.get("STD_CELL_LIBRARY", "sky130_fd_sc_hd")
-            if pdk_root:
-                cand = pathlib.Path(str(pdk_root)) / pdk / "libs.ref" / scl / "lef" / f"{scl}.lef"
-                if cand.is_file() and cand not in found:
-                    found.append(cand)
-        except Exception:
-            pass
+    cfg = read_resolved(run_dir)
+    for key in ("CELL_LEFS", "EXTRA_LEFS"):
+        vals = cfg.get(key) or []
+        if isinstance(vals, str):
+            vals = [vals]
+        for v in vals:
+            vp = pathlib.Path(str(v))
+            if vp.is_file() and vp not in found:
+                found.append(vp)
+    pdk_root = cfg.get("PDK_ROOT")
+    if pdk_root:
+        pdk = str(cfg.get("PDK") or "sky130A")
+        scl = str(cfg.get("STD_CELL_LIBRARY") or "sky130_fd_sc_hd")
+        cand = pathlib.Path(str(pdk_root)) / pdk / "libs.ref" / scl / "lef" / f"{scl}.lef"
+        if cand.is_file() and cand not in found:
+            found.append(cand)
 
     # Fallback search in standard Ciel/PDK_ROOT locations
     search_roots = []
@@ -136,8 +147,8 @@ def classify_cell(inst_name: str, macro_name: str) -> tuple[int, int, float, str
     module_id:
       1 = pp_vault_gate (LeanKernelProved + yosys equiv)
       2 = pp_pmp_lock_byte (LeanKernelProved + yosys equiv)
-      3 = pp_mac61_unit (LeanKernelProved + yosys equiv)
-      4 = tt_um_physproof_guard verified wrapper logic & registers
+      3 = pp_mac61_unit (Lean IR proved; not compared by yosys equiv)
+      4 = tt_um_physproof_guard: hand-written wrapper, and every cell whose name matches no module
       5 = OpenROAD CTS / clock buffers / IO buffers / tie cells
       6 = Physical taps / decaps / antenna diodes (foundational PhysicalTCB)
 
@@ -145,6 +156,7 @@ def classify_cell(inst_name: str, macro_name: str) -> tuple[int, int, float, str
       1 = LeanKernelProved + yosys equiv
       2 = OpenROAD CTS / buffer / tie
       3 = Physical foundry tap / decap / diode
+      4 = Logic of a module that yosys equiv does not compare
     """
     mlow = macro_name.lower()
     ilow = inst_name.lower().replace("\\", "")
@@ -171,12 +183,12 @@ def classify_cell(inst_name: str, macro_name: str) -> tuple[int, int, float, str
         return (2, 1, 0.96 if is_ff else 0.80, "pp_pmp_lock_byte", False)
 
     if any(k in ilow for k in ("u_mac61", "mac_tag", "mac_ok", "msg_reg", "k1_reg", "k2_reg", "prod", "ge_p61", "lo1", "hi1", "lo2", "hi2")):
-        return (3, 1, 0.92 if is_ff else 0.62, "pp_mac61_unit", False)
+        return (3, 4, 0.92 if is_ff else 0.62, "pp_mac61_unit", False)
 
     if is_clk_or_buf and not is_ff:
         return (5, 2, 0.38, "cts_and_io", False)
 
-    return (4, 1, 0.90 if is_ff else 0.50, "wrapper_logic", False)
+    return (4, 4, 0.90 if is_ff else 0.50, "wrapper_logic", False)
 
 
 def parse_def(
@@ -266,11 +278,8 @@ def parse_def(
     die_w_nm = int(round(die_w_um * 1000.0))
     die_h_nm = int(round(die_h_um * 1000.0))
 
-    # Standard sky130_fd_sc_hd site dimensions (0.46 um pitch x 2.72 um row height) as last-resort fallback
-    default_w_um = 1.38
-    default_h_um = 2.72
     lef_hits = 0
-    lef_misses = 0
+    lef_misses: set[str] = set()
 
     ppls_cells: list[tuple[float, float, float, float, int, int, float]] = []
     breakdown = {
@@ -297,12 +306,11 @@ def parse_def(
         elif mod_id in (1, 2, 3, 4):
             comb_count += 1
 
-        if macro_name in lef_sizes:
-            cw_um, ch_um = lef_sizes[macro_name]
-            lef_hits += 1
-        else:
-            cw_um, ch_um = default_w_um, default_h_um
-            lef_misses += 1
+        if macro_name not in lef_sizes:
+            lef_misses.add(macro_name)
+            continue
+        cw_um, ch_um = lef_sizes[macro_name]
+        lef_hits += 1
 
         # Handle 90-degree rotations if ever present
         if orient in ("E", "W", "FE", "FW"):
@@ -317,8 +325,11 @@ def parse_def(
         nh = max(0.0005, min(1.0 - ny, ch_um / die_h_um))
         ppls_cells.append((nx, ny, nw, nh, mod_id, trust, heat))
 
-    # Draw static physical taps/decaps first so Lean-proved logic cells sit cleanly on top
-    ppls_cells.sort(key=lambda c: (-c[5], c[4]))
+    if lef_misses:
+        raise SystemExit(f"No LEF size for {len(lef_misses)} placed cell types: {', '.join(sorted(lef_misses)[:8])}")
+
+    # Draw static physical taps/decaps first, then buffers, so the logic cells sit cleanly on top
+    ppls_cells.sort(key=lambda c: ({3: 0, 2: 1}.get(c[5], 2), c[4]))
 
     return {
         "dbu_per_um": dbu_per_um,
@@ -335,7 +346,6 @@ def parse_def(
         "combinational_count": comb_count,
         "module_breakdown": breakdown,
         "lef_hits": lef_hits,
-        "lef_misses": lef_misses,
     }
 
 
@@ -386,20 +396,22 @@ def finite(value: Any) -> float | None:
 
 SIGNOFF_ERROR_COUNTS = ("magic_drc_errors", "netgen_lvs_errors", "antenna_violations")
 SIGNOFF_SLACKS = ("setup_wns_ns", "hold_wns_ns")
+# From resolved.json. Without them nobody knows which tool, process and clock the numbers are for.
+SIGNOFF_SETTINGS = ("flow", "pdk", "std_cell_library", "design_name", "clock_period_ns")
 
 
 def signoff_status(metrics: dict[str, Any]) -> tuple[str, list[str]]:
     """Signoff status and the reasons for anything other than `pass`.
 
     fail           a DRC, LVS or antenna error was counted
-    incomplete     no error was counted, but a needed metric is missing from the run
+    incomplete     no error was counted, but a needed metric or setting is missing from the run
     timing_missed  the layout is clean, but the worst setup or hold slack is negative
     pass           all error counts are 0 and both slacks are at least 0
     """
     errors = [f"{k}={metrics[k]}" for k in SIGNOFF_ERROR_COUNTS if metrics.get(k)]
     if errors:
         return "fail", errors
-    missing = [f"{k} missing" for k in SIGNOFF_ERROR_COUNTS + SIGNOFF_SLACKS if metrics.get(k) is None]
+    missing = [f"{k} missing" for k in SIGNOFF_ERROR_COUNTS + SIGNOFF_SLACKS + SIGNOFF_SETTINGS if metrics.get(k) is None]
     if missing:
         return "incomplete", missing
     late = [f"{k}={metrics[k]}" for k in SIGNOFF_SLACKS if metrics[k] < 0]
@@ -418,15 +430,9 @@ def extract_signoff_metrics(
     if metrics_path.is_file():
         raw_m = json.loads(metrics_path.read_text(encoding="utf-8"))
 
-    resolved_path = run_dir / "resolved.json"
-    resolved: dict[str, Any] = {}
-    if resolved_path.is_file():
-        try:
-            resolved = json.loads(resolved_path.read_text(encoding="utf-8"))
-        except Exception:
-            resolved = {}
-
-    clk_ns = float(resolved.get("CLOCK_PERIOD", 20.0))
+    resolved = read_resolved(run_dir)
+    clk_raw = resolved.get("CLOCK_PERIOD")
+    clk_ns = finite(float(clk_raw)) if clk_raw is not None else None
     # "ws" is the worst slack over all corners
     wns = finite(pick_metric(raw_m, "timing__setup__ws", "timing__setup__ws__corner:*"))
     tns = pick_metric(
@@ -437,7 +443,7 @@ def extract_signoff_metrics(
     )
     hold_wns = finite(pick_metric(raw_m, "timing__hold__ws", "timing__hold__ws__corner:*"))
     fmax_mhz: float | None = None
-    if wns is not None:
+    if wns is not None and clk_ns is not None:
         eff_period = clk_ns - wns
         if eff_period > 0.01:
             fmax_mhz = round(1000.0 / eff_period, 2)
@@ -459,17 +465,18 @@ def extract_signoff_metrics(
     ant_err = pick_metric(raw_m, "route__antenna_violation__count", "antenna__violating__nets")
     stdcell_count = pick_metric(raw_m, "design__instance__count__stdcell")
 
-    ll_ver = resolved.get("meta", {}).get("librelane_version", "3.0.17")
-    pdk = resolved.get("PDK", "sky130A")
-    scl = resolved.get("STD_CELL_LIBRARY", "sky130_fd_sc_hd")
-    design_name = resolved.get("DESIGN_NAME", "tt_um_physproof_guard")
+    # CI sets LIBRELANE_VERSION to the version that it installs.
+    ll_ver = (resolved.get("meta") or {}).get("librelane_version") or os.environ.get("LIBRELANE_VERSION")
+    pdk = resolved.get("PDK")
+    scl = resolved.get("STD_CELL_LIBRARY")
+    design_name = resolved.get("DESIGN_NAME")
 
     bd = def_info["module_breakdown"]
     active_logic_cells = bd["pp_vault_gate"] + bd["pp_pmp_lock_byte"] + bd["pp_mac61_unit"] + bd["wrapper_logic"]
 
     metrics: dict[str, Any] = {
         "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "flow": f"LibreLane {ll_ver}",
+        "flow": f"LibreLane {ll_ver}" if ll_ver else None,
         "pdk": pdk,
         "std_cell_library": scl,
         "design_name": design_name,
@@ -501,7 +508,7 @@ def extract_signoff_metrics(
         "antenna_violations": int(ant_err) if isinstance(ant_err, (int, float)) else None,
         "module_breakdown": bd,
         "lef_exact_matches": def_info["lef_hits"],
-        "lef_fallbacks": def_info["lef_misses"],
+        "lef_fallbacks": 0,  # a cell without a LEF size stops the script
         "gds_size_bytes": gds_path.stat().st_size if (gds_path and gds_path.is_file()) else 0,
         "gds_sha256": sha256_file(gds_path) if (gds_path and gds_path.is_file()) else "",
         "ppls_size_bytes": len(ppls_bytes),

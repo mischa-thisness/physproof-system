@@ -2,12 +2,14 @@
 """Cross-Repo Arena 2 Quantum-to-PQC-to-Silicon Spec Digest Verifier.
 
 Pure Python >= 3.10 standard library (zero third-party dependencies).
-Verifies exact constant, theorem, and Wasm-budget lockstep across the vertical
-Arena 2 stack without coupling `silicon/` to `os/` or bloating `leanos_superopt_poly1305`:
+Compares the constants in `SPEC_CONSTANTS` with the Lean sources, checks that the named theorems
+exist, and compares the Wasm size limits with those of `scripts/export_proofs.py`, without coupling
+`silicon/` to `os/` or bloating `leanos_superopt_poly1305`. It does not export or measure the closure:
 
   - L6 Quantum Info (`PhysProof/Foundations/QuantumCrypto/RenyiPrivacyAmplification.lean`):
       `condRenyiOptExt_iid_conditioned_chain_rule`, `dupuis_renyi_error_exponent_iid`,
-      `wcMac61_isExactTwoUniversal`
+      `wcMac61_isExactTwoUniversal`. This file is in the PhysProof repository and is checked only
+      with `--physproof-root`; otherwise the report says `"physproof_checked": false`
   - L3 ISA (`isa/PhysProofISA/ItsCrypto.lean`):
       `P61 = 2^61 - 1`, `wcMac61`
   - L4 OS PQC (`os/PhysProofOS/SuperoptPQC.lean`):
@@ -75,6 +77,19 @@ SPEC_CONSTANTS: dict[str, Any] = {
 }
 
 
+def _check_wasm_limits() -> list[str]:
+    """The Wasm size limits in `SPEC_CONSTANTS` must be those that `scripts/export_proofs.py` enforces."""
+    sys.path.insert(0, str(SYSTEM_ROOT / "scripts"))
+    import export_proofs as ep
+
+    ctrl = SPEC_CONSTANTS["pp_ct_mul_ctrl"]
+    return [
+        f"SPEC_CONSTANTS: {key} is {ctrl[key]}, scripts/export_proofs.py has {limit}"
+        for key, limit in (("max_isolated_raw_bytes", ep.RAW_MAX_BYTES), ("warn_isolated_raw_bytes", ep.RAW_WARN_BYTES))
+        if ctrl[key] != limit
+    ]
+
+
 def _check_patterns(path: Path, checks: list[tuple[str, str]]) -> tuple[list[str], str]:
     if not path.is_file():
         return [f"missing required file: {path.name}"], ""
@@ -92,15 +107,21 @@ def verify_arena2_spec_digest(
     physproof_root: Path | None = None,
 ) -> dict[str, Any]:
     """Verify cross-repo Arena 2 constant & theorem parity and return deterministic SHA-256 digest."""
-    errors: list[str] = []
+    errors: list[str] = _check_wasm_limits()
     file_digests: dict[str, str] = {}
+    mac, mlkem, ctrl = (SPEC_CONSTANTS[k] for k in ("its_mac61", "mlkem_768", "pp_ct_mul_ctrl"))
+    if mac["modulus_int"] != int(mac["hw_mask_hex"], 16):
+        errors.append("SPEC_CONSTANTS: modulus_int differs from hw_mask_hex")
+    base, exp, minus = (int(n) for n in re.findall(r"\d+", mac["modulus_expr"]))
+    if mac["modulus_int"] != base**exp - minus:
+        errors.append("SPEC_CONSTANTS: modulus_int differs from modulus_expr")
 
     system_checks: list[tuple[str, Path, list[tuple[str, str]]]] = [
         (
             "isa_its_crypto",
             system_root / "isa" / "PhysProofISA" / "ItsCrypto.lean",
             [
-                ("P61 Mersenne prime definition", r"def\s+P61\b.*2\s*\^\s*61\s*-\s*1"),
+                ("P61 Mersenne prime definition", rf"def\s+{mac['modulus_name']}\b.*{base}\s*\^\s*{exp}\s*-\s*{minus}\b"),
                 ("wcMac61 definition", r"def\s+wcMac61\b"),
                 ("wcMac61 universal theorem", r"theorem\s+wcMac61_universal_unique_key\b"),
             ],
@@ -109,9 +130,19 @@ def verify_arena2_spec_digest(
             "os_superopt_pqc",
             system_root / "os" / "PhysProofOS" / "SuperoptPQC.lean",
             [
-                ("MLKEM_Q = 3329", r"def\s+MLKEM_Q\s*:\s*Int\s*:=\s*3329\b"),
-                ("MLKEM_QINV_BV = 3327#64", r"def\s+MLKEM_QINV_BV\s*:\s*BitVec\s+64\s*:=\s*3327#64"),
-                ("MLKEM_BARRETT_V_BV = 20159#64", r"def\s+MLKEM_BARRETT_V_BV\s*:\s*BitVec\s+64\s*:=\s*20159#64"),
+                (f"MLKEM_Q = {mlkem['q']}", rf"def\s+MLKEM_Q\s*:\s*Int\s*:=\s*{mlkem['q']}\b"),
+                (
+                    f"MLKEM_QINV_BV = {mlkem['qinv']}#64",
+                    rf"def\s+MLKEM_QINV_BV\s*:\s*BitVec\s+64\s*:=\s*{mlkem['qinv']}#64",
+                ),
+                (
+                    f"MLKEM_BARRETT_V_BV = {mlkem['barrett_v']}#64",
+                    rf"def\s+MLKEM_BARRETT_V_BV\s*:\s*BitVec\s+64\s*:=\s*{mlkem['barrett_v']}#64",
+                ),
+                (
+                    f"MLKEM_BARRETT_R_BV = {mlkem['barrett_r_hex']}#64",
+                    rf"def\s+MLKEM_BARRETT_R_BV\s*:\s*BitVec\s+64\s*:=\s*{mlkem['barrett_r_hex']}#64",
+                ),
                 ("ML-KEM NTT butterfly theorem", r"theorem\s+mlkem_ntt_butterfly_rv64_equiv\b"),
                 ("ML-KEM wrong QINV mutant rejected", r"theorem\s+mutant_mlkem_wrong_qinv_3328_rejected\b"),
                 ("ML-KEM secret branch mutant rejected", r"theorem\s+mutant_mlkem_secret_branch_blt_rejected\b"),
@@ -121,7 +152,7 @@ def verify_arena2_spec_digest(
             "silicon_mac61_tile",
             system_root / "silicon" / "PhysProofSoC" / "Mac61Tile.lean",
             [
-                ("P61_BV64 mask", r"def\s+P61_BV64\s*:\s*BitVec\s+64\s*:=\s*0x1FFFFFFFFFFFFFFF#64"),
+                ("P61_BV64 mask", rf"def\s+P61_BV64\s*:\s*BitVec\s+64\s*:=\s*{mac['hw_mask_hex']}#64"),
                 ("hwMac61_eq_wcMac61", r"theorem\s+hwMac61_eq_wcMac61\b"),
             ],
         ),
@@ -129,22 +160,23 @@ def verify_arena2_spec_digest(
             "silicon_rtl_ir",
             system_root / "silicon" / "PhysProofSoC" / "RtlIr.lean",
             [
-                ("pp_ct_mul_ctrl module", r'name\s*:=\s*"pp_ct_mul_ctrl"'),
+                ("pp_ct_mul_ctrl module", rf'name\s*:=\s*"{ctrl["module_name"]}"'),
                 ("operand independence theorem", r"theorem\s+ir_ct_mul_ctrl_operand_independent\b"),
                 ("fixed 4-cycle schedule theorem", r"theorem\s+ir_ct_mul_ctrl_fixed_latency_schedule\b"),
+                (
+                    f"multiply done in cycle {ctrl['fixed_latency_cycles']}",
+                    r"theorem\s+ir_ct_mul_ctrl_fixed_latency_schedule\b(?:(?!:= by)[\s\S])*"
+                    rf'"cycle_cnt" = {ctrl["fixed_latency_cycles"] - 1}#128 →\s*[^→]*"mul_done" = 1#128',
+                ),
             ],
         ),
         (
             "silicon_ct_mul_mutant_arena",
             system_root / "silicon" / "PhysProofSoC" / "CtMulMutantArena.lean",
             [
-                ("M1 rs1==0 mutant", r"def\s+ctMulMutant_rs1ZeroEarlyExit\b"),
-                ("M2 rs2==0 mutant", r"def\s+ctMulMutant_rs2ZeroSkipStall\b"),
-                ("M3 MSB branch mutant", r"def\s+ctMulMutant_msbBranchLatency\b"),
-                ("M1 refutation", r"theorem\s+mutant1_rs1_zero_leaks_timing\b"),
-                ("M2 refutation", r"theorem\s+mutant2_rs2_zero_leaks_timing\b"),
-                ("M3 refutation", r"theorem\s+mutant3_msb_branch_leaks_timing\b"),
-                ("isolated Wasm bundle", r"theorem\s+ct_mul_mutant_arena_wasm_bundle\b"),
+                *((f"{m['id'][:2]} mutant", rf"def\s+{m['def']}\b") for m in ctrl["mutants"]),
+                *((f"{m['id'][:2]} refutation", rf"theorem\s+{m['theorem']}\b") for m in ctrl["mutants"]),
+                ("isolated Wasm bundle", rf"theorem\s+{ctrl['isolated_wasm_decl'].rsplit('.', 1)[1]}\b"),
             ],
         ),
     ]
@@ -191,6 +223,7 @@ def verify_arena2_spec_digest(
         "spec_sha256": spec_sha256,
         "spec": SPEC_CONSTANTS,
         "file_digests": file_digests,
+        "physproof_checked": physproof_root is not None,
         "errors": errors,
     }
 
@@ -203,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
 
     rep = verify_arena2_spec_digest(args.system_root.resolve(), args.physproof_root.resolve() if args.physproof_root else None)
     print(json.dumps(rep, indent=2))
+    if not rep["physproof_checked"]:
+        print("note: the PhysProof half was not checked (no --physproof-root)", file=sys.stderr)
     return 0 if rep["ok"] else 1
 
 

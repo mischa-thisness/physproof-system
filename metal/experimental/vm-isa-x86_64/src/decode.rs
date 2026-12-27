@@ -555,8 +555,9 @@ const fn decode_mem_modrm(
         }
         let sib = bytes[cur];
         cur += 1;
-        // Clean-room fixed subset accepts scale=0, index=4 (none), base=4 (RSP/R12)
-        if (sib >> 3) != 0b00_100 {
+        // Clean-room fixed subset accepts scale=0, index=4 (none), base=4 (RSP/R12). Base 5 with
+        // mod 00 would be an absolute disp32 without a base register.
+        if sib != 0b00_100_100 {
             return Err(DecodeError::UnsupportedModRm(sib));
         }
         sib & 0b111
@@ -725,6 +726,10 @@ pub const fn decode(bytes: &[u8]) -> Result<(Instruction, usize), DecodeError> {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
+            // Without a REX prefix, 4..=7 name AH/CH/DH/BH, which the subset does not have.
+            if !has_rex && src >= 4 {
+                return Err(DecodeError::UnsupportedModRm(bytes[pos]));
+            }
             Ok((Instruction::Store8 { base, disp, src }, next))
         }
 
@@ -900,5 +905,37 @@ pub const fn decode(bytes: &[u8]) -> Result<(Instruction, usize), DecodeError> {
         }
 
         _ => Err(DecodeError::UnsupportedOpcode(op)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sib_without_base_register_is_rejected() {
+        // mov rax, [disp32]: 8 bytes, no base register.
+        let abs = [0x48, 0x8B, 0x04, 0x25, 0x11, 0x22, 0x33, 0x44];
+        assert_eq!(decode(&abs), Err(DecodeError::UnsupportedModRm(0x25)));
+        // mov rax, [rsp] stays in the subset.
+        assert_eq!(
+            decode(&[0x48, 0x8B, 0x04, 0x24]),
+            Ok((Instruction::Load64 { dst: reg::RAX, base: reg::RSP, disp: 0 }, 4))
+        );
+    }
+
+    #[test]
+    fn byte_store_of_a_high_byte_register_is_rejected() {
+        // mov [rax], ah
+        assert_eq!(decode(&[0x88, 0x20]), Err(DecodeError::UnsupportedModRm(0x20)));
+        // mov [rax], bl and mov [rax], spl (with REX) stay in the subset.
+        assert_eq!(
+            decode(&[0x88, 0x18]),
+            Ok((Instruction::Store8 { base: reg::RAX, disp: 0, src: reg::RBX }, 2))
+        );
+        assert_eq!(
+            decode(&[0x40, 0x88, 0x20]),
+            Ok((Instruction::Store8 { base: reg::RAX, disp: 0, src: reg::RSP }, 3))
+        );
     }
 }

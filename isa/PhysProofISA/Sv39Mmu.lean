@@ -32,13 +32,15 @@ axioms** (strictly `⊆ [propext, Classical.choice, Quot.sound]`):
      can EVER target the Secret Vault (`0x8000_1000..0x8000_1FFF`) or M-mode ROM
      (`0x8000_0000..0x8000_0FFF`), `.exec` lands strictly in `UCode`, and `.write` lands
      strictly in `UData`. (Stage-1 OS PMP specializations live in `PhysProofOS.SecurityProof`.)
-   - `sv39_disjoint_pt_isolation`: disjoint writable physical leaf PPNs yield disjoint writable
-     physical addresses across arbitrary 4 KB / 2 MB / 1 GB mappings.
+   - `sv39_disjoint_pt_isolation`: if no physical 4 KB frame can be written through both address
+     spaces, then no physical address can, for any mix of 4 KB / 2 MB / 1 GB mappings. Different PPNs
+     in the leaf PTEs are not enough: a 1 GB leaf covers 2^18 frames, so a 1 GB leaf with PPN
+     `0x80000` and a 4 KB leaf with PPN `0x80003` both reach frame `0x80003`.
 3. **`SFENCE.VMA` Abstract TLB Coherence & Concrete 3-Level Witnesses:**
    - `tlb_coherent_after_sfence_all`, `tlb_coherent_after_sfence_active_asid`,
      `sfence_asid_preserves_other_asids`, and `tlb_hit_agrees_with_sv39Walk`.
    - `sv39_concrete_walk_witness` (3-level page table at L2 `0x8000_4000`, L1 `0x8000_5000`,
-     L0 `0x8000_6000` under Stage-2B 4-entry locked PMP).
+     L0 `0x8000_6000` under the Stage-2B 4-entry PMP).
 -/
 
 namespace PhysProofISA.Sv39Mmu
@@ -249,18 +251,19 @@ def translateSv39 (st : SecureState) (mstatusSum : Bool) (va : BitVec 64) (acc :
   else
     none
 
-/-! ### Section 3: Stage-2B 4-Entry Locked PMP Layout (16 KB Read-Only Sv39 Page-Table Arena) -/
+/-! ### Section 3: Stage-2B 4-Entry PMP Layout (16 KB Read-Only Sv39 Page-Table Arena) -/
 
 /-- Stage-2B 16 KB Sv39 Page-Table Arena (`0x8000_4000..0x8000_7FFF`: L2/L1/L0 + spare frame). -/
 def inSv39PtRegion (a : BitVec 64) : Bool :=
   0x80004000#64 <= a && a <= 0x80007FFF#64
 
-/-- Stage-2B 4-Entry Locked PMP Contract:
+/-- Stage-2B 4-Entry PMP Contract (`PMP1..PMP3` are locked, `PMP0` is not: `cfg0` has `L = 0`, so
+    M-mode code can still change the entry that covers the ROM and the vault):
     Coalesces the contiguous 4 KB M-mode ROM (`0x8000_0000..0x8000_0FFF`) and 4 KB Secret Vault
     (`0x8000_1000..0x8000_1FFF`) into a single 8 KB M-only NAPOT entry (`PMP0`), preserving exact
     Stage-1 hardware isolation on ROM/Vault/UCode/UData while dedicating `PMP3` to a locked
     Read-Only 16 KB Sv39 Page-Table Arena (`0x8000_4000..0x8000_7FFF`):
-    - PMP0 (`0x8000_0000..0x8000_1FFF`,  8 KB): M-mode ROM + Secret Vault (`cfg0 = 0x18`, M-only)
+    - PMP0 (`0x8000_0000..0x8000_1FFF`,  8 KB): M-mode ROM + Secret Vault (`cfg0 = 0x18`, M-only, not locked)
     - PMP1 (`0x8000_2000..0x8000_2FFF`,  4 KB): Locked W^X U-mode Code (`cfg1 = 0x9D`, L+R+X)
     - PMP2 (`0x8000_3000..0x8000_3FFF`,  4 KB): Locked W^X U-mode Data (`cfg2 = 0x9B`, L+R+W)
     - PMP3 (`0x8000_4000..0x8000_7FFF`, 16 KB): Locked Read-Only Sv39 Page Tables (`cfg3 = 0x99`, L+R) -/
@@ -709,12 +712,12 @@ theorem paPpn_leaf4k (pte va : BitVec 64) :
 def writableLeafPpn (st : SecureState) (sum : Bool) (ppn : BitVec 44) : Prop :=
   ∃ va pa, sv39Walk st sum va .write = some pa ∧ paPpn pa = ppn
 
-/-- Two Sv39 address spaces `stA` and `stB` have disjoint writable leaf physical PPNs. -/
+/-- No physical 4 KB frame can be written through both Sv39 address spaces `stA` and `stB`. -/
 def disjointWritablePpns (stA stB : SecureState) (sumA sumB : Bool) : Prop :=
   ∀ ppn, ¬ (writableLeafPpn stA sumA ppn ∧ writableLeafPpn stB sumB ppn)
 
 /-- Theorem 6 (`sv39_disjoint_pt_isolation`): If two states `stA`, `stB` have disjoint sets of
-    writable leaf PPNs under `sv39Walk`, then NO physical address `pa` can be translated for
+    writable physical 4 KB frames under `sv39Walk`, then NO physical address `pa` can be translated for
     `.write` in both `stA` and `stB` (for any virtual addresses `vaA`, `vaB`). -/
 theorem sv39_disjoint_pt_isolation (stA stB : SecureState) (sumA sumB : Bool)
     (hDisj : disjointWritablePpns stA stB sumA sumB)
@@ -913,7 +916,7 @@ def witnessSv39Mem : BitVec 64 → BitVec 8 :=
 /-- `satp` pointing to Sv39 L2 root at `0x8000_4000` (`MODE = 8`, `ASID = 0`, `PPN = 0x80004`). -/
 def witnessSv39Satp : BitVec 64 := 0x8000000000080004#64
 
-/-- Concrete U-mode `SecureState` with Stage-2B 4-entry locked PMP and 3-level Sv39 page tables
+/-- Concrete U-mode `SecureState` with the Stage-2B 4-entry PMP and 3-level Sv39 page tables
     at `0x8000_4000` / `0x8000_5000` / `0x8000_6000`. -/
 def witnessSv39State : SecureState :=
   { pc       := 0x0000000000002000#64

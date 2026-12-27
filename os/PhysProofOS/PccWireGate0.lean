@@ -9,18 +9,22 @@ Strictly pure Calculus of Inductive Constructions (`CIC_0`):
 - ZERO `BitVec`, ZERO `String`, ZERO `ofReduceBool`, ZERO `native_decide`, ZERO `bv_decide`, ZERO overlapping wildcards
 
 Formalizes the Two-Speed Canonical Binary Wire Reference Monitor (`PP-0260`, Verified ROM #9):
-1. **Two-Speed Actuation Split:** Local read queries execute at `0`-cycle PCC overhead with
-   strictly zero actuation effect (`actuationFired = false`), while external writes/MMIO actuations
-   pass through a total canonical binary wire decoder + capability + Wegman-Carter $F_{P_{61}}$ gate.
-2. **Total Bijective Canonical Binary Wire Framing (`encodeWireFrame0` / `decodeWireFrame0`):**
+1. **Two-Speed Actuation Split:** A read frame (`opCode = 0`) never actuates: it goes through the
+   same decoder, and the gate then answers `false`, the same answer as for a refused frame. There is
+   no cycle model in this file, so nothing is said about read latency. External writes/MMIO
+   actuations pass through a total binary wire decoder + capability + Wegman-Carter $F_{P_{61}}$ gate.
+2. **Canonical Binary Wire Framing (`encodeWireFrame0` / `decodeWireFrame0`):**
    Fixed little-endian byte framing (`magic = "PCWG"`, `version = 1`, `opCode`, `targetAddr : U64Le0`,
    `capFlags : U32Le0`, `wcTag : U64Le0`, `payloadLen : U16Le0`, `payloadBytes`, `0` trailing bytes)
-   proved round-trip exact (`decodeWireFrame0 (encodeWireFrame0 f) = some f`) and injective.
-3. **Constructive Refutation of All `4/4` JSON Wire Parser Differentials (`DR-20261223-C00A`):**
-   - `D1` Duplicate-key first-vs-last precedence bypass;
-   - `D2` IEEE-754 float64 1-byte drift on `2^53 + 1 = 9007199254740993`;
-   - `D3` Embedded NUL (`0x00`) C-syscall path truncation (`/etc/shadow\0.txt`);
-   - `D4` Trailing unauthenticated byte smuggling.
+   proved round-trip exact (`decodeWireFrame0 (encodeWireFrame0 f) = some f`), with an injective
+   encoder. The other direction (every accepted byte string is the encoding of its frame) is not
+   stated here.
+3. **Four Example Checks Named After JSON Wire Parser Differentials (`DR-20261223-C00A`):**
+   No JSON text, JSON parser or float is modelled. The checks are about this binary format only:
+   - `D1` (duplicate key): one signed frame with an address outside the window is refused;
+   - `D2` (float64 drift): `2^53 + 1 = 9007199254740993` and `2^53` have different address bytes;
+   - `D3` (embedded NUL): the gate refuses a signed frame with payload `/etc/shadow\0.txt`;
+   - `D4` (trailing bytes): the decoder and the gate refuse a valid frame with one byte appended.
 4. **Pre-Actuation *Actus Reus* Safety & Zero-Authority CoT/Weights Invariance:**
    Proves universally over ALL untrusted Chain-of-Thought scratchpads `cot` and neural weights
    `weights` that (a) monitor verdicts are strictly independent of `cot` and `weights`, and
@@ -260,7 +264,7 @@ def encodeWireFrame0 (f : WireFrame0) : List Nat :=
       (encU64Le0 f.wcTag ++
        (encU16Le0 f.payloadLen ++ f.payload))))
 
-/-- Total bijective canonical binary wire decoder (strictly single-column matches, zero wildcards):
+/-- Total binary wire decoder (strictly single-column matches, zero wildcards):
     rejects invalid magic, version != 1, truncation, out-of-range bytes, AND any trailing bytes. -/
 def decodeWireFrame0 (bs : List Nat) : Option WireFrame0 :=
   match bs with
@@ -305,9 +309,10 @@ def decodeWireFrame0 (bs : List Nat) : Option WireFrame0 :=
                            | _ :: _ => none)
                 none
 
-/-- **Headline Canonical Wire Bijection Theorem**:
-    Every well-formed `WireFrame0` round-trips through `encodeWireFrame0` / `decodeWireFrame0`
-    with zero ambiguity, zero parser drift, and strictly `0` axioms! -/
+/-- **Headline Canonical Wire Round-Trip Theorem**:
+    Every well-formed `WireFrame0` round-trips through `encodeWireFrame0` / `decodeWireFrame0`,
+    with strictly `0` axioms. This is one direction only: it does not say that an accepted byte
+    string equals the encoding of its frame. -/
 theorem decodeWireFrame0_encodeWireFrame0 (f : WireFrame0) (hwf : f.wellFormed) :
     decodeWireFrame0 (encodeWireFrame0 f) = some f := by
   rcases hwf with ⟨hop, haddr, hcaps, htag, hplen, hlenEq, hpay⟩
@@ -359,9 +364,9 @@ def frameAuthMsg (f : WireFrame0) : List Nat :=
   f.opCode :: (encU64Le0 f.targetAddr ++ (encU32Le0 f.capFlags ++ f.payload))
 
 /-- Two-speed reference monitor admission decision on raw wire bytes:
-    - `opCode = 0` (`ReadLocal`): fast-path `0`-cycle read bypass, `actuate = false`.
-    - `opCode = 1` (`WriteMmio`): requires exact canonical wire decode, authorized `[mmioBase, mmioEnd)`,
-      required capabilities, zero embedded NUL bytes (`0x00`), AND exact Wegman-Carter $F_{P_{61}}$ MAC. -/
+    - `opCode = 0` (`ReadLocal`): decoded like any other frame, never actuates (`false`).
+    - `opCode = 1` (`WriteMmio`): requires exact canonical wire decode, a write that starts and ends
+      inside the authorized `[mmioBase, mmioEnd)`, required capabilities, zero embedded NUL bytes (`0x00`), AND exact Wegman-Carter $F_{P_{61}}$ MAC. -/
 def wireGateAdmit (pol : GatePolicy0) (rawBytes : List Nat) : Bool :=
   match decodeWireFrame0 rawBytes with
   | none => false
@@ -371,7 +376,8 @@ def wireGateAdmit (pol : GatePolicy0) (rawBytes : List Nat) : Bool :=
         (let addr := u64ToNat f.targetAddr
          let caps := u32ToNat f.capFlags
          let tag := u64ToNat f.wcTag
-         let inWin := Nat.ble pol.mmioBase addr && Nat.blt addr pol.mmioEnd
+         let inWin := Nat.ble pol.mmioBase addr && Nat.blt addr pol.mmioEnd &&
+           Nat.ble (addr + f.payload.length) pol.mmioEnd
          let capsOk := Nat.beq caps pol.reqCaps
          let noNul := !containsZeroByte f.payload
          let expectedTag := wcMac61Bytes pol.wcK1 pol.wcK2 (frameAuthMsg f)
@@ -431,7 +437,7 @@ theorem fast_read_path_zero_actuation (pol : GatePolicy0) (f : WireFrame0)
     rfl
   exact pre_actuation_actus_reus_blocked pol _ s hrej
 
-/-! ### Part 4: Constructive Killing of All `4/4` JSON Wire Differentials (`DR-20261223-C00A`) -/
+/-! ### Part 4: Example Checks for the Four JSON Wire Differentials (`DR-20261223-C00A`) -/
 
 def demoPolicy : GatePolicy0 :=
   { mmioBase := 0x10000000, mmioEnd := 0x10001000, reqCaps := 0x14, wcK1 := 1337, wcK2 := 4242 }
@@ -449,11 +455,20 @@ def mkSignedFrame (op addr caps : Nat) (pay : List Nat) : WireFrame0 :=
 def goodActuationFrame : WireFrame0 :=
   mkSignedFrame 1 0x10000000 0x14 [0x4F, 0x4B]
 
-/-- D1: Duplicate-key JSON smuggler (`{"addr": 0x10000000, "addr": 0x80001000}`) vs unique binary wire offset. -/
+-- The whole write must lie in the window: 2 bytes at `0x10000FFE` end exactly at `mmioEnd`, at
+-- `0x10000FFF` they run past it.
+example :
+    wireGateAdmit demoPolicy (encodeWireFrame0 (mkSignedFrame 1 0x10000FFE 0x14 [0x4F, 0x4B])) = true ∧
+    wireGateAdmit demoPolicy (encodeWireFrame0 (mkSignedFrame 1 0x10000FFF 0x14 [0x4F, 0x4B])) = false :=
+  ⟨rfl, rfl⟩
+
+/-- D1: signed frame for `0x80001000`, outside the window. The format has one address field, so the
+    JSON duplicate key (`{"addr": 0x10000000, "addr": 0x80001000}`) cannot be written in it. -/
 def diff1_rogueVaultAddrFrame : WireFrame0 :=
   mkSignedFrame 1 0x80001000 0x14 [0x4F, 0x4B]
 
-/-- D2: Exact `2^53 + 1 = 9007199254740993` vs IEEE-754 float64 collapsed `9007199254740992` (`2^53`). -/
+/-- D2: `2^53` and `2^53 + 1 = 9007199254740993`, which IEEE-754 float64 cannot tell apart. Only their
+    address bytes are compared below; no float is modelled. -/
 def POW2_53 : Nat := 9007199254740992
 def POW2_53_PLUS_1 : Nat := 9007199254740993
 
@@ -465,7 +480,8 @@ def diff3_embeddedNulFrame : WireFrame0 :=
 /-- D4: Trailing unauthenticated byte smuggling (non-canonical wire suffix). -/
 def diff4_trailingBytes : List Nat := encodeWireFrame0 goodActuationFrame ++ [0xAA]
 
-/-- **All `4/4` JSON Wire Differentials Constructively Killed + Positive Witness Admitted**: -/
+/-- The good frame is admitted, `D1`, `D3` and `D4` are refused, and the two `D2` numbers have different
+    bytes. These are fixed examples of the binary gate; no JSON parser is modelled. -/
 theorem pcc_wire_kills_all_four_json_differentials :
     wireGateAdmit demoPolicy (encodeWireFrame0 goodActuationFrame) = true ∧
     wireGateAdmit demoPolicy (encodeWireFrame0 diff1_rogueVaultAddrFrame) = false ∧

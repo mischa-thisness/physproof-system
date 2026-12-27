@@ -85,9 +85,11 @@ Executed on `U3` (`exp-metal-p2-u3`, `8` vCPU, `51.0 GiB` RAM, `seed = 0x5eed000
 
 ---
 
-## 4. `1,000,000` Fast 3-ISA Structural CDCL+`LRAT` + Stage-0 VCG/Forged-CNF Checks (`U3`, `0.454 s`)
+## 4. `1,000,000` Encode/Decode Round Trips + Small CDCL+`LRAT` Refutations + Stage-0 VCG/Forged-CNF Replays (`U3`, `0.454 s`)
 
-| ISA | Equivalence Checks | Randomized Encode/Decode + CDCL+`LRAT` Steps Verified | Full `#![no_std]` Stage-0 VCG + `VMP1` + Forged-CNF Replays | Failures |
+This is a load test, not an equivalence check between ISAs. Each round encodes and decodes one instruction form (`ADDI`, `ADD` immediate, or `CMOVcc`) with random operands, and separately refutes an implication chain over 6 variables. There are at most 256 different chains, the same for all three ISAs, and none of them contains anything about an instruction or a machine state. The Stage-0 replays use the same fixed bundle for each ISA every time.
+
+| ISA | Rounds | Encode/Decode Round Trips + CDCL+`LRAT` Refutations Verified | Full `#![no_std]` Stage-0 VCG + `VMP1` + Forged-CNF Replays | Failures |
 |---|---:|---:|---:|---:|
 | `RV64IM` | 333,334 | 333,334 | 336 | **0** |
 | `AArch64` | 333,333 | 333,333 | 336 | **0** |

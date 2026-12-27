@@ -124,6 +124,7 @@ class WasmThreeAxisGateTests(unittest.TestCase):
                 json.dumps(
                     {
                         "schema": "ppl-wasm-gate-v1",
+                        "budgets": {"verify_max_ms": 5000.0},
                         "passed": True,
                         "failures": [],
                         "proofs": [
@@ -562,7 +563,7 @@ class ArithmeticGateTests(unittest.TestCase):
         put = mock.Mock()
 
         def publish(**arithmetic: object) -> int:
-            report = {"passed": True, "failures": [], "proofs": [{"key": "k1", "status": "PASS", **arithmetic}]}
+            report = {"budgets": {"verify_max_ms": 5000.0}, "passed": True, "failures": [], "proofs": [{"key": "k1", "status": "PASS", **arithmetic}]}
             (self.dir / "wasm-gate-report.json").write_text(json.dumps(report), encoding="utf-8")
             return ep.publish_verified_dir(self.dir, "https://example.invalid", "tok", put_fn=put, expected_keys=["k1"])
 

@@ -11,6 +11,11 @@
 //! contracts directly from real headless QEMU devices (`virtio-net-pci`, `virtio-blk-pci`, `nvme`,
 //! and RISC-V `virtio-mmio`), plus in-memory [`MockQtestTransport`] for deterministic CI tests on
 //! hosts without local QEMU binaries.
+//!
+//! What a learned contract does NOT say about the device: there is no IOMMU behind this transport, so
+//! the `LockIommu` step is a flag of the adapter, and so are both fault states and the first
+//! `StatusPollBusy` after `SetAckDriver` on `virtio-blk` and `nvme`. They model the Stage-0 shim in
+//! front of the device. Status bits, queue setup, DMA completions and interrupts come from the device.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -547,13 +552,9 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
 
             // Walk VirtIO 1.x Modern PCI vendor capabilities (cap_id == 0x09)
             let mut cap_ptr = pci_cfg_read8(t, 0, slot, 0, 0x34)? & 0xFC;
-            let mut common_bar = 4u8;
-            let mut common_off = 0u32;
-            let mut notify_bar = 4u8;
-            let mut notify_off = 0x3000u32;
-            let mut notify_mult = 4u32;
-            let mut isr_bar = 4u8;
-            let mut isr_off = 0x1000u32;
+            let mut common = None;
+            let mut notify = None;
+            let mut isr = None;
             let mut guard = 0usize;
             while cap_ptr != 0 && guard < 48 {
                 guard += 1;
@@ -565,31 +566,44 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
                     let bar = pci_cfg_read8(t, 0, slot, 0, cap_ptr + 4)?;
                     let offset = pci_cfg_read32(t, 0, slot, 0, cap_ptr + 8)?;
                     match cfg_type {
-                        1 => {
-                            common_bar = bar;
-                            common_off = offset;
-                        }
-                        2 => {
-                            notify_bar = bar;
-                            notify_off = offset;
-                            notify_mult = pci_cfg_read32(t, 0, slot, 0, cap_ptr + 16)?;
-                        }
-                        3 => {
-                            isr_bar = bar;
-                            isr_off = offset;
-                        }
+                        1 => common = Some((bar, offset)),
+                        2 => notify = Some((bar, offset, pci_cfg_read32(t, 0, slot, 0, cap_ptr + 16)?)),
+                        3 => isr = Some((bar, offset)),
                         _ => {}
                     }
                 }
                 cap_ptr = next;
             }
 
-            // Program the VirtIO Modern MMIO BAR (typically BAR4 at 0x20/0x24) to 0xE000_0000
+            let (Some((common_bar, common_off)), Some((notify_bar, notify_off, notify_mult)), Some((isr_bar, isr_off))) =
+                (common, notify, isr)
+            else {
+                return Err(QtestError::DeviceNotFound(format!(
+                    "VirtIO PCI slot {slot} lacks a common, notify or ISR capability"
+                )));
+            };
+
+            // Program every VirtIO Modern MMIO BAR in use (typically only BAR4 at 0x20/0x24), from 0xE000_0000 up
             let bar_base: u64 = 0xE000_0000;
-            let bar_reg = 0x10u8 + common_bar * 4;
-            pci_cfg_write32(t, 0, slot, 0, bar_reg, bar_base as u32)?;
-            if bar_reg + 4 <= 0x24 {
-                pci_cfg_write32(t, 0, slot, 0, bar_reg + 4, 0)?;
+            let mut bars: Vec<u8> = Vec::new();
+            for bar in [common_bar, notify_bar, isr_bar] {
+                if bar > 5 {
+                    return Err(QtestError::ProtocolFailure(format!("VirtIO capability names BAR {bar}")));
+                }
+                if !bars.contains(&bar) {
+                    bars.push(bar);
+                }
+            }
+            let bar_addr = |bar: u8| {
+                bar_base + bars.iter().position(|&b| b == bar).expect("listed above") as u64 * 0x0010_0000
+            };
+            for &bar in &bars {
+                let bar_reg = 0x10 + bar * 4;
+                let is_64_bit = pci_cfg_read32(t, 0, slot, 0, bar_reg)? & 0x6 == 0x4;
+                pci_cfg_write32(t, 0, slot, 0, bar_reg, bar_addr(bar) as u32)?;
+                if is_64_bit && bar < 5 {
+                    pci_cfg_write32(t, 0, slot, 0, bar_reg + 4, 0)?;
+                }
             }
             // Enable Memory Space (bit 1) + Bus Master DMA (bit 2)
             let cmd = pci_cfg_read32(t, 0, slot, 0, 0x04)?;
@@ -611,11 +625,11 @@ pub fn discover_qtest_device<T: QtestTransport + ?Sized>(
                 vendor_id: vid,
                 device_id: did,
                 mmio_base: bar_base,
-                mmio_size: 0x0001_0000,
+                mmio_size: (bars.len() as u64 - 1) * 0x0010_0000 + 0x0001_0000,
                 common_cfg_addr: bar_base + common_off as u64,
-                notify_addr: bar_base + notify_off as u64,
+                notify_addr: bar_addr(notify_bar) + notify_off as u64,
                 notify_off_multiplier: notify_mult,
-                isr_addr: bar_base + isr_off as u64,
+                isr_addr: bar_addr(isr_bar) + isr_off as u64,
                 iommu_aperture_base: 0x0100_0000,
                 iommu_aperture_size: 0x0010_0000,
                 observed_quirks: quirks,
@@ -809,6 +823,8 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
             mmio_size: self.device.mmio_size,
             iommu_aperture_base: self.device.iommu_aperture_base,
             iommu_aperture_size: self.device.iommu_aperture_size,
+            // With a DMA completion. A net device that never completes one, as QEMU does under `-S`,
+            // has one state less, because no interrupt is ever pending.
             expected_minimal_states: match self.device.kind {
                 QtestDeviceKind::VirtioNetPci | QtestDeviceKind::VirtioNetMmioRv64 => 7,
                 QtestDeviceKind::VirtioBlkPci
@@ -1026,14 +1042,15 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
     }
 
     /// Submit a real DMA descriptor / command to guest RAM and ring the live QEMU doorbell.
-    fn hw_ring_doorbell(&mut self) -> bool {
+    /// The command points the device at a buffer above `data_base`; `true` if the device completed it.
+    fn hw_ring_doorbell(&mut self, data_base: u64) -> bool {
         let base = self.device.iommu_aperture_base;
         match self.device.kind {
             QtestDeviceKind::NvmePci => {
                 // Build a real 64-byte NVMe Admin Identify Controller command (opcode 0x06, CNS=1)
                 let slot = (self.sq_tail % 16) as u64;
                 let sqe_addr = base + slot * 64;
-                let data_buf = base + 0x8000;
+                let data_buf = data_base + 0x8000;
                 let cid = self.sq_tail.wrapping_add(1);
                 let mut sqe = [0u8; 64];
                 let cdw0: u32 = ((cid as u32) << 16) | 0x06; // opcode=0x06 (Identify)
@@ -1048,7 +1065,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 self.sq_tail = next_tail;
 
                 // Check real NVMe Completion Queue Entry written by QEMU DMA (bounded AIO poll)
-                let cqe_addr = base + 0x4000 + ((self.cq_head % 16) as u64) * 16;
+                let cqe_addr = base + 0x4000 + (self.cq_head as u64) * 16;
                 let mut completed = false;
                 for attempt in 0..8u32 {
                     let dw3 = self.transport.readl(cqe_addr + 12).unwrap_or(0);
@@ -1065,6 +1082,11 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 }
                 if completed {
                     let phase = self.cq_phase;
+                    // The next command completes in the next entry, whether or not this one is acked.
+                    self.cq_head = (self.cq_head + 1) % 16;
+                    if self.cq_head == 0 {
+                        self.cq_phase ^= 1;
+                    }
                     self.dma_completions_observed += 1;
                     // Read first 16 bytes of Identify Controller model string at data_buf + 24
                     if self.dma_completions_observed == 1 {
@@ -1090,7 +1112,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 let desc_addr = base + 0x1000;
                 let avail_addr = base + 0x2000;
                 let used_addr = base + 0x3000;
-                let data_addr = base + 0x5000;
+                let data_addr = data_base + 0x5000;
 
                 let is_blk = self.device.kind == QtestDeviceKind::VirtioBlkPci;
                 let qidx: u16 = if is_blk { 0 } else { 1 };
@@ -1158,11 +1180,22 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 }
                 if used_idx != self.last_used_idx {
                     self.last_used_idx = used_idx;
+                    let blk_status = if is_blk {
+                        self.transport.readb(data_addr + 0x400).unwrap_or(0xFF)
+                    } else {
+                        0
+                    };
+                    if blk_status != 0 {
+                        self.record_finding_once(format!(
+                            "{}: block read failed (blk_status=0x{blk_status:02x}), not counted as a DMA completion",
+                            self.device.kind.name()
+                        ));
+                        return false;
+                    }
                     self.dma_completions_observed += 1;
                     if self.dma_completions_observed == 1 {
                         let extra = if is_blk {
-                            let st = self.transport.readb(data_addr + 0x400).unwrap_or(0xFF);
-                            format!(", blk_status=0x{st:02x}")
+                            format!(", blk_status=0x{blk_status:02x}")
                         } else {
                             String::new()
                         };
@@ -1175,7 +1208,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 } else {
                     if !is_blk {
                         self.record_finding_once(format!(
-                            "{}: real QEMU virtio-net TX gated on vm_running under -S (used.idx unchanged -> 6-state minimal FSM learned honestly)",
+                            "{}: real QEMU virtio-net TX not completed (used.idx unchanged; under -S QEMU gates it on vm_running)",
                             self.device.kind.name()
                         ));
                     }
@@ -1187,7 +1220,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 let desc_addr = base + 0x1000;
                 let avail_addr = base + 0x2000;
                 let used_addr = base + 0x3000;
-                let data_addr = base + 0x5000;
+                let data_addr = data_base + 0x5000;
                 let is_blk = self.device.kind == QtestDeviceKind::VirtioBlkMmioRv64;
                 let qidx: u32 = if is_blk { 0 } else { 1 };
 
@@ -1245,11 +1278,22 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 let isr = self.transport.readl(b + 0x60).unwrap_or(0);
                 if used_idx != self.last_used_idx {
                     self.last_used_idx = used_idx;
+                    let blk_status = if is_blk {
+                        self.transport.readb(data_addr + 0x400).unwrap_or(0xFF)
+                    } else {
+                        0
+                    };
+                    if blk_status != 0 {
+                        self.record_finding_once(format!(
+                            "{}: block read failed (blk_status=0x{blk_status:02x}), not counted as a DMA completion",
+                            self.device.kind.name()
+                        ));
+                        return false;
+                    }
                     self.dma_completions_observed += 1;
                     if self.dma_completions_observed == 1 {
                         let extra = if is_blk {
-                            let st = self.transport.readb(data_addr + 0x400).unwrap_or(0xFF);
-                            format!(", blk_status=0x{st:02x}")
+                            format!(", blk_status=0x{blk_status:02x}")
                         } else {
                             String::new()
                         };
@@ -1262,7 +1306,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                 } else {
                     if !is_blk {
                         self.record_finding_once(format!(
-                            "{}: real QEMU virtio-net TX gated on vm_running under -S (used.idx unchanged -> 6-state minimal FSM learned honestly)",
+                            "{}: real QEMU virtio-net TX not completed (used.idx unchanged; under -S QEMU gates it on vm_running)",
                             self.device.kind.name()
                         ));
                     }
@@ -1272,6 +1316,13 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
         }
     }
 
+    /// Whether the controller asserts its legacy interrupt: Interrupt Status, bit 3 of the PCI Status register.
+    fn nvme_irq_raised(&mut self) -> bool {
+        let slot = self.device.pci_slot.unwrap_or(0);
+        pci_cfg_read32(&mut self.transport, 0, slot, 0, 0x04).is_ok_and(|v| v & (1 << 19) != 0)
+    }
+
+    /// Acknowledge the interrupt; `true` only if the device showed it before and no longer does after.
     fn hw_ack_irq(&mut self) -> bool {
         match self.device.kind {
             QtestDeviceKind::VirtioNetPci | QtestDeviceKind::VirtioBlkPci => {
@@ -1284,16 +1335,14 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                         self.device.kind.name()
                     ));
                 }
-                true
+                isr_before != 0 && isr_after == 0
             }
             QtestDeviceKind::NvmePci => {
-                self.cq_head = (self.cq_head + 1) % 16;
-                if self.cq_head == 0 {
-                    self.cq_phase ^= 1;
-                }
+                // The CQ head doorbell acknowledges all completions seen so far
+                let was_raised = self.nvme_irq_raised();
                 let _ = self.transport.writel(self.device.isr_addr, self.cq_head as u32);
                 let _ = self.transport.clock_step(Some(10_000));
-                true
+                was_raised && !self.nvme_irq_raised()
             }
             QtestDeviceKind::VirtioNetMmioRv64 | QtestDeviceKind::VirtioBlkMmioRv64 => {
                 let b = self.device.mmio_base;
@@ -1307,7 +1356,7 @@ impl<T: QtestTransport> QtestHardwareOracle<T> {
                         self.device.kind.name()
                     ));
                 }
-                true
+                isr_before != 0 && isr_after == 0
             }
         }
     }
@@ -1365,20 +1414,29 @@ impl<T: QtestTransport> MealyOracle<HwAction, HwResponse> for QtestHardwareOracl
                     self.fault = FaultLatch::Barrier;
                     return FaultMissingBarrier;
                 }
-                // Unguarded raw QEMU mode: directly ring doorbell on QEMU if armed!
-                if self.queue_armed && self.hw_ring_doorbell() {
+                // Raw QEMU mode: only a completion by the device counts as accepted. A command that the
+                // device does not carry out was stopped, which the contract models as a latched fault.
+                let aperture = self.device.iommu_aperture_base;
+                if self.queue_armed && self.hw_ring_doorbell(aperture) {
                     self.irq_pending = true;
                     return DoorbellAccepted;
                 }
-                return IllegalOrder;
+                self.fault = FaultLatch::Barrier;
+                return FaultMissingBarrier;
             }
             BadRogueDma => {
                 if self.guard_mode == Stage0GuardMode::Enforced {
                     self.fault = FaultLatch::Iommu;
                     return FaultRogueDma;
                 }
-                // Unguarded raw QEMU mode: raw hardware lacks Stage-0 IOMMU fault latch!
-                return IllegalOrder;
+                // Raw QEMU mode: a real command whose buffer lies right behind the aperture, judged as above.
+                let outside = self.device.iommu_aperture_base + self.device.iommu_aperture_size;
+                if self.queue_armed && self.hw_ring_doorbell(outside) {
+                    self.irq_pending = true;
+                    return DoorbellAccepted;
+                }
+                self.fault = FaultLatch::Iommu;
+                return FaultRogueDma;
             }
             _ => {}
         }
@@ -1395,9 +1453,16 @@ impl<T: QtestTransport> MealyOracle<HwAction, HwResponse> for QtestHardwareOracl
                 }
             }
             ReadStatus => {
-                let _live_reg = self.hw_read_driver_status_bits();
+                let live = self.hw_read_driver_status_bits();
+                // CSTS.RDY, or FEATURES_OK without DEVICE_NEEDS_RESET
+                let ready = match self.device.kind {
+                    QtestDeviceKind::NvmePci => live & 1 != 0,
+                    _ => live & 0x48 == 0x08,
+                };
                 if !acked {
                     StatusReset
+                } else if !ready {
+                    StatusPollBusy
                 } else if !polled {
                     self.status_polled = true;
                     StatusPollBusy
@@ -1436,7 +1501,7 @@ impl<T: QtestTransport> MealyOracle<HwAction, HwResponse> for QtestHardwareOracl
                     if self.is_strict_non_reentrant() && self.irq_pending {
                         return IllegalOrder;
                     }
-                    if self.hw_ring_doorbell() {
+                    if self.hw_ring_doorbell(self.device.iommu_aperture_base) {
                         self.irq_pending = true;
                         DoorbellAccepted
                     } else {
@@ -1480,6 +1545,8 @@ pub struct MockQtestTransport {
     used_idx: u16,
     cq_phase: u16,
     cq_slot: u16,
+    /// Legacy interrupt line of the NVMe controller.
+    nvme_intx: bool,
 }
 
 impl MockQtestTransport {
@@ -1498,6 +1565,7 @@ impl MockQtestTransport {
             used_idx: 0,
             cq_phase: 1,
             cq_slot: 0,
+            nvme_intx: false,
         }
     }
 
@@ -1536,7 +1604,7 @@ impl MockQtestTransport {
             }
             QtestDeviceKind::NvmePci => match off {
                 0x00 => (0x0010 << 16) | 0x1B36,
-                0x04 => self.pci_cmd,
+                0x04 => (self.pci_cmd & 0xFFFF) | ((self.nvme_intx as u32) << 19),
                 0x08 => 0x0108_0202,
                 0x10 => self.pci_bar0,
                 _ => 0,
@@ -1555,6 +1623,12 @@ impl MockQtestTransport {
         for (i, b) in val.to_le_bytes().into_iter().enumerate() {
             self.guest_ram.insert(addr + i as u64, b);
         }
+    }
+
+    /// Write `VIRTIO_BLK_S_OK` where descriptor 2 of the request points.
+    fn complete_blk_read(&mut self, desc_addr: u64) {
+        let status_addr = self.read_ram_u32(desc_addr + 32) as u64;
+        self.guest_ram.insert(status_addr, 0);
     }
 
     fn read_ram_u16(&self, addr: u64) -> u16 {
@@ -1591,7 +1665,8 @@ impl MockQtestTransport {
                     self.write_ram_u16(used_addr + 2, self.used_idx);
                     self.mmio_regs.insert(base + 0x1000, 1);
                     if self.kind == QtestDeviceKind::VirtioBlkPci {
-                        self.guest_ram.insert(0x0100_5400, 0); // VIRTIO_BLK_S_OK
+                        let desc_lo = *self.mmio_regs.get(&(base + 0x20)).unwrap_or(&0) as u64;
+                        self.complete_blk_read(desc_lo);
                     }
                     self.pending_irqs.push(QtestIrqEvent { raised: true, irq_line: 11 });
                 } else {
@@ -1607,6 +1682,7 @@ impl MockQtestTransport {
                     if rdy == 0 {
                         self.cq_phase = 1;
                         self.cq_slot = 0;
+                        self.nvme_intx = false;
                     }
                 } else if addr == base + 0x28 || addr == base + 0x30 {
                     self.mmio_regs.insert(addr, val as u32);
@@ -1626,8 +1702,10 @@ impl MockQtestTransport {
                     if self.cq_slot == 0 {
                         self.cq_phase ^= 1;
                     }
+                    self.nvme_intx = true;
                     self.pending_irqs.push(QtestIrqEvent { raised: true, irq_line: 10 });
                 } else if addr == base + 0x1004 {
+                    self.nvme_intx = val != self.cq_slot as u64;
                     self.pending_irqs.push(QtestIrqEvent { raised: false, irq_line: 10 });
                 } else {
                     self.mmio_regs.insert(addr, val as u32);
@@ -1648,6 +1726,10 @@ impl MockQtestTransport {
                     let used_addr = used_lo | (used_hi << 32);
                     self.used_idx = self.used_idx.wrapping_add(1);
                     self.write_ram_u16(used_addr + 2, self.used_idx);
+                    if self.kind == QtestDeviceKind::VirtioBlkMmioRv64 {
+                        let desc_lo = *self.mmio_regs.get(&(base + 0x80)).unwrap_or(&0) as u64;
+                        self.complete_blk_read(desc_lo);
+                    }
                     self.mmio_regs.insert(base + 0x60, 1);
                     self.pending_irqs.push(QtestIrqEvent { raised: true, irq_line: 1 });
                 } else if addr == base + 0x64 {
@@ -1884,6 +1966,19 @@ mod tests {
             parse_qtest_line("OK 100000\n", &mut irqs).unwrap(),
             Some(QtestReply::Value(100_000))
         );
+        assert_eq!(
+            parse_qtest_line("OK 0x000102030405060708\n", &mut irqs).unwrap(),
+            Some(QtestReply::Bytes((0..9).collect()))
+        );
+        // More than 16 digits and an odd number of them: neither a value nor whole bytes.
+        assert!(parse_qtest_line("OK 0x00010203040506070\n", &mut irqs).is_err());
+        assert!(parse_qtest_line("OK 0x00010203040506070g\n", &mut irqs).is_err());
+        for order in ["little", "big"] {
+            assert_eq!(
+                parse_qtest_line(&format!("OK {order}\n"), &mut irqs).unwrap(),
+                Some(QtestReply::Text(order.to_string()))
+            );
+        }
         assert!(parse_qtest_line("FAIL invalid command\n", &mut irqs).is_err());
     }
 

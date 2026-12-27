@@ -92,6 +92,12 @@ class RecordTests(EvidenceDirCase):
         self.assertEqual(self.run_quietly("no-such-program-here")[0], 127)
         self.assertFalse((self.dir / "sample.json").exists())
 
+    def test_source_changed_while_the_command_ran_leaves_no_result(self) -> None:
+        changed = {**self.source, "local_changes_sha256": "b" * 64}
+        with mock.patch.object(rec, "source_state", side_effect=[self.source, changed]):
+            self.assertEqual(self.run_quietly(sys.executable, "-c", "pass")[0], 0)
+        self.assertFalse((self.dir / "sample.json").exists())
+
 
 class SourceStateTests(unittest.TestCase):
     def test_every_kind_of_local_change_counts(self) -> None:
@@ -298,12 +304,16 @@ class StatusTests(EvidenceDirCase):
 
 @unittest.skipIf(os.name == "nt", "the fake emulator is a shell script")
 class QemuBootTests(EvidenceDirCase):
-    def run_boots(self, uart: str, *, install: bool = True, tail: str = "") -> tuple[int, dict | None]:
+    def run_boots(
+        self, uart: str, *, install: bool = True, tail: str = "", dep_info=lambda image: f"{image}: {__file__}\n"
+    ) -> tuple[int, dict | None]:
         """Boot all images with an emulator that prints `uart`; returns the exit code and the evidence."""
         bin_dir, images = self.dir / "bin", self.dir / "images"
         bin_dir.mkdir()
         images.mkdir()
         for name in qemu_boots.RV64_BOOTS:
+            if dep_info:
+                (images / f"{name}.d").write_text(dep_info(images / name), encoding="utf-8")
             (images / name).write_bytes(b"\x7fELF")
         if install:
             fake = bin_dir / qemu_boots.QEMU
@@ -336,6 +346,20 @@ class QemuBootTests(EvidenceDirCase):
         rc, doc = self.run_boots(self.ALL_TOKENS + "\nSTAGE0_TRAP_FAULT")
         self.assertEqual(rc, 1)
         self.assertEqual(doc["boots"]["vm-stage0"]["errors"], ["STAGE0_TRAP_FAULT"])
+
+    def test_image_older_than_its_source_is_not_booted(self) -> None:
+        source = self.dir / "my source.rs"
+        dep_info = lambda image: f"{image}: {__file__} {str(source).replace(' ', chr(92) + ' ')}\n"  # noqa: E731
+        source.write_text("1", encoding="utf-8")
+        os.utime(source, ns=(0, 0))
+        self.assertEqual(self.run_boots(self.ALL_TOKENS, dep_info=dep_info)[0], 0)
+        image = self.dir / "images" / "vm-stage0"
+        self.assertEqual(qemu_boots.newer_sources(image), [])
+        os.utime(source, ns=(0, image.stat().st_mtime_ns + 1))
+        self.assertEqual(qemu_boots.newer_sources(image), [str(source)])
+
+    def test_image_without_a_source_list_is_not_booted(self) -> None:
+        self.assertEqual(self.run_boots(self.ALL_TOKENS, dep_info=None), (1, None))
 
     def test_without_qemu_there_is_no_evidence(self) -> None:
         self.assertEqual(self.run_boots("", install=False), (1, None))

@@ -4,7 +4,9 @@
 //! `vm-stage0` — Bare-metal RV64GC Stage-0 Resident Firmware Monitor (`< 300` SLOC, zero heap).
 //!
 //! Boot sequence at QEMU `virt` DRAM reset (`0x8000_0000`):
-//! 1. Authenticates the embedded `.pcbm` v1 envelope via zero-axiom Wegman-Carter $F_{P_{61}}$ MAC (`vm-pcbm-auth`).
+//! 1. Checks the embedded `.pcbm` v1 envelope against its Wegman-Carter $F_{P_{61}}$ MAC (`vm-pcbm-auth`). The tag is
+//!    computed at build time from the same file, with a key that is public in this source. So this finds a damaged
+//!    image, but says nothing about where the bundle comes from: any well-formed bundle built in here passes this step.
 //! 2. Verifies RV64IM VCG safety + `VMP1` binary `LRAT` proof (`vm-isa-rv64` + `stage0-lrat-check`).
 //! 3. Copies `.text` to isolated U-mode code (`0x8002_0000`), zeros Arena (`0x8003_0000`), locks NAPOT PMP (`L=1, W^X`).
 //! 4. Drops to U-mode (`mret`) and traps U-mode `ECALL` (`PCBM_HALT_OK`).
@@ -23,6 +25,7 @@ use vm_isa_rv64::stage0_vcg::{STAGE0_VCG_PACKED_CNF_LEN, emit_rv64_stage0_vcg_pa
 use vm_pcbm_auth::{AUTH_FLAG_WC_P61, PCA1_BASE_LEN, WcP61Key, build_wc61_trailer, verify_wc61_pcbm};
 use vm_pcbm_format::{CAP_UART_MMIO, CAP_WX_STRICT, ISA_RV64GC, PCBM_HEADER_CRC_LEN, crc32_ieee};
 
+/// Public constant, not a secret: a match shows an undamaged image, not the origin of the bundle.
 const BOOT_WC_KEY: WcP61Key = WcP61Key {
     key_id: 0x5043_424d_3030_3031,
     k1_a: 0x1337_cafe_babe_1234,
@@ -183,7 +186,7 @@ unsafe fn enter_umode(entry_pc: u64, arg0: u64, arg1: u64) -> ! {
 pub extern "C" fn stage0_main() -> ! {
     uart_init();
 
-    // 1. Authenticate embedded `.pcbm` v1 envelope via zero-axiom Wegman-Carter F_{P61} MAC.
+    // 1. Check that the embedded `.pcbm` v1 envelope still matches the MAC computed at build time.
     let auth = match verify_wc61_pcbm(core::hint::black_box(&EMBEDDED_AUTH_PCBM), &BOOT_WC_KEY) {
         Ok(a) => a,
         Err(_) => {

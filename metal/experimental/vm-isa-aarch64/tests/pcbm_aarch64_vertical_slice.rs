@@ -364,7 +364,8 @@ fn stage2_lock_immutability_wx_enforcement_and_zero_backward_loop_mode() {
     emu.core.write_sysreg_el2(sysreg::HCR_EL2, 0);
     assert_eq!(emu.core.vttbr_el2, locked_vttbr);
     assert_eq!(emu.core.hcr_el2, locked_hcr);
-    assert_ne!(emu.core.stage2[1].attrs & (S2_LOCKED | S2_XN_NEVER), 0);
+    let arena_bits = S2_LOCKED | S2_XN_NEVER;
+    assert_eq!(emu.core.stage2[1].attrs & arena_bits, arena_bits);
 
     // W^X on Code window: store into 0x4002_0000 MUST fail both statically AND dynamically!
     let wx_write = [
@@ -419,8 +420,8 @@ fn stage2_lock_immutability_wx_enforcement_and_zero_backward_loop_mode() {
 
     let dag_hlt_words = [
         encode_const(Instruction::Movz { rd: reg::X9, imm16: 0x0900, hw: 1 }),
-        encode_const(Instruction::Movz { rd: reg::X10, imm16: b'A' as u16, hw: 0 }),
-        encode_const(Instruction::Strb { rt: reg::X10, rn: reg::X9, offset: 0 }),
+        encode_const(Instruction::Movz { rd: reg::X8, imm16: PCBM_SVC_EXIT_SYSCALL as u16, hw: 0 }),
+        encode_const(Instruction::Strb { rt: reg::X8, rn: reg::X9, offset: 0 }),
         encode_const(Instruction::Hlt { imm16: 0 }),
     ];
     let dag_blob = encode_pcbm(&verified_aarch64_uart_kernel_spec(), &words_to_bytes(&dag_hlt_words), &[]).unwrap();
@@ -480,7 +481,7 @@ fn hvc_hlt_csel_decrementing_cbnz_and_el2_eret_trap_roundtrip() {
         encode_const(Instruction::Eret),
     ];
 
-    // EL2 trap vector at 0x4000_0040: checks x8==93, writes '!' to PL011 UART0, WFI!
+    // EL2 vector for lower-EL traps at VBAR_EL2 + 0x400 = 0x4000_0440: checks x8==93, writes '!' to PL011 UART0, WFI!
     let trap_stub = [
         encode_const(Instruction::SubsImm {
             rd: reg::XZR,
@@ -496,7 +497,7 @@ fn hvc_hlt_csel_decrementing_cbnz_and_el2_eret_trap_roundtrip() {
     ];
 
     emu.load_ram(STAGE0_EL2_MONITOR_BASE, &words_to_bytes(&boot_stub)).unwrap();
-    emu.load_ram(STAGE0_EL2_MONITOR_BASE + 0x40, &words_to_bytes(&trap_stub)).unwrap();
+    emu.load_ram(STAGE0_EL2_MONITOR_BASE + 0x440, &words_to_bytes(&trap_stub)).unwrap();
     emu.core.el = ExceptionLevel::El2;
     emu.core.pc = STAGE0_EL2_MONITOR_BASE;
 

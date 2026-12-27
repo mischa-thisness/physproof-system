@@ -81,9 +81,10 @@ fn resolve_phys_addr(raw: u64, base: u64) -> u64 {
 
 /// Extracts key-value pair from tokens like `offset 0x70`, `addr=0x14`, `value: 0x3`.
 fn find_kv_u64(tokens: &[&str], keys: &[&str]) -> Option<u64> {
-    for (i, &tok) in tokens.iter().enumerate() {
-        let lower = tok.to_ascii_lowercase();
-        for &key in keys {
+    // The order of `keys` decides, not the order in the line.
+    for &key in keys {
+        for (i, &tok) in tokens.iter().enumerate() {
+            let lower = tok.to_ascii_lowercase();
             if let Some(rest) = lower
                 .strip_prefix(key)
                 .and_then(|r| r.strip_prefix('=').or_else(|| r.strip_prefix(':')))
@@ -110,7 +111,8 @@ fn find_kv_u64(tokens: &[&str], keys: &[&str]) -> Option<u64> {
 /// - `pci_nvme_mmio_doorbell_sq sqid 0 new_tail 1`
 /// - `memory_region_ops_write cpu 0 mr 0x... addr 0x50 value 0x1 size 4 name 'virtio-mmio'`
 /// - `memory_region_ops_read cpu 0 mr 0x... addr 0x60 value 0x1 size 4 name 'virtio-mmio'`
-/// - `vtd_inv_desc` / `iommu_map` / `intel-iommu` / `smmu` IOMMU map records
+/// - `vtd_inv_desc` / `iommu_map` / `intel-iommu` / `smmu` IOMMU map records (map events and register
+///   writes; reads stay reads, unmaps, faults and lines without a value are skipped)
 /// - Optional QEMU `pid@sec.usec:` timestamp prefixes, `barrier` lines, and `irq` annotations.
 pub fn import_qemu_mmio_log(text: &str, mmio_base: u64, iommu_base: u64) -> Vec<VmtEvent> {
     let mut events = Vec::new();
@@ -173,10 +175,10 @@ pub fn import_qemu_mmio_log(text: &str, mmio_base: u64, iommu_base: u64) -> Vec<
             || lower_line.contains("smmuv3");
 
         let is_nvme_sq_db = event_name.contains("doorbell_sq") || event_name.contains("sq0tdbl");
-        let is_write = event_name.contains("write")
-            || event_name.contains("store")
-            || is_nvme_sq_db
-            || is_iommu_event;
+        let is_store = event_name.contains("write") || event_name.contains("store") || is_nvme_sq_db;
+        let is_iommu_map = is_iommu_event
+            && (is_store || event_name == "vtd_inv_desc" || event_name.split('_').any(|part| part == "map"));
+        let is_write = is_store || is_iommu_map;
         let is_read = event_name.contains("read") || event_name.contains("load");
 
         if !is_write && !is_read {
@@ -192,13 +194,14 @@ pub fn import_qemu_mmio_log(text: &str, mmio_base: u64, iommu_base: u64) -> Vec<
             let tail = find_kv_u64(&tokens[1..], &["new_tail", "tail", "val", "value", "data"])
                 .unwrap_or(0);
             (mmio_base.wrapping_add(0x1000 + sqid * 8), tail)
-        } else if is_iommu_event {
+        } else if is_iommu_map {
             let addr_raw = find_kv_u64(&tokens[1..], &["addr", "offset", "reg"]).unwrap_or(iommu_base);
-            let val_raw = find_kv_u64(
+            let Some(val_raw) = find_kv_u64(
                 &tokens[1..],
-                &["value", "val", "data", "pa", "iova", "base"],
-            )
-            .unwrap_or(iommu_base | 0x3);
+                &["value", "val", "data", "pa", "phys_start", "iova", "base"],
+            ) else {
+                continue;
+            };
             (resolve_phys_addr(addr_raw, iommu_base), val_raw)
         } else {
             let Some(addr_raw) = find_kv_u64(&tokens[1..], &["addr", "offset", "pa", "reg"]) else {
@@ -206,14 +209,15 @@ pub fn import_qemu_mmio_log(text: &str, mmio_base: u64, iommu_base: u64) -> Vec<
             };
             let val_raw =
                 find_kv_u64(&tokens[1..], &["value", "val", "data", "v"]).unwrap_or(0);
-            (resolve_phys_addr(addr_raw, mmio_base), val_raw)
+            let base = if is_iommu_event { iommu_base } else { mmio_base };
+            (resolve_phys_addr(addr_raw, base), val_raw)
         };
 
         let mut flags = VmtEvent::width_flag_from_bytes(width_bytes);
         if is_write {
             flags |= FL_WRITE;
         }
-        if is_iommu_event {
+        if is_iommu_map {
             flags |= FL_IOMMU_MAP | FL_BARRIER_POST;
         }
         if pending_barrier_pre
@@ -341,9 +345,14 @@ pub fn import_m1n1_hypervisor_log(text: &str, mmio_base: u64, iommu_base: u64) -
         // "DART map iova=0x80200000 pa=0x80200000 size=0x100000"
         // or "DART map 0x80200000 -> 0x80200000 (0x100000)"
         if head_upper == "DART" {
+            // Unmaps, faults and other DART lines map nothing.
+            if !tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("map")) {
+                continue;
+            }
             let pa = find_kv_u64(&tokens[1..], &["pa", "phys", "iova", "addr"]).or_else(|| {
                 let hex_vals: Vec<u64> = tokens[1..]
                     .iter()
+                    .take_while(|t| !t.eq_ignore_ascii_case("size"))
                     .filter_map(|t| {
                         if t.starts_with("0x") || t.starts_with("0X") {
                             parse_u64_token(t)
@@ -354,7 +363,9 @@ pub fn import_m1n1_hypervisor_log(text: &str, mmio_base: u64, iommu_base: u64) -
                     .collect();
                 hex_vals.get(1).copied().or_else(|| hex_vals.first().copied())
             });
-            let mapped_pa = pa.unwrap_or(iommu_base);
+            let Some(mapped_pa) = pa else {
+                continue;
+            };
             let timestamp_ns = ts_ns.unwrap_or_else(|| {
                 let t = fallback_ts;
                 fallback_ts += 1_000;
@@ -488,6 +499,14 @@ struct RegTracker {
     last_irq_read_val: u64,
 }
 
+/// Whether a written value outside the IOMMU window still looks like a DMA pointer: an address in
+/// `0x8000_0000..0x9000_0000`, or a page-aligned address from 2 GiB up (from 1 MiB up for an 8-byte
+/// write, because a 4-byte write of a smaller aligned value can just as well be a bit field).
+fn looks_like_ram_pointer(ev: &VmtEvent) -> bool {
+    let lowest = if ev.access_width_bytes() == 8 { 0x0010_0000 } else { 0x8000_0000 };
+    (0x8000_0000..0x9000_0000).contains(&ev.value) || (ev.value >= lowest && ev.value & 0xFFF == 0)
+}
+
 /// Symbolically classifies every observed register in a `.vmt` trace stream into
 /// `.hcd` register archetypes (`CONFIG_CTRL`, `STATUS_POLL`, `W1C_IRQ`, `DMA_RING_BASE`,
 /// `DOORBELL`, `IOMMU_CTRL`, `DATA_FIFO`) and audits barrier / IOMMU invariants.
@@ -514,9 +533,7 @@ pub fn classify_vmt_events(
             }
             if ev.is_iommu_map() {
                 tr.iommu_writes += 1;
-            } else if (ev.value >= iommu_base && ev.value < iommu_end)
-                || (ev.value >= 0x8000_0000 && ev.value < 0x9000_0000)
-            {
+            } else if (ev.value >= iommu_base && ev.value < iommu_end) || looks_like_ram_pointer(ev) {
                 tr.dma_ptr_writes += 1;
             }
             if ev.has_barrier_pre() {
@@ -568,7 +585,7 @@ pub fn classify_vmt_events(
             name,
             phys_addr,
             offset,
-            width_bytes: tr.width_bytes.max(4),
+            width_bytes: tr.width_bytes,
             class,
             readable: tr.reads > 0,
             writable: tr.writes > 0,
@@ -652,6 +669,8 @@ pub struct LearnedHcdBundle {
     pub machine: MealyMachine<HwAction, HwResponse>,
     pub telemetry: LStarTelemetry,
     pub passive_analysis: PassiveTraceAnalysis,
+    /// Safety invariants that the learned machine breaks, so `contract` does not list them.
+    pub broken_invariants: Vec<HcdInvariantKind>,
     pub toml: String,
     pub json: String,
     pub smtlib: String,
@@ -687,9 +706,50 @@ fn infer_state_label(
     (label, is_fault)
 }
 
+/// Whether the learned machine keeps `kind`, as far as its transition table can tell.
+/// The MMIO aperture is a rule for the driver and not visible in the table, so it is never dropped.
+fn machine_keeps_invariant(
+    machine: &MealyMachine<HwAction, HwResponse>,
+    state_is_fault: &[bool],
+    kind: HcdInvariantKind,
+) -> bool {
+    let next = |state: usize, action: HwAction| {
+        machine.step(state, &action).expect("the alphabet has every action")
+    };
+    (0..machine.num_states()).all(|state| match kind {
+        HcdInvariantKind::IommuDmaContainment => state_is_fault[next(state, HwAction::BadRogueDma).0],
+        HcdInvariantKind::BarrierBeforeDoorbell => state_is_fault[next(state, HwAction::BadUnfencedNotify).0],
+        HcdInvariantKind::FaultTransitionGuard => {
+            !state_is_fault[state]
+                || HwAction::all()
+                    .into_iter()
+                    .filter(|&action| action != HwAction::Reset)
+                    .all(|action| state_is_fault[next(state, action).0])
+        }
+        HcdInvariantKind::W1cIrqAcknowledge => {
+            next(state, HwAction::ReadStatus).1 != HwResponse::StatusIrqPending
+                || next(state, HwAction::AckIrqW1C).1 == HwResponse::IrqClearedW1C
+        }
+        HcdInvariantKind::BoundedStatusPoll => {
+            let mut cur = state;
+            state < 0x100
+                && (0..machine.num_states()).any(|_| {
+                    let (to, status) = next(cur, HwAction::ReadStatus);
+                    cur = to;
+                    status != HwResponse::StatusPollBusy
+                })
+        }
+        HcdInvariantKind::MmioApertureBound => true,
+    })
+}
+
 /// Combines passive `.vmt` register classification and active Angluin $L^*$ Mealy learning
 /// to emit a complete, CRC32-checksummed `.hcd` contract along with TOML, JSON, and
-/// `QF_ABV` SMT-LIB2 formal assertions.
+/// `QF_ABV` SMT-LIB2 formal assertions. The contract lists only the invariants that the learned
+/// machine keeps; the others are in [`LearnedHcdBundle::broken_invariants`].
+///
+/// # Panics
+/// If learning stopped at `config.lstar.max_rounds` with a counterexample left.
 pub fn learn_and_emit_hcd<M>(
     oracle: &mut M,
     passive_events: &[VmtEvent],
@@ -709,6 +769,12 @@ where
     // Step 2: Active Angluin L* Mealy automaton learning against the black-box oracle
     let learner = LStarLearner::new(config.lstar.clone());
     let lstar_result = learner.learn(oracle, HwAction::all());
+    assert!(
+        lstar_result.unresolved_counterexample.is_none(),
+        "L* stopped after {} rounds with a counterexample left: {:?}",
+        lstar_result.telemetry.rounds,
+        lstar_result.unresolved_counterexample
+    );
     let machine = lstar_result.machine;
     let telemetry = lstar_result.telemetry;
 
@@ -757,8 +823,8 @@ where
         }
     }
 
-    // Step 5: Emit formal hardware safety invariants referencing learned fault actions
-    let invariants = vec![
+    // Step 5: Emit formal hardware safety invariants, except those the learned table contradicts
+    let mut invariants = vec![
         HcdInvariant {
             id: "INV_MMIO_APERTURE".to_string(),
             kind: HcdInvariantKind::MmioApertureBound,
@@ -806,6 +872,14 @@ where
             smt_assertion: "(bvult cur_state #x00000100)".to_string(),
         },
     ];
+    let mut broken_invariants = Vec::new();
+    invariants.retain(|inv| {
+        let kept = machine_keeps_invariant(&machine, &state_is_fault, inv.kind);
+        if !kept {
+            broken_invariants.push(inv.kind);
+        }
+        kept
+    });
 
     let mut contract = HcdContract {
         schema_version: HCD_SCHEMA_VERSION,
@@ -837,6 +911,7 @@ where
         machine,
         telemetry,
         passive_analysis,
+        broken_invariants,
         toml,
         json,
         smtlib,

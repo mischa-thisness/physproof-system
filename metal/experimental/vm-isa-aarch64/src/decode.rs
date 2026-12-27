@@ -555,7 +555,8 @@ pub const fn decode(word: u32) -> Result<Instruction, DecodeError> {
                 shift: 64 - immr,
             });
         }
-        return Err(DecodeError::InvalidEncoding(word));
+        // The other `UBFM` forms (`UBFX`, `UBFIZ`) are legal A64, only not supported here.
+        return Err(DecodeError::UnsupportedInstruction(word));
     }
 
     // 10. Data-processing register (64-bit).
@@ -861,5 +862,21 @@ pub const fn encode_const(inst: Instruction) -> u32 {
     match encode(inst) {
         Ok(word) => word,
         Err(_) => panic!("invalid ARMv8-A A64 instruction operand in const assembly"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legal_ubfm_outside_the_subset_is_unsupported_not_invalid() {
+        // ubfx x0, x1, #1, #3 and ubfiz x0, x1, #4, #8
+        for word in [0xD341_0C20, 0xD37C_1C20] {
+            assert_eq!(decode(word), Err(DecodeError::UnsupportedInstruction(word)));
+        }
+        // lsl x0, x1, #4 and lsr x0, x1, #4 still decode.
+        assert_eq!(decode(0xD37C_EC20), Ok(Instruction::LslImm { rd: 0, rn: 1, shift: 4 }));
+        assert_eq!(decode(0xD344_FC20), Ok(Instruction::LsrImm { rd: 0, rn: 1, shift: 4 }));
     }
 }

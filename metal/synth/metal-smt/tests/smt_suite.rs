@@ -706,13 +706,14 @@ fn performance_64bit_bv_and_array_pipeline_solves_in_milliseconds() {
 }
 
 #[test]
-fn cdcl_pigeonhole_7_6_exercises_2wl_restarts_db_reduction_and_lrat_delete() {
-    // PHP(7, 6): 7 pigeons into 6 holes (42 vars, 133 clauses).
+fn cdcl_pigeonhole_8_7_exercises_2wl_restarts_db_reduction_and_lrat_delete() {
+    // PHP(8, 7): 8 pigeons into 7 holes (56 vars, 204 clauses).
+    // PHP(7, 6) is too small: it ends before the first DB reduction.
     // Heavily exercises 2WL BCP, 1-UIP conflict learning, recursive clause minimization,
     // Luby restarts, learned-clause DB reduction (LRAT Delete steps), and exact hint ordering!
     let t0 = Instant::now();
-    let pigeons = 7usize;
-    let holes = 6usize;
+    let pigeons = 8usize;
+    let holes = 7usize;
     let var = |p: usize, h: usize| -> i32 { (p * holes + h + 1) as i32 };
 
     let mut solver = CdclSolver::new();
@@ -754,7 +755,7 @@ fn cdcl_pigeonhole_7_6_exercises_2wl_restarts_db_reduction_and_lrat_delete() {
     let mut clause_dir = vec![0u32; max_id + 1];
     let mut scratch = LratScratch::new(&mut lit_marks, &mut clause_dir);
     verify_lrat_with_scratch(proof.num_vars, &orig_refs, &steps, &mut scratch)
-        .expect("PHP(7,6) LRAT proof must verify cleanly");
+        .expect("PHP(8,7) LRAT proof must verify cleanly");
 
     // Also encode to binary wire and verify!
     let mut wire = Vec::new();
@@ -765,7 +766,7 @@ fn cdcl_pigeonhole_7_6_exercises_2wl_restarts_db_reduction_and_lrat_delete() {
         wire.extend_from_slice(&tmp[..n]);
     }
     verify_lrat_binary_with_scratch(proof.num_vars, &orig_refs, &wire, &mut scratch)
-        .expect("PHP(7,6) binary LRAT proof must verify cleanly");
+        .expect("PHP(8,7) binary LRAT proof must verify cleanly");
 
     let delete_steps = steps
         .iter()
@@ -773,7 +774,7 @@ fn cdcl_pigeonhole_7_6_exercises_2wl_restarts_db_reduction_and_lrat_delete() {
         .count();
 
     eprintln!(
-        "[PHP(7,6) OK] {:.2} ms | conflicts={} learned={} deleted={} del_steps={} restarts={} steps={} wire={}B",
+        "[PHP(8,7) OK] {:.2} ms | conflicts={} learned={} deleted={} del_steps={} restarts={} steps={} wire={}B",
         elapsed_ms,
         stats.conflicts,
         stats.learned_clauses,
@@ -783,8 +784,9 @@ fn cdcl_pigeonhole_7_6_exercises_2wl_restarts_db_reduction_and_lrat_delete() {
         steps.len(),
         wire.len()
     );
-    assert!(stats.conflicts > 500, "PHP(7,6) should exercise deep CDCL search");
-    assert!(stats.restarts >= 1, "PHP(7,6) should trigger Luby restarts");
+    assert!(stats.conflicts > 500, "PHP(8,7) should exercise deep CDCL search");
+    assert!(stats.restarts >= 1, "PHP(8,7) should trigger Luby restarts");
+    assert!(delete_steps >= 1, "PHP(8,7) should reduce the clause DB and emit LRAT Delete steps");
 }
 
 #[test]

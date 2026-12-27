@@ -688,13 +688,27 @@ impl X86_64Core {
                 self.regs[dst as usize] = res;
             }
             Instruction::ShlImm { dst, shift } => {
-                let res = self.regs[dst as usize] << (shift & 63);
-                self.rflags.update_logic(res);
+                let lhs = self.regs[dst as usize];
+                let count = shift & 63;
+                let res = lhs << count;
+                // A shift by zero leaves the flags as they are.
+                if count != 0 {
+                    self.rflags.update_logic(res);
+                    self.rflags.cf = (lhs >> (64 - count)) & 1 != 0;
+                    // OF is defined for a shift by one only.
+                    self.rflags.of = count == 1 && self.rflags.sf != self.rflags.cf;
+                }
                 self.regs[dst as usize] = res;
             }
             Instruction::ShrImm { dst, shift } => {
-                let res = self.regs[dst as usize] >> (shift & 63);
-                self.rflags.update_logic(res);
+                let lhs = self.regs[dst as usize];
+                let count = shift & 63;
+                let res = lhs >> count;
+                if count != 0 {
+                    self.rflags.update_logic(res);
+                    self.rflags.cf = (lhs >> (count - 1)) & 1 != 0;
+                    self.rflags.of = count == 1 && (lhs >> 63) != 0;
+                }
                 self.regs[dst as usize] = res;
             }
             Instruction::CmpReg { lhs, rhs } => {
@@ -1045,5 +1059,51 @@ impl X86_64Emulator {
         self.core.clear_uart_output();
         self.core.ct_trace = CtTraceLog::new();
         self.run(max_cycles)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::encode;
+
+    /// Flags after `inst` ran with RAX = `rax` and flags `before`.
+    fn flags_after(inst: Instruction, rax: u64, before: RFlags) -> RFlags {
+        let mut emu = X86_64Emulator::new();
+        let code = encode(inst).unwrap();
+        emu.load_ram(GUEST_CODE_BASE, &code.bytes[..code.len as usize]).unwrap();
+        emu.configure_ept_and_vtd_firewall();
+        emu.core.mode = VmxMode::VmxNonRootGuest;
+        emu.core.rip = GUEST_CODE_BASE;
+        emu.core.regs[reg::RAX as usize] = rax;
+        emu.core.rflags = before;
+        emu.run(1);
+        emu.core.rflags
+    }
+
+    #[test]
+    fn shifts_set_carry_to_the_last_bit_shifted_out() {
+        let clear = RFlags::default();
+        let shl = |shift| Instruction::ShlImm { dst: reg::RAX, shift };
+        let shr = |shift| Instruction::ShrImm { dst: reg::RAX, shift };
+        let f = flags_after(shl(1), 1 << 63, clear);
+        assert!(f.cf && f.zf && f.of);
+        assert!(flags_after(shl(4), 1 << 60, clear).cf);
+        assert!(!flags_after(shl(4), 1 << 59, clear).cf);
+        assert!(flags_after(shr(1), 1, clear).cf);
+        assert!(flags_after(shr(63), 1 << 62, clear).cf);
+        assert!(!flags_after(shr(63), 1 << 63, clear).cf);
+        assert!(flags_after(shr(1), 1 << 63, clear).of);
+    }
+
+    #[test]
+    fn shift_by_zero_keeps_the_flags() {
+        let before = RFlags { cf: true, pf: true, zf: true, sf: true, of: true };
+        for inst in [
+            Instruction::ShlImm { dst: reg::RAX, shift: 0 },
+            Instruction::ShrImm { dst: reg::RAX, shift: 0 },
+        ] {
+            assert_eq!(flags_after(inst, 5, before), before);
+        }
     }
 }

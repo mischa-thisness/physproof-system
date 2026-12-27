@@ -21,15 +21,19 @@ primitives for the inner loop of a binary LRAT RUP check:
    Universally proved over ALL $2^{128}$ 64-bit `(raw, num_vars)` inputs (`rv64_lrat_decode_wire_lit_valid`).
 2. **`rv64_lrat_check_hint_lit`** (`24` insns / `96 B`, `0` branches):
    Universally proved over ALL $2^{320}$ 64-bit `(idx, mark_lit, mark_neg, epoch, unit_state)` inputs
-   (`rv64_lrat_check_hint_lit_valid`), matching `PhysProofSoC.Lrat0.scanHintClause0` (`HintSatisfied`,
-   `HintNotUnit`, duplicate unit literal, falsified literal skip, and sticky error propagation).
+   (`rv64_lrat_check_hint_lit_valid`) against `checkHintLitSpec0` of this file, which is modelled on
+   `PhysProofSoC.Lrat0.scanHintClause0` (`HintSatisfied`, `HintNotUnit`, duplicate unit literal,
+   falsified literal skip, and sticky error propagation).
 3. **`rv64_lrat_finish_hint_delta`** (`5` insns / `20 B`, `0` branches):
    Universally proved over ALL $2^{192}$ 64-bit `(unit_state, old_mark, epoch)` inputs
    (`rv64_lrat_finish_hint_delta_valid`), applying the branchless epoch-mark update iff `unit_state >= 2`.
-4. **Universal Clause-Scan Refinement (`rv64_scanHintClause_refines_lrat0`)**:
+4. **Universal Clause-Scan Equality (`rv64_scanHintClause_refines_lrat0`)**:
    Proves by induction over arbitrary literal lists that executing the decoded `rustc 1.100.1` RV64GC
-   machine words computes the exact abstract `Lrat0` RUP `HintOutcome` (`conflict` / `unit u` / `invalid`),
-   verified end-to-end on the concrete 7-clause Stage-0 RV64IM VCG witness (`stage0_vcg_7clause_rv64_rup_verified`).
+   machine words computes `scanHintClauseAbstract`, a definition of this file. Despite its name the theorem
+   says nothing about `PhysProofSoC.Lrat0`, and no theorem links the two. They differ when a clause contains
+   the words `0` or `1`, which are also the codes for `conflict` and `error`: for the clause `[0]` without
+   marks the scan returns `0` (`conflict`), where `Lrat0` returns a unit. Verified
+   end-to-end on the concrete 7-clause Stage-0 RV64IM VCG witness (`stage0_vcg_7clause_rv64_rup_verified`).
 5. **4/4 Constructively Refuted Mutants (`stage0_lrat_all_four_mutants_killed`)**:
    - `M1` Dropped polarity shift (`srli a2, a0, 1` -> `addi a2, a0, 0`) in `decode_wire_lit`;
    - `M2` Dropped `HintSatisfied` error wire (`or a1, zero, a5`) in `check_hint_lit`;
@@ -885,7 +889,8 @@ def scanHintClauseRv64 (marks : List Word64) (unitState : Word64) : List Word64 
     | none => none
     | some rf1 => scanHintClauseRv64 marks rf1.a0 ls
 
-/-- Abstract `Lrat0`-style hint-clause scan over wire literals (`0 = conflict`, `1 = error`, `u = unit`). -/
+/-- Abstract `Lrat0`-style hint-clause scan over wire literals (`0 = conflict`, `1 = error`, `u = unit`).
+    The codes are only unambiguous when no literal of the clause is `0` or `1`. -/
 def scanHintClauseAbstract (marks : List Word64) (unitState : Word64) : List Word64 → Word64
   | [] => unitState
   | l :: ls =>
@@ -907,10 +912,11 @@ def scanHintClauseAbstract (marks : List Word64) (unitState : Word64) : List Wor
               | false => Bits.one 64
     scanHintClauseAbstract marks nextState ls
 
-/-- **Universal Clause-Scan Refinement (`rv64_scanHintClause_refines_lrat0`):**
+/-- **Universal Clause-Scan Equality (`rv64_scanHintClause_refines_lrat0`):**
     For ANY mark set `marks`, ANY accumulator `unitState`, and ANY hint clause `clause`,
     executing the live `rustc 1.100.1` RV64GC machine words (`rv64_lrat_check_hint_lit_words`)
-    across `clause` succeeds with `some (scanHintClauseAbstract marks unitState clause)`! -/
+    across `clause` succeeds with `some (scanHintClauseAbstract marks unitState clause)`. This is not a
+    statement about `PhysProofSoC.Lrat0`: see item 4 of the file header. -/
 theorem rv64_scanHintClause_refines_lrat0 (marks : List Word64) :
     ∀ (clause : List Word64) (unitState : Word64),
       scanHintClauseRv64 marks unitState clause = some (scanHintClauseAbstract marks unitState clause)

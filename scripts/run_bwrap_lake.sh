@@ -30,6 +30,6 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-net --ro-bind / / -- true
   fi
   exec bwrap "${BWRAP_ARGS[@]}" --chdir "$WORKDIR" -- "$@"
 else
-  echo "WARNING: bwrap --unshare-net unavailable; executing without network namespace isolation" >&2
-  exec "$@"
+  echo "ERROR: bwrap --unshare-net does not work here, so the command was not run. Without this wrapper it has network access." >&2
+  exit 1
 fi
