@@ -18,7 +18,8 @@ defaultTargets = [
   "PhysProofSoC.Hdl",
   "PhysProofSoC.Core64",
   "PhysProofSoC.Core64Correct",
-  "PhysProofSoC.Core64Irq"
+  "PhysProofSoC.Core64Irq",
+  "PhysProofSoC.Core64Clint"
 ]
 
 [[require]]
@@ -45,7 +46,8 @@ roots = [
   "PhysProofSoC.Hdl",
   "PhysProofSoC.Core64",
   "PhysProofSoC.Core64Correct",
-  "PhysProofSoC.Core64Irq"
+  "PhysProofSoC.Core64Irq",
+  "PhysProofSoC.Core64Clint"
 ]
 
 # Test program of scripts/lockstep/, which is why it is not a default target.
@@ -57,3 +59,8 @@ root = "PhysProofSoC.LockstepTrace"
 [[lean_exe]]
 name = "emit_core64"
 root = "PhysProofSoC.EmitCore64"
+
+# Runs `Core64Clint` and its model side by side on small programs.
+[[lean_exe]]
+name = "clint_trace"
+root = "PhysProofSoC.ClintTrace"
