@@ -14,6 +14,11 @@ Unified zero-Mathlib Lean 4 (`leanprover/lean4:v4.37.0`), `#![no_std]` Rust (`os
   3. **Broad all-module corpus sweeps (`run_scope="corpus_module_swarm"`, `target_module_count >= 50`)** may use **`Gemini Helium`** (`High`/`XHigh`), and nothing else may.
   - **`Argon`**, **`Flash`** (`flash`, `flash_lite`) and **`Hydrogen`** are banned in every scope (`0` exceptions).
 <!-- shared:model-policy:end -->
+- **Standing Permission to Publish (Mischa, 27 December 2026; for Claude and Gemini, in `PhysProof`, `physproof-live`, `physproof-system` and `physproof-forge`):**
+  - **Allowed without asking, once all other checks pass:** committing, pushing to `main`, merging pull requests, closing and reopening a pull request, deploying `physproof.thisness.us`, and setting the `tcb-override` label, with a comment that names the commit and the protected files. Tell Mischa afterwards what went live.
+  - **Still ask Mischa first:** before setting the label if a check, a limit or a list of accepted warnings gets looser; before spending money; before anything that can't be undone; and before changing what PhysProof claims or aims for.
+  - **Not covered:** changing or skipping the checks themselves.
+  - **Before every push to `main`:** look for the other agent's new work on the `main` branches and on the coordination board, keep to the landing order there, and never overwrite that work.
 - **Here (`scripts/system_sim_ledger.py`):** the `standard` scope covers every `physproof-system` formalization, CEGIS superoptimization, `metal/` CRSI loop, `SystemSIM` proposer or selector, and `/lean-audit` run. The ledger rejects `Gemini Carbon` in `standard` and `corpus_module_swarm`. Active `7B` open-weights models are banned in every scope, too.
 - **Documents:** `python ../physproof-live/scripts/docs_gate.py check` compares figures with `docs/facts.json`, strong hardware words with `docs/CLAIMS.md`, and shared texts with `physproof-live/docs/shared/`. After a change, run it with `write` first.
 
