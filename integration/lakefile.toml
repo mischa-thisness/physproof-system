@@ -5,6 +5,7 @@ defaultTargets = [
   "PhysProofSystem.BootVerification",
   "PhysProofSystem.Custom0Lowering",
   "PhysProofSystem.CoreBoot",
+  "PhysProofSystem.CoreIrqBoot",
   "PhysProofSystem.CoreIsolation",
   "emit_soc"
 ]
@@ -28,6 +29,7 @@ roots = [
   "PhysProofSystem.BootVerification",
   "PhysProofSystem.Custom0Lowering",
   "PhysProofSystem.CoreBoot",
+  "PhysProofSystem.CoreIrqBoot",
   "PhysProofSystem.CoreIsolation"
 ]
 

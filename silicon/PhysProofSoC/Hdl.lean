@@ -271,15 +271,19 @@ def Expr.printable : {w : Nat} → Expr R W M w → Bool
   | v, .sext (w := w) _ _ => decide (1 < w ∧ w < v)
   | _, .read _ x   => x.printable
 
-def Module.verilog (m : Module R W M) : String :=
-  let ports := N.outputs.map fun (name, ⟨w, _⟩) => s!"    output wire {range w}{name}"
+/-- The module as text. `inputs` are the registers that get their next value from outside, each with the name of its port. Their
+    expression in `m.next` is not printed. -/
+def Module.verilog (m : Module R W M) (inputs : List (String × Σ w, R w) := []) : String :=
+  let port (r : String) : Option String := (inputs.find? fun (_, ⟨_, i⟩) => N.reg i == r).map (·.1)
+  let ports := inputs.map (fun (name, ⟨w, _⟩) => s!"    input  wire {range w}{name}") ++
+    N.outputs.map fun (name, ⟨w, _⟩) => s!"    output wire {range w}{name}"
   let regs  := N.regs.map fun ⟨w, r⟩ => s!"    reg  {range w}{N.reg r};"
   let mems  := N.mems.map fun ⟨a, d, k⟩ => s!"    reg  {range d}{N.mem k} [0:{2 ^ a - 1}];"
   let wires := N.wires.map fun ⟨w, x⟩ => s!"    wire {range w}{N.wire x};"
   let assigns := N.wires.map fun ⟨_, x⟩ => s!"    assign {N.wire x} = {(m.wire x).verilog N};"
   let outs  := N.outputs.map fun (name, ⟨_, x⟩) => s!"    assign {name} = {x.verilog N};"
   let reset := N.regs.map fun ⟨w, r⟩ => s!"            {N.reg r} <= {hexLit w (m.init r).toNat};"
-  let next  := N.regs.map fun ⟨_, r⟩ => s!"            {N.reg r} <= {(m.next r).verilog N};"
+  let next  := N.regs.map fun ⟨_, r⟩ => s!"            {N.reg r} <= {(port (N.reg r)).getD ((m.next r).verilog N)};"
   let write := N.mems.map fun ⟨_, _, k⟩ =>
     let p := m.write k
     s!"    always @(posedge clk) if (!rst && {p.en.verilog N}) {N.mem k}[{p.addr.verilog N}] <= {p.data.verilog N};"

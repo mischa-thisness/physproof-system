@@ -215,6 +215,13 @@ CHECKS: list[Check] = [
         needs=("lake", "verilator"),
         after=("lean-silicon",),
     ),
+    Check(
+        "core64-irq",
+        "the printed Verilog of the core with interrupts and its model agree step by step",
+        (py("silicon/scripts/core_irq_lockstep.py"),),
+        needs=("lake", "verilator"),
+        after=("lean-silicon",),
+    ),
     # Simulators and netlists
     Check(
         "eda",
