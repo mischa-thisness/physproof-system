@@ -360,9 +360,28 @@ pub fn sv39_pte_allows(priv_mode: u8, mstatus_sum: bool, pte: u64, access_mask: 
     r_ok && w_ok && x_ok
 }
 
+/// RISC-V synchronous Load Access Fault exception cause (`mcause = 5`).
+pub const CAUSE_LOAD_FAULT: u64 = 5;
+
+/// NS16550A UART0 MMIO base address on QEMU `virt` and `PhysProofISA.Rv64`.
+pub const UART0_BASE: usize = 0x1000_0000;
+
+/// Stage-1 M-mode trap predicate: returns `true` iff `mcause` is a PMP Load Access Fault (`5`).
+pub fn stage1_trap_is_load_fault(mcause: u64) -> bool {
+    mcause == CAUSE_LOAD_FAULT
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage1_trap_predicate_checks_load_fault() {
+        assert!(stage1_trap_is_load_fault(CAUSE_LOAD_FAULT));
+        assert!(!stage1_trap_is_load_fault(0));
+        assert!(!stage1_trap_is_load_fault(7));
+        assert!(!stage1_trap_is_load_fault(8));
+    }
 
     #[test]
     fn stage1_pmp_contract_matches_exact_constants() {

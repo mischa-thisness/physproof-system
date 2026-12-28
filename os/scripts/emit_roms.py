@@ -274,6 +274,35 @@ ISOLATION_SUPEROPT_WORDS = [
     ENC_JAL_BACK4,                    # 0xAC
 ]
 
+# Exact rustc 1.100.0 RV64GC machine words for `rv64_stage1_trap_handler` (19 insns = 76 B, 0 relocs,
+# SHA-256 525adf71ff7c0e637b67ff21e071688196b2956c1dfa6f6f7b337d0ee93493f4), verified byte-for-byte
+# by `extract_rustc_rv64.py --verify-against PhysProofOS/Stage1RustcRom.lean`.
+RUSTC_STAGE1_TRAP_HANDLER_WORDS = [
+    0x34202573,  # +00: csrrs a0, mcause, zero
+    0x00500593,  # +04: addi a1, zero, 5
+    0x02B51E63,  # +08: bne a0, a1, +60
+    0x10000537,  # +0c: lui a0, 0x10000
+    0x05000593,  # +10: addi a1, zero, 80 ('P')
+    0x04D00613,  # +14: addi a2, zero, 77 ('M')
+    0x00B50023,  # +18: sb a1, 0(a0)
+    0x00C50023,  # +1c: sb a2, 0(a0)
+    0x00B50023,  # +20: sb a1, 0(a0)
+    0x05F00593,  # +24: addi a1, zero, 95 ('_')
+    0x04F00613,  # +28: addi a2, zero, 79 ('O')
+    0x00B50023,  # +2c: sb a1, 0(a0)
+    0x00C50023,  # +30: sb a2, 0(a0)
+    0x04B00593,  # +34: addi a1, zero, 75 ('K')
+    0x00A00613,  # +38: addi a2, zero, 10 ('\n')
+    0x00B50023,  # +3c: sb a1, 0(a0)
+    0x00C50023,  # +40: sb a2, 0(a0)
+    0x10500073,  # +44: wfi
+    0xFFDFF06F,  # +48: jal zero, -4
+]
+
+# Stage-1 Kernel ROM with real rustc-compiled M-mode trap handler spliced at 0x8000_0064
+# (25 prologue insns + 19 rustc trap handler insns = 44 insns / 176 B, 45 cycles to WFI).
+ISOLATION_RUSTC_WORDS = ISOLATION_SUPEROPT_WORDS[:25] + RUSTC_STAGE1_TRAP_HANDLER_WORDS
+
 # Stage-2 U-mode Capability Syscall & Adversarial Vault Attack Payload (12 insns = 48 B @ 0x8000_2000).
 # Invokes SYS_OTP_SEAL (a7=2, a0=0x09 -> 0x09^0x5A='S', zeroizing Vault OTP slot),
 # 3x SYS_UART_PUTC ("SYS"), then attempts illegal Vault load at 0x8000_1000 (traps mcause=5).
@@ -706,6 +735,7 @@ def main() -> None:
     for name, words in (
         ("boot_isolation", ISOLATION_BASELINE_WORDS),
         ("boot_isolation_superopt", ISOLATION_SUPEROPT_WORDS),
+        ("boot_isolation_rustc", ISOLATION_RUSTC_WORDS),
     ):
         raw = build_isolation_flat_image(words, UMODE_ATTACK_WORDS)
         (out / f"{name}.bin").write_bytes(raw)
@@ -775,6 +805,17 @@ def main() -> None:
             "bytes": len(ISOLATION_SUPEROPT_WORDS) * 4,
             "cycles_to_wfi": 45,
             "words": [f"0x{w:08x}" for w in ISOLATION_SUPEROPT_WORDS],
+            "umode_offset": hex(UMODE_OFFSET),
+            "umode_words": [f"0x{w:08x}" for w in UMODE_ATTACK_WORDS],
+            "expected_uart": "PMP_OK\n",
+            "expected_mcause": 5,
+            "expected_mtval": "0x80001000",
+        },
+        "isolation_rustc": {
+            "insns": len(ISOLATION_RUSTC_WORDS),
+            "bytes": len(ISOLATION_RUSTC_WORDS) * 4,
+            "cycles_to_wfi": 45,
+            "words": [f"0x{w:08x}" for w in ISOLATION_RUSTC_WORDS],
             "umode_offset": hex(UMODE_OFFSET),
             "umode_words": [f"0x{w:08x}" for w in UMODE_ATTACK_WORDS],
             "expected_uart": "PMP_OK\n",

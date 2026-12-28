@@ -473,12 +473,13 @@ jobs:
       - name: Replace each instruction of the Stage-3 kernel ROMs by a nop; the contract must notice, or the word must be explained
         run: lake env lean --run scripts/stage3_nop_sweep.lean
 
-      - name: Test #![no_std] Rust firmware crate & verify live rustc 1.100.0 RV64GC binary parity (12/12 functions)
+      - name: Test #![no_std] Rust firmware crate & verify live rustc 1.100.0 RV64GC binary parity (13/13 functions)
         run: |
           cargo test --manifest-path firmware/Cargo.toml
           cargo test --manifest-path firmware/Cargo.toml --features aeneas
           rustup toolchain install 1.100.0 --profile minimal --target riscv64gc-unknown-none-elf
-          RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean --verify-against PhysProofOS/RustcCryptoValidation.lean
+          RUSTUP_TOOLCHAIN=1.100.0 python3 scripts/extract_rustc_rv64.py --verify-against PhysProofOS/RustcValidation.lean --verify-against PhysProofOS/RustcCryptoValidation.lean --verify-against PhysProofOS/Stage1RustcRom.lean
+          python3 scripts/test_stage1_rustc_rom.py
 
       - name: Install QEMU RISC-V and verify byte-identical boot of all 11 ROMs (8 core + superopt certs + spliced + crypto kernels)
         run: |

@@ -54,7 +54,17 @@ CRYPTO_SYMBOLS: Tuple[str, ...] = (
     "rv64_wc_mac_block",
 )
 
-EXPECTED_SYMBOLS: Tuple[str, ...] = CORE_SYMBOLS + CRYPTO_SYMBOLS
+STAGE1_ROM_SYMBOLS: Tuple[str, ...] = (
+    "rv64_stage1_trap_handler",
+)
+
+EXPECTED_SYMBOLS: Tuple[str, ...] = CORE_SYMBOLS + CRYPTO_SYMBOLS + STAGE1_ROM_SYMBOLS
+
+_FILE_SYMBOL_MAP: Dict[str, Tuple[str, ...]] = {
+    "RustcValidation.lean": CORE_SYMBOLS,
+    "RustcCryptoValidation.lean": CRYPTO_SYMBOLS,
+    "Stage1RustcRom.lean": STAGE1_ROM_SYMBOLS,
+}
 
 # Opcodes/instructions forbidden inside constant-time branchless crypto routines.
 _BRANCH_MNEMONIC_PREFIXES = ("beq ", "bne ", "blt ", "bge ", "bltu ", "bgeu ")
@@ -593,10 +603,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
 
     names = [p.name for p in args.verify_against or ()]
-    if names == ["RustcValidation.lean"]:
-        target_symbols = CORE_SYMBOLS
-    elif names == ["RustcCryptoValidation.lean"]:
-        target_symbols = CRYPTO_SYMBOLS
+    if names and all(n in _FILE_SYMBOL_MAP for n in names):
+        seen: List[str] = []
+        for n in names:
+            for s in _FILE_SYMBOL_MAP[n]:
+                if s not in seen:
+                    seen.append(s)
+        target_symbols = tuple(seen)
     else:
         target_symbols = EXPECTED_SYMBOLS
 

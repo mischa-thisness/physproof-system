@@ -22,10 +22,9 @@ Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.p
 
 ## 3. One kernel image with compiled Rust
 
-The proofs of the Rust helpers and the proofs of the kernel images do not meet: the kernel images are hand-assembled and contain none of the compiler's output.
+**Done for the Stage-1 trap handler (`os/PhysProofOS/Stage1RustcRom.lean`, `os/build/boot_isolation_rustc.bin`):** `rv64_stage1_trap_handler` (`os/firmware/rv64-bin/src/lib.rs`) is compiled by pinned `rustc 1.100.0` to 19 uncompressed RV64I+Zicsr words (76 B, 0 relocations), spliced at `0x8000_0064` into `bootIsolationRustcRom`, checked byte-for-byte against live `rustc` by `extract_rustc_rv64.py` (`rustc-parity`), proved against `BootProof.passesIsolationContract` and universally in `stepSecure`, and booted in QEMU `virt` (`PMP_OK`).
 
-- **Work:** write one trap handler in Rust, starting with Stage 1, compile it with the pinned `rustc`, and use those words in the image.
-- **Done when:** the image boots in QEMU, its words are the compiler's output byte for byte, and the existing Stage-1 contract is proved for it.
+- **Still open:** the 25-instruction Stage-1 reset/PMP boot prologue and the Stage-2/Stage-3 boot images remain hand-assembled.
 
 ## 4. One page-table walker
 

@@ -26,6 +26,7 @@ ROMS = {
     "boot_superopt": "OK",
     "boot_isolation": "PMP_OK",
     "boot_isolation_superopt": "PMP_OK",
+    "boot_isolation_rustc": "PMP_OK",
     "boot_microkernel": "SYS_OK",
     "boot_microkernel_superopt": "SYS_OK",
     "boot_stage3": "IPC_MAC_REJ_MMU_OK",

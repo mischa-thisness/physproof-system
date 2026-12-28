@@ -26,7 +26,8 @@ defaultTargets = [
   "PhysProofOS.Stage0Gate",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0",
-  "PhysProofOS.CartPoleBytecode"
+  "PhysProofOS.CartPoleBytecode",
+  "PhysProofOS.Stage1RustcRom"
 ]
 
 [[require]]
@@ -61,5 +62,6 @@ roots = [
   "PhysProofOS.Stage0Gate",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0",
-  "PhysProofOS.CartPoleBytecode"
+  "PhysProofOS.CartPoleBytecode",
+  "PhysProofOS.Stage1RustcRom"
 ]

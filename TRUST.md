@@ -49,7 +49,7 @@ The table is written by that script and describes the commit in `pinned_sha`, no
 | `system_closures` | `46` | `scripts/export_proofs.py` (`44`: `6` `cmos0_*` + `3` `PP-0260` pure-`CIC_0` + `35` ISA/OS/SoC/Integration) + `2` `Lrat0` closures |
 | `wasm_roms` | `9` | Interactive browser `riscv.wasm` ROMs in `physproof-live/public/data/lean-os.json` (incl. ROM #9 `pcc_wire_gate`) |
 | `ledger_roms` | `10` | Boot ROM entries audited in `SiliconScopeLedger.lean` (`SOC-005`) |
-| `qemu_roms` | `12` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_superopt_rom_splice.bin` & ROM #9 `boot_pcc_wire_gate.bin`) |
+| `qemu_roms` | `13` | Full QEMU `virt` CI ELF64 boot images (incl. `boot_isolation_rustc.bin`, `boot_superopt_rom_splice.bin` & ROM #9 `boot_pcc_wire_gate.bin`) |
 <!-- END TRUST-PINS -->
 
 ---
@@ -74,7 +74,7 @@ The table is written by that script and describes the commit in `pinned_sha`, no
 - **Three-Way Verified ROM Disambiguation (Zero Count Confusion):**
   - **Interactive Browser Wasm ROMs (`wasm_roms` = `9`):** Emulated byte-identically inside `physproof-live/public/riscv.wasm` via `public/data/lean-os.json` (`baseline`, `superopt`, `isolation`, `isolation_superopt`, `microkernel`, `microkernel_superopt`, `stage3_baseline`, `stage3_superopt`, and ROM #9 `pcc_wire_gate`).
   - **Silicon Scope Ledger ROMs (`ledger_roms` = `10`):** Boot ROM corpus referenced in `SiliconScopeLedger.lean` (`SOC-005`).
-  - **QEMU `virt` CI Boot Images (`qemu_roms` = `12`):** Static ELF64-wrapped bare-metal boot targets verified in QEMU CI (including `boot_superopt_rom_splice.bin`, `boot_pcc_wire_gate.bin`, and superopt/crypto-kernel UART suites).
+  - **QEMU `virt` CI Boot Images (`qemu_roms` = `13`):** Static ELF64-wrapped bare-metal boot targets verified in QEMU CI (including `boot_isolation_rustc.bin`, `boot_superopt_rom_splice.bin`, `boot_pcc_wire_gate.bin`, and superopt/crypto-kernel UART suites).
 
 ---
 

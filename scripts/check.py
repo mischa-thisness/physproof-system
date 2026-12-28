@@ -149,6 +149,7 @@ CHECKS: list[Check] = [
                 "scripts/extract_rustc_rv64.py",
                 "--verify-against", "PhysProofOS/RustcValidation.lean",
                 "--verify-against", "PhysProofOS/RustcCryptoValidation.lean",
+                "--verify-against", "PhysProofOS/Stage1RustcRom.lean",
                 cwd="os", RUSTUP_TOOLCHAIN=RUSTC_PINNED,
             ),
         ),

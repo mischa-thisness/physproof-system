@@ -86,3 +86,28 @@ pub extern "C" fn rv64_vault_otp_seal_byte(msg_byte: u8, key_byte: u8) -> u16 {
 pub extern "C" fn rv64_wc_mac_block(k1: u64, k2: u64, msg: u64) -> u64 {
     lean_os_firmware::wc_mac_block(k1, k2, msg)
 }
+
+/// Real `#![no_std]` Stage-1 M-mode trap handler compiled directly by `rustc`
+/// (`riscv64gc-unknown-none-elf`, `-C target-feature=-c,-zca`) and spliced byte-for-byte
+/// into `PhysProofOS.Stage1RustcRom.bootIsolationRustcRom` (Roadmap step 3).
+///
+/// Reads `mcause`, checks `lean_os_firmware::stage1_trap_is_load_fault(mcause)`, emits
+/// `"PMP_OK\n"` to NS16550A UART0 (`0x1000_0000`) on a PMP load fault, and halts in `wfi`.
+#[no_mangle]
+pub unsafe extern "C" fn rv64_stage1_trap_handler() -> ! {
+    let mcause: u64;
+    core::arch::asm!("csrr {}, mcause", out(reg) mcause, options(nomem, nostack));
+    if lean_os_firmware::stage1_trap_is_load_fault(mcause) {
+        let uart = lean_os_firmware::UART0_BASE as *mut u8;
+        core::ptr::write_volatile(uart, b'P');
+        core::ptr::write_volatile(uart, b'M');
+        core::ptr::write_volatile(uart, b'P');
+        core::ptr::write_volatile(uart, b'_');
+        core::ptr::write_volatile(uart, b'O');
+        core::ptr::write_volatile(uart, b'K');
+        core::ptr::write_volatile(uart, b'\n');
+    }
+    loop {
+        core::arch::asm!("wfi", options(nomem, nostack));
+    }
+}
