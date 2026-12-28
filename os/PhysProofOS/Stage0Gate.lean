@@ -1,31 +1,48 @@
 import Init
 
 /-!
-# PhysProofOS.Stage0Gate — Lean Stage-0 RV64IM Program Gate with a Certificate Checker
+# PhysProofOS.Stage0Gate — A Lean model of the Stage-0 RV64IM program gate, with a soundness proof
 
 `import Init` only, zero Mathlib, no `sorry`, no `native_decide`.
 
-1. **`sweep`:** an executable port of the untrusted Rust gate
+The proofs below are about the **Lean gate** defined in this file, not about the Rust gate that runs
+on the machine (`metal/tcb/vm-isa-rv64/src/stage0_vcg.rs`). The Rust gate is unverified and is only
+tested differentially against this Lean gate.
+
+1. **`sweep`:** an executable Lean port of the untrusted Rust gate
    `metal/tcb/vm-isa-rv64/src/stage0_vcg.rs` (`emit_rv64_stage0_vcg_packed_cnf`): the same decoder,
    unsigned interval per register, forward-join table with overflow at 12 entries, counted-loop rule,
-   `BGEU` fall-through refinement, memory-window check, `ECALL` with `a7 = 93` and cycle bound, with the
-   same error constructors and fields. It also returns an annotation: the interval state in front of
-   every instruction and the list of loops it accepted. `scripts/diff_stage0_gate.py` compares its
-   verdicts with the Rust gate. That comparison is a test, not a proof.
-2. **`check`:** an independent checker of such an annotation. It is stricter than the Rust gate in one
-   place: the counter must start below the loop bound (`iv.hi + 1 ≤ c` in front of the loop head).
+   `BGEU` fall-through refinement, memory-window check, `ECALL` with `a7 = 93` and instruction bound,
+   with the same error constructors and fields. It also returns an annotation: the interval state in
+   front of every instruction and the list of loops it accepted. `scripts/diff_stage0_gate.py`
+   compares its verdicts with the Rust gate by hand (not run in GitHub CI). That comparison is a test,
+   not a proof.
+2. **`check`:** an independent checker of such an annotation. It is stricter than the Rust gate in
+   **two** places:
+   - the loop counter must start strictly below the loop bound (`iv.hi + 1 ≤ c` in front of the loop
+     head), so Lean rejects a loop whose counter may already be at or past the bound when the loop
+     starts (including an unknown start value) that the Rust gate accepts; the theorems here do not
+     cover the running Rust gate for such programs;
+   - the loop bound must satisfy the no-wrap margin `c + 2048 * (back - head + 1) < 2^64`.
 3. **`gate`:** `sweep`, then `check` on the annotation that `sweep` returned.
-4. **Semantics:** a self-contained machine model, not `PhysProofISA.Stage3Isa`. Registers are natural
-   numbers read modulo `2^64`, `x0 = 0`. `lui`, `auipc`, `addi`, `andi`, `slli`, `add`, `jal`, `bltu`,
-   `bgeu` and `ecall` are exact. Every other result written to a register and every loaded value comes
-   from an arbitrary oracle (`lbu` modulo 256), and so does the outcome of `beq`, `bne`, `blt` and `bge`.
-   Code is fixed: stores do not change the instruction words. The instruction classes come from the Lean
-   decoder `decode`, which is compared with the Rust decoder by the same test only.
-5. **Theorems:** `check_sound` and `gate_sound`. If the checker accepts (or the gate returns `ok`), then
-   for every initial register file and every oracle, every load and store of the run stays in its window
-   (arena, MMIO only with a capability, loads also in code; never Monitor RAM; no store into code), and
-   the run reaches `ECALL` with `a7 = 93` after at most `wcet` instructions, the `ECALL` included. The
-   theorems assume nothing about `sweep`.
+4. **Semantics:** a self-contained machine model, not `PhysProofISA.Stage3Isa` and not the official
+   RV64 model. Registers are natural numbers read modulo `2^64`, `x0 = 0`. `lui`, `auipc`, `addi`,
+   `andi`, `slli`, `add`, `jal`, `bltu`, `bgeu` and `ecall` are exact. Every other result written to
+   a register and every loaded value comes from an arbitrary oracle (`lbu` modulo 256), and so does
+   the outcome of `beq`, `bne`, `blt` and `bge`. Code is fixed: stores do not change the instruction
+   words. The instruction classes come from the Lean decoder `decode`, which is compared with the
+   Rust decoder by the same test only.
+5. **Theorems:** `check_sound` and `gate_sound`. If the Lean checker accepts (or the Lean gate
+   returns `ok`), then for every initial register file and every oracle, every load and store of the
+   run stays in its window (arena, MMIO only with a capability, loads also in code; never Monitor
+   RAM; no store into code), and the run reaches `ECALL` with `a7 = 93` after at most `wcet`
+   instructions, the `ECALL` included. The theorems assume nothing about `sweep`.
+
+Not covered: the running Rust gate itself (including programs Rust accepts whose loop counter may
+already be at or past the loop bound on entry, or unknown on entry), misaligned loads and stores
+(both gates accept them, and this model has no alignment trap), PMP faults, interrupts and other
+traps, the official RV64 model, and clock-cycle timing (`wcet` counts instructions, not clock
+cycles).
 -/
 
 namespace PhysProofOS.Stage0Gate
