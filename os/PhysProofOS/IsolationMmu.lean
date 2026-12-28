@@ -317,12 +317,6 @@ private theorem reads {d : Dom} {st : Stage3State} (h : KernelOk d st) (v : BitV
 
 /-! ### The whole translation -/
 
-/-- The walk is private to `Stage3Isa`, which the published theorems are pinned to. -/
-private def rawWalkName : Lean.Name :=
-  .num (`_private ++ `PhysProofISA.Stage3Isa) 0 ++ `PhysProofISA.Stage3Isa.sv39RawWalk3
-local macro "rawWalk" : term => return Lean.mkIdent rawWalkName
-local macro "unfold_rawWalk" : tactic => do `(tactic| unfold $(Lean.mkIdent rawWalkName))
-
 /-- `mstatus` while a program runs. -/
 private def userStatus : BitVec 64 := 0x0000000A00000080#64
 
@@ -339,12 +333,14 @@ private def walkUser (d : Dom) (va : BitVec 64) (acc : MemAccess) : TransResult 
   else .pageFault
 
 private theorem walk_user {d : Dom} {st : Stage3State} (h : UserState d st) (va : BitVec 64) (acc : MemAccess) :
-    rawWalk st va acc = walkUser d va acc := by
+    (match sv39WalkStage3 st va acc with
+     | .ok _ pa _ => TransResult.ok pa
+     | .pageFault => .pageFault
+     | .accessFault => .accessFault) = walkUser d va acc := by
   have b2 : (satpPpn st.satp).zeroExtend 64 <<< 12 = base2 d := by rw [h.satp]; cases d <;> decide
   have b1 : (ptePpn (l2Pte d)).zeroExtend 64 <<< 12 = base1 d := by cases d <;> decide
   have b0 : (ptePpn (l1Pte d)).zeroExtend 64 <<< 12 = base0 d := by cases d <;> decide
   have hm : satpMode st.satp = SATP_MODE_SV39 := by rw [h.satp]; cases d <;> decide
-  have f1 : (PRIV_U == PRIV_M || SATP_MODE_SV39 == SATP_MODE_BARE) = false := rfl
   have f2 : (SATP_MODE_SV39 != SATP_MODE_SV39) = false := rfl
   have f3 : (!pteValid 0#64 || pteReserved 0#64) = true := rfl
   have g2 : (!pteValid (l2Pte d) || pteReserved (l2Pte d)) = false ∧ pteIsLeaf (l2Pte d) = false := by cases d <;> decide
@@ -359,10 +355,8 @@ private theorem walk_user {d : Dom} {st : Stage3State} (h : UserState d st) (va 
   replace r1 := r1.2.1
   replace r0 := r0.2.2.1
   unfold slot at r2 r1 r0 p2 p1 p0
-  unfold_rawWalk
-  unfold walkUser
-  dsimp only
-  rw [h.priv, hm, h.mstatus, b2, f1, f2, p2, r2]
+  unfold sv39WalkStage3 sv39WalkCore walkUser
+  simp only [h.priv, hm, h.mstatus, b2, f2, p2, r2, Bool.false_eq_true, ↓reduceIte]
   cases isCanonicalSv39 va
   · rfl
   cases va.extractLsb' 30 9 == 0#9
@@ -370,8 +364,11 @@ private theorem walk_user {d : Dom} {st : Stage3State} (h : UserState d st) (va 
   simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_true, g2.1, g2.2, b1, p1, r1]
   cases va.extractLsb' 21 9 == 0#9
   · simp only [Bool.false_eq_true, ↓reduceIte, f3]
-  simp only [Bool.false_eq_true, ↓reduceIte, g1.1, g1.2, b0, p0, r0, Bool.not_true]
-  rfl
+  simp only [Bool.false_eq_true, ↓reduceIte, g1.1, g1.2, b0, p0, r0, Bool.not_true, leafPaOfLevel]
+  unfold userStatus
+  cases (!pteValid (leafPte d (va.extractLsb' 12 9)) || pteReserved (leafPte d (va.extractLsb' 12 9)) ||
+      !pteIsLeaf (leafPte d (va.extractLsb' 12 9))) <;>
+    cases pteAllowsHw PRIV_U 0x0000000A00000080#64 (leafPte d (va.extractLsb' 12 9)) acc <;> rfl
 
 private theorem translate_eq {d : Dom} {st : Stage3State} (h : UserState d st) (va : BitVec 64) (w : Nat) (acc : MemAccess) :
     translateStage3 st va w acc =
@@ -382,7 +379,12 @@ private theorem translate_eq {d : Dom} {st : Stage3State} (h : UserState d st) (
       | .pageFault => .pageFault
       | .accessFault => .accessFault
       | .misaligned => .misaligned := by
-  rw [← walk_user h]; rfl
+  have hBare : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = false := by
+    rw [h.priv, h.satp]; cases d <;> decide
+  unfold translateStage3
+  rw [hBare, ← walk_user h]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  cases sv39WalkStage3 st va acc <;> rfl
 
 private theorem pmpAllow8_same {s t : Stage3State} (hs : stage3PmpActive s) (ht : stage3PmpActive t) (p : BitVec 2)
     (a : BitVec 64) (m : BitVec 8) : pmpAllow8 s p a m = pmpAllow8 t p a m := by

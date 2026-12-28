@@ -22,19 +22,19 @@ open PhysProofISA.Rv64
 open PhysProofISA.Sv39Mmu
 open PhysProofISA.Stage3Isa
 
-/-- Sv39 translation of the byte at `va` as hardware does it: the walk of `sv39Lookup`, then the check of the entry
-    with `SUM`, `MXR`, `A` and `D`, then PMP on the physical address. `st.privMode` is the privilege of the access.
-    For a load or store this is the effective privilege (`SecureState.dataView`). -/
+/-- Sv39 translation of the byte at `va` as hardware does it: the single shared walk `sv39WalkCore`
+    with leaf policy `pteAllowsHw` (`SUM`, `MXR`, `A`, `D`), then PMP on the physical address.
+    `st.privMode` is the privilege of the access. For a load or store this is the effective
+    privilege (`SecureState.dataView`). -/
 def translateSv39Hw (st : SecureState) (va : BitVec 64) (acc : MemAccess) : Option (BitVec 64) :=
   if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
     if pmpAllow st va (accessToPmpMask acc) then some va else none
-  else if satpMode st.satp == SATP_MODE_SV39 then
-    match sv39Lookup st va with
-    | none => none
-    | some (pte, pa) =>
-      if pteAllowsHw st.privMode st.mstatus pte acc && pmpAllow st pa (accessToPmpMask acc) then some pa else none
   else
-    none
+    match sv39WalkCore st.mem st.satp va
+        (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8)
+        (fun pte => pteAllowsHw st.privMode st.mstatus pte acc) with
+    | .ok _ pa _ => if pmpAllow st pa (accessToPmpMask acc) then some pa else none
+    | _ => none
 
 /-- What a successful strict translation has checked. Without translation the physical address is `va`. With Sv39 it
     comes from the walk, and the entry passed the whole check. PMP allows the physical address in both cases. -/
@@ -47,20 +47,20 @@ theorem translateSv39Hw_spec {st : SecureState} {va pa : BitVec 64} {acc : MemAc
   unfold translateSv39Hw at h
   cases hB : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE)
   · rw [hB] at h
-    cases hS : (satpMode st.satp == SATP_MODE_SV39)
-    · rw [hS] at h; cases h
-    · rw [hS] at h
-      cases hL : sv39Lookup st va with
-      | none => rw [hL] at h; cases h
-      | some r =>
-        obtain ⟨pte, pa'⟩ := r
-        rw [hL] at h
-        cases hc : (pteAllowsHw st.privMode st.mstatus pte acc && pmpAllow st pa' (accessToPmpMask acc))
-        · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h; cases h
-        · simp only [hc, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
-          subst h
-          have hb := (Bool.and_eq_true _ _).mp hc
-          exact ⟨hb.2, .inr ⟨rfl, beq_iff_eq.mp hS, pte, rfl, hb.1⟩⟩
+    cases hW : sv39WalkCore st.mem st.satp va
+        (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8)
+        (fun pte => pteAllowsHw st.privMode st.mstatus pte acc) with
+    | pageFault => rw [hW] at h; cases h
+    | accessFault => rw [hW] at h; cases h
+    | ok pte pa' lvl =>
+      rw [hW] at h
+      cases hc : pmpAllow st pa' (accessToPmpMask acc)
+      · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h; cases h
+      · simp only [hc, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h
+        have hSpec := sv39WalkCore_ok_spec hW
+        have hDec := (sv39WalkCore_leafAllows_iff _ _ _ _ _ _ _ _).mp hW
+        exact ⟨hc, .inr ⟨rfl, hSpec.1, pte, by unfold sv39Lookup; rw [hDec.1], hDec.2⟩⟩
   · rw [hB] at h
     cases hc : pmpAllow st va (accessToPmpMask acc)
     · rw [hc] at h; cases h
@@ -94,9 +94,20 @@ theorem translateSv39Hw_to_translateSv39 {st : SecureState} {va pa : BitVec 64} 
   obtain ⟨hPmp, ⟨hB, rfl⟩ | ⟨hB, hSv, pte, hL, hA⟩⟩ := translateSv39Hw_spec h
   · unfold translateSv39; rw [hB, hPmp]; rfl
   · unfold translateSv39 sv39Walk
-    rw [hB, hSv, hL]
-    simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, pteAllowsHw_to_pteAllowsAccess hMxr hA, hPmp,
-      Bool.and_self]
+    rw [hB, hSv]
+    unfold sv39Lookup at hL
+    cases hW : sv39WalkCore st.mem st.satp va
+        (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8) (fun _ => true) with
+    | pageFault => rw [hW] at hL; cases hL
+    | accessFault => rw [hW] at hL; cases hL
+    | ok pte' pa' lvl =>
+      rw [hW] at hL; cases hL
+      have hAllow : pteAllowsAccess st.privMode (st.mstatus.getLsbD 18) pte acc = true :=
+        pteAllowsHw_to_pteAllowsAccess hMxr hA
+      have hW' := (sv39WalkCore_leafAllows_iff st.mem st.satp va
+        (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8)
+        (fun pte => pteAllowsAccess st.privMode (st.mstatus.getLsbD 18) pte acc) pte pa lvl).mpr ⟨hW, hAllow⟩
+      simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, hW', hPmp]
 
 theorem translateSv39Hw_write_to_translateSv39 {st : SecureState} {va pa : BitVec 64}
     (h : translateSv39Hw st va .write = some pa) :
@@ -113,11 +124,11 @@ theorem translateSv39Hw_exec_to_translateSv39 {st : SecureState} {va pa : BitVec
 private theorem sv39Lookup_mode {st : SecureState} {va : BitVec 64} {r : BitVec 64 × BitVec 64}
     (h : sv39Lookup st va = some r) : satpMode st.satp = SATP_MODE_SV39 := by
   unfold sv39Lookup at h
-  split at h
-  · cases h
-  · rename_i hc
-    rw [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
-    exact bne_eq_false_iff_eq.mp hc.2
+  cases hW : sv39WalkCore st.mem st.satp va
+      (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8) (fun _ => true) with
+  | pageFault => rw [hW] at h; cases h
+  | accessFault => rw [hW] at h; cases h
+  | ok _ _ _ => exact (sv39WalkCore_ok_spec hW).1
 
 /-- Under Sv39 every translated address has an entry with `A` set, and with `D` set if the access is a store. -/
 theorem translateSv39Hw_accessed_dirty {st : SecureState} {va pa : BitVec 64} {acc : MemAccess}
@@ -256,105 +267,48 @@ private theorem pteRead_same {s : SecureState} {st : Stage3State} (hS : SameMmu 
     pmpAllow8Range st PRIV_S a 8 PMP_R = pmpAllowRange s a 8 PMP_R := by
   simp only [pmpAllow8Range, pmpAllowRange, pmpAllow8_walk hS hOff hNotM, pmpSplitsDword8_same hS hOff]
 
-/-- `t` is the result of a walk with the check of the entry, `o` the result of the walk without it. -/
-private def WalkRel (ok : BitVec 64 → Bool) (t : TransResult) (o : Option (BitVec 64 × BitVec 64)) : Prop :=
-  ∀ pa, t = .ok pa ↔ ∃ pte, o = some (pte, pa) ∧ ok pte = true
-
-private theorem WalkRel.fault {ok : BitVec 64 → Bool} {t : TransResult} (h : ∀ pa, t ≠ .ok pa) : WalkRel ok t none :=
-  fun pa => ⟨fun h' => absurd h' (h pa), nofun⟩
-
-private theorem WalkRel.leaf (ok : BitVec 64 → Bool) (pte pa : BitVec 64) :
-    WalkRel ok (if !ok pte then .pageFault else .ok pa) (some (pte, pa)) := fun pa' => by
-  cases h : ok pte
-  · exact ⟨nofun, fun ⟨_, h1, h2⟩ => by cases h1; rw [h] at h2; cases h2⟩
-  · exact ⟨fun h1 => by cases h1; exact ⟨pte, rfl, h⟩, fun ⟨_, h1, _⟩ => by cases h1; rfl⟩
-
-private theorem WalkRel.ite {ok : BitVec 64 → Bool} {b b' : Bool} {t t' : TransResult}
-    {o o' : Option (BitVec 64 × BitVec 64)} (hb : b = b') (h : WalkRel ok t o) (h' : WalkRel ok t' o') :
-    WalkRel ok (if b then t else t') (if b' then o else o') := by
-  subst hb; cases b
-  · exact h'
-  · exact h
-
-private theorem WalkRel.skip {ok : BitVec 64 → Bool} {b : Bool} {t t' : TransResult}
-    {o : Option (BitVec 64 × BitVec 64)} (hb : b = false) (h : WalkRel ok t' o) :
-    WalkRel ok (if b then t else t') o := by
-  subst hb; exact h
-
-private theorem WalkRel.fault_ite {ok : BitVec 64 → Bool} {b : Bool} {t : TransResult} (hb : b = true) :
-    WalkRel ok (if b then .accessFault else t) none := by
-  subst hb; exact .fault nofun
-
-private theorem WalkRel.bare {b : Bool} {t : TransResult} {va : BitVec 64} (hb : b = true) :
-    WalkRel (fun _ => true) (if b then .ok va else t) (some (0#64, va)) := by
-  subst hb; exact .leaf (fun _ => true) _ _
-
-/-- The final checks of `translateStage3` on one byte are the PMP check alone: one byte never crosses a page. -/
-private theorem gate_iff {allow : BitVec 64 → Bool} {gate : BitVec 64 → TransResult} {ok : BitVec 64 → Bool}
-    {t : TransResult} {o : Option (BitVec 64 × BitVec 64)} (pa : BitVec 64) :
-    WalkRel ok t o → (∀ p, gate p = if allow p then .ok p else .accessFault) →
-    ((match t with
-      | .ok p => gate p
-      | .pageFault => .pageFault
-      | .accessFault => .accessFault
-      | .misaligned => .misaligned) = .ok pa ↔
-    (match o with
-      | none => none
-      | some (pte, p) => if ok pte && allow p then some p else none) = some pa) := by
-  intro hW hG
-  cases o with
-  | none => cases t with
-    | ok p => obtain ⟨_, h, _⟩ := (hW p).mp rfl; cases h
-    | _ => exact ⟨nofun, nofun⟩
-  | some r =>
-    obtain ⟨pte, p⟩ := r
-    cases hk : ok pte
-    · cases t with
-      | ok q => obtain ⟨_, h1, h2⟩ := (hW q).mp rfl; cases h1; rw [hk] at h2; cases h2
-      | _ => simp only [hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte, reduceCtorEq]
-    · rw [(hW p).mpr ⟨pte, rfl, hk⟩]
-      simp only [hG, hk, Bool.true_and]
-      cases allow p <;> simp only [Bool.false_eq_true, ↓reduceIte, reduceCtorEq, TransResult.ok.injEq, Option.some.injEq]
-
 /-- **The strict translation is the translation of the model that is tested against Sail.** For the same memory, `satp`,
     privilege, `mstatus` and PMP entries 0 to 3, and with entries 4 to 7 off, `translateStage3` accepts the byte at `va`
-    exactly if the strict translation does, with the same physical address. -/
+    exactly if the strict translation does, with the same physical address. Both now call the single shared walker
+    `sv39WalkCore`. -/
 theorem translateStage3_ok_iff_translateSv39Hw {s : SecureState} {st : Stage3State} (hS : SameMmu s st)
     (hOff : PmpHiOff st.pmpcfg0) (va pa : BitVec 64) (acc : MemAccess) :
     translateStage3 st va 1 acc = .ok pa ↔ translateSv39Hw s va acc = some pa := by
   have hNoCross : crossesPageSv39 st va 1 = false := by
     unfold crossesPageSv39; rw [decide_eq_false (by omega), Bool.and_false]
   have hAllow : ∀ p m, pmpAllow8Range st st.privMode p 1 m = pmpAllow s p m := pmpAllow8_same hS hOff
-  have hGate : ∀ p, (if crossesPageSv39 st va 1 then
-        if pmpAllow8 st st.privMode p (accessToPmpMask acc) then TransResult.misaligned else .accessFault
-      else if pmpAllow8Range st st.privMode p 1 (accessToPmpMask acc) then .ok p else .accessFault) =
-      if pmpAllow s p (accessToPmpMask acc) then .ok p else .accessFault := fun p => by
-    rw [hNoCross, hAllow]; rfl
+  have hGate : ∀ p, pmpGate st va p 1 acc = if pmpAllow s p (accessToPmpMask acc) then .ok p else .accessFault :=
+    fun p => by unfold pmpGate; rw [hNoCross, hAllow]; rfl
   unfold translateStage3 translateSv39Hw
   cases hB : (s.privMode == PRIV_M || satpMode s.satp == SATP_MODE_BARE)
   · have hNotM : s.privMode ≠ PRIV_M := fun h => by rw [h] at hB; cases hB
     have hB' : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = false := by
       rw [← hS.privMode, ← hS.satp]; exact hB
-    have hPte := pteRead_same hS hOff hNotM
-    cases hMode : (satpMode s.satp == SATP_MODE_SV39)
-    · refine gate_iff (o := none) (ok := fun _ => true) pa ?_ hGate
-      refine WalkRel.skip hB' (WalkRel.fault_ite ?_)
-      rw [← hS.satp, bne, hMode]; rfl
-    · refine gate_iff (ok := fun pte => pteAllowsHw s.privMode s.mstatus pte acc) pa ?_ hGate
-      unfold sv39Lookup
-      rw [hS.mem, hS.satp, hS.privMode, hS.mstatus]
-      refine WalkRel.skip hB' (WalkRel.skip (by rw [bne, ← hS.satp, hMode]; rfl) ?_)
-      refine WalkRel.ite (by rw [bne, ← hS.satp, hMode]; exact (Bool.or_false _).symm) (.fault nofun) ?_
-      refine WalkRel.ite (by rw [hPte]) (.fault nofun) ?_
-      refine WalkRel.ite rfl (.fault nofun) ?_
-      refine WalkRel.ite rfl (WalkRel.ite rfl (.fault nofun) (.leaf _ _ _)) ?_
-      refine WalkRel.ite (by rw [hPte]) (.fault nofun) ?_
-      refine WalkRel.ite rfl (.fault nofun) ?_
-      refine WalkRel.ite rfl (WalkRel.ite rfl (.fault nofun) (.leaf _ _ _)) ?_
-      refine WalkRel.ite (by rw [hPte]) (.fault nofun) ?_
-      exact WalkRel.ite rfl (.fault nofun) (.leaf _ _ _)
-  · refine gate_iff (o := some (0#64, va)) (ok := fun _ => true) pa ?_ hGate
-    exact WalkRel.bare (by rw [← hS.privMode, ← hS.satp]; exact hB)
+    have hWalk : sv39WalkStage3 st va acc =
+        sv39WalkCore s.mem s.satp va (fun a => pmpAllowRange s a 8 PMP_R && inDramRange a 8)
+          (fun pte => pteAllowsHw s.privMode s.mstatus pte acc) := by
+      unfold sv39WalkStage3
+      refine sv39WalkCore_congr hS.satp.symm
+        (fun a => by rw [pteRead_same hS hOff hNotM])
+        (fun a _ => by rw [hS.mem])
+        (fun pte => by rw [hS.privMode, hS.mstatus])
+    rw [hB', hWalk]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases sv39WalkCore s.mem s.satp va (fun a => pmpAllowRange s a 8 PMP_R && inDramRange a 8)
+        (fun pte => pteAllowsHw s.privMode s.mstatus pte acc) with
+    | pageFault => exact ⟨nofun, nofun⟩
+    | accessFault => exact ⟨nofun, nofun⟩
+    | ok _ p _ =>
+      dsimp only
+      rw [hGate]
+      cases pmpAllow s p (accessToPmpMask acc) <;>
+        simp only [Bool.false_eq_true, ↓reduceIte, reduceCtorEq, TransResult.ok.injEq, Option.some.injEq]
+  · have hB' : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = true := by
+      rw [← hS.privMode, ← hS.satp]; exact hB
+    rw [hB', hGate]
+    simp only [↓reduceIte]
+    cases pmpAllow s va (accessToPmpMask acc) <;>
+      simp only [Bool.false_eq_true, ↓reduceIte, reduceCtorEq, TransResult.ok.injEq, Option.some.injEq]
 
 /-- Each byte of an access that `translateStage3` accepts is accepted by the strict translation. -/
 theorem translateStage3_ok_to_translateSv39Hw {s : SecureState} {st : Stage3State} (hS : SameMmu s st)

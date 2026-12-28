@@ -166,77 +166,101 @@ def pteAllowsAccess (priv : BitVec 2) (mstatusSum : Bool) (pte : BitVec 64) (acc
         false
     permOk && privOk
 
-/-- Access-independent 3-level Sv39 page-table lookup:
-    validates canonical VA and `satp.MODE = Sv39`, walks L2 (1 GB gigapage), L1 (2 MB megapage),
-    and L0 (4 KB page), enforcing `pmpAllowRange st pteAddr 8 PMP_R && inDramRange pteAddr 8`
-    before EVERY 8-byte PTE read (`readU64 st.mem pteAddr`), rejecting invalid/reserved PTEs and
-    misaligned superpages, and returning `some (leafPte, pa)`. -/
-def sv39Lookup (st : SecureState) (va : BitVec 64) : Option (BitVec 64 × BitVec 64) :=
-  if !isCanonicalSv39 va || satpMode st.satp != SATP_MODE_SV39 then
-    none
+/-- Outcome of the shared 3-level Sv39 page-table walk (`sv39WalkCore`) before the final
+    physical-address PMP check. Distinguishes page faults (non-canonical VA, invalid/reserved/
+    misaligned PTE, non-leaf at L0, or `leafAllows` refusal) from access faults (unsupported
+    `satp.MODE` or PMP/DRAM refusal on an implicit 8-byte PTE fetch). -/
+inductive Sv39WalkResult where
+  | ok (pte : BitVec 64) (pa : BitVec 64) (level : Nat)
+  | pageFault
+  | accessFault
+  deriving DecidableEq, Repr
+
+/-- Reconstruct the translated physical address from leaf `pte`, virtual address `va`, and page
+    `level` (`0` = 4 KiB, `1` = 2 MiB megapage, `2` = 1 GiB gigapage). Shared by `sv39WalkCore`
+    and the hardware TLB hit path so both compute the exact same physical address. -/
+def leafPaOfLevel (pte va : BitVec 64) : Nat → BitVec 64
+  | 0 => (((ptePpn pte).zeroExtend 64 <<< 12) &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)
+  | 1 => (((ptePpn pte).zeroExtend 64 <<< 12) &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64)
+  | _ => (((ptePpn pte).zeroExtend 64 <<< 12) &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64)
+
+/-- Single shared parameterized 3-level Sv39 page-table walker (RISC-V Priv Spec v1.12 §4.4):
+    - `mem`, `satp`, `va`: memory image, root `satp`, and virtual address to translate.
+    - `canReadPte`: 8-byte implicit PTE fetch permission check (PMP + DRAM bounds).
+    - `leafAllows`: leaf PTE permission/access policy (e.g. `pteAllowsAccess`, `Stage3Isa.pteAllowsHw`,
+      or `fun _ => true` for access-independent lookup).
+    Walks L2 (1 GiB gigapage, `level = 2`), L1 (2 MiB megapage, `level = 1`), and L0 (4 KiB page,
+    `level = 0`), checking `satp.MODE = Sv39`, canonical VA sign-extension, `canReadPte` before
+    every `readU64`, `pteValid`, `pteReserved`, superpage PPN alignment, and `leafAllows`. -/
+def sv39WalkCore (mem : BitVec 64 → BitVec 8) (satp va : BitVec 64)
+    (canReadPte : BitVec 64 → Bool) (leafAllows : BitVec 64 → Bool) : Sv39WalkResult :=
+  if satpMode satp != SATP_MODE_SV39 then
+    .accessFault
+  else if !isCanonicalSv39 va then
+    .pageFault
   else
     -- Level 2: 1 GB gigapage (PPN[1:0] = bits [17:0] must be 0) or pointer to Level 1
-    let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
+    let l2Base   : BitVec 64 := (satpPpn satp).zeroExtend 64 <<< 12
     let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
     let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
-    if !(pmpAllowRange st pteAddr2 8 PMP_R && inDramRange pteAddr2 8) then
-      none
+    if !canReadPte pteAddr2 then
+      .accessFault
     else
-      let pte2 := readU64 st.mem pteAddr2
+      let pte2 := readU64 mem pteAddr2
       if !pteValid pte2 || pteReserved pte2 then
-        none
+        .pageFault
       else if pteIsLeaf pte2 then
-        if (ptePpn pte2).extractLsb' 0 18 != 0#18 then
-          none
+        if (ptePpn pte2).extractLsb' 0 18 != 0#18 || !leafAllows pte2 then
+          .pageFault
         else
-          let ppn64 : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
-          let pa    : BitVec 64 := (ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64)
-          some (pte2, pa)
+          .ok pte2 (leafPaOfLevel pte2 va 2) 2
       else
         -- Level 1: 2 MB megapage (PPN[0] = bits [8:0] must be 0) or pointer to Level 0
         let l1Base   : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
         let vpn1     : BitVec 64 := (va.extractLsb' 21 9).zeroExtend 64
         let pteAddr1 : BitVec 64 := l1Base + (vpn1 <<< 3)
-        if !(pmpAllowRange st pteAddr1 8 PMP_R && inDramRange pteAddr1 8) then
-          none
+        if !canReadPte pteAddr1 then
+          .accessFault
         else
-          let pte1 := readU64 st.mem pteAddr1
+          let pte1 := readU64 mem pteAddr1
           if !pteValid pte1 || pteReserved pte1 then
-            none
+            .pageFault
           else if pteIsLeaf pte1 then
-            if (ptePpn pte1).extractLsb' 0 9 != 0#9 then
-              none
+            if (ptePpn pte1).extractLsb' 0 9 != 0#9 || !leafAllows pte1 then
+              .pageFault
             else
-              let ppn64 : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
-              let pa    : BitVec 64 := (ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64)
-              some (pte1, pa)
+              .ok pte1 (leafPaOfLevel pte1 va 1) 1
           else
             -- Level 0: 4 KB leaf page (non-leaf at L0 is a page fault)
             let l0Base   : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
             let vpn0     : BitVec 64 := (va.extractLsb' 12 9).zeroExtend 64
             let pteAddr0 : BitVec 64 := l0Base + (vpn0 <<< 3)
-            if !(pmpAllowRange st pteAddr0 8 PMP_R && inDramRange pteAddr0 8) then
-              none
+            if !canReadPte pteAddr0 then
+              .accessFault
             else
-              let pte0 := readU64 st.mem pteAddr0
-              if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 then
-                none
+              let pte0 := readU64 mem pteAddr0
+              if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 || !leafAllows pte0 then
+                .pageFault
               else
-                let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
-                let pa    : BitVec 64 := (ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)
-                some (pte0, pa)
+                .ok pte0 (leafPaOfLevel pte0 va 0) 0
 
-/-- Full 3-level Sv39 virtual-to-physical translation with leaf permission checking
-    (`pteAllowsAccess`) and mandatory hardware PMP defense-in-depth (`pmpAllow`). -/
+/-- Access-independent 3-level Sv39 page-table lookup on `SecureState` (4-entry PMP), instantiating
+    the shared walker `sv39WalkCore` with `leafAllows := fun _ => true`. -/
+def sv39Lookup (st : SecureState) (va : BitVec 64) : Option (BitVec 64 × BitVec 64) :=
+  match sv39WalkCore st.mem st.satp va
+      (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8) (fun _ => true) with
+  | .ok pte pa _ => some (pte, pa)
+  | _ => none
+
+/-- Full 3-level Sv39 virtual-to-physical translation on `SecureState` instantiating the shared
+    walker `sv39WalkCore` with leaf policy `pteAllowsAccess` and final hardware PMP gate. -/
 def sv39Walk (st : SecureState) (mstatusSum : Bool) (va : BitVec 64) (acc : MemAccess) :
     Option (BitVec 64) :=
-  match sv39Lookup st va with
-  | none => none
-  | some (pte, pa) =>
-    if pteAllowsAccess st.privMode mstatusSum pte acc && pmpAllow st pa (accessToPmpMask acc) then
-      some pa
-    else
-      none
+  match sv39WalkCore st.mem st.satp va
+      (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8)
+      (fun pte => pteAllowsAccess st.privMode mstatusSum pte acc) with
+  | .ok _ pa _ => if pmpAllow st pa (accessToPmpMask acc) then some pa else none
+  | _ => none
 
 /-- Unified RV64 address translation:
     - In M-mode or `satp.MODE = Bare (0)`, identity-maps `va` subject to `pmpAllow`.
@@ -436,6 +460,312 @@ theorem pmpAllow_stage2b_nonm_read (st : SecureState) (a : BitVec 64)
   rw [pmpAllowRaw_eq_umode_of_ne_privM _ _ _ _ _ _ _ _ hNotM, hcfg, ha0, ha1, ha2, ha3]
   exact stage2b_pmp_umode_read_iff a
 
+/-! ### Section 4B: Generic Theorems for the Unified Parameterized Walker (`sv39WalkCore`) -/
+
+/-- Decoupling the leaf policy from the 3-level walk: `sv39WalkCore` with policy `leafAllows`
+    returns `.ok pte pa lvl` iff the policy-free walk (`fun _ => true`) returns `.ok pte pa lvl`
+    and `leafAllows pte = true`. -/
+theorem sv39WalkCore_leafAllows_iff (mem : BitVec 64 → BitVec 8) (satp va : BitVec 64)
+    (canReadPte leafAllows : BitVec 64 → Bool) (pte pa : BitVec 64) (lvl : Nat) :
+    sv39WalkCore mem satp va canReadPte leafAllows = .ok pte pa lvl ↔
+      sv39WalkCore mem satp va canReadPte (fun _ => true) = .ok pte pa lvl ∧ leafAllows pte = true := by
+  unfold sv39WalkCore
+  by_cases hMode : (satpMode satp != SATP_MODE_SV39) = true
+  · simp [hMode]
+  simp only [hMode, Bool.false_eq_true, ↓reduceIte]
+  by_cases hCan : (!isCanonicalSv39 va) = true
+  · simp [hCan]
+  simp only [hCan, Bool.false_eq_true, ↓reduceIte]
+  generalize ((satpPpn satp).zeroExtend 64 <<< 12) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3) = a2
+  cases canReadPte a2 <;> simp only [Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte, reduceCtorEq, false_and]
+  generalize readU64 mem a2 = p2
+  cases (!pteValid p2 || pteReserved p2) <;> simp only [Bool.false_eq_true, ↓reduceIte, reduceCtorEq, false_and]
+  cases pteIsLeaf p2
+  case true =>
+    cases ((ptePpn p2).extractLsb' 0 18 != 0#18)
+    case true =>
+      simp only [Bool.true_or, ↓reduceIte, reduceCtorEq, false_and]
+    case false =>
+      cases hL : leafAllows p2 <;>
+        simp only [Bool.not_false, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+                   reduceCtorEq, Sv39WalkResult.ok.injEq, false_iff, not_and]
+      · intro ⟨h1, _, _⟩; subst h1; simp [hL]
+      · exact ⟨fun ⟨h1, h2, h3⟩ => ⟨⟨h1, h2, h3⟩, by subst h1; exact hL⟩, fun ⟨h, _⟩ => h⟩
+  case false =>
+    generalize ((ptePpn p2).zeroExtend 64 <<< 12) + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3) = a1
+    cases canReadPte a1 <;> simp only [Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte, reduceCtorEq, false_and]
+    generalize readU64 mem a1 = p1
+    cases (!pteValid p1 || pteReserved p1) <;> simp only [Bool.false_eq_true, ↓reduceIte, reduceCtorEq, false_and]
+    cases pteIsLeaf p1
+    case true =>
+      cases ((ptePpn p1).extractLsb' 0 9 != 0#9)
+      case true =>
+        simp only [Bool.true_or, ↓reduceIte, reduceCtorEq, false_and]
+      case false =>
+        cases hL : leafAllows p1 <;>
+          simp only [Bool.not_false, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+                     reduceCtorEq, Sv39WalkResult.ok.injEq, false_iff, not_and]
+        · intro ⟨h1, _, _⟩; subst h1; simp [hL]
+        · exact ⟨fun ⟨h1, h2, h3⟩ => ⟨⟨h1, h2, h3⟩, by subst h1; exact hL⟩, fun ⟨h, _⟩ => h⟩
+    case false =>
+      generalize ((ptePpn p1).zeroExtend 64 <<< 12) + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3) = a0
+      cases canReadPte a0 <;> simp only [Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte, reduceCtorEq, false_and]
+      generalize readU64 mem a0 = p0
+      cases (!pteValid p0 || pteReserved p0 || !pteIsLeaf p0)
+      case true =>
+        simp only [Bool.true_or, ↓reduceIte, reduceCtorEq, false_and]
+      case false =>
+        cases hL : leafAllows p0 <;>
+          simp only [Bool.not_false, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+                     reduceCtorEq, Sv39WalkResult.ok.injEq, false_iff, not_and]
+        · intro ⟨h1, _, _⟩; subst h1; simp [hL]
+        · exact ⟨fun ⟨h1, h2, h3⟩ => ⟨⟨h1, h2, h3⟩, by subst h1; exact hL⟩, fun ⟨h, _⟩ => h⟩
+
+/-- Extensional congruence for `sv39WalkCore`: if two machines have the same `satp`, the same
+    `canReadPte` predicate, the same `leafAllows` policy, and identical 64-bit words at every
+    address where `canReadPte` holds, their walks return the exact same `Sv39WalkResult`. -/
+theorem sv39WalkCore_congr {mem1 mem2 : BitVec 64 → BitVec 8} {satp1 satp2 va : BitVec 64}
+    {canRead1 canRead2 leaf1 leaf2 : BitVec 64 → Bool}
+    (hSatp : satp1 = satp2)
+    (hCan : ∀ a, canRead1 a = canRead2 a)
+    (hMem : ∀ a, canRead1 a = true → readU64 mem1 a = readU64 mem2 a)
+    (hLeaf : ∀ pte, leaf1 pte = leaf2 pte) :
+    sv39WalkCore mem1 satp1 va canRead1 leaf1 = sv39WalkCore mem2 satp2 va canRead2 leaf2 := by
+  subst hSatp
+  unfold sv39WalkCore
+  by_cases hMode : (satpMode satp1 != SATP_MODE_SV39) = true
+  · simp [hMode]
+  simp only [hMode, Bool.false_eq_true, ↓reduceIte]
+  by_cases hCanVa : (!isCanonicalSv39 va) = true
+  · simp [hCanVa]
+  simp only [hCanVa, Bool.false_eq_true, ↓reduceIte]
+  generalize ((satpPpn satp1).zeroExtend 64 <<< 12) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3) = a2
+  rw [← hCan a2]
+  cases hr2 : canRead1 a2
+  · rfl
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hMem a2 hr2]
+  generalize readU64 mem2 a2 = p2
+  cases (!pteValid p2 || pteReserved p2)
+  case true => rfl
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  cases pteIsLeaf p2
+  case true => simp only [↓reduceIte, hLeaf p2]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  generalize ((ptePpn p2).zeroExtend 64 <<< 12) + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3) = a1
+  rw [← hCan a1]
+  cases hr1 : canRead1 a1
+  · rfl
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hMem a1 hr1]
+  generalize readU64 mem2 a1 = p1
+  cases (!pteValid p1 || pteReserved p1)
+  case true => rfl
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  cases pteIsLeaf p1
+  case true => simp only [↓reduceIte, hLeaf p1]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  generalize ((ptePpn p1).zeroExtend 64 <<< 12) + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3) = a0
+  rw [← hCan a0]
+  cases hr0 : canRead1 a0
+  · rfl
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hMem a0 hr0, hLeaf]
+
+/-- Every successful `sv39WalkCore` requires `satp.MODE = Sv39` and canonical `va`, returns
+    `level ∈ {0, 1, 2}`, and produces `pa = leafPaOfLevel pte va level` with `leafAllows pte = true`. -/
+theorem sv39WalkCore_ok_spec {mem : BitVec 64 → BitVec 8} {satp va pte pa : BitVec 64}
+    {canReadPte leafAllows : BitVec 64 → Bool} {lvl : Nat}
+    (h : sv39WalkCore mem satp va canReadPte leafAllows = .ok pte pa lvl) :
+    satpMode satp = SATP_MODE_SV39 ∧
+    isCanonicalSv39 va = true ∧
+    leafAllows pte = true ∧
+    (lvl = 0 ∨ lvl = 1 ∨ lvl = 2) ∧
+    pa = leafPaOfLevel pte va lvl := by
+  unfold sv39WalkCore at h
+  split at h; · cases h
+  rename_i hMode
+  have hSv : satpMode satp = SATP_MODE_SV39 := by
+    cases hm : (satpMode satp != SATP_MODE_SV39)
+    · exact bne_eq_false_iff_eq.mp hm
+    · exact absurd hm hMode
+  split at h; · cases h
+  rename_i hCan
+  have hCanT : isCanonicalSv39 va = true := by
+    cases hc : isCanonicalSv39 va
+    · simp [hc] at hCan
+    · rfl
+  dsimp only at h
+  split at h; · cases h
+  split at h; · cases h
+  split at h
+  · split at h; · cases h
+    rename_i hLeaf2
+    have hL : leafAllows pte = true := by
+      injection h with hPte _ _
+      rw [← hPte]
+      have hOr := (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr hLeaf2)).2
+      cases hB : leafAllows _ <;> simp [hB] at hOr ⊢
+    cases h
+    exact ⟨hSv, hCanT, hL, .inr (.inr rfl), rfl⟩
+  · split at h; · cases h
+    split at h; · cases h
+    split at h
+    · split at h; · cases h
+      rename_i hLeaf1
+      have hL : leafAllows pte = true := by
+        injection h with hPte _ _
+        rw [← hPte]
+        have hOr := (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr hLeaf1)).2
+        cases hB : leafAllows _ <;> simp [hB] at hOr ⊢
+      cases h
+      exact ⟨hSv, hCanT, hL, .inr (.inl rfl), rfl⟩
+    · split at h; · cases h
+      split at h; · cases h
+      rename_i hLeaf0
+      have hL : leafAllows pte = true := by
+        injection h with hPte _ _
+        rw [← hPte]
+        have hOr := (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr hLeaf0)).2
+        cases hB : leafAllows _ <;> simp [hB] at hOr ⊢
+      cases h
+      exact ⟨hSv, hCanT, hL, .inl rfl, rfl⟩
+
+/-- Pure kernel-checked bit-vector identity: clearing low `k` bits equals `(x.toNat / 2^k) * 2^k`. -/
+private theorem bv64_and_not_mask_toNat_mmu (x : BitVec 64) (k : Nat) (_hk : k ≤ 64) :
+    (x &&& ~~~(BitVec.ofNat 64 (2 ^ k - 1))).toNat = (x.toNat / 2 ^ k) * 2 ^ k := by
+  have hEq : (x &&& ~~~(BitVec.ofNat 64 (2 ^ k - 1))) = (x >>> k) <<< k := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_shiftLeft,
+               BitVec.getLsbD_ushiftRight, hi]
+    by_cases hlt : i < k
+    · have hbit : (BitVec.ofNat 64 (2 ^ k - 1)).getLsbD i = true := by
+        rw [BitVec.getLsbD_ofNat]
+        simp only [hi, decide_true, Bool.true_and]
+        rw [Nat.testBit_two_pow_sub_one]
+        exact decide_eq_true hlt
+      have hge : ¬ (k ≤ i) := by omega
+      simp [hbit, hge]
+    · have hge : k ≤ i := by omega
+      have hbit : (BitVec.ofNat 64 (2 ^ k - 1)).getLsbD i = false := by
+        rw [BitVec.getLsbD_ofNat]
+        simp only [hi, decide_true, Bool.true_and]
+        have hpow : 2 ^ k ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
+        have hpos : 0 < 2 ^ k := Nat.pow_pos (by omega)
+        exact Nat.testBit_lt_two_pow (by omega)
+      simp [hbit, hge]
+  rw [hEq]
+  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight,
+             Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]
+  have hlt : x.toNat < 2 ^ 64 := x.isLt
+  have hpos : 0 < 2 ^ k := Nat.pow_pos (by omega)
+  have hmul : x.toNat / 2 ^ k * 2 ^ k ≤ x.toNat := Nat.div_mul_le_self x.toNat (2 ^ k)
+  rw [Nat.mod_eq_of_lt (by omega)]
+
+private theorem bv64_page_offset_or_mmu (p v : BitVec 64) (n : Nat) (hn : n ≤ 64) :
+    ((p &&& ~~~(BitVec.ofNat 64 (2 ^ n - 1))) ||| (v &&& BitVec.ofNat 64 (2 ^ n - 1))).toNat =
+      2 ^ n * (p.toNat / 2 ^ n) + v.toNat % 2 ^ n := by
+  have hpos : 0 < 2 ^ n := Nat.pow_pos (by omega)
+  have hle : 2 ^ n ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hn
+  rw [BitVec.toNat_or, bv64_and_not_mask_toNat_mmu p n hn, BitVec.toNat_and, BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt (by omega : 2 ^ n - 1 < 2 ^ 64), Nat.and_two_pow_sub_one_eq_mod,
+      Nat.mul_comm (p.toNat / 2 ^ n), Nat.two_pow_add_eq_or_of_lt (Nat.mod_lt _ hpos)]
+
+/-- Within one 4 KiB page (`va % 4096 + k < 4096`), `leafPaOfLevel` shifts by `k` bytes. -/
+theorem leafPaOfLevel_add (pte va : BitVec 64) (lvl k : Nat) (hk : va.toNat % 4096 + k < 4096) :
+    leafPaOfLevel pte (va + BitVec.ofNat 64 k) lvl = leafPaOfLevel pte va lvl + BitVec.ofNat 64 k := by
+  have hLt := va.isLt
+  have hNat : (va + BitVec.ofNat 64 k).toNat = va.toNat + k := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hOff : ∀ p : BitVec 64, ∀ n, n = 12 ∨ n = 21 ∨ n = 30 →
+      ((p &&& ~~~(BitVec.ofNat 64 (2 ^ n - 1))) |||
+        ((va + BitVec.ofNat 64 k) &&& BitVec.ofNat 64 (2 ^ n - 1))) =
+      ((p &&& ~~~(BitVec.ofNat 64 (2 ^ n - 1))) ||| (va &&& BitVec.ofNat 64 (2 ^ n - 1))) +
+        BitVec.ofNat 64 k := by
+    intro p n hn
+    have hp := p.isLt
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_add, bv64_page_offset_or_mmu p _ n (by omega), bv64_page_offset_or_mmu p va n (by omega),
+        hNat, BitVec.toNat_ofNat]
+    rcases hn with rfl | rfl | rfl <;> omega
+  match lvl with
+  | 0 => exact hOff _ 12 (.inl rfl)
+  | 1 => exact hOff _ 21 (.inr (.inl rfl))
+  | _ + 2 => exact hOff _ 30 (.inr (.inr rfl))
+
+/-- Within one 4 KiB page (`va % 4096 + k < 4096`), `sv39WalkCore` maps `va + k` to the exact same
+    leaf PTE and level at `pa + k`. -/
+theorem sv39WalkCore_add (mem : BitVec 64 → BitVec 8) (satp va pte pa : BitVec 64)
+    (canReadPte leafAllows : BitVec 64 → Bool) (lvl k : Nat)
+    (hk : va.toNat % 4096 + k < 4096)
+    (hOk : sv39WalkCore mem satp va canReadPte leafAllows = .ok pte pa lvl) :
+    sv39WalkCore mem satp (va + BitVec.ofNat 64 k) canReadPte leafAllows =
+      .ok pte (pa + BitVec.ofNat 64 k) lvl := by
+  have hLt := va.isLt
+  have hNat : (va + BitVec.ofNat 64 k).toNat = va.toNat + k := by
+    simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hHigh : ∀ s w, 12 ≤ s →
+      (va + BitVec.ofNat 64 k).extractLsb' s w = va.extractLsb' s w := by
+    intro s w hs
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.extractLsb'_toNat, BitVec.extractLsb'_toNat, hNat, Nat.shiftRight_eq_div_pow,
+        Nat.shiftRight_eq_div_pow, show 2 ^ s = 2 ^ 12 * 2 ^ (s - 12) by
+          rw [← Nat.pow_add]; congr 1; omega,
+        ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul,
+        show (va.toNat + k) / 2 ^ 12 = va.toNat / 2 ^ 12 by omega]
+  have hBit : (va + BitVec.ofNat 64 k).getLsbD 38 = va.getLsbD 38 := by
+    have h := congrArg (fun x : BitVec 1 => x.getLsbD 0) (hHigh 38 1 (by omega))
+    simpa only [BitVec.getLsbD_extractLsb', Nat.zero_lt_one, decide_true, Bool.true_and,
+                Nat.add_zero] using h
+  have hCan : isCanonicalSv39 (va + BitVec.ofNat 64 k) = isCanonicalSv39 va := by
+    unfold isCanonicalSv39; rw [hBit, hHigh 39 25 (by omega)]
+  unfold sv39WalkCore at hOk ⊢
+  rw [hCan]
+  simp only [hHigh 30 9 (by omega), hHigh 21 9 (by omega), hHigh 12 9 (by omega),
+             leafPaOfLevel_add _ va _ k hk]
+  revert hOk
+  have hIte : ∀ (c : Prop) [Decidable c] (x y x' y' : Sv39WalkResult),
+      (x = .ok pte pa lvl → x' = .ok pte (pa + BitVec.ofNat 64 k) lvl) →
+      (y = .ok pte pa lvl → y' = .ok pte (pa + BitVec.ofNat 64 k) lvl) →
+      (if c then x else y) = .ok pte pa lvl →
+      (if c then x' else y') = .ok pte (pa + BitVec.ofNat 64 k) lvl := by
+    intro c _ x y x' y' h1 h2 h
+    by_cases hc : c <;> simp only [hc, ↓reduceIte] at h ⊢
+    · exact h1 h
+    · exact h2 h
+  repeat' apply hIte
+  all_goals (intro h; cases h <;> rfl)
+
+/-- A successful `sv39WalkCore` has encountered no PTE with reserved bits at any walked level. -/
+theorem sv39WalkCore_ok_not_reserved (mem : BitVec 64 → BitVec 8) (satp va pte pa : BitVec 64)
+    (canReadPte leafAllows : BitVec 64 → Bool) (lvl : Nat)
+    (h : sv39WalkCore mem satp va canReadPte leafAllows = .ok pte pa lvl) :
+    let pte2 := readU64 mem (((satpPpn satp).zeroExtend 64 <<< 12) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3))
+    let pte1 := readU64 mem (((ptePpn pte2).zeroExtend 64 <<< 12) + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3))
+    let pte0 := readU64 mem (((ptePpn pte1).zeroExtend 64 <<< 12) + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3))
+    pteReserved pte2 = false ∧
+    (pteIsLeaf pte2 = false → pteReserved pte1 = false ∧ (pteIsLeaf pte1 = false → pteReserved pte0 = false)) := by
+  unfold sv39WalkCore at h
+  split at h; · cases h
+  split at h; · cases h
+  dsimp only at h
+  split at h; · cases h
+  split at h; · cases h
+  rename_i h2
+  have hr2 : pteReserved (readU64 mem (((satpPpn satp).zeroExtend 64 <<< 12) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3))) = false :=
+    (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h2)).2
+  refine ⟨hr2, fun hl2 => ?_⟩
+  simp only [hl2, Bool.false_eq_true, ↓reduceIte] at h
+  split at h; · cases h
+  split at h; · cases h
+  rename_i h1
+  have hr1 : pteReserved (readU64 mem (((ptePpn (readU64 mem (((satpPpn satp).zeroExtend 64 <<< 12) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3)))).zeroExtend 64 <<< 12) + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3))) = false :=
+    (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h1)).2
+  refine ⟨hr1, fun hl1 => ?_⟩
+  simp only [hl1, Bool.false_eq_true, ↓reduceIte] at h
+  split at h; · cases h
+  split at h; · cases h
+  rename_i h0
+  exact (Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h0)).1).1).2
+
 /-! ### Section 5: Core Universal Sv39 Security & Permission Theorems -/
 
 /-- Non-canonical virtual address rejection: any VA violating Sv39 sign-extension (`bits [63:39] = bit 38`)
@@ -443,8 +773,8 @@ theorem pmpAllow_stage2b_nonm_read (st : SecureState) (a : BitVec 64)
 theorem sv39_noncanonical_va_faults (st : SecureState) (sum : Bool) (va : BitVec 64) (acc : MemAccess)
     (hNonCan : isCanonicalSv39 va = false) :
     sv39Walk st sum va acc = none := by
-  unfold sv39Walk sv39Lookup
-  simp [hNonCan]
+  unfold sv39Walk sv39WalkCore
+  by_cases hMode : (satpMode st.satp != SATP_MODE_SV39) = true <;> simp [hMode, hNonCan]
 
 /-- Theorem 1 (`sv39_reserved_rw_faults`): Reserved RISC-V PTE encoding (`R = 0 ∧ W = 1`)
     unconditionally faults under `pteAllowsAccess` for ANY privilege mode, `SUM`, and access type. -/
@@ -487,17 +817,21 @@ theorem sv39Walk_spec (st : SecureState) (sum : Bool) (va pa : BitVec 64) (acc :
            pteAllowsAccess st.privMode sum pte acc = true ∧
            pmpAllow st pa (accessToPmpMask acc) = true := by
   unfold sv39Walk at h
-  cases hL : sv39Lookup st va with
-  | none => rw [hL] at h; cases h
-  | some res =>
-    rcases res with ⟨pte, pa'⟩
-    rw [hL] at h
+  cases hW : sv39WalkCore st.mem st.satp va
+      (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8)
+      (fun pte => pteAllowsAccess st.privMode sum pte acc) with
+  | pageFault => rw [hW] at h; cases h
+  | accessFault => rw [hW] at h; cases h
+  | ok pte pa' lvl =>
+    rw [hW] at h
     dsimp only at h
     split at h
-    · rename_i hok
+    · rename_i hPmp
       cases h
-      have hBoth := (Bool.and_eq_true _ _).mp hok
-      exact ⟨pte, rfl, hBoth.1, hBoth.2⟩
+      have hDec := (sv39WalkCore_leafAllows_iff st.mem st.satp va
+        (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8)
+        (fun pte => pteAllowsAccess st.privMode sum pte acc) pte pa lvl).mp hW
+      exact ⟨pte, by unfold sv39Lookup; rw [hDec.1], hDec.2, hPmp⟩
     · cases h
 
 /-- Helper: every successful `translateSv39` (Bare, M-mode, OR Sv39) unconditionally enforces
@@ -529,10 +863,6 @@ theorem translateSv39_eq_sv39Walk (st : SecureState) (sum : Bool) (va : BitVec 6
 def sv39PageTableWxSafe (st : SecureState) : Prop :=
   ∀ va pte pa, sv39Lookup st va = some (pte, pa) → pteWxSafe pte = true
 
-private theorem not_not_and_eq_true {a b : Bool} (h : ¬ (!(a && b)) = true) :
-    a = true ∧ b = true := by
-  cases a <;> cases b <;> simp at h ⊢
-
 private theorem pteAddr_aligned8 (ppn : BitVec 44) (vpn : BitVec 9) :
     (((ppn.zeroExtend 64 <<< 12) + (vpn.zeroExtend 64 <<< 3)) &&& 7#64) = 0#64 := by
   have hMod : (((ppn.zeroExtend 64 <<< 12) + (vpn.zeroExtend 64 <<< 3)).toNat) % 8 = 0 := by
@@ -556,6 +886,39 @@ private theorem pteAddr_aligned8 (ppn : BitVec 44) (vpn : BitVec 9) :
       exact Nat.testBit_lt_two_pow (by change 7 < 2 ^ i; omega)
     simp [hmask]
 
+/-- Every leaf PTE returned by `sv39WalkCore` was fetched from an 8-byte-aligned address
+    authorized by `canReadPte`. -/
+theorem sv39WalkCore_leaf_from_aligned_pte (mem : BitVec 64 → BitVec 8) (satp va pte pa : BitVec 64)
+    (canReadPte leafAllows : BitVec 64 → Bool) (lvl : Nat)
+    (h : sv39WalkCore mem satp va canReadPte leafAllows = .ok pte pa lvl) :
+    ∃ pteAddr, canReadPte pteAddr = true ∧
+               (pteAddr &&& 7#64) = 0#64 ∧
+               pte = readU64 mem pteAddr := by
+  have hNotFalse : ∀ {b : Bool}, ¬(!b = true) → b = true := fun {b} h => by cases b <;> simp at h ⊢
+  unfold sv39WalkCore at h
+  split at h; · cases h
+  split at h; · cases h
+  dsimp only at h
+  split at h; · cases h
+  rename_i hGate2
+  split at h; · cases h
+  split at h
+  · split at h; · cases h
+    cases h
+    exact ⟨_, hNotFalse hGate2, pteAddr_aligned8 (satpPpn satp) (va.extractLsb' 30 9), rfl⟩
+  · split at h; · cases h
+    rename_i hGate1
+    split at h; · cases h
+    split at h
+    · split at h; · cases h
+      cases h
+      exact ⟨_, hNotFalse hGate1, pteAddr_aligned8 _ (va.extractLsb' 21 9), rfl⟩
+    · split at h; · cases h
+      rename_i hGate0
+      split at h; · cases h
+      cases h
+      exact ⟨_, hNotFalse hGate0, pteAddr_aligned8 _ (va.extractLsb' 12 9), rfl⟩
+
 /-- Every leaf PTE returned by `sv39Lookup st va` was fetched from an 8-byte-aligned DRAM address
     authorized for PMP read. -/
 theorem sv39Lookup_leaf_from_aligned_dram (st : SecureState) (va pte pa : BitVec 64)
@@ -565,30 +928,16 @@ theorem sv39Lookup_leaf_from_aligned_dram (st : SecureState) (va pte pa : BitVec
                pmpAllowRange st pteAddr 8 PMP_R = true ∧
                pte = readU64 st.mem pteAddr := by
   unfold sv39Lookup at h
-  split at h; · cases h
-  dsimp only at h
-  split at h; · cases h
-  rename_i hGate2
-  have hBoth2 := not_not_and_eq_true hGate2
-  split at h; · cases h
-  split at h
-  · split at h; · cases h
-    cases h
-    exact ⟨_, hBoth2.2, pteAddr_aligned8 (satpPpn st.satp) (va.extractLsb' 30 9), hBoth2.1, rfl⟩
-  · split at h; · cases h
-    rename_i hGate1
-    have hBoth1 := not_not_and_eq_true hGate1
-    split at h; · cases h
-    split at h
-    · split at h; · cases h
-      cases h
-      exact ⟨_, hBoth1.2, pteAddr_aligned8 _ (va.extractLsb' 21 9), hBoth1.1, rfl⟩
-    · split at h; · cases h
-      rename_i hGate0
-      have hBoth0 := not_not_and_eq_true hGate0
-      split at h; · cases h
-      cases h
-      exact ⟨_, hBoth0.2, pteAddr_aligned8 _ (va.extractLsb' 12 9), hBoth0.1, rfl⟩
+  cases hW : sv39WalkCore st.mem st.satp va
+      (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8) (fun _ => true) with
+  | pageFault => rw [hW] at h; cases h
+  | accessFault => rw [hW] at h; cases h
+  | ok pte' pa' lvl =>
+    rw [hW] at h; cases h
+    rcases sv39WalkCore_leaf_from_aligned_pte st.mem st.satp va pte pa _ _ lvl hW with
+      ⟨addr, hRead, hAlign, hPte⟩
+    have hBoth := (Bool.and_eq_true _ _).mp hRead
+    exact ⟨addr, hBoth.2, hAlign, hBoth.1, hPte⟩
 
 /-- Leaf-level W^X exclusion: a W^X-safe PTE cannot simultaneously authorize `.write` and `.exec`. -/
 theorem pteAllowsAccess_wx_exclusive (priv : BitVec 2) (sum : Bool) (pte : BitVec 64)
@@ -626,8 +975,17 @@ theorem sv39_wx_enforced (st : SecureState) (sum : Bool) (va pa1 : BitVec 64)
   have hDenyX : pteAllowsAccess st.privMode sum pte .exec = false :=
     pteAllowsAccess_wx_exclusive st.privMode sum pte hSafe hAllowW
   unfold sv39Walk
-  rw [hLookup]
-  simp [hDenyX]
+  cases hC : sv39WalkCore st.mem st.satp va
+      (fun a => pmpAllowRange st a 8 PMP_R && inDramRange a 8)
+      (fun pte => pteAllowsAccess st.privMode sum pte .exec) with
+  | pageFault => rfl
+  | accessFault => rfl
+  | ok pte2 pa2 lvl2 =>
+    have hDec := (sv39WalkCore_leafAllows_iff _ _ _ _ _ _ _ _).mp hC
+    unfold sv39Lookup at hLookup
+    rw [hDec.1] at hLookup
+    cases hLookup
+    rw [hDenyX] at hDec; cases hDec.2
 
 /-- Corollary (`sv39_wx_enforced_of_dram_ptes`): If every 8-byte-aligned DRAM word satisfies
     `pteWxSafe`, then `sv39PageTableWxSafe st` holds and no `va` translates for both `.write` and `.exec`. -/

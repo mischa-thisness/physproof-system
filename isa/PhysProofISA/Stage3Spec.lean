@@ -759,17 +759,8 @@ theorem translate_bare (st : Stage3State) (va : BitVec 64) (n : Nat) (acc : MemA
     translateStage3 st va n acc =
       if pmpAllow8Range st st.privMode va n (accessToPmpMask acc) then .ok va else .accessFault := by
   unfold translateStage3
-  change (match (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE
-          then TransResult.ok va else _) with
-          | TransResult.ok p =>
-              if crossesPageSv39 st va n then
-                if pmpAllow8 st st.privMode p (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
-              else if pmpAllow8Range st st.privMode p n (accessToPmpMask acc) then TransResult.ok p else TransResult.accessFault
-          | TransResult.pageFault => TransResult.pageFault
-          | TransResult.accessFault => TransResult.accessFault
-          | TransResult.misaligned => TransResult.misaligned) = _
   have hNotSv39 : (SATP_MODE_BARE == SATP_MODE_SV39) = false := by decide
-  simp [hBare, crossesPageSv39, hNotSv39]
+  simp [hBare, pmpGate, crossesPageSv39, hNotSv39]
 
 /-- If PMP refuses the first byte, the access is an access fault and `mtval` is its address. -/
 private theorem bare_refused {st : Stage3State} {a : BitVec 64} {n : Nat} {acc : MemAccess}

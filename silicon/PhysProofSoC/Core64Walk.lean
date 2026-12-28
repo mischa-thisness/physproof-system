@@ -120,28 +120,26 @@ theorem low_parts (x : BitVec 64) : ((ptePpn x).extractLsb' 0 9 == 0#9) = (x.ext
 
 /-! ### The same function -/
 
-/-- The walk in `translateStage3` is private to `Stage3Isa`. Its name is built here, because the published boot theorems are
-    pinned to `Stage3Isa` as it is, names included. -/
-private def rawWalkName : Lean.Name :=
-  .num (`_private ++ `PhysProofISA.Stage3Isa) 0 ++ `PhysProofISA.Stage3Isa.sv39RawWalk3
-local macro "rawWalk" : term => return Lean.mkIdent rawWalkName
-local macro "unfold_rawWalk" : tactic => do `(tactic| unfold $(Lean.mkIdent rawWalkName))
-
+/-- `sv39WalkStage3` (instantiating the single shared `sv39WalkCore`) matches `place` whenever
+    `satp.MODE` is `Bare` or `Sv39`. -/
 theorem walk_eq {st : Stage3State} (hm : satpMode st.satp = SATP_MODE_BARE ∨ satpMode st.satp = SATP_MODE_SV39)
-    (va : BitVec 64) (acc : MemAccess) : rawWalk st va acc = place st va acc := by
-  unfold_rawWalk
-  unfold place
-  change (if isDirect st = true then _ else _) = _
+    (va : BitVec 64) (acc : MemAccess) :
+    (if isDirect st then TransResult.ok va
+     else match sv39WalkStage3 st va acc with
+          | .ok _ pa _ => .ok pa
+          | .pageFault => .pageFault
+          | .accessFault => .accessFault) = place st va acc := by
+  unfold sv39WalkStage3 sv39WalkCore place
   cases hd : isDirect st
   · have hs : satpMode st.satp = SATP_MODE_SV39 := hm.resolve_left fun h => by
       rw [isDirect, h, beq_self_eq_true, Bool.or_true] at hd; cases hd
     have hs' : (satpMode st.satp != SATP_MODE_SV39) = false := by rw [hs]; rfl
-    simp only [hs', Bool.false_eq_true, ↓reduceIte]
+    simp only [Bool.false_eq_true, ↓reduceIte, hs']
     cases isCanonicalSv39 va
     · rfl
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    simp only [walkFrom, walkLevel, entryFault, entryReadable, leafFits, vpnOf, pteAddr, bne, (low_parts _).1, (low_parts _).2,
-      (leafAddr_eq _ _).1, (leafAddr_eq _ _).2.1, (leafAddr_eq _ _).2.2]
+    simp only [walkFrom, walkLevel, entryFault, entryReadable, leafFits, vpnOf, pteAddr, leafPaOfLevel, bne,
+      (low_parts _).1, (low_parts _).2, (leafAddr_eq _ _).1, (leafAddr_eq _ _).2.1, (leafAddr_eq _ _).2.2]
     generalize (pmpAllow8Range st PRIV_S (_ + (va.extractLsb' 30 9).zeroExtend 64 <<< 3) 8 PMP_R && _) = r2
     generalize readU64 st.mem (_ + (va.extractLsb' 30 9).zeroExtend 64 <<< 3) = p2
     generalize (pmpAllow8Range st PRIV_S (_ + (va.extractLsb' 21 9).zeroExtend 64 <<< 3) 8 PMP_R && _) = r1
@@ -165,6 +163,7 @@ theorem walk_eq {st : Stage3State} (hm : satpMode st.satp = SATP_MODE_BARE ∨ s
     cases pteValid p0 <;> try rfl
     cases pteReserved p0 <;> try rfl
     cases pteIsLeaf p0 <;> try rfl
+    cases pteAllowsHw st.privMode st.mstatus p0 acc <;> rfl
   · simp only [↓reduceIte]
 
 /-- The last checks of the model, for the address `pa` that the walk found. -/
@@ -177,6 +176,11 @@ theorem translate_eq {st : Stage3State} (hm : satpMode st.satp = SATP_MODE_BARE 
       | .pageFault => .pageFault
       | .accessFault => .accessFault
       | .misaligned => .misaligned := by
-  rw [← walk_eq hm]; rfl
+  rw [← walk_eq hm]
+  unfold translateStage3 isDirect pmpGate
+  cases (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE)
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    cases sv39WalkStage3 st va acc <;> rfl
+  · simp only [↓reduceIte]
 
 end PhysProofSoC.Core64

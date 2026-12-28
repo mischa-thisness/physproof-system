@@ -82,12 +82,15 @@ theorem swap_write64 (m : BitVec 64 → BitVec 8) {a : BitVec 64} (h : 0x8000100
 
 private theorem tr_swap (h : st.privMode = PRIV_M) (va : BitVec 64) (w : Nat) (acc : MemAccess) :
     translateStage3 (swap st) va w acc = translateStage3 st va w acc := by
-  cases st; dsimp only at h; subst h; rfl
+  unfold translateStage3 pmpGate crossesPageSv39
+  simp only [swap, h, beq_self_eq_true, Bool.true_or, ↓reduceIte]
+  rfl
 
 private theorem tr_ok (h : st.privMode = PRIV_M) {va pa : BitVec 64} {w : Nat} {acc : MemAccess}
     (e : translateStage3 st va w acc = .ok pa) : pa = va := by
-  cases st; dsimp only at h; subst h
-  change (if _ then TransResult.ok va else TransResult.accessFault) = .ok pa at e
+  unfold translateStage3 pmpGate crossesPageSv39 at e
+  simp only [h, beq_self_eq_true, Bool.true_or, bne_self_eq_false, Bool.false_and,
+             Bool.false_eq_true, ↓reduceIte] at e
   split at e <;> cases e
   rfl
 

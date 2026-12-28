@@ -372,65 +372,8 @@ theorem stage3_sv39_cross_domain_page_fault (st : Stage3State) (va : BitVec 64)
     simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
   have hptw0 : (pmpAllow8Range st PRIV_S 0x8000D018#64 8 PMP_R && inDramRange 0x8000D018#64 8) = true := by
     simp only [pmpAllow8Range, pmpAllow8, pmpSplitsDword8, hcfg, ha0, ha1, ha2, ha3, ha4, ha5, ha6, ha7]; decide
-  have hstep :
-    (match
-      (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
-        TransResult.ok va
-      else if satpMode st.satp != SATP_MODE_SV39 then
-        TransResult.accessFault
-      else if !isCanonicalSv39 va then
-        TransResult.pageFault
-      else
-        let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
-        let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
-        let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
-        if !(pmpAllow8Range st PRIV_S pteAddr2 8 PMP_R && inDramRange pteAddr2 8) then
-          TransResult.accessFault
-        else
-          let pte2 := readU64 st.mem pteAddr2
-          if !pteValid pte2 || pteReserved pte2 then TransResult.pageFault
-          else if pteIsLeaf pte2 then
-            if (ptePpn pte2).extractLsb' 0 18 != 0#18 then TransResult.pageFault
-            else if !pteAllowsHw st.privMode st.mstatus pte2 acc then TransResult.pageFault
-            else
-              let ppn64 : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
-              TransResult.ok ((ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64))
-          else
-            let l1Base   : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
-            let vpn1     : BitVec 64 := (va.extractLsb' 21 9).zeroExtend 64
-            let pteAddr1 : BitVec 64 := l1Base + (vpn1 <<< 3)
-            if !(pmpAllow8Range st PRIV_S pteAddr1 8 PMP_R && inDramRange pteAddr1 8) then
-              TransResult.accessFault
-            else
-              let pte1 := readU64 st.mem pteAddr1
-              if !pteValid pte1 || pteReserved pte1 then TransResult.pageFault
-              else if pteIsLeaf pte1 then
-                if (ptePpn pte1).extractLsb' 0 9 != 0#9 then TransResult.pageFault
-                else if !pteAllowsHw st.privMode st.mstatus pte1 acc then TransResult.pageFault
-                else
-                  let ppn64 : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
-                  TransResult.ok ((ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64))
-              else
-                let l0Base   : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
-                let vpn0     : BitVec 64 := (va.extractLsb' 12 9).zeroExtend 64
-                let pteAddr0 : BitVec 64 := l0Base + (vpn0 <<< 3)
-                if !(pmpAllow8Range st PRIV_S pteAddr0 8 PMP_R && inDramRange pteAddr0 8) then
-                  TransResult.accessFault
-                else
-                  let pte0 := readU64 st.mem pteAddr0
-                  if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 then TransResult.pageFault
-                  else if !pteAllowsHw st.privMode st.mstatus pte0 acc then TransResult.pageFault
-                  else
-                    let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
-                    TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
-    with
-    | TransResult.ok pa =>
-        if crossesPageSv39 st va width then
-          if pmpAllow8 st st.privMode pa (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
-        else if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then TransResult.ok pa else TransResult.accessFault
-    | TransResult.pageFault   => TransResult.pageFault
-    | TransResult.accessFault => TransResult.accessFault
-    | TransResult.misaligned  => TransResult.misaligned) = TransResult.pageFault := by
+  have hstep : translateStage3 st va width acc = TransResult.pageFault := by
+    unfold translateStage3 sv39WalkStage3 sv39WalkCore
     simp only [hU, hSatp, hCan, hvpn2, hvpn1, hvpn0]
     have hsatp_m : (PRIV_U == PRIV_M || satpMode SATP_DOMB == SATP_MODE_BARE) = false := by decide
     have hsatp_sv : (satpMode SATP_DOMB != SATP_MODE_SV39) = false := by decide
@@ -451,7 +394,7 @@ theorem stage3_sv39_cross_domain_page_fault (st : Stage3State) (va : BitVec 64)
     have hl0' : readU64 st.mem 0x8000D018#64 = 0#64 := hl0
     rw [hl0']
     have h0inv : (!pteValid 0#64 || pteReserved 0#64 || !pteIsLeaf 0#64) = true := by decide
-    simp only [h0inv, ↓reduceIte]
+    simp only [h0inv, Bool.true_or, ↓reduceIte]
   exact hstep
 
 /-- Universal Defense-in-Depth Theorem (`stage3_pmp_blocks_adversarial_vault_pte`):
@@ -552,66 +495,9 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
     intro a'
     have hb := hPmpDeny0 a'
     rcases hWidth with rfl | rfl | rfl | rfl <;> simp [pmpAllow8Range, hb]
-  have hstep :
-    (match
-      (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
-        TransResult.ok va
-      else if satpMode st.satp != SATP_MODE_SV39 then
-        TransResult.accessFault
-      else if !isCanonicalSv39 va then
-        TransResult.pageFault
-      else
-        let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
-        let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
-        let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
-        if !(pmpAllow8Range st PRIV_S pteAddr2 8 PMP_R && inDramRange pteAddr2 8) then
-          TransResult.accessFault
-        else
-          let pte2 := readU64 st.mem pteAddr2
-          if !pteValid pte2 || pteReserved pte2 then TransResult.pageFault
-          else if pteIsLeaf pte2 then
-            if (ptePpn pte2).extractLsb' 0 18 != 0#18 then TransResult.pageFault
-            else if !pteAllowsHw st.privMode st.mstatus pte2 acc then TransResult.pageFault
-            else
-              let ppn64 : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
-              TransResult.ok ((ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64))
-          else
-            let l1Base   : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
-            let vpn1     : BitVec 64 := (va.extractLsb' 21 9).zeroExtend 64
-            let pteAddr1 : BitVec 64 := l1Base + (vpn1 <<< 3)
-            if !(pmpAllow8Range st PRIV_S pteAddr1 8 PMP_R && inDramRange pteAddr1 8) then
-              TransResult.accessFault
-            else
-              let pte1 := readU64 st.mem pteAddr1
-              if !pteValid pte1 || pteReserved pte1 then TransResult.pageFault
-              else if pteIsLeaf pte1 then
-                if (ptePpn pte1).extractLsb' 0 9 != 0#9 then TransResult.pageFault
-                else if !pteAllowsHw st.privMode st.mstatus pte1 acc then TransResult.pageFault
-                else
-                  let ppn64 : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
-                  TransResult.ok ((ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64))
-              else
-                let l0Base   : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
-                let vpn0     : BitVec 64 := (va.extractLsb' 12 9).zeroExtend 64
-                let pteAddr0 : BitVec 64 := l0Base + (vpn0 <<< 3)
-                if !(pmpAllow8Range st PRIV_S pteAddr0 8 PMP_R && inDramRange pteAddr0 8) then
-                  TransResult.accessFault
-                else
-                  let pte0 := readU64 st.mem pteAddr0
-                  if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 then TransResult.pageFault
-                  else if !pteAllowsHw st.privMode st.mstatus pte0 acc then TransResult.pageFault
-                  else
-                    let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
-                    TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
-    with
-    | TransResult.ok pa' =>
-        if crossesPageSv39 st va width then
-          if pmpAllow8 st st.privMode pa' (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
-        else if pmpAllow8Range st st.privMode pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
-    | TransResult.pageFault   => TransResult.pageFault
-    | TransResult.accessFault => TransResult.accessFault
-    | TransResult.misaligned  => TransResult.misaligned) =
+  have hstep : translateStage3 st va width acc =
     (match acc with | .exec => TransResult.pageFault | _ => TransResult.accessFault) := by
+    unfold translateStage3 sv39WalkStage3 sv39WalkCore pmpGate
     simp only [hU, hSatp, hCan, hvpn2, hvpn1, hvpn0]
     have hsatp_m : (PRIV_U == PRIV_M || satpMode SATP_DOMB == SATP_MODE_BARE) = false := by decide
     have hsatp_sv : (satpMode SATP_DOMB != SATP_MODE_SV39) = false := by decide
@@ -632,7 +518,7 @@ theorem stage3_pmp_blocks_adversarial_vault_pte (st : Stage3State) (va : BitVec 
     have hl0' : readU64 st.mem 0x8000D008#64 = PTE_DOMB_ADV_VAULT := hl0
     rw [hl0']
     have h0v : (!pteValid PTE_DOMB_ADV_VAULT || pteReserved PTE_DOMB_ADV_VAULT || !pteIsLeaf PTE_DOMB_ADV_VAULT) = false := by decide
-    simp only [h0v, Bool.false_eq_true, ↓reduceIte]
+    simp only [h0v, Bool.false_or, leafPaOfLevel]
     cases acc with
     | read =>
       have hall : pteAllowsHw PRIV_U st.mstatus PTE_DOMB_ADV_VAULT .read = true := by
@@ -4314,72 +4200,14 @@ private theorem translateStage3_sv39_l0_step (st : Stage3State) (va : BitVec 64)
       | TransResult.pageFault => TransResult.pageFault
       | TransResult.accessFault => TransResult.accessFault
       | TransResult.misaligned  => TransResult.misaligned) := by
-  change (match
-    (if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
-      TransResult.ok va
-    else if satpMode st.satp != SATP_MODE_SV39 then
-      TransResult.accessFault
-    else if !isCanonicalSv39 va then
-      TransResult.pageFault
-    else
-      let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
-      let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
-      let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
-      if !(pmpAllow8Range st PRIV_S pteAddr2 8 PMP_R && inDramRange pteAddr2 8) then
-        TransResult.accessFault
-      else
-        let pte2' := readU64 st.mem pteAddr2
-        if !pteValid pte2' || pteReserved pte2' then TransResult.pageFault
-        else if pteIsLeaf pte2' then
-          if (ptePpn pte2').extractLsb' 0 18 != 0#18 then TransResult.pageFault
-          else if !pteAllowsHw st.privMode st.mstatus pte2' acc then TransResult.pageFault
-          else
-            let ppn64 : BitVec 64 := (ptePpn pte2').zeroExtend 64 <<< 12
-            TransResult.ok ((ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64))
-        else
-          let l1Base   : BitVec 64 := (ptePpn pte2').zeroExtend 64 <<< 12
-          let vpn1     : BitVec 64 := (va.extractLsb' 21 9).zeroExtend 64
-          let pteAddr1 : BitVec 64 := l1Base + (vpn1 <<< 3)
-          if !(pmpAllow8Range st PRIV_S pteAddr1 8 PMP_R && inDramRange pteAddr1 8) then
-            TransResult.accessFault
-          else
-            let pte1' := readU64 st.mem pteAddr1
-            if !pteValid pte1' || pteReserved pte1' then TransResult.pageFault
-            else if pteIsLeaf pte1' then
-              if (ptePpn pte1').extractLsb' 0 9 != 0#9 then TransResult.pageFault
-              else if !pteAllowsHw st.privMode st.mstatus pte1' acc then TransResult.pageFault
-              else
-                let ppn64 : BitVec 64 := (ptePpn pte1').zeroExtend 64 <<< 12
-                TransResult.ok ((ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64))
-            else
-              let l0Base   : BitVec 64 := (ptePpn pte1').zeroExtend 64 <<< 12
-              let vpn0     : BitVec 64 := (va.extractLsb' 12 9).zeroExtend 64
-              let pteAddr0 : BitVec 64 := l0Base + (vpn0 <<< 3)
-              if !(pmpAllow8Range st PRIV_S pteAddr0 8 PMP_R && inDramRange pteAddr0 8) then
-                TransResult.accessFault
-              else
-                let pte0' := readU64 st.mem pteAddr0
-                if !pteValid pte0' || pteReserved pte0' || !pteIsLeaf pte0' then TransResult.pageFault
-                else if !pteAllowsHw st.privMode st.mstatus pte0' acc then TransResult.pageFault
-                else
-                  let ppn64 : BitVec 64 := (ptePpn pte0').zeroExtend 64 <<< 12
-                  TransResult.ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)))
-  with
-  | TransResult.ok pa' =>
-        if crossesPageSv39 st va width then
-          if pmpAllow8 st st.privMode pa' (accessToPmpMask acc) then TransResult.misaligned else TransResult.accessFault
-        else if pmpAllow8Range st st.privMode pa' width (accessToPmpMask acc) then TransResult.ok pa' else TransResult.accessFault
-  | TransResult.pageFault => TransResult.pageFault
-  | TransResult.accessFault => TransResult.accessFault
-  | TransResult.misaligned  => TransResult.misaligned) = _
-  rw [hPriv, hSatpMode, hCan]
+  unfold translateStage3 sv39WalkStage3 sv39WalkCore pmpGate
   have hB1 : (PRIV_U == PRIV_M || SATP_MODE_SV39 == SATP_MODE_BARE) = false := rfl
   have hB2 : (SATP_MODE_SV39 != SATP_MODE_SV39) = false := rfl
-  rw [hB1, ite_false_s3, hB2, ite_false_s3, Bool.not_true, ite_false_s3]
-  dsimp only
-  rw [hPtw2, Bool.not_true, ite_false_s3, hRead2, h2v, ite_false_s3, h2l, ite_false_s3]
-  rw [hPtw1, Bool.not_true, ite_false_s3, hRead1, h1v, ite_false_s3, h1l, ite_false_s3]
-  rw [hPtw0, Bool.not_true, ite_false_s3, hRead0]
+  simp only [hPriv, hSatpMode, hCan, hB1, hB2, hPtw2, hRead2, h2v, h2l,
+             hPtw1, hRead1, h1v, h1l, hPtw0, hRead0,
+             Bool.not_true, Bool.false_eq_true, ↓reduceIte, leafPaOfLevel]
+  cases (!pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0) <;>
+    cases pteAllowsHw PRIV_U st.mstatus pte0 acc <;> rfl
 
 private theorem translateStage3_sv39_leaf0 (st : Stage3State) (va : BitVec 64) (width : Nat) (acc : MemAccess)
     (pte2 pte1 pte0 pa : BitVec 64)

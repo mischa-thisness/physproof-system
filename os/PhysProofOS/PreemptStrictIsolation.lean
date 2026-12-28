@@ -369,11 +369,6 @@ theorem bootInitMem_outside (mem : BitVec 64 → BitVec 8) {a : BitVec 64}
 
 /-! ### Shadow-state MMU bridge (reuses `IsolationMmu` with zero unused-RAM assumption) -/
 
-private def rawWalkName : Lean.Name :=
-  .num (`_private ++ `PhysProofISA.Stage3Isa) 0 ++ `PhysProofISA.Stage3Isa.sv39RawWalk3
-local macro "rawWalk" : term => return Lean.mkIdent rawWalkName
-local macro "unfold_rawWalk" : tactic => do `(tactic| unfold $(Lean.mkIdent rawWalkName))
-
 private def shadowState (st : Stage3State) : Stage3State :=
   { st with
       mtvec := 0x80000148#64
@@ -496,10 +491,10 @@ private theorem translate_shadow {d : Dom} {st : Stage3State} (hSatp : st.satp =
         rw [hCond]; rfl
     rw [hS1, hS2]
     exact cleanPtMem_readU64_eq_bootMem hSlot.2.2 hSlot.1 hSlot.2.1
-  have hWalk : rawWalk st va acc = rawWalk (shadowState st) va acc := by
+  have hWalk : sv39WalkStage3 st va acc = sv39WalkStage3 (shadowState st) va acc := by
     have hPmpEq : ∀ p a w m, pmpAllow8Range st p a w m = pmpAllow8Range (shadowState st) p a w m :=
       fun _ _ _ _ => rfl
-    unfold_rawWalk
+    unfold sv39WalkStage3 sv39WalkCore
     have hS_priv : (shadowState st).privMode = PRIV_U := hPriv
     have hS_satp : (shadowState st).satp = d.satp := hSatp
     have hS_ms : (shadowState st).mstatus = 0x0000000A00000080#64 := hMs
@@ -508,9 +503,7 @@ private theorem translate_shadow {d : Dom} {st : Stage3State} (hSatp : st.satp =
       cases d <;> decide
     rw [hPriv, hSatp, hS_priv, hS_satp, hMode, hL2]
     have hIfF : ∀ {α : Type} (a b : α), (if false = true then a else b) = b := fun _ _ => rfl
-    rw [show (PRIV_U == PRIV_M || SATP_MODE_SV39 == SATP_MODE_BARE) = false by decide,
-        show (SATP_MODE_SV39 != SATP_MODE_SV39) = false by decide,
-        hIfF, hIfF, hIfF, hIfF]
+    rw [show (SATP_MODE_SV39 != SATP_MODE_SV39) = false by decide, hIfF, hIfF]
     by_cases hCan : (!isCanonicalSv39 va) = true
     · simp only [hCan, ↓reduceIte]
     rw [ite_eq_right_iff.mpr (fun h => absurd h hCan), ite_eq_right_iff.mpr (fun h => absurd h hCan)]
@@ -520,12 +513,11 @@ private theorem translate_shadow {d : Dom} {st : Stage3State} (hSatp : st.satp =
       · exact hRdPt _ _ (.inl rfl)
       · exact hRdPt _ _ (.inr (.inr (.inr (.inl rfl))))
     dsimp only
-    rw [hPmpEq]
+    simp only [hPmpEq]
     by_cases hP2 : (!(pmpAllow8Range (shadowState st) PRIV_S ((if d = .A then 0x80008000#64 else 0x8000B000#64) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3)) 8 PMP_R && inDramRange ((if d = .A then 0x80008000#64 else 0x8000B000#64) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3)) 8)) = true
     · simp only [hP2, ↓reduceIte]
     rw [ite_eq_right_iff.mpr (fun h => absurd h hP2), ite_eq_right_iff.mpr (fun h => absurd h hP2)]
     rw [hR2]
-    -- Check L2 PTE value
     have hPte2 := cleanPtMem_l2 d (va.extractLsb' 30 9)
     have hPte2S : readU64 (shadowState st).mem ((if d = .A then 0x80008000#64 else 0x8000B000#64) + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3)) =
         if va.extractLsb' 30 9 == 0#9 then (if d = .A then PTE_DOMA_L2 else PTE_DOMB_L2) else 0#64 := by
@@ -544,8 +536,7 @@ private theorem translate_shadow {d : Dom} {st : Stage3State} (hSatp : st.satp =
       have hV2 : (!pteValid (if d = .A then PTE_DOMA_L2 else PTE_DOMB_L2) || pteReserved (if d = .A then PTE_DOMA_L2 else PTE_DOMB_L2)) = false := by cases d <;> decide
       have hLf2 : pteIsLeaf (if d = .A then PTE_DOMA_L2 else PTE_DOMB_L2) = false := by cases d <;> decide
       simp only [↓reduceIte, hV2, hLf2, Bool.false_eq_true, hL1]
-      rw [hPmpEq]
-      refine (fun {c : Bool} {a b1 b2 : TransResult} (h : b1 = b2) => by rw [h] : ∀ {c : Bool} {a b1 b2 : TransResult}, b1 = b2 → (if c = true then a else b1) = (if c = true then a else b2)) ?_
+      refine (fun {c : Bool} {a b1 b2 : Sv39WalkResult} (h : b1 = b2) => by rw [h] : ∀ {c : Bool} {a b1 b2 : Sv39WalkResult}, b1 = b2 → (if c = true then a else b1) = (if c = true then a else b2)) ?_
       have hR1 : readU64 st.mem ((if d = .A then 0x80009000#64 else 0x8000C000#64) + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3)) =
           readU64 (shadowState st).mem ((if d = .A then 0x80009000#64 else 0x8000C000#64) + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3)) := by
         cases d
@@ -570,17 +561,17 @@ private theorem translate_shadow {d : Dom} {st : Stage3State} (hSatp : st.satp =
         have hV1 : (!pteValid (if d = .A then PTE_DOMA_L1 else PTE_DOMB_L1) || pteReserved (if d = .A then PTE_DOMA_L1 else PTE_DOMB_L1)) = false := by cases d <;> decide
         have hLf1 : pteIsLeaf (if d = .A then PTE_DOMA_L1 else PTE_DOMB_L1) = false := by cases d <;> decide
         simp only [↓reduceIte, hV1, hLf1, Bool.false_eq_true, hL0]
-        rw [hPmpEq]
-        refine (fun {c : Bool} {a b1 b2 : TransResult} (h : b1 = b2) => by rw [h] : ∀ {c : Bool} {a b1 b2 : TransResult}, b1 = b2 → (if c = true then a else b1) = (if c = true then a else b2)) ?_
+        refine (fun {c : Bool} {a b1 b2 : Sv39WalkResult} (h : b1 = b2) => by rw [h] : ∀ {c : Bool} {a b1 b2 : Sv39WalkResult}, b1 = b2 → (if c = true then a else b1) = (if c = true then a else b2)) ?_
         have hR0 : readU64 st.mem ((if d = .A then 0x8000A000#64 else 0x8000D000#64) + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3)) =
             readU64 (shadowState st).mem ((if d = .A then 0x8000A000#64 else 0x8000D000#64) + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3)) := by
           cases d
           · exact hRdPt _ _ (.inr (.inr (.inl rfl)))
           · exact hRdPt _ _ (.inr (.inr (.inr (.inr (.inr rfl)))))
         rw [hR0, hMs, hS_ms]
-  show (match rawWalk st va acc with | .ok pa => _ | .pageFault => _ | .accessFault => _ | .misaligned => _) =
-       (match rawWalk (shadowState st) va acc with | .ok pa => _ | .pageFault => _ | .accessFault => _ | .misaligned => _)
-  rw [hWalk]; rfl
+  unfold translateStage3
+  have hB : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) =
+            ((shadowState st).privMode == PRIV_M || satpMode (shadowState st).satp == SATP_MODE_BARE) := rfl
+  rw [hB, hWalk]; rfl
 
 /-- Reset-clean Sv39 translation containment: holds for arbitrary unused RAM. -/
 theorem preempt_translate_user {d : Dom} {st : Stage3State} (hSatp : st.satp = d.satp)

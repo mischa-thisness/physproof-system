@@ -13,6 +13,7 @@ import PhysProofOS.SuperoptCryptoCerts
 import PhysProofOS.SuperoptChaChaPoly
 import PhysProofOS.SuperoptPQC
 import PhysProofOS.Stage3Sv39Ipc
+import PhysProofOS.Stage3TlbProof
 import PhysProofOS.Stage3Regression
 import PhysProofOS.Stage0LratValidation
 import PhysProofOS.Stage0Gate

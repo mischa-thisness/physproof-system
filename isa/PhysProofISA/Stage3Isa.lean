@@ -524,13 +524,13 @@ def pteAllowsHw (priv : BitVec 2) (mstatus pte : BitVec 64) (acc : MemAccess) : 
     first byte only, and the access is refused either way. Page and access faults on the first byte
     thus come before address-misaligned; the specification leaves that priority to the
     implementation. -/
-private def pmpGate (st : Stage3State) (va pa : BitVec 64) (width : Nat) (acc : MemAccess) : TransResult :=
+def pmpGate (st : Stage3State) (va pa : BitVec 64) (width : Nat) (acc : MemAccess) : TransResult :=
   if crossesPageSv39 st va width then
     if pmpAllow8 st st.privMode pa (accessToPmpMask acc) then .misaligned else .accessFault
   else if pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) then .ok pa
   else .accessFault
 
-private theorem pmpGate_eq_ok_implies (st : Stage3State) (va pa pa' : BitVec 64) (width : Nat) (acc : MemAccess)
+theorem pmpGate_eq_ok_implies (st : Stage3State) (va pa pa' : BitVec 64) (width : Nat) (acc : MemAccess)
     (h : pmpGate st va pa width acc = .ok pa') :
     pa' = pa ∧ pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) = true ∧
     crossesPageSv39 st va width = false := by
@@ -542,67 +542,25 @@ private theorem pmpGate_eq_ok_implies (st : Stage3State) (va pa pa' : BitVec 64)
   · rw [hx] at h
     cases hb : pmpAllow8 st st.privMode pa (accessToPmpMask acc) <;> (rw [hb] at h; cases h)
 
-/-- Pure 3-level Sv39 walk returning raw physical address before final PMP defense-in-depth gate. -/
-private def sv39RawWalk3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) : TransResult :=
-  if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
-    .ok va
-  else if satpMode st.satp != SATP_MODE_SV39 then
-    .accessFault
-  else if !isCanonicalSv39 va then
-    .pageFault
-  else
-    let l2Base   : BitVec 64 := (satpPpn st.satp).zeroExtend 64 <<< 12
-    let vpn2     : BitVec 64 := (va.extractLsb' 30 9).zeroExtend 64
-    let pteAddr2 : BitVec 64 := l2Base + (vpn2 <<< 3)
-    if !(pmpAllow8Range st PRIV_S pteAddr2 8 PMP_R && inDramRange pteAddr2 8) then
-      .accessFault
-    else
-      let pte2 := readU64 st.mem pteAddr2
-      if !pteValid pte2 || pteReserved pte2 then .pageFault
-      else if pteIsLeaf pte2 then
-        if (ptePpn pte2).extractLsb' 0 18 != 0#18 then .pageFault
-        else if !pteAllowsHw st.privMode st.mstatus pte2 acc then .pageFault
-        else
-          let ppn64 : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
-          .ok ((ppn64 &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64))
-      else
-        let l1Base   : BitVec 64 := (ptePpn pte2).zeroExtend 64 <<< 12
-        let vpn1     : BitVec 64 := (va.extractLsb' 21 9).zeroExtend 64
-        let pteAddr1 : BitVec 64 := l1Base + (vpn1 <<< 3)
-        if !(pmpAllow8Range st PRIV_S pteAddr1 8 PMP_R && inDramRange pteAddr1 8) then
-          .accessFault
-        else
-          let pte1 := readU64 st.mem pteAddr1
-          if !pteValid pte1 || pteReserved pte1 then .pageFault
-          else if pteIsLeaf pte1 then
-            if (ptePpn pte1).extractLsb' 0 9 != 0#9 then .pageFault
-            else if !pteAllowsHw st.privMode st.mstatus pte1 acc then .pageFault
-            else
-              let ppn64 : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
-              .ok ((ppn64 &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64))
-          else
-            let l0Base   : BitVec 64 := (ptePpn pte1).zeroExtend 64 <<< 12
-            let vpn0     : BitVec 64 := (va.extractLsb' 12 9).zeroExtend 64
-            let pteAddr0 : BitVec 64 := l0Base + (vpn0 <<< 3)
-            if !(pmpAllow8Range st PRIV_S pteAddr0 8 PMP_R && inDramRange pteAddr0 8) then
-              .accessFault
-            else
-              let pte0 := readU64 st.mem pteAddr0
-              if !pteValid pte0 || pteReserved pte0 || !pteIsLeaf pte0 then .pageFault
-              else if !pteAllowsHw st.privMode st.mstatus pte0 acc then .pageFault
-              else
-                let ppn64 : BitVec 64 := (ptePpn pte0).zeroExtend 64 <<< 12
-                .ok ((ppn64 &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64))
+/-- 3-level Sv39 walk on `Stage3State` instantiating the single shared parameterized walker
+    `Sv39Mmu.sv39WalkCore` with 8-entry supervisor PMP PTE-read checks (`PRIV_S` per RISC-V
+    Priv Spec §3.7.1) and full hardware leaf permissions (`pteAllowsHw`). -/
+def sv39WalkStage3 (st : Stage3State) (va : BitVec 64) (acc : MemAccess) : Sv39WalkResult :=
+  sv39WalkCore st.mem st.satp va
+    (fun a => pmpAllow8Range st PRIV_S a 8 PMP_R && inDramRange a 8)
+    (fun pte => pteAllowsHw st.privMode st.mstatus pte acc)
 
 /-- Live 3-level Sv39 walk + 8-entry PMP defense-in-depth + refusal of page-crossing accesses.
-    Implicit PTW PTE reads are checked against PMP using `PRIV_S` per RISC-V Priv Spec §3.7.1. -/
+    Delegates the 3-level walk directly to the single shared walker `Sv39Mmu.sv39WalkCore`. -/
 def translateStage3 (st : Stage3State) (va : BitVec 64) (width : Nat) (acc : MemAccess) :
     TransResult :=
-  match sv39RawWalk3 st va acc with
-  | .ok pa       => pmpGate st va pa width acc
-  | .pageFault   => .pageFault
-  | .accessFault => .accessFault
-  | .misaligned  => .misaligned
+  if st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE then
+    pmpGate st va va width acc
+  else
+    match sv39WalkStage3 st va acc with
+    | .ok _ pa _   => pmpGate st va pa width acc
+    | .pageFault   => .pageFault
+    | .accessFault => .accessFault
 
 def bumpWalk (st : Stage3State) : Stage3State :=
   if st.privMode != PRIV_M && satpMode st.satp == SATP_MODE_SV39 then
@@ -1108,38 +1066,6 @@ theorem pmpAllow8_eq_pmpAllowRaw_when_hi_off (priv : BitVec 2)
   unfold pmpAllow8Raw pmpAllowRaw
   rw [h4, h5, h6, h7]; rfl
 
-/-- Pure kernel-checked bit-vector identity: clearing low `k` bits equals `(x.toNat / 2^k) * 2^k`. -/
-private theorem bv64_and_not_mask_toNat (x : BitVec 64) (k : Nat) (_hk : k ≤ 64) :
-    (x &&& ~~~(BitVec.ofNat 64 (2 ^ k - 1))).toNat = (x.toNat / 2 ^ k) * 2 ^ k := by
-  have hEq : (x &&& ~~~(BitVec.ofNat 64 (2 ^ k - 1))) = (x >>> k) <<< k := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_shiftLeft,
-               BitVec.getLsbD_ushiftRight, hi]
-    by_cases hlt : i < k
-    · have hbit : (BitVec.ofNat 64 (2 ^ k - 1)).getLsbD i = true := by
-        rw [BitVec.getLsbD_ofNat]
-        simp only [hi, decide_true, Bool.true_and]
-        rw [Nat.testBit_two_pow_sub_one]
-        exact decide_eq_true hlt
-      have hge : ¬ (k ≤ i) := by omega
-      simp [hbit, hge]
-    · have hge : k ≤ i := by omega
-      have hbit : (BitVec.ofNat 64 (2 ^ k - 1)).getLsbD i = false := by
-        rw [BitVec.getLsbD_ofNat]
-        simp only [hi, decide_true, Bool.true_and]
-        have hpow : 2 ^ k ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) hge
-        have hpos : 0 < 2 ^ k := Nat.pow_pos (by omega)
-        exact Nat.testBit_lt_two_pow (by omega)
-      simp [hbit, hge]
-  rw [hEq]
-  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ushiftRight,
-             Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]
-  have hlt : x.toNat < 2 ^ 64 := x.isLt
-  have hpos : 0 < 2 ^ k := Nat.pow_pos (by omega)
-  have hmul : x.toNat / 2 ^ k * 2 ^ k ≤ x.toNat := Nat.div_mul_le_self x.toNat (2 ^ k)
-  rw [Nat.mod_eq_of_lt (by omega)]
-
 theorem stage3_napot4_iff (a : BitVec 64) :
     napotMatch STAGE3_PMPADDR4 a = inDomBCode a := by
   exact Bits.masked_page_iff 12 52 0x80004000 0x80004FFF a 0x800047FC#64 0xFFFFFFFFFFFFF000#64 rfl rfl rfl rfl
@@ -1270,11 +1196,16 @@ theorem translateStage3_ok_implies_pmp (st : Stage3State) (va pa : BitVec 64) (w
     (acc : MemAccess) (hOk : translateStage3 st va width acc = .ok pa) :
     pmpAllow8Range st st.privMode pa width (accessToPmpMask acc) = true := by
   unfold translateStage3 at hOk
-  cases hw : sv39RawWalk3 st va acc
-  · rw [hw] at hOk
-    rcases pmpGate_eq_ok_implies _ _ _ _ _ _ hOk with ⟨rfl, hp, _⟩
+  split at hOk
+  · rcases pmpGate_eq_ok_implies _ _ _ _ _ _ hOk with ⟨rfl, hp, _⟩
     exact hp
-  all_goals rw [hw] at hOk; cases hOk
+  · cases hw : sv39WalkStage3 st va acc with
+    | ok _ pa' _ =>
+      rw [hw] at hOk
+      rcases pmpGate_eq_ok_implies _ _ _ _ _ _ hOk with ⟨rfl, hp, _⟩
+      exact hp
+    | pageFault => rw [hw] at hOk; cases hOk
+    | accessFault => rw [hw] at hOk; cases hOk
 
 private theorem ite_proj {α : Type} (f : Stage3State → α) {c : Prop} [Decidable c]
     {a b : Stage3State} {x : α} (ha : c → f a = x) (hb : ¬c → f b = x) :
@@ -1342,96 +1273,21 @@ theorem translateStage3_ok_no_page_cross (st : Stage3State) (va pa : BitVec 64) 
     (acc : MemAccess) (hNotM : st.privMode ≠ PRIV_M) (hSv39 : satpMode st.satp = SATP_MODE_SV39)
     (hOk : translateStage3 st va width acc = .ok pa) :
     va.toNat % 4096 + width ≤ 4096 := by
+  have hPriv : (st.privMode != PRIV_M) = true := by rw [bne_iff_ne]; exact hNotM
+  have hBare : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = false := by
+    rw [beq_false_of_ne hNotM, hSv39]; rfl
   unfold translateStage3 at hOk
-  cases hw : sv39RawWalk3 st va acc
-  · rw [hw] at hOk
+  rw [hBare] at hOk
+  simp only [Bool.false_eq_true, ↓reduceIte] at hOk
+  cases hw : sv39WalkStage3 st va acc with
+  | ok _ pa' _ =>
+    rw [hw] at hOk
     have hx := (pmpGate_eq_ok_implies _ _ _ _ _ _ hOk).2.2
-    have hPriv : (st.privMode != PRIV_M) = true := by rw [bne_iff_ne]; exact hNotM
     simp only [crossesPageSv39, hPriv, hSv39, beq_self_eq_true, Bool.true_and,
                decide_eq_false_iff_not] at hx
     omega
-  all_goals rw [hw] at hOk; cases hOk
-
-private theorem bv64_page_offset_or (p v : BitVec 64) (n : Nat) (hn : n ≤ 64) :
-    ((p &&& ~~~(BitVec.ofNat 64 (2 ^ n - 1))) ||| (v &&& BitVec.ofNat 64 (2 ^ n - 1))).toNat =
-      2 ^ n * (p.toNat / 2 ^ n) + v.toNat % 2 ^ n := by
-  have hpos : 0 < 2 ^ n := Nat.pow_pos (by omega)
-  have hle : 2 ^ n ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hn
-  rw [BitVec.toNat_or, bv64_and_not_mask_toNat p n hn, BitVec.toNat_and, BitVec.toNat_ofNat,
-      Nat.mod_eq_of_lt (by omega : 2 ^ n - 1 < 2 ^ 64), Nat.and_two_pow_sub_one_eq_mod,
-      Nat.mul_comm (p.toNat / 2 ^ n), Nat.two_pow_add_eq_or_of_lt (Nat.mod_lt _ hpos)]
-
-/-- Within one page, the raw Sv39 walk maps the `k`-th byte after `va` to the `k`-th byte after the
-    physical address of `va`. -/
-private theorem sv39RawWalk3_add (st : Stage3State) (va pa : BitVec 64) (acc : MemAccess) (k : Nat)
-    (hk : st.privMode ≠ PRIV_M → satpMode st.satp = SATP_MODE_SV39 → va.toNat % 4096 + k < 4096)
-    (hOk : sv39RawWalk3 st va acc = .ok pa) :
-    sv39RawWalk3 st (va + BitVec.ofNat 64 k) acc = .ok (pa + BitVec.ofNat 64 k) := by
-  by_cases hBare : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = true
-  · unfold sv39RawWalk3 at hOk ⊢
-    rw [ite_eq_left hBare] at hOk ⊢
-    cases hOk; rfl
-  · by_cases hMode : (satpMode st.satp != SATP_MODE_SV39) = true
-    · unfold sv39RawWalk3 at hOk
-      rw [ite_eq_right hBare, ite_eq_left hMode] at hOk; cases hOk
-    · have hNotM : st.privMode ≠ PRIV_M := by
-        intro h; apply hBare; rw [h]; rfl
-      have hSv : satpMode st.satp = SATP_MODE_SV39 := by
-        rw [bne_iff_ne] at hMode; exact Classical.not_not.mp hMode
-      have hIn := hk hNotM hSv
-      have hLt := va.isLt
-      have hNat : (va + BitVec.ofNat 64 k).toNat = va.toNat + k := by
-        simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-      have hHigh : ∀ s w, 12 ≤ s →
-          (va + BitVec.ofNat 64 k).extractLsb' s w = va.extractLsb' s w := by
-        intro s w hs
-        apply BitVec.eq_of_toNat_eq
-        rw [BitVec.extractLsb'_toNat, BitVec.extractLsb'_toNat, hNat, Nat.shiftRight_eq_div_pow,
-            Nat.shiftRight_eq_div_pow, show 2 ^ s = 2 ^ 12 * 2 ^ (s - 12) by
-              rw [← Nat.pow_add]; congr 1; omega,
-            ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul,
-            show (va.toNat + k) / 2 ^ 12 = va.toNat / 2 ^ 12 by omega]
-      have hBit : (va + BitVec.ofNat 64 k).getLsbD 38 = va.getLsbD 38 := by
-        have h := congrArg (fun x : BitVec 1 => x.getLsbD 0) (hHigh 38 1 (by omega))
-        simpa only [BitVec.getLsbD_extractLsb', Nat.zero_lt_one, decide_true, Bool.true_and,
-                    Nat.add_zero] using h
-      have hCan : isCanonicalSv39 (va + BitVec.ofNat 64 k) = isCanonicalSv39 va := by
-        unfold isCanonicalSv39; rw [hBit, hHigh 39 25 (by omega)]
-      have hOff : ∀ p : BitVec 64, ∀ n, n = 12 ∨ n = 21 ∨ n = 30 →
-          ((p &&& ~~~(BitVec.ofNat 64 (2 ^ n - 1))) |||
-            ((va + BitVec.ofNat 64 k) &&& BitVec.ofNat 64 (2 ^ n - 1))) =
-          ((p &&& ~~~(BitVec.ofNat 64 (2 ^ n - 1))) ||| (va &&& BitVec.ofNat 64 (2 ^ n - 1))) +
-            BitVec.ofNat 64 k := by
-        intro p n hn
-        have hp := p.isLt
-        apply BitVec.eq_of_toNat_eq
-        rw [BitVec.toNat_add, bv64_page_offset_or p _ n (by omega), bv64_page_offset_or p va n (by omega),
-            hNat, BitVec.toNat_ofNat]
-        rcases hn with rfl | rfl | rfl <;> omega
-      have h30 := fun p => hOff p 30 (Or.inr (Or.inr rfl))
-      have h21 := fun p => hOff p 21 (Or.inr (Or.inl rfl))
-      have h12 := fun p => hOff p 12 (Or.inl rfl)
-      change ∀ p : BitVec 64, ((p &&& ~~~0x3FFFFFFF#64) ||| ((va + BitVec.ofNat 64 k) &&& 0x3FFFFFFF#64)) =
-        ((p &&& ~~~0x3FFFFFFF#64) ||| (va &&& 0x3FFFFFFF#64)) + BitVec.ofNat 64 k at h30
-      change ∀ p : BitVec 64, ((p &&& ~~~0x1FFFFF#64) ||| ((va + BitVec.ofNat 64 k) &&& 0x1FFFFF#64)) =
-        ((p &&& ~~~0x1FFFFF#64) ||| (va &&& 0x1FFFFF#64)) + BitVec.ofNat 64 k at h21
-      change ∀ p : BitVec 64, ((p &&& ~~~0xFFF#64) ||| ((va + BitVec.ofNat 64 k) &&& 0xFFF#64)) =
-        ((p &&& ~~~0xFFF#64) ||| (va &&& 0xFFF#64)) + BitVec.ofNat 64 k at h12
-      unfold sv39RawWalk3 at hOk ⊢
-      rw [ite_eq_right hBare, ite_eq_right hMode] at hOk ⊢
-      rw [hCan]
-      simp only [hHigh 30 9 (by omega), hHigh 21 9 (by omega), hHigh 12 9 (by omega), h30, h21, h12]
-      revert hOk
-      have hIte : ∀ (c : Prop) [Decidable c] (x y x' y' : TransResult),
-          (x = .ok pa → x' = .ok (pa + BitVec.ofNat 64 k)) →
-          (y = .ok pa → y' = .ok (pa + BitVec.ofNat 64 k)) →
-          (if c then x else y) = .ok pa → (if c then x' else y') = .ok (pa + BitVec.ofNat 64 k) := by
-        intro c _ x y x' y' h1 h2 h
-        by_cases hc : c <;> simp only [hc, ↓reduceIte] at h ⊢
-        · exact h1 h
-        · exact h2 h
-      repeat' apply hIte
-      all_goals (intro h; cases h <;> rfl)
+  | pageFault => rw [hw] at hOk; cases hOk
+  | accessFault => rw [hw] at hOk; cases hOk
 
 /-- A successful access reads or writes exactly the bytes that one-byte accesses at the same virtual
     addresses would: each byte of it is separately mapped, with the same permission, to the physical
@@ -1441,12 +1297,6 @@ theorem translateStage3_ok_bytewise (st : Stage3State) (va pa : BitVec 64) (widt
     (hW : width = 1 ∨ width = 2 ∨ width = 4 ∨ width = 8) (k : Nat) (hk : k < width) :
     translateStage3 st (va + BitVec.ofNat 64 k) 1 acc = .ok (pa + BitVec.ofNat 64 k) := by
   have hPmp := translateStage3_ok_implies_pmp st va pa width acc hOk
-  have hRaw : sv39RawWalk3 st va acc = .ok pa := by
-    unfold translateStage3 at hOk
-    cases hw : sv39RawWalk3 st va acc
-    · rw [hw] at hOk
-      rw [(pmpGate_eq_ok_implies _ _ _ _ _ _ hOk).1]
-    all_goals rw [hw] at hOk; cases hOk
   have hByte : pmpAllow8 st st.privMode (pa + BitVec.ofNat 64 k) (accessToPmpMask acc) = true := by
     have h0 : pa + BitVec.ofNat 64 0 = pa := BitVec.add_zero pa
     rcases hW with rfl | rfl | rfl | rfl <;>
@@ -1470,16 +1320,34 @@ theorem translateStage3_ok_bytewise (st : Stage3State) (va pa : BitVec 64) (widt
       | 5, _ => exact hPmp.1.1.1.2
       | 6, _ => exact hPmp.1.1.2
       | 7, _ => exact hPmp.1.2
-  have hIn : st.privMode ≠ PRIV_M → satpMode st.satp = SATP_MODE_SV39 → va.toNat % 4096 + k < 4096 := by
-    intro h1 h2
-    have := translateStage3_ok_no_page_cross st va pa width acc h1 h2 hOk
-    omega
   have hNoX : crossesPageSv39 st (va + BitVec.ofNat 64 k) 1 = false := by
     unfold crossesPageSv39
     rw [decide_eq_false (by omega), Bool.and_false]
-  unfold translateStage3
-  rw [sv39RawWalk3_add st va pa acc k hIn hRaw]
-  simp only [pmpGate, pmpAllow8Range, hByte, hNoX, ↓reduceIte, Bool.false_eq_true]
+  unfold translateStage3 at hOk ⊢
+  cases hBare : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE)
+  · rw [hBare] at hOk
+    simp only [Bool.false_eq_true, ↓reduceIte] at hOk ⊢
+    cases hw : sv39WalkStage3 st va acc with
+    | pageFault => rw [hw] at hOk; cases hOk
+    | accessFault => rw [hw] at hOk; cases hOk
+    | ok pte pa' lvl =>
+      rw [hw] at hOk
+      have hEq : pa = pa' := (pmpGate_eq_ok_implies _ _ _ _ _ _ hOk).1
+      subst hEq
+      have hNotM : st.privMode ≠ PRIV_M := fun hm => by rw [hm] at hBare; cases hBare
+      have hSv39 : satpMode st.satp = SATP_MODE_SV39 := (sv39WalkCore_ok_spec hw).1
+      have hCross : va.toNat % 4096 + width ≤ 4096 :=
+        translateStage3_ok_no_page_cross st va pa width acc hNotM hSv39
+          (by unfold translateStage3; rw [hBare]; simp only [Bool.false_eq_true, ↓reduceIte, hw]; exact hOk)
+      have hw' : sv39WalkStage3 st (va + BitVec.ofNat 64 k) acc = .ok pte (pa + BitVec.ofNat 64 k) lvl :=
+        sv39WalkCore_add st.mem st.satp va pte pa _ _ lvl k (by omega) hw
+      rw [hw']
+      simp only [pmpGate, pmpAllow8Range, hByte, hNoX, ↓reduceIte, Bool.false_eq_true]
+  · rw [hBare] at hOk
+    simp only [↓reduceIte] at hOk ⊢
+    have hEq : pa = va := (pmpGate_eq_ok_implies _ _ _ _ _ _ hOk).1
+    subst hEq
+    simp only [pmpGate, pmpAllow8Range, hByte, hNoX, ↓reduceIte, Bool.false_eq_true]
 
 /-- Stage-3 Defense-in-Depth Translation Theorem: under `stage3PmpActive`, `translateStage3`
     NEVER translates ANY virtual address in S-mode or U-mode to any physical byte inside
@@ -1947,16 +1815,6 @@ theorem decodeStage3_reserved_fence (w : BitVec 32) (hOp : w.extractLsb' 0 7 = 0
 def pteAddr (ppn : BitVec 44) (vpn : BitVec 9) : BitVec 64 :=
   (ppn.zeroExtend 64 <<< 12) + (vpn.zeroExtend 64 <<< 3)
 
-private theorem walk_else {c : Prop} [Decidable c] {x y : TransResult} {pa : BitVec 64}
-    (h : (if c then x else y) = .ok pa) (hc : ¬c) : y = .ok pa := by
-  rwa [ite_eq_right hc] at h
-
-private theorem walk_no_fault {c : Prop} [Decidable c] {x y : TransResult} {pa : BitVec 64}
-    (h : (if c then x else y) = .ok pa) (hx : x ≠ .ok pa) : ¬c ∧ y = .ok pa := by
-  by_cases hc : c
-  · rw [ite_eq_left hc] at h; exact absurd h hx
-  · exact ⟨hc, walk_else h hc⟩
-
 /-- A successful translation has read no page-table entry with a reserved encoding, at any level: no bit in
     `[63:54]`, no `W` without `R`, and no `D`, `A` or `U` in an entry that points to the next table. -/
 theorem translateStage3_ok_not_reserved (st : Stage3State) (va pa : BitVec 64) (width : Nat) (acc : MemAccess)
@@ -1967,30 +1825,15 @@ theorem translateStage3_ok_not_reserved (st : Stage3State) (va pa : BitVec 64) (
     let pte0 := readU64 st.mem (pteAddr (ptePpn pte1) (va.extractLsb' 12 9))
     pteReserved pte2 = false ∧
     (pteIsLeaf pte2 = false → pteReserved pte1 = false ∧ (pteIsLeaf pte1 = false → pteReserved pte0 = false)) := by
-  have hRaw : ∃ pa', sv39RawWalk3 st va acc = .ok pa' := by
-    unfold translateStage3 at h
-    split at h
-    · next pa' hw => exact ⟨pa', hw⟩
-    all_goals cases h
-  obtain ⟨pa', hw⟩ := hRaw
-  have hBare : ¬(st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = true := by
-    rw [beq_eq_false_iff_ne.mpr hPriv, hMode]; decide
-  unfold sv39RawWalk3 at hw
-  have hw := walk_else hw hBare
-  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
-  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
-  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
-  obtain ⟨h2, hw⟩ := walk_no_fault hw nofun
-  intro pte2 pte1 pte0
-  refine ⟨(Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h2)).2, fun hl2 => ?_⟩
-  have hw := walk_else hw (Bool.eq_false_iff.mp hl2)
-  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
-  obtain ⟨h1, hw⟩ := walk_no_fault hw nofun
-  refine ⟨(Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h1)).2, fun hl1 => ?_⟩
-  have hw := walk_else hw (Bool.eq_false_iff.mp hl1)
-  obtain ⟨_, hw⟩ := walk_no_fault hw nofun
-  obtain ⟨h0, _⟩ := walk_no_fault hw nofun
-  exact (Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr h0)).1).2
+  have hBare : (st.privMode == PRIV_M || satpMode st.satp == SATP_MODE_BARE) = false := by
+    rw [beq_false_of_ne hPriv, hMode]; rfl
+  unfold translateStage3 at h
+  rw [hBare] at h
+  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  cases hw : sv39WalkStage3 st va acc with
+  | ok pte pa' lvl => exact sv39WalkCore_ok_not_reserved st.mem st.satp va pte pa' _ _ lvl hw
+  | pageFault => rw [hw] at h; cases h
+  | accessFault => rw [hw] at h; cases h
 
 /-! ### `MPRV` -/
 

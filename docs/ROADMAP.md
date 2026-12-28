@@ -28,10 +28,11 @@ Every theorem about machine code depends on `isa/`. `scripts/lockstep/lockstep.p
 
 ## 4. One page-table walker
 
-`isa/` has two Sv39 walkers with different leaf checks. The TLB theorems belong to neither machine that boots the images: that machine has no TLB, so an image without `sfence.vma` still passes.
+**Done (`isa/PhysProofISA/{Sv39Mmu,Sv39Hw,Stage3Isa,Stage3Tlb}.lean`, `os/PhysProofOS/Stage3TlbProof.lean`):**
 
-- **Work:** one shared walk with the access check as a parameter; then a TLB in the executing model.
-- **Done when:** the second walker is deleted, and an image without its `sfence.vma` fails its contract.
+- **Single parameterized Sv39 walker:** `Sv39Mmu.sv39WalkCore` is now the single 3-level Sv39 page-table walker in `isa/`, parameterized by the PTE-read gate and leaf permission policy (`pteAllows` for relaxed `translateSv39`, `pteAllowsHw` for strict `translateSv39Hw` and `translateStage3`). The duplicated walker `Stage3Isa.sv39RawWalk3` has been deleted, with `translateStage3_ok_iff_translateSv39Hw`, `Core64Walk`, `IsolationMmu`, `PreemptStrictIsolation`, and `RefinementProof` all proved on the unified walker.
+- **Executing TLB & missing-`sfence.vma` negative controls:** `Stage3Tlb.stepStage3Tlb` layers an explicit Sv39 TLB with RISC-V Priv Spec §4.2.1 `sfence.vma` invalidation over `stepStage3` (proving single-step coherent refinement `stepStage3Tlb_refines_stepStage3_of_coherent`, universal PMP vault protection under arbitrary poisoned TLBs `translateStage3Tlb_denies_rom_and_vault`, and an `ASIDLEN = 16` empty-TLB same-ASID unmap witness `same_asid_unmap_tlb_witness`). `Stage3TlbProof.lean` proves that both `bootStage3SuperoptRom` (`330` cycles) and `bootStage3BaselineRom` (`353` cycles) pass `passesStage3TlbContract` with real TLB hits (`tlbHits = 17`, `mmuWalks = 6` vs `23` without TLB), AND proves that replacing any `sfence.vma` (`0x130`/`0x1CC` superopt, `0x194`/`0x280` baseline) with `nop` (`0x00000013`) **fails `passesStage3TlbContract` for all cycle counts** — exhibiting a concrete stale-TLB cross-domain leak of Domain A's `0x5EED_CAFE` into Domain B's `a1` (`os/scripts/stage3_nop_sweep.lean` removes all four `noTlb` survivors).
+- **Honest limits:** Under `ASIDLEN = 16` (`asidTagged = true`) starting from an empty TLB, non-global (`G = 0`) entries tagged `ASID = 1` do not match `ASID = 2` (Priv Spec §4.1.11); thus removing `sfence.vma` #2 alone from an empty TLB is caught by `asidTagged = false`, removing `sfence.vma` #1 or both is caught under `asidTagged = true` on warm-reset stale TLB entries, and same-ASID empty-TLB unmap failure under `asidTagged = true` is proved in `same_asid_unmap_tlb_witness`. `Stage3Tlb` caches leaf PTEs in an unbounded list while checking PMP live on every hit (it does not cache PMP decisions or model replacement policies), and `stepStage3`, `stepIrq`, `stepClint`, `SocCore`, and `Core64*` RTL remain TLB-free.
 
 ## 5. Prove the Stage-0 program gate
 
