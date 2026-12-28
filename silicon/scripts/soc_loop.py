@@ -38,6 +38,7 @@ DEFAULT_ENDPOINT = "https://physproof.thisness.us/"
 USER_AGENT = "physproof-soc-loop/0.2"
 
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+EXPECTED_LEAN_TB_VECTORS = 1601
 
 SILICON_THEOREMS = [
     ("PhysProofSoC.RtlIr", "PhysProofSoC.RtlIr.ir_vault_gate_blocks_non_mmode"),
@@ -63,6 +64,7 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.ir_mac61_seq_control_data_independent"),
     ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_positive_witness"),
     ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_mutant_wrong"),
+    ("PhysProofSoC.TbVectors", "PhysProofSoC.TbVectors.totalVectorCount_eq"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_le_bitToggles"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_zeroize_exact"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_vault_ce_low_in_non_mmode"),
@@ -650,10 +652,13 @@ def stage_linux_eda() -> dict[str, Any]:
         rc1, out1, dt1 = run_cmd([iverilog, "-g2005", "-I", str(ROOT / "rtl"), "-o", str(sim_out), str(rtl), str(tb)])
         if rc1 == 0:
             rc2, out2, dt2 = run_cmd([vvp, str(sim_out)])
-            ok = rc2 == 0 and "RTL_TB_OK" in out2
+            m_cnt = re.search(r"RTL_TB_OK:\s+All\s+(\d+)\s+Lean-generated", out2)
+            tb_count = int(m_cnt.group(1)) if m_cnt else 0
+            ok = rc2 == 0 and m_cnt is not None and tb_count >= EXPECTED_LEAN_TB_VECTORS
             eda["iverilog_tb"] = {
                 "status": "pass" if ok else "fail",
                 "elapsed_s": round(dt1 + dt2, 3),
+                "vectors_checked": tb_count,
                 "output": scrub(out2.strip())[:400],
             }
         else:
@@ -896,11 +901,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {rtl_error}", file=sys.stderr)
         return 1
     tb_vec_path = ROOT / "rtl" / "tb_vectors.vh"
-    if tb_vec_path.is_file():
-        rc_tv, out_tv, _ = run_cmd([lake, "exe", "emit_tb_vectors", "--check", str(tb_vec_path)], cwd=ROOT)
-        if rc_tv != 0:
-            print(out_tv, file=sys.stderr)
-            return rc_tv
+    if not tb_vec_path.is_file():
+        print(
+            f"ERROR: missing Lean-generated testbench vector file {tb_vec_path}.\n"
+            "Generate it with `cd silicon && lake exe emit_tb_vectors`.",
+            file=sys.stderr,
+        )
+        return 1
+    rc_tv, out_tv, _ = run_cmd([lake, "exe", "emit_tb_vectors", "--check", str(tb_vec_path)], cwd=ROOT)
+    if rc_tv != 0:
+        print(out_tv, file=sys.stderr)
+        return rc_tv
+    m_tv = re.search(r"PARITY OK:.*\((\d+)\s+vectors,", out_tv)
+    tb_vec_count = int(m_tv.group(1)) if m_tv else -1
+    if tb_vec_count != EXPECTED_LEAN_TB_VECTORS:
+        print(
+            f"ERROR: rtl/tb_vectors.vh parity check reported {tb_vec_count} vectors, "
+            f"expected {EXPECTED_LEAN_TB_VECTORS}.\n{out_tv}",
+            file=sys.stderr,
+        )
+        return 1
 
     if do_stream:
         stream_event(args.endpoint, args.room, live_token, kind="tool", module="crates/soc-wasm", text="[4/5 WASM] Testing & compiling cycle-accurate #![no_std] soc.wasm...")
@@ -970,6 +990,9 @@ def main(argv: list[str] | None = None) -> int:
             "sha256": sha256_file(rtl_path),
             "emit_elapsed_s": dt_emit,
             "matches_commit": None if rtl_state is None else rtl_state == "committed",
+            "tb_vectors_file": "rtl/tb_vectors.vh",
+            "tb_vectors_count": tb_vec_count,
+            "tb_vectors_sha256": sha256_file(tb_vec_path),
         },
         "soc_wasm": wasm_res,
         "eda": {**eda_res, **kept_signoff(args.sky130_from)},

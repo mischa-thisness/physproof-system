@@ -176,8 +176,10 @@ class EmittedRtlTests(unittest.TestCase):
         self.addCleanup(repo.cleanup)
         self.root = pathlib.Path(repo.name) / "silicon"
         self.rtl = self.root / "rtl" / "physproof_soc.v"
+        self.tb_vec = self.root / "rtl" / "tb_vectors.vh"
         self.rtl.parent.mkdir(parents=True)
         self.rtl.write_text("module committed;\n", encoding="utf-8")
+        self.tb_vec.write_text("// vectors\n", encoding="utf-8")
         self.git("init", "-q")
         self.git("add", ".")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "commit", "-qm", "x")
@@ -185,14 +187,21 @@ class EmittedRtlTests(unittest.TestCase):
     def git(self, *args: str) -> None:
         subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
 
-    def run_main(self, emitted: str) -> tuple[int, str]:
+    def run_main(self, emitted: str, *, tb_vec_out: str | None = None, tb_vec_rc: int = 0) -> tuple[int, str]:
         real_run_cmd = sl.run_cmd
+        vec_msg = (
+            tb_vec_out
+            if tb_vec_out is not None
+            else f"[emit_tb_vectors] PARITY OK: rtl/tb_vectors.vh matches Lean output ({sl.EXPECTED_LEAN_TB_VECTORS} vectors, 100 bytes)"
+        )
 
         def run_cmd(cmd: list[str], **kwargs: object) -> tuple[int, str, float]:
             if cmd[0] == "git":
                 return real_run_cmd(cmd, **kwargs)
             if "emit_soc" in cmd:
                 self.rtl.write_text(emitted, encoding="utf-8")
+            if "emit_tb_vectors" in cmd:
+                return tb_vec_rc, vec_msg, 0.0
             return 0, "", 0.0
 
         stages = {
@@ -235,6 +244,22 @@ class EmittedRtlTests(unittest.TestCase):
         self.assertIsNone(sl.emitted_rtl_error("committed", publish=True))
         for state in ("staged", "differs", None):
             self.assertIsNotNone(sl.emitted_rtl_error(state, publish=True), state)
+
+    def test_missing_tb_vectors_fails_closed(self) -> None:
+        self.tb_vec.unlink()
+        rc, out = self.run_main("module committed;\n")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("SOC.WASM", out)
+        self.assertIn("missing Lean-generated testbench vector file", out)
+
+    def test_shortened_tb_vectors_count_fails_closed(self) -> None:
+        rc, out = self.run_main(
+            "module committed;\n",
+            tb_vec_out="[emit_tb_vectors] PARITY OK: rtl/tb_vectors.vh matches Lean output (500 vectors, 100 bytes)",
+        )
+        self.assertEqual(rc, 1)
+        self.assertNotIn("SOC.WASM", out)
+        self.assertIn(f"expected {sl.EXPECTED_LEAN_TB_VECTORS}", out)
 
 
 class EdaTests(unittest.TestCase):

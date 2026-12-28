@@ -147,7 +147,7 @@ def classify_cell(inst_name: str, macro_name: str) -> tuple[int, int, float, str
     module_id:
       1 = pp_vault_gate (LeanKernelProved + yosys equiv)
       2 = pp_pmp_lock_byte (LeanKernelProved + yosys equiv)
-      3 = pp_mac61_unit (Lean IR proved; not compared by yosys equiv)
+      3 = pp_mac61_seq (Lean IR proved; not compared by yosys equiv)
       4 = tt_um_physproof_guard: hand-written wrapper, and every cell whose name matches no module
       5 = OpenROAD CTS / clock buffers / IO buffers / tie cells
       6 = Physical taps / decaps / antenna diodes (foundational PhysicalTCB)
@@ -182,8 +182,35 @@ def classify_cell(inst_name: str, macro_name: str) -> tuple[int, int, float, str
     if any(k in ilow for k in ("u_lock", "pmp_cfg", "pmp_lock", "pmp_next")):
         return (2, 1, 0.96 if is_ff else 0.80, "pp_pmp_lock_byte", False)
 
-    if any(k in ilow for k in ("u_mac61", "mac_tag", "mac_ok", "msg_reg", "k1_reg", "k2_reg", "prod", "ge_p61", "lo1", "hi1", "lo2", "hi2")):
-        return (3, 4, 0.92 if is_ff else 0.62, "pp_mac61_unit", False)
+    if any(
+        k in ilow
+        for k in (
+            "u_mac61",
+            "mac_tag",
+            "mac_ok",
+            "mac_done",
+            "mac_busy",
+            "msg_reg",
+            "k1_reg",
+            "k2_reg",
+            "step_acc",
+            "s5_fold",
+            "s5_ge_p61",
+            "final_acc",
+            "fold_lo",
+            "fold_hi",
+            "next_step",
+            "next_acc",
+            "next_done",
+            "prod",
+            "ge_p61",
+            "lo1",
+            "hi1",
+            "lo2",
+            "hi2",
+        )
+    ):
+        return (3, 4, 0.92 if is_ff else 0.62, "pp_mac61_seq", False)
 
     if is_clk_or_buf and not is_ff:
         return (5, 2, 0.38, "cts_and_io", False)
@@ -285,7 +312,7 @@ def parse_def(
     breakdown = {
         "pp_vault_gate": 0,
         "pp_pmp_lock_byte": 0,
-        "pp_mac61_unit": 0,
+        "pp_mac61_seq": 0,
         "wrapper_logic": 0,
         "cts_and_io": 0,
         "physical_taps_decaps": 0,
@@ -472,7 +499,7 @@ def extract_signoff_metrics(
     design_name = resolved.get("DESIGN_NAME")
 
     bd = def_info["module_breakdown"]
-    active_logic_cells = bd["pp_vault_gate"] + bd["pp_pmp_lock_byte"] + bd["pp_mac61_unit"] + bd["wrapper_logic"]
+    active_logic_cells = bd["pp_vault_gate"] + bd["pp_pmp_lock_byte"] + bd["pp_mac61_seq"] + bd["wrapper_logic"]
 
     metrics: dict[str, Any] = {
         "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

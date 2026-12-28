@@ -220,10 +220,14 @@ jobs:
           ax = doc["axiom_audit"]
           eq = (doc.get("eda") or {}).get("yosys_equiv") or {}
           eq_mods = eq.get("modules") or {}
+          rtl_meta = doc.get("emitted_rtl") or {}
+          tb_res = (doc.get("eda") or {}).get("iverilog_tb") or {}
           assert mut["passed"] and mut["killed_count"] >= 15 and mut["killed_count"] == mut["total_count"] == mut["controls_passed"] == mut["counterexamples_proved"], f"Expected >=15/15 killed HW mutants, each with a control and a counterexample, got {mut}"
-          assert ax["passed"] and ax["theorem_count"] == 64, f"Expected 64 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
+          assert ax["passed"] and ax["theorem_count"] == 65, f"Expected 65 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
+          assert rtl_meta.get("tb_vectors_count") == 1601, f"Expected 1601 Lean-generated TB vectors, got {rtl_meta}"
+          assert tb_res.get("status") == "pass" and tb_res.get("vectors_checked", 0) >= 1601, f"Expected >=1601 TB vectors checked in Icarus, got {tb_res}"
           assert eq.get("status") == "pass" and len(eq_mods) == 11 and all(v.get("status") == "proved_equiv" for v in eq_mods.values()), f"Expected 11/11 yosys equiv proved_equiv, got {eq}"
-          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/64 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/11 yosys equiv proved_equiv")
+          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/65 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {rtl_meta['tb_vectors_count']} Lean TB vectors, {len(eq_mods)}/11 yosys equiv proved_equiv")
           PY
           cat build/soc.json
 

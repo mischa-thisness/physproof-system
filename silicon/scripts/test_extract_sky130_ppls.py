@@ -133,6 +133,26 @@ class SignoffStatusTests(unittest.TestCase):
     def test_publish_without_token_is_an_error(self) -> None:
         self.assertEqual(self.extract(CLEAN, "--publish")[0], 2)
 
+    def test_mac61_seq_cells_grouped_under_pp_mac61_seq(self) -> None:
+        for inst in (
+            "u_mac61._1_",
+            "mac_tag[0]_sky130_fd_sc_hd__dfrtp_2_Q",
+            "mac_done_sky130_fd_sc_hd__dfrtp_2_Q",
+            "mac_ok_sky130_fd_sc_hd__nor3_2_Y",
+            "msg_reg[5]_sky130_fd_sc_hd__dfrtp_2_Q",
+        ):
+            with self.subTest(inst=inst):
+                mod_id, trust, _, bucket, is_filler = sky.classify_cell(inst, "sky130_fd_sc_hd__and2_1")
+                self.assertEqual((mod_id, trust, bucket, is_filler), (3, 4, "pp_mac61_seq", False))
+        # Wrapper-owned mac_start_reg stays in wrapper_logic (not pp_mac61_seq)
+        mod_id, trust, _, bucket, _ = sky.classify_cell("mac_start_reg_sky130_fd_sc_hd__dfstp_2_Q", "sky130_fd_sc_hd__dfstp_2")
+        self.assertEqual((mod_id, trust, bucket), (4, 4, "wrapper_logic"))
+        rc, metrics, _, _ = self.extract(CLEAN)
+        self.assertEqual(rc, 0)
+        self.assertEqual(metrics["module_breakdown"]["pp_mac61_seq"], 1)
+        self.assertNotIn("pp_mac61_unit", metrics["module_breakdown"])
+        self.assertEqual(metrics["active_logic_cells"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

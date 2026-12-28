@@ -816,8 +816,70 @@ private theorem natRange_go_length (n : Nat) (acc : List Nat) :
   | zero => simp [natRange.go]
   | succ k ih => simp [natRange.go, ih]; omega
 
+private theorem natRange_length (n : Nat) : (natRange n).length = n := by
+  simp [natRange, natRange_go_length]
+
+private theorem lcgStream_length (n : Nat) (s : BitVec 64) : (lcgStream n s).length = n := by
+  induction n generalizing s with
+  | zero => rfl
+  | succ k ih => simp [lcgStream, ih]
+
+private theorem lcgPairs_length (n : Nat) (s : BitVec 64) : (lcgPairs n s).length = n := by
+  induction n generalizing s with
+  | zero => rfl
+  | succ k ih => simp [lcgPairs, ih]
+
+private theorem lcgQuads_length (n : Nat) (s : BitVec 64) : (lcgQuads n s).length = n := by
+  induction n generalizing s with
+  | zero => rfl
+  | succ k ih => simp [lcgQuads, ih]
+
+private theorem runTtScript_length (s : TtGuardState) (ops : List TtOp) :
+    (runTtScript s ops).length = ops.length := by
+  induction ops generalizing s with
+  | nil => rfl
+  | cons op rest ih => cases op <;> simp [runTtScript, ih]
+
+private theorem shiftMsgAndRunOps_length (m : BitVec 64) (u : BitVec 8) :
+    (shiftMsgAndRunOps m u).length = 14 := by
+  simp [shiftMsgAndRunOps]
+
 theorem popcount8_vectors_exhaustive : popcount8Vectors.length = 256 := by
-  simp [popcount8Vectors, natRange, natRange_go_length]
+  simp [popcount8Vectors, natRange_length]
+
+/-- Exact kernel-checked vector count across all 13 vector groups (`1,601` total).
+    Guards against silently shortening any vector list in `TbVectors.lean`. -/
+theorem totalVectorCount_eq : totalVectorCount = 1601 := by
+  have h1 : vaultGateVectors.length = 70 := by
+    simp [vaultGateVectors, lcgPairs_length]
+  have h2 : pmpLockByteVectors.length = 34 := by
+    simp [pmpLockByteVectors, lcgPairs_length]
+  have h3 : mac61UnitVectors.length = 150 := by
+    have hc : mac61CoreTriples.length = 27 := rfl
+    simp [mac61UnitVectors, List.length_flatMap, Function.comp_def, List.map_const', hc, lcgQuads_length]
+  have h4 : mac61SeqVectors.length = 118 := by
+    have hc : mac61CoreTriples.length = 27 := rfl
+    simp [mac61SeqVectors, List.length_flatMap, Function.comp_def, List.map_const', hc, lcgQuads_length]
+  have h5 : custom0Vectors.length = 92 := by
+    simp [custom0Vectors, lcgStream_length]
+  have h6 : ctMulCtrlVectors.length = 128 := by
+    simp [ctMulCtrlVectors]
+  have h7 : q411TileVectors.length = 145 := by
+    simp [q411TileVectors, lcgPairs_length]
+  have h8 : popcount8Vectors.length = 256 := popcount8_vectors_exhaustive
+  have h9 : landauerVectors.length = 168 := by
+    simp [landauerVectors, natRange_length, lcgPairs_length]
+  have h10 : pmpEntryVectors.length = 70 := by
+    simp [pmpEntryVectors, lcgQuads_length]
+  have h11 : pmpFirewall4Vectors.length = 60 := by
+    simp [pmpFirewall4Vectors, List.length_flatMap, List.map_const', natRange_length]
+  have h12 : pmpFirewall8Vectors.length = 97 := by
+    simp [pmpFirewall8Vectors, List.length_flatMap, List.map_const', natRange_length]
+  have h13 : ttGuardVectors.length = 213 := by
+    simp [ttGuardVectors, runTtScript_length, List.length_flatMap, List.map_const',
+          shiftMsgAndRunOps_length, lcgStream_length]
+  unfold totalVectorCount
+  omega
 
 end PhysProofSoC.TbVectors
 
