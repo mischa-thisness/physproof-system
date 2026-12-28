@@ -25,7 +25,8 @@ defaultTargets = [
   "PhysProofOS.Stage0LratValidation",
   "PhysProofOS.Stage0Gate",
   "PhysProofOS.PccWireGate0",
-  "PhysProofOS.Q411PcbmCompiler0"
+  "PhysProofOS.Q411PcbmCompiler0",
+  "PhysProofOS.CartPoleBytecode"
 ]
 
 [[require]]
@@ -59,5 +60,6 @@ roots = [
   "PhysProofOS.Stage0LratValidation",
   "PhysProofOS.Stage0Gate",
   "PhysProofOS.PccWireGate0",
-  "PhysProofOS.Q411PcbmCompiler0"
+  "PhysProofOS.Q411PcbmCompiler0",
+  "PhysProofOS.CartPoleBytecode"
 ]
