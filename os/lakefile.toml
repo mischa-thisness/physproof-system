@@ -23,6 +23,7 @@ defaultTargets = [
   "PhysProofOS.StrictMac",
   "PhysProofOS.StrictMacBoot",
   "PhysProofOS.Stage0LratValidation",
+  "PhysProofOS.Stage0Gate",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0"
 ]
@@ -56,6 +57,7 @@ roots = [
   "PhysProofOS.StrictMac",
   "PhysProofOS.StrictMacBoot",
   "PhysProofOS.Stage0LratValidation",
+  "PhysProofOS.Stage0Gate",
   "PhysProofOS.PccWireGate0",
   "PhysProofOS.Q411PcbmCompiler0"
 ]

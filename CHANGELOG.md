@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Lean-verified Stage-0 RV64IM program gate)
+- **Stage-0 RV64IM gate and certificate soundness (`os/PhysProofOS/Stage0Gate.lean`, 2026-12-28):** `import Init` only (zero Mathlib, zero `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]`), implementing Roadmap step 5 (`CNL-20261220-BC75`):
+  - `sweep`: executable Lean port of the untrusted Rust gate `metal/tcb/vm-isa-rv64/src/stage0_vcg.rs` (`emit_rv64_stage0_vcg_packed_cnf`) emitting per-instruction interval annotations, reachability flags, and counted-loop records alongside matching error variants.
+  - `check` and `gate`: independent certificate checker (stricter than Rust on loop-entry counter bound `iv.hi + 1 ≤ c` and no-wrap margin `c + 2048 * (back - head + 1) < 2^64`).
+  - `check_sound` (`check_mem_safe`, `check_terminates`) and `gate_sound` (`gate_mem_safe`, `gate_terminates`): proved with no hypothesis on `sweep`, against a self-contained RV64IM execution model (havoc oracle for untracked ALU ops, loads, and non-unsigned branches; fixed code). For every initial register file and oracle, every executed load/store stays inside its allowed window (never Monitor RAM, never a store into code, no 64-bit wrap) and the run exits via `ECALL` (`a7 = 93`) within `wcet` instructions.
+  - Kernel-checked positive (`witness_loop_checked`, `witness_loop_sound`) and universal negative (`witness_monitor_store_uncheckable`, `witness_monitor_store_gate_rejected`) controls.
+- **Differential Rust-vs-Lean test harness (`metal/synth/vm-rv64-emu/examples/dump_stage0_corpus.rs`, `scripts/diff_stage0_gate.py`):** exports all 22 `stage0_*` regression cases from `gate_regressions.rs`, the 2 RV64 `.pcbm` fixtures (`cartpole4d_rv64im.pcbm`, `quadrotor6d_rv64im.pcbm`), and seeded fuzz programs from `gate_fuzz.rs`, comparing Rust and Lean verdicts (24/24 exact agreement on regression+fixture cases; 0 Lean-weaker cases on 20,000 fuzz programs).
+
 ### Changed (publishing without asking each time)
 - **Standing Permission to Publish (`AGENTS.md`, 2026-12-27):** the same rule in all four repositories says what Claude and Gemini may commit, merge and publish without asking, and what they still ask Mischa first. The checks are unchanged.
 
