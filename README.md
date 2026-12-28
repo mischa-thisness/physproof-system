@@ -580,7 +580,7 @@ All metrics below come directly from verified Linux EDA & physical silicon signo
 | **Static Timing & Power** | **`46.77 MHz` Fmax** · `7.15 mW` total power *(multi-cycle `pp_mac61_seq` wrapper)* | Status `timing_missed`: setup WNS improved `-14.55 ns → -1.3792 ns` (`-41.621 ns` TNS) at `20.0 ns` (50 MHz), Fmax `28.94 → 46.77 MHz` (`+61.6%`); hold clean (`+0.1178 ns` WNS). Closing the final `1.38 ns` stays in Roadmap §7.5 |
 | **What the tile is** | Guard and MAC demo | The MAC keys and the expected tag are constants set at reset, so synthesis reduces the multiplier to a multiplication by 7. Area, power and clock are not those of a usable MAC unit. |
 
-### Lattice ECP5 Synthesis, Compositional `yosys equiv` & Simulation
+### Lattice ECP5 Synthesis (Yosys 0.52), Compositional `yosys equiv` & Simulation
 
 - **Verilator `-Wall`:** 8 top modules lint-clean (`tt_um_physproof_guard`, `pp_mac61_seq`, `pp_pmp_firewall`, `pp_pmp_firewall8`, `pp_custom0_dec`, `pp_ct_mul_ctrl`, `pp_q411_mac_tile`, `pp_landauer_counter`).
 - **Icarus Verilog Testbench (`silicon/rtl/tb_physproof_soc.v` + `rtl/tb_vectors.vh`):** `1,601` Lean-generated vectors across all `15` modules pass (`RTL_TB_OK`), incl. a cycle-by-cycle clocked wrapper test of `tt_um_physproof_guard` (with `pp_mac61_seq`). On our independent stdlib single-mutation sweeper (`silicon/scripts/rtl_mutants.py`), kill rate rose from `207/363` (`57.02%`) to `442/448` (`98.66%`; all `6` survivors are semantically equivalent).
@@ -596,9 +596,9 @@ All metrics below come directly from verified Linux EDA & physical silicon signo
 | `pp_landauer_counter` | 590 | 8 | 0 | 0 | 924 | `proved_equiv` *(compositional)* |
 | `pp_pmp_firewall` | 863 | 248 | 0 | 0 | 1,372 | `proved_equiv` *(compositional)* |
 | `pp_pmp_firewall8` | 1,664 | 476 | 0 | 0 | 2,460 | `proved_equiv` *(compositional)* |
-| `pp_mac61_unit` | 720 | 372 | 0 | 16 | 1,449 | TB + Lean bit-exact |
-| `pp_mac61_seq` | 349 | 197 | 67 | 4 | 702 | TB + Lean bit-exact (6 cyc) |
-| `tt_um_physproof_guard` | 811 | 177 | 130 | 1 | 1,587 | TB + clocked Lean trace |
+| `pp_mac61_unit` | 892 | 370 | 0 | 16 | 1,850 | TB + Lean bit-exact |
+| `pp_mac61_seq` | 253 | 196 | 67 | 4 | 595 | TB + Lean bit-exact (6 cyc) |
+| `tt_um_physproof_guard` | 214 | 159 | 130 | 1 | 526 | TB + clocked Lean trace |
 
 ---
 
