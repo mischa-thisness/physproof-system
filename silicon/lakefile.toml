@@ -5,6 +5,8 @@ defaultTargets = [
   "PhysProofSoC.RtlIr",
   "PhysProofSoC.Mac61Tile",
   "PhysProofSoC.Mac61Ir",
+  "PhysProofSoC.Mac61Seq",
+  "PhysProofSoC.TbVectors",
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
@@ -26,7 +28,8 @@ defaultTargets = [
   "PhysProofSoC.Core64IrqCorrect",
   "PhysProofSoC.Core64Clint",
   "PhysProofSoC.Core64ClintPrint",
-  "PhysProofSoC.Core64ClintCorrect"
+  "PhysProofSoC.Core64ClintCorrect",
+  "emit_tb_vectors"
 ]
 
 [[require]]
@@ -40,6 +43,8 @@ roots = [
   "PhysProofSoC.RtlIr",
   "PhysProofSoC.Mac61Tile",
   "PhysProofSoC.Mac61Ir",
+  "PhysProofSoC.Mac61Seq",
+  "PhysProofSoC.TbVectors",
   "PhysProofSoC.LandauerTile",
   "PhysProofSoC.SocCore",
   "PhysProofSoC.RefinementProof",
@@ -88,3 +93,8 @@ root = "PhysProofSoC.EmitCore64Clint"
 [[lean_exe]]
 name = "clint_trace"
 root = "PhysProofSoC.ClintTrace"
+
+# Emits deterministic Lean-generated SoC testbench vectors (`rtl/tb_vectors.vh`).
+[[lean_exe]]
+name = "emit_tb_vectors"
+root = "PhysProofSoC.TbVectors"

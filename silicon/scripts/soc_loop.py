@@ -53,6 +53,16 @@ SILICON_THEOREMS = [
     ("PhysProofSoC.Mac61Tile", "PhysProofSoC.Mac61Tile.hwMac61_universal_unique_key"),
     ("PhysProofSoC.Mac61Ir", "PhysProofSoC.Mac61Ir.ir_mac61_tag_eq_hwMac61"),
     ("PhysProofSoC.Mac61Ir", "PhysProofSoC.Mac61Ir.ir_mac61_verify_ok"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.ir_mac61_seq_outputs"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.ir_mac61_seq_step"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_correct"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_eq_wcMac61"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.ir_mac61_seq_correct"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_latency_data_independent"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_trace_data_independent"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.ir_mac61_seq_control_data_independent"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_positive_witness"),
+    ("PhysProofSoC.Mac61Seq", "PhysProofSoC.Mac61Seq.mac61_seq_mutant_wrong"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_le_bitToggles"),
     ("PhysProofSoC.LandauerTile", "PhysProofSoC.LandauerTile.bitErasures_zeroize_exact"),
     ("PhysProofSoC.RefinementProof", "PhysProofSoC.RefinementProof.rtl_vault_ce_low_in_non_mmode"),
@@ -607,6 +617,7 @@ def stage_linux_eda() -> dict[str, Any]:
     if verilator:
         v_tops = (
             "tt_um_physproof_guard",
+            "pp_mac61_seq",
             "pp_pmp_firewall",
             "pp_pmp_firewall8",
             "pp_custom0_dec",
@@ -636,7 +647,7 @@ def stage_linux_eda() -> dict[str, Any]:
     vvp = find_bin("vvp")
     if iverilog and vvp and tb.is_file():
         sim_out = ROOT / "build" / "tb_physproof_soc.vvp"
-        rc1, out1, dt1 = run_cmd([iverilog, "-g2005", "-o", str(sim_out), str(rtl), str(tb)])
+        rc1, out1, dt1 = run_cmd([iverilog, "-g2005", "-I", str(ROOT / "rtl"), "-o", str(sim_out), str(rtl), str(tb)])
         if rc1 == 0:
             rc2, out2, dt2 = run_cmd([vvp, str(sim_out)])
             ok = rc2 == 0 and "RTL_TB_OK" in out2
@@ -653,7 +664,7 @@ def stage_linux_eda() -> dict[str, Any]:
         # 1. Real Lattice ECP5 synthesis metrics for key modules via `stat -json`
         ecp5_stats: dict[str, Any] = {}
         ecp5_ok = True
-        for mod in ("pp_vault_gate", "pp_pmp_lock_byte", "pp_custom0_dec", "pp_ct_mul_ctrl", "pp_q411_mac_tile", "pp_popcount8", "pp_landauer_counter", "pp_pmp_firewall", "pp_pmp_firewall8", "pp_mac61_unit", "tt_um_physproof_guard"):
+        for mod in ("pp_vault_gate", "pp_pmp_lock_byte", "pp_custom0_dec", "pp_ct_mul_ctrl", "pp_q411_mac_tile", "pp_popcount8", "pp_landauer_counter", "pp_pmp_firewall", "pp_pmp_firewall8", "pp_mac61_unit", "pp_mac61_seq", "tt_um_physproof_guard"):
             stat_json = ROOT / "build" / f"yosys_ecp5_{mod}.json"
             stat_json.unlink(missing_ok=True)
             ys = f"read_verilog {rtl.as_posix()}; synth_ecp5 -top {mod}; tee -q -o {stat_json.as_posix()} stat -json"
@@ -884,6 +895,12 @@ def main(argv: list[str] | None = None) -> int:
     if rtl_error:
         print(f"ERROR: {rtl_error}", file=sys.stderr)
         return 1
+    tb_vec_path = ROOT / "rtl" / "tb_vectors.vh"
+    if tb_vec_path.is_file():
+        rc_tv, out_tv, _ = run_cmd([lake, "exe", "emit_tb_vectors", "--check", str(tb_vec_path)], cwd=ROOT)
+        if rc_tv != 0:
+            print(out_tv, file=sys.stderr)
+            return rc_tv
 
     if do_stream:
         stream_event(args.endpoint, args.room, live_token, kind="tool", module="crates/soc-wasm", text="[4/5 WASM] Testing & compiling cycle-accurate #![no_std] soc.wasm...")

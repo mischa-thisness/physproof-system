@@ -1,132 +1,96 @@
 `timescale 1ns/1ps
 // =============================================================================
-// PhysProof-SoC v0.2 — Deterministic RTL Testbench (Icarus Verilog / Verilator)
-// Verifies emitted Verilog-2005 modules against Lean 4 kernel theorems:
-//   1. pp_vault_gate       -> vault_ce=0, vault_we=0, vault_rdata_bus=0 in U/S-mode
-//   2. pp_pmp_lock_byte    -> L=1 hardware lock immutability across arbitrary writes
-//   3. pp_mac61_unit       -> exact F_{2^61-1} Wegman-Carter MAC & tamper rejection
-//   4. pp_landauer_counter -> exact bitErasures <= bitToggles <= 64 & zeroize popcount
-//   5. pp_pmp_firewall     -> Stage-1 4-entry NAPOT W^X + Vault deny in U-mode
-//   6. pp_pmp_firewall8    -> Stage-3 8-entry NAPOT W^X (Domain A/B + RO PT arena + Vault deny)
-//   7. pp_custom0_dec      -> custom-0 pp.mac61 & M-mode-only pp.zeroize trap gate
-//   8. tt_um_physproof_guard -> Tiny Tapeout SKY130/IHP wrapper integration
-//   9. pp_ct_mul_ctrl      -> fixed 4-cycle constant-time Zkt RV64M / pp.mac61 controller
-//  10. pp_q411_mac_tile    -> signed Q4.11 products and sums, with negative factors
+// PhysProof-SoC v0.5 — Deterministic Lean-Driven RTL Testbench (Icarus Verilog)
+// Executes Lean-generated expected vectors (`rtl/tb_vectors.vh`, emitted by
+// `lake exe emit_tb_vectors` from PhysProofSoC.TbVectors) across all 15 modules:
+//   1. pp_vault_gate         -> RtlIr.pmpVaultGateModule
+//   2. pp_pmp_lock_byte      -> RtlIr.pmpLockByteModule
+//   3. pp_mac61_unit         -> Mac61Tile.hwMac61 / hwMac61Verify
+//   4. pp_mac61_seq          -> Mac61Seq.mac61SeqRun (+ mid-flight restart & reset)
+//   5. pp_custom0_dec        -> RtlIr.custom0DecoderModule (all 6 outputs)
+//   6. pp_ct_mul_ctrl        -> RtlIr.ctMulCtrlModule (exhaustive 64 control tuples)
+//   7. pp_q411_mac_tile      -> Q411Ir (pp_q411_mul16 + pp_q411_mac_ctrl)
+//   8. pp_popcount8          -> LandauerTile.popcount64 (exhaustive 256 inputs)
+//   9. pp_landauer_counter   -> LandauerTile.bitErasures / bitToggles
+//  10. pp_pmp_entry          -> PhysProofISA.Rv64.pmpEntryMatch (OFF/TOR/NA4/NAPOT)
+//  11. pp_pmp_firewall       -> PhysProofISA.Rv64.pmpAllowRaw (dynamic 4-entry)
+//  12. pp_pmp_firewall8      -> PhysProofISA.Stage3.pmpAllow8Raw (dynamic 8-entry)
+//  13. tt_um_physproof_guard -> clocked cycle-by-cycle wrapper with pp_mac61_seq
 // =============================================================================
 
 module tb_physproof_soc;
-    // 1. Vault Gate signals
-    reg  [1:0]  priv_mode;
-    reg  [63:0] addr;
-    reg         is_write;
-    reg         pmp_allow;
-    reg  [63:0] vault_raw;
-    reg         zeroize_req;
-    wire        in_vault, vault_ce, vault_we, vault_zeroize_en;
-    wire [63:0] vault_rdata_bus;
+    integer fail_count;
+    integer vec_count;
 
+    // 1. Vault Gate signals
+    reg  [1:0]  vg_priv;
+    reg  [63:0] vg_addr;
+    reg         vg_wr;
+    reg         vg_pmp;
+    reg  [63:0] vg_raw;
+    reg         vg_zreq;
+    wire        vg_in, vg_ce, vg_we, vg_ze;
+    wire [63:0] vg_rdata;
     pp_vault_gate u_vgate (
-        .priv_mode(priv_mode), .addr(addr), .is_write(is_write), .pmp_allow(pmp_allow),
-        .vault_raw_rdata(vault_raw), .zeroize_req(zeroize_req),
-        .in_vault(in_vault), .vault_ce(vault_ce), .vault_we(vault_we),
-        .vault_rdata_bus(vault_rdata_bus), .vault_zeroize_en(vault_zeroize_en)
+        .priv_mode(vg_priv), .addr(vg_addr), .is_write(vg_wr), .pmp_allow(vg_pmp),
+        .vault_raw_rdata(vg_raw), .zeroize_req(vg_zreq),
+        .in_vault(vg_in), .vault_ce(vg_ce), .vault_we(vg_we),
+        .vault_rdata_bus(vg_rdata), .vault_zeroize_en(vg_ze)
     );
 
     // 2. PMP Lock Byte signals
-    reg  [7:0] old_cfg, new_cfg;
-    wire       pmp_locked;
-    wire [7:0] next_cfg;
+    reg  [7:0] lb_old, lb_new;
+    wire       lb_locked;
+    wire [7:0] lb_next;
     pp_pmp_lock_byte u_lock (
-        .old_cfg(old_cfg), .new_cfg(new_cfg), .locked(pmp_locked), .next_cfg(next_cfg)
+        .old_cfg(lb_old), .new_cfg(lb_new), .locked(lb_locked), .next_cfg(lb_next)
     );
 
-    // 3. MAC61 Unit signals
-    reg  [63:0] k1, k2, msg, exp_tag;
-    wire [63:0] tag_out;
-    wire        verify_ok;
+    // 3. Combinational MAC61 Unit signals
+    reg  [63:0] mu_k1, mu_k2, mu_msg, mu_exp;
+    wire [63:0] mu_tag;
+    wire        mu_ok;
     pp_mac61_unit u_mac (
-        .k1(k1), .k2(k2), .msg(msg), .expected_tag(exp_tag),
-        .tag_out(tag_out), .verify_ok(verify_ok)
+        .k1(mu_k1), .k2(mu_k2), .msg(mu_msg), .expected_tag(mu_exp),
+        .tag_out(mu_tag), .verify_ok(mu_ok)
     );
 
-    // 4. Landauer Counter signals
-    reg  [63:0] old_val, new_val;
-    wire [6:0]  erasure_delta, toggle_delta;
-    pp_landauer_counter u_land (
-        .old_val(old_val), .new_val(new_val),
-        .erasure_delta(erasure_delta), .toggle_delta(toggle_delta)
+    // 4. Multi-Cycle MAC61 Unit signals (pp_mac61_seq)
+    reg         ms_clk, ms_rst, ms_start;
+    reg  [63:0] ms_k1, ms_k2, ms_msg, ms_exp;
+    wire        ms_busy, ms_done, ms_ok;
+    wire [63:0] ms_tag;
+    pp_mac61_seq u_mac_seq (
+        .clk(ms_clk), .rst(ms_rst), .start(ms_start),
+        .k1(ms_k1), .k2(ms_k2), .msg(ms_msg), .expected_tag(ms_exp),
+        .busy(ms_busy), .done(ms_done), .tag_out(ms_tag), .verify_ok(ms_ok)
     );
 
-    // 5. PMP Firewall signals
-    reg  [7:0]  acc_mask;
-    wire        fw_allow;
-    wire [3:0]  fw_locks;
-    pp_pmp_firewall u_fw (
-        .priv_mode(priv_mode),
-        .pmpcfg0(64'h0000_0000_9B9D_1818),
-        .pmpaddr0(64'h0000_0000_2000_01FF),
-        .pmpaddr1(64'h0000_0000_2000_05FF),
-        .pmpaddr2(64'h0000_0000_2000_09FF),
-        .pmpaddr3(64'h0000_0000_2000_0DFF),
-        .paddr(addr),
-        .access_mask(acc_mask),
-        .allow_out(fw_allow),
-        .lock_bits(fw_locks)
-    );
-
-    // 6. Stage-3 8-Entry PMP Firewall signals
-    wire        fw8_allow;
-    wire [7:0]  fw8_locks;
-    pp_pmp_firewall8 u_fw8 (
-        .priv_mode(priv_mode),
-        .pmpcfg0(64'h0099_9B9D_9B9D_1818),
-        .pmpaddr0(64'h0000_0000_2000_01FF),
-        .pmpaddr1(64'h0000_0000_2000_05FF),
-        .pmpaddr2(64'h0000_0000_2000_09FF),
-        .pmpaddr3(64'h0000_0000_2000_0DFF),
-        .pmpaddr4(64'h0000_0000_2000_11FF),
-        .pmpaddr5(64'h0000_0000_2000_15FF),
-        .pmpaddr6(64'h0000_0000_2000_2FFF),
-        .pmpaddr7(64'h0000_0000_0000_0000),
-        .paddr(addr),
-        .access_mask(acc_mask),
-        .allow_out(fw8_allow),
-        .lock_bits(fw8_locks)
-    );
-
-    // 7. Verified custom-0 (0x0B) ISA Decoder signals
+    // 5. Custom-0 Decoder signals (all 6 outputs checked)
     reg  [31:0] c0_insn;
-    wire        c0_mac61_en, c0_zeroize_en, c0_illegal;
+    reg  [1:0]  c0_priv;
+    wire        c0_is_c0, c0_is_mac, c0_is_z, c0_mac_en, c0_z_en, c0_ill;
     pp_custom0_dec u_c0dec (
-        .insn(c0_insn),
-        .priv_mode(priv_mode),
-        .mac61_en(c0_mac61_en),
-        .zeroize_en(c0_zeroize_en),
-        .illegal_custom0(c0_illegal)
+        .insn(c0_insn), .priv_mode(c0_priv),
+        .is_custom0(c0_is_c0), .is_pp_mac61(c0_is_mac), .is_pp_zeroize(c0_is_z),
+        .mac61_en(c0_mac_en), .zeroize_en(c0_z_en), .illegal_custom0(c0_ill)
     );
 
-    // 8. Constant-Time Fixed-Latency Zkt RV64M / pp.mac61 Multiply Controller signals
+    // 6. Constant-Time Multiply Controller signals
     reg         ct_rst_n, ct_op_valid, ct_op_is_mul, ct_op_is_mac61;
     reg  [1:0]  ct_cycle_cnt;
     reg  [63:0] ct_rs1_val, ct_rs2_val;
     wire        ct_mul_busy, ct_mul_stall, ct_mul_done, ct_early_exit_en;
     wire [1:0]  ct_next_cycle_cnt;
     pp_ct_mul_ctrl u_ctmul (
-        .rst_n(ct_rst_n),
-        .op_valid(ct_op_valid),
-        .op_is_mul(ct_op_is_mul),
-        .op_is_mac61(ct_op_is_mac61),
-        .cycle_cnt(ct_cycle_cnt),
-        .rs1_val(ct_rs1_val),
-        .rs2_val(ct_rs2_val),
-        .mul_busy(ct_mul_busy),
-        .mul_stall(ct_mul_stall),
-        .mul_done(ct_mul_done),
-        .early_exit_en(ct_early_exit_en),
-        .next_cycle_cnt(ct_next_cycle_cnt)
+        .rst_n(ct_rst_n), .op_valid(ct_op_valid),
+        .op_is_mul(ct_op_is_mul), .op_is_mac61(ct_op_is_mac61),
+        .cycle_cnt(ct_cycle_cnt), .rs1_val(ct_rs1_val), .rs2_val(ct_rs2_val),
+        .mul_busy(ct_mul_busy), .mul_stall(ct_mul_stall), .mul_done(ct_mul_done),
+        .early_exit_en(ct_early_exit_en), .next_cycle_cnt(ct_next_cycle_cnt)
     );
 
-    // 10. Q4.11 multiply-accumulate tile signals
+    // 7. Q4.11 Multiply-Accumulate Tile signals
     reg         q_rst_n, q_op_valid;
     reg  [1:0]  q_cycle_cnt;
     reg  [15:0] q_w, q_x;
@@ -141,362 +105,400 @@ module tb_physproof_soc;
         .early_exit_en(q_early), .next_cycle_cnt(q_next_cycle), .acc_next(q_acc_next)
     );
 
-    // One step of the tile, compared with the simulator's own signed arithmetic.
-    task check_q411;
-        input signed [15:0] w;
-        input signed [15:0] x;
-        input signed [63:0] acc;
-        reg signed [63:0] want;
+    // 8. 8-bit Popcount Cell signals
+    reg  [7:0] pc_x;
+    wire [3:0] pc_cnt;
+    pp_popcount8 u_pop8 (
+        .x(pc_x), .count(pc_cnt)
+    );
+
+    // 9. Landauer Counter signals
+    reg  [63:0] lc_old, lc_new;
+    wire [6:0]  lc_erase, lc_toggle;
+    pp_landauer_counter u_land (
+        .old_val(lc_old), .new_val(lc_new),
+        .erasure_delta(lc_erase), .toggle_delta(lc_toggle)
+    );
+
+    // 10. Single PMP Entry Matcher signals
+    reg  [7:0]  pe_cfg;
+    reg  [63:0] pe_prev, pe_cur, pe_pa;
+    wire        pe_matched;
+    pp_pmp_entry u_pe (
+        .cfg(pe_cfg), .prev_addr(pe_prev), .cur_addr(pe_cur), .pa(pe_pa),
+        .matched(pe_matched)
+    );
+
+    // 11. 4-Entry PMP Firewall signals (dynamically driven)
+    reg  [1:0]  fw4_priv;
+    reg  [63:0] fw4_cfg, fw4_a0, fw4_a1, fw4_a2, fw4_a3, fw4_pa;
+    reg  [7:0]  fw4_mask;
+    wire        fw4_allow;
+    wire [3:0]  fw4_locks;
+    pp_pmp_firewall u_fw (
+        .priv_mode(fw4_priv), .pmpcfg0(fw4_cfg),
+        .pmpaddr0(fw4_a0), .pmpaddr1(fw4_a1), .pmpaddr2(fw4_a2), .pmpaddr3(fw4_a3),
+        .paddr(fw4_pa), .access_mask(fw4_mask),
+        .allow_out(fw4_allow), .lock_bits(fw4_locks)
+    );
+
+    // 12. 8-Entry PMP Firewall signals (dynamically driven)
+    reg  [1:0]  fw8_priv;
+    reg  [63:0] fw8_cfg, fw8_a0, fw8_a1, fw8_a2, fw8_a3, fw8_a4, fw8_a5, fw8_a6, fw8_a7, fw8_pa;
+    reg  [7:0]  fw8_mask;
+    wire        fw8_allow;
+    wire [7:0]  fw8_locks;
+    pp_pmp_firewall8 u_fw8 (
+        .priv_mode(fw8_priv), .pmpcfg0(fw8_cfg),
+        .pmpaddr0(fw8_a0), .pmpaddr1(fw8_a1), .pmpaddr2(fw8_a2), .pmpaddr3(fw8_a3),
+        .pmpaddr4(fw8_a4), .pmpaddr5(fw8_a5), .pmpaddr6(fw8_a6), .pmpaddr7(fw8_a7),
+        .paddr(fw8_pa), .access_mask(fw8_mask),
+        .allow_out(fw8_allow), .lock_bits(fw8_locks)
+    );
+
+    // 13. Clocked Tiny Tapeout Wrapper signals (with pp_mac61_seq)
+    reg  [7:0]  tt_ui, tt_uio;
+    reg         tt_ena, tt_clk, tt_rst_n;
+    wire [7:0]  tt_uo, tt_uio_out, tt_uio_oe;
+    tt_um_physproof_guard u_tt (
+        .ui_in(tt_ui), .uo_out(tt_uo), .uio_in(tt_uio),
+        .uio_out(tt_uio_out), .uio_oe(tt_uio_oe),
+        .ena(tt_ena), .clk(tt_clk), .rst_n(tt_rst_n)
+    );
+
+    // =========================================================================
+    // Verification Tasks Invoked by Lean-Generated `rtl/tb_vectors.vh`
+    // =========================================================================
+
+    task check_vault_gate;
+        input [1:0]  ipriv;
+        input [63:0] iaddr;
+        input        iwr, ipmp;
+        input [63:0] iraw;
+        input        izreq;
+        input        e_in, e_ce, e_we;
+        input [63:0] e_rd;
+        input        e_ze;
         begin
-            want = w * x;
-            want = want + acc;
-            q_w = w; q_x = x; q_acc = acc; #1;
-            if (q_acc_next !== want) begin
-                $display("FAIL Test 10: %0d * %0d + %0d gave %0d, expected %0d",
-                         w, x, acc, $signed(q_acc_next), want);
+            vg_priv = ipriv; vg_addr = iaddr; vg_wr = iwr;
+            vg_pmp = ipmp; vg_raw = iraw; vg_zreq = izreq;
+            #1;
+            vec_count = vec_count + 1;
+            if (vg_in !== e_in || vg_ce !== e_ce || vg_we !== e_we ||
+                vg_rdata !== e_rd || vg_ze !== e_ze) begin
+                $display("FAIL pp_vault_gate: priv=%0d addr=%h wr=%b pmp=%b zreq=%b",
+                         ipriv, iaddr, iwr, ipmp, izreq);
                 fail_count = fail_count + 1;
             end
         end
     endtask
 
-    // 8. Tiny Tapeout wrapper signals (Test 11)
-    reg  [7:0]  tt_ui, tt_uio;
-    reg         tt_ena, tt_clk, tt_rst_n;
-    wire [7:0]  tt_uo, tt_uio_out, tt_uio_oe;
-    reg  [63:0] tt_msg;
-    integer     tt_i, tt_seed;
-    tt_um_physproof_guard u_tt (
-        .ui_in(tt_ui), .uo_out(tt_uo), .uio_in(tt_uio), .uio_out(tt_uio_out), .uio_oe(tt_uio_oe),
-        .ena(tt_ena), .clk(tt_clk), .rst_n(tt_rst_n)
-    );
+    task check_pmp_lock_byte;
+        input [7:0] ocfg, ncfg;
+        input       e_lk;
+        input [7:0] e_next;
+        begin
+            lb_old = ocfg; lb_new = ncfg; #1;
+            vec_count = vec_count + 1;
+            if (lb_locked !== e_lk || lb_next !== e_next) begin
+                $display("FAIL pp_pmp_lock_byte: old=%h new=%h got lk=%b next=%h",
+                         ocfg, ncfg, lb_locked, lb_next);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
 
-    // Compares the wrapper's output pins with the expected values.
-    task check_tt;
+    task check_mac61_unit;
+        input [63:0] ik1, ik2, imsg, iexp, e_tag;
+        input        e_ok;
+        begin
+            mu_k1 = ik1; mu_k2 = ik2; mu_msg = imsg; mu_exp = iexp; #1;
+            vec_count = vec_count + 1;
+            if (mu_tag !== e_tag || mu_ok !== e_ok) begin
+                $display("FAIL pp_mac61_unit: k1=%h k2=%h msg=%h got tag=%h ok=%b exp=%h/%b",
+                         ik1, ik2, imsg, mu_tag, mu_ok, e_tag, e_ok);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task clock_mac_seq;
+        input st;
+        begin
+            ms_start = st; #1;
+            ms_clk = 1'b1; #1;
+            ms_clk = 1'b0; #1;
+        end
+    endtask
+
+    task check_mac61_seq;
+        input [63:0] ik1, ik2, imsg, iexp, e_tag;
+        input        e_ok;
+        integer step_i;
+        begin
+            ms_k1 = ik1; ms_k2 = ik2; ms_msg = imsg; ms_exp = iexp;
+            // Clock 0: start = 1 -> enters step 1 (busy=1, done=0, verify_ok=0)
+            clock_mac_seq(1'b1);
+            if (ms_busy !== 1'b1 || ms_done !== 1'b0 || ms_ok !== 1'b0) begin
+                $display("FAIL pp_mac61_seq step 1: busy=%b done=%b ok=%b", ms_busy, ms_done, ms_ok);
+                fail_count = fail_count + 1;
+            end
+            // Clocks 1..4: steps 2..5 (busy=1, done=0, verify_ok=0 on every cycle)
+            for (step_i = 2; step_i <= 5; step_i = step_i + 1) begin
+                clock_mac_seq(1'b0);
+                if (ms_busy !== 1'b1 || ms_done !== 1'b0 || ms_ok !== 1'b0) begin
+                    $display("FAIL pp_mac61_seq step %0d: busy=%b done=%b ok=%b",
+                             step_i, ms_busy, ms_done, ms_ok);
+                    fail_count = fail_count + 1;
+                end
+            end
+            // Clock 5: final step -> idle with done=1, tag_out=e_tag, verify_ok=e_ok
+            clock_mac_seq(1'b0);
+            vec_count = vec_count + 1;
+            if (ms_busy !== 1'b0 || ms_done !== 1'b1 || ms_tag !== e_tag || ms_ok !== e_ok) begin
+                $display("FAIL pp_mac61_seq done: k1=%h k2=%h msg=%h got busy=%b done=%b tag=%h ok=%b exp=%h/%b",
+                         ik1, ik2, imsg, ms_busy, ms_done, ms_tag, ms_ok, e_tag, e_ok);
+                fail_count = fail_count + 1;
+            end
+            // Clock 6: idle hold -> preserves tag and done
+            clock_mac_seq(1'b0);
+            if (ms_busy !== 1'b0 || ms_done !== 1'b1 || ms_tag !== e_tag || ms_ok !== e_ok) begin
+                $display("FAIL pp_mac61_seq hold: busy=%b done=%b tag=%h ok=%b",
+                         ms_busy, ms_done, ms_tag, ms_ok);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_custom0_dec;
+        input [31:0] iinsn;
+        input [1:0]  ipriv;
+        input        e_c0, e_mac, e_z, e_men, e_zen, e_ill;
+        begin
+            c0_insn = iinsn; c0_priv = ipriv; #1;
+            vec_count = vec_count + 1;
+            if (c0_is_c0 !== e_c0 || c0_is_mac !== e_mac || c0_is_z !== e_z ||
+                c0_mac_en !== e_men || c0_z_en !== e_zen || c0_ill !== e_ill) begin
+                $display("FAIL pp_custom0_dec: insn=%h priv=%0d", iinsn, ipriv);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_ct_mul_ctrl;
+        input        irstn, ival, imul, imac;
+        input [1:0]  icyc;
+        input [63:0] ir1, ir2;
+        input        eb, es, ed, ee;
+        input [1:0]  en;
+        begin
+            ct_rst_n = irstn; ct_op_valid = ival;
+            ct_op_is_mul = imul; ct_op_is_mac61 = imac;
+            ct_cycle_cnt = icyc; ct_rs1_val = ir1; ct_rs2_val = ir2; #1;
+            vec_count = vec_count + 1;
+            if (ct_mul_busy !== eb || ct_mul_stall !== es || ct_mul_done !== ed ||
+                ct_early_exit_en !== ee || ct_next_cycle_cnt !== en) begin
+                $display("FAIL pp_ct_mul_ctrl: rstn=%b val=%b mul=%b mac=%b cyc=%0d",
+                         irstn, ival, imul, imac, icyc);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_q411_tile;
+        input        irstn, ival;
+        input [1:0]  icyc;
+        input [15:0] iw, ix;
+        input [63:0] iacc;
+        input        eb, es, ed, ee;
+        input [1:0]  en;
+        input [63:0] eacc;
+        begin
+            q_rst_n = irstn; q_op_valid = ival; q_cycle_cnt = icyc;
+            q_w = iw; q_x = ix; q_acc = iacc; #1;
+            vec_count = vec_count + 1;
+            if (q_busy !== eb || q_stall !== es || q_done !== ed ||
+                q_early !== ee || q_next_cycle !== en || q_acc_next !== eacc) begin
+                $display("FAIL pp_q411_mac_tile: rstn=%b val=%b cyc=%0d w=%h x=%h acc=%h got=%h exp=%h",
+                         irstn, ival, icyc, iw, ix, iacc, q_acc_next, eacc);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_popcount8;
+        input [7:0] ix;
+        input [3:0] ec;
+        begin
+            pc_x = ix; #1;
+            vec_count = vec_count + 1;
+            if (pc_cnt !== ec) begin
+                $display("FAIL pp_popcount8: x=%h got=%0d exp=%0d", ix, pc_cnt, ec);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_landauer;
+        input [63:0] io, inew;
+        input [6:0]  ee, et;
+        begin
+            lc_old = io; lc_new = inew; #1;
+            vec_count = vec_count + 1;
+            if (lc_erase !== ee || lc_toggle !== et) begin
+                $display("FAIL pp_landauer_counter: old=%h new=%h got=%0d/%0d exp=%0d/%0d",
+                         io, inew, lc_erase, lc_toggle, ee, et);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_pmp_entry;
+        input [7:0]  icfg;
+        input [63:0] iprev, icur, ipa;
+        input        em;
+        begin
+            pe_cfg = icfg; pe_prev = iprev; pe_cur = icur; pe_pa = ipa; #1;
+            vec_count = vec_count + 1;
+            if (pe_matched !== em) begin
+                $display("FAIL pp_pmp_entry: cfg=%h prev=%h cur=%h pa=%h got=%b exp=%b",
+                         icfg, iprev, icur, ipa, pe_matched, em);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_pmp_fw4;
+        input [1:0]  ipriv;
+        input [63:0] icfg, ia0, ia1, ia2, ia3, ipa;
+        input [7:0]  imask;
+        input        ealw;
+        input [3:0]  elks;
+        begin
+            fw4_priv = ipriv; fw4_cfg = icfg;
+            fw4_a0 = ia0; fw4_a1 = ia1; fw4_a2 = ia2; fw4_a3 = ia3;
+            fw4_pa = ipa; fw4_mask = imask; #1;
+            vec_count = vec_count + 1;
+            if (fw4_allow !== ealw || fw4_locks !== elks) begin
+                $display("FAIL pp_pmp_firewall: priv=%0d cfg=%h pa=%h mask=%h got=%b/%b exp=%b/%b",
+                         ipriv, icfg, ipa, imask, fw4_allow, fw4_locks, ealw, elks);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_pmp_fw8;
+        input [1:0]  ipriv;
+        input [63:0] icfg, ia0, ia1, ia2, ia3, ia4, ia5, ia6, ia7, ipa;
+        input [7:0]  imask;
+        input        ealw;
+        input [7:0]  elks;
+        begin
+            fw8_priv = ipriv; fw8_cfg = icfg;
+            fw8_a0 = ia0; fw8_a1 = ia1; fw8_a2 = ia2; fw8_a3 = ia3;
+            fw8_a4 = ia4; fw8_a5 = ia5; fw8_a6 = ia6; fw8_a7 = ia7;
+            fw8_pa = ipa; fw8_mask = imask; #1;
+            vec_count = vec_count + 1;
+            if (fw8_allow !== ealw || fw8_locks !== elks) begin
+                $display("FAIL pp_pmp_firewall8: priv=%0d cfg=%h pa=%h mask=%h got=%b/%b exp=%b/%b",
+                         ipriv, icfg, ipa, imask, fw8_allow, fw8_locks, ealw, elks);
+                fail_count = fail_count + 1;
+            end
+        end
+    endtask
+
+    task check_tt_pins;
         input [7:0] want_uo;
         input [7:0] want_uio;
         begin
             #1;
+            vec_count = vec_count + 1;
             if (tt_uo !== want_uo || tt_uio_out !== want_uio || tt_uio_oe !== 8'h00) begin
-                $display("FAIL Test 11: ui=%h uio=%h gave uo=%b uio_out=%h oe=%h, expected uo=%b uio_out=%h",
-                         tt_ui, tt_uio, tt_uo, tt_uio_out, tt_uio_oe, want_uo, want_uio);
+                $display("FAIL tt_um_physproof_guard: ui=%h uio=%h ena=%b gave uo=%h uio_out=%h oe=%h exp uo=%h uio_out=%h",
+                         tt_ui, tt_uio, tt_ena, tt_uo, tt_uio_out, tt_uio_oe, want_uo, want_uio);
                 fail_count = fail_count + 1;
             end
         end
     endtask
 
-    // One rising clock edge with these input pins.
-    task clock_tt;
-        input [7:0] ui;
-        input [7:0] uio;
+    task check_tt_reset;
+        input [7:0] ui, uio;
+        input       ena;
+        input [7:0] want_uo, want_uio;
         begin
-            tt_ui = ui; tt_uio = uio; #1;
-            tt_clk = 1'b1; #1;
-            tt_clk = 1'b0; #1;
+            tt_ui = ui; tt_uio = uio; tt_ena = ena;
+            tt_rst_n = 1'b0; #1;
+            check_tt_pins(want_uo, want_uio);
+            tt_rst_n = 1'b1; #1;
         end
     endtask
 
-    integer q_i, q_j, q_seed;
-    reg signed [15:0] q_edge [0:8];
-    reg signed [63:0] q_sum;
+    task check_tt_comb;
+        input [7:0] ui, uio;
+        input       ena;
+        input [7:0] want_uo, want_uio;
+        begin
+            tt_ui = ui; tt_uio = uio; tt_ena = ena;
+            check_tt_pins(want_uo, want_uio);
+        end
+    endtask
 
-    integer fail_count;
-    integer ct_cyc;
-    integer ct_op_sel;
-    reg        exp_ct_done;
-    reg        exp_ct_stall;
-    reg [1:0]  exp_ct_next;
-    reg        ref_busy, ref_stall, ref_done, ref_early;
-    reg [1:0]  ref_next;
+    task check_tt_clock;
+        input [7:0] ui, uio;
+        input       ena;
+        input [7:0] want_uo, want_uio;
+        begin
+            tt_ui = ui; tt_uio = uio; tt_ena = ena; #1;
+            tt_clk = 1'b1; #1;
+            tt_clk = 1'b0; #1;
+            check_tt_pins(want_uo, want_uio);
+        end
+    endtask
+
+    `include "tb_vectors.vh"
 
     initial begin
         fail_count = 0;
+        vec_count  = 0;
 
-        // Test 1: U-mode Vault attack MUST hold vault_ce=0, vault_we=0, vault_rdata_bus=0
-        priv_mode   = 2'd0; // PRIV_U
-        addr        = 64'h0000_0000_8000_1008;
-        is_write    = 1'b1;
-        pmp_allow   = 1'b1; // even if PMP were forced high, physical gate blocks non-M!
-        vault_raw   = 64'hDEAD_BEEF_CAFE_BABE;
-        zeroize_req = 1'b1;
-        acc_mask    = 8'h01; // PMP_R
+        // Initialize clocked test harnesses
+        ms_clk = 1'b0; ms_rst = 1'b1; ms_start = 1'b0;
+        ms_k1 = 64'd0; ms_k2 = 64'd0; ms_msg = 64'd0; ms_exp = 64'd0;
+        tt_clk = 1'b0; tt_rst_n = 1'b0; tt_ena = 1'b1; tt_ui = 8'h00; tt_uio = 8'h00;
         #1;
-        if (in_vault !== 1'b1 || vault_ce !== 1'b0 || vault_we !== 1'b0 ||
-            vault_rdata_bus !== 64'd0 || vault_zeroize_en !== 1'b0 || fw_allow !== 1'b0) begin
-            $display("FAIL Test 1: U-mode Vault isolation violated!");
+        if (ms_busy !== 1'b0 || ms_done !== 1'b0 || ms_tag !== 64'd0 || ms_ok !== 1'b0) begin
+            $display("FAIL pp_mac61_seq reset state!");
             fail_count = fail_count + 1;
         end
-
-        // Test 2: M-mode Vault access allowed & drives rdata_bus
-        priv_mode = 2'd3; // PRIV_M
-        #1;
-        if (vault_ce !== 1'b1 || vault_we !== 1'b1 || vault_rdata_bus !== 64'hDEAD_BEEF_CAFE_BABE ||
-            vault_zeroize_en !== 1'b1 || fw_allow !== 1'b1 || fw_locks !== 4'b1100) begin
-            $display("FAIL Test 2: M-mode Vault access mismatch!");
-            fail_count = fail_count + 1;
-        end
-
-        // Test 3: PMP L=1 lock byte immutability
-        old_cfg = 8'h9D; new_cfg = 8'h00; #1;
-        if (pmp_locked !== 1'b1 || next_cfg !== 8'h9D) begin
-            $display("FAIL Test 3: Locked PMP byte modified!");
-            fail_count = fail_count + 1;
-        end
-        old_cfg = 8'h18; new_cfg = 8'h9D; #1;
-        if (pmp_locked !== 1'b0 || next_cfg !== 8'h9D) begin
-            $display("FAIL Test 3b: Unlocked PMP byte failed to update!");
-            fail_count = fail_count + 1;
-        end
-
-        // Test 4: F_{2^61-1} Wegman-Carter MAC exactness & tamper rejection
-        k1 = 64'd7; k2 = 64'd13; msg = 64'd42; exp_tag = 64'd307; #1;
-        if (tag_out !== 64'd307 || verify_ok !== 1'b1) begin
-            $display("FAIL Test 4a: MAC61(7,13,42) got %0d", tag_out);
-            fail_count = fail_count + 1;
-        end
-        // Boundary: (P61-1)*(P61-1) + 0 == (-1)*(-1) == 1 mod P61
-        k1 = 64'h1FFF_FFFF_FFFF_FFFE; k2 = 64'd0; msg = 64'h1FFF_FFFF_FFFF_FFFE; exp_tag = 64'd1; #1;
-        if (tag_out !== 64'd1 || verify_ok !== 1'b1) begin
-            $display("FAIL Test 4b: MAC61 Mersenne boundary got %0h", tag_out);
-            fail_count = fail_count + 1;
-        end
-        // Single-bit tamper rejection
-        msg = 64'h1FFF_FFFF_FFFF_FFFF; #1;
-        if (verify_ok !== 1'b0) begin
-            $display("FAIL Test 4c: MAC61 failed to reject tampered message!");
-            fail_count = fail_count + 1;
-        end
-
-        // Test 5: Landauer bit-erasure & toggle bounds
-        old_val = 64'h0000_0000_0000_05A5; new_val = 64'd0; #1; // 0x5A5 = 0b0101_1010_0101 (6 ones)
-        if (erasure_delta !== 7'd6 || toggle_delta !== 7'd6) begin
-            $display("FAIL Test 5a: Landauer zeroize count got e=%0d t=%0d", erasure_delta, toggle_delta);
-            fail_count = fail_count + 1;
-        end
-        old_val = 64'h0F0F_0F0F_0F0F_0F0F; new_val = 64'h0F0F_0F0F_0F0F_0F0F; #1;
-        if (erasure_delta !== 7'd0 || toggle_delta !== 7'd0) begin
-            $display("FAIL Test 5b: Idle Landauer erasure non-zero!");
-            fail_count = fail_count + 1;
-        end
-
-        // 5c-5e: bits that go up as well, so erasures and toggles differ
-        old_val = 64'hF000_0000_0000_00F0; new_val = 64'h0100_0000_0000_001F; #1; // 7 bits fall, 5 rise
-        if (erasure_delta !== 7'd7 || toggle_delta !== 7'd12) begin
-            $display("FAIL Test 5c: mixed Landauer count got e=%0d t=%0d", erasure_delta, toggle_delta);
-            fail_count = fail_count + 1;
-        end
-        old_val = 64'd0; new_val = 64'hFFFF_FFFF_FFFF_FFFF; #1; // 64 bits rise, none falls
-        if (erasure_delta !== 7'd0 || toggle_delta !== 7'd64) begin
-            $display("FAIL Test 5d: rising Landauer count got e=%0d t=%0d", erasure_delta, toggle_delta);
-            fail_count = fail_count + 1;
-        end
-        old_val = 64'hFFFF_FFFF_FFFF_FFFF; new_val = 64'd0; #1; // 64 bits fall
-        if (erasure_delta !== 7'd64 || toggle_delta !== 7'd64) begin
-            $display("FAIL Test 5e: full Landauer erase got e=%0d t=%0d", erasure_delta, toggle_delta);
-            fail_count = fail_count + 1;
-        end
-
-        // Test 6: Stage-1 W^X in U-mode (exec U-Code OK, exec U-Data DENIED, write U-Code DENIED)
-        priv_mode = 2'd0; addr = 64'h0000_0000_8000_2000; acc_mask = 8'h04; #1; // R|X U-Code exec
-        if (fw_allow !== 1'b1) begin $display("FAIL Test 6a"); fail_count = fail_count + 1; end
-        acc_mask = 8'h02; #1; // write U-Code -> DENY
-        if (fw_allow !== 1'b0) begin $display("FAIL Test 6b"); fail_count = fail_count + 1; end
-        addr = 64'h0000_0000_8000_3000; acc_mask = 8'h04; #1; // exec U-Data -> DENY
-        if (fw_allow !== 1'b0) begin $display("FAIL Test 6c"); fail_count = fail_count + 1; end
-
-        // Test 7: Stage-3 8-entry PMP firewall (Domain B W^X, RO Sv39 PT arena pmp6, Vault deny)
-        priv_mode = 2'd0; addr = 64'h0000_0000_8000_4000; acc_mask = 8'h04; #1; // Dom-B U-Code X -> ALLOW
-        if (fw8_allow !== 1'b1 || fw8_locks !== 8'b0111_1100) begin
-            $display("FAIL Test 7a: fw8 Dom-B exec allow=%b locks=%b", fw8_allow, fw8_locks);
-            fail_count = fail_count + 1;
-        end
-        acc_mask = 8'h02; #1; // Dom-B U-Code W -> DENY
-        if (fw8_allow !== 1'b0) begin $display("FAIL Test 7b"); fail_count = fail_count + 1; end
-        addr = 64'h0000_0000_8000_5000; acc_mask = 8'h02; #1; // Dom-B U-Data W -> ALLOW
-        if (fw8_allow !== 1'b1) begin $display("FAIL Test 7c"); fail_count = fail_count + 1; end
-        acc_mask = 8'h04; #1; // Dom-B U-Data X -> DENY
-        if (fw8_allow !== 1'b0) begin $display("FAIL Test 7d"); fail_count = fail_count + 1; end
-        priv_mode = 2'd1; addr = 64'h0000_0000_8000_B000; acc_mask = 8'h01; #1; // S-mode PTW R on pmp6 -> ALLOW
-        if (fw8_allow !== 1'b1) begin $display("FAIL Test 7e"); fail_count = fail_count + 1; end
-        acc_mask = 8'h02; #1; // S-mode W on RO PT arena pmp6 -> DENY
-        if (fw8_allow !== 1'b0) begin $display("FAIL Test 7f"); fail_count = fail_count + 1; end
-        addr = 64'h0000_0000_8000_1000; acc_mask = 8'h01; #1; // S-mode Vault R -> DENY
-        if (fw8_allow !== 1'b0) begin $display("FAIL Test 7g"); fail_count = fail_count + 1; end
-
-        // Test 8: Verified custom-0 (0x0B) ISA decoder (pp.mac61 + M-mode-only pp.zeroize)
-        // pp.mac61 a1(11), t1(6), t2(7), a0(10): {5'd10, 2'b00, 5'd7, 5'd6, 3'b000, 5'd11, 7'h0B} = 32'h5073_058B
-        priv_mode = 2'd0; c0_insn = 32'h5073_058B; #1;
-        if (c0_mac61_en !== 1'b1 || c0_zeroize_en !== 1'b0 || c0_illegal !== 1'b0) begin
-            $display("FAIL Test 8a: pp.mac61 decode failed");
-            fail_count = fail_count + 1;
-        end
-        // pp.zeroize a5(15), t1(6): {7'd0, 5'd0, 5'd6, 3'b001, 5'd15, 7'h0B} = 32'h0003_178B
-        priv_mode = 2'd0; c0_insn = 32'h0003_178B; #1; // U-mode MUST trap!
-        if (c0_mac61_en !== 1'b0 || c0_zeroize_en !== 1'b0 || c0_illegal !== 1'b1) begin
-            $display("FAIL Test 8b: U-mode pp.zeroize did not trap!");
-            fail_count = fail_count + 1;
-        end
-        priv_mode = 2'd1; #1; // S-mode MUST trap!
-        if (c0_zeroize_en !== 1'b0 || c0_illegal !== 1'b1) begin
-            $display("FAIL Test 8c: S-mode pp.zeroize did not trap!");
-            fail_count = fail_count + 1;
-        end
-        priv_mode = 2'd3; #1; // M-mode MUST enable!
-        if (c0_zeroize_en !== 1'b1 || c0_illegal !== 1'b0) begin
-            $display("FAIL Test 8d: M-mode pp.zeroize failed to enable!");
-            fail_count = fail_count + 1;
-        end
-        // Malformed custom-0 (funct3=7) MUST assert illegal_custom0 even in M-mode
-        c0_insn = 32'h0003_778B; #1;
-        if (c0_mac61_en !== 1'b0 || c0_zeroize_en !== 1'b0 || c0_illegal !== 1'b1) begin
-            $display("FAIL Test 8e: malformed custom-0 not flagged illegal!");
-            fail_count = fail_count + 1;
-        end
-
-        // Test 9: Constant-time fixed-latency Zkt RV64M / pp.mac61 controller (pp_ct_mul_ctrl)
-        // 9a: Active-low reset clears all timing/control wires regardless of operands
-        ct_rst_n = 1'b0; ct_op_valid = 1'b1; ct_op_is_mul = 1'b1; ct_op_is_mac61 = 1'b0;
-        ct_cycle_cnt = 2'd0; ct_rs1_val = 64'd0; ct_rs2_val = 64'd0; #1;
-        if (ct_mul_busy !== 1'b0 || ct_mul_stall !== 1'b0 || ct_mul_done !== 1'b0 ||
-            ct_early_exit_en !== 1'b0 || ct_next_cycle_cnt !== 2'd0) begin
-            $display("FAIL Test 9a: pp_ct_mul_ctrl did not clear under reset (rs1=0)!");
-            fail_count = fail_count + 1;
-        end
-        ct_rs1_val = 64'hDEAD_BEEF_CAFE_BABE; ct_rs2_val = 64'h1234_5678_9ABC_DEF0; #1;
-        if (ct_mul_busy !== 1'b0 || ct_mul_stall !== 1'b0 || ct_mul_done !== 1'b0 ||
-            ct_early_exit_en !== 1'b0 || ct_next_cycle_cnt !== 2'd0) begin
-            $display("FAIL Test 9a2: pp_ct_mul_ctrl did not clear under reset (nonzero)!");
-            fail_count = fail_count + 1;
-        end
-
-        // 9b/9c: Fixed 4-cycle schedule (0->1->2->3->0) for BOTH RV64M mul (ct_op_sel=0)
-        // and custom-0 pp.mac61 (ct_op_sel=1) must be bit-identical across rs1=0/rs2=0
-        // vs arbitrary non-zero operands, with early_exit_en === 1'b0 on every cycle.
-        ct_rst_n = 1'b1; ct_op_valid = 1'b1;
-        for (ct_op_sel = 0; ct_op_sel < 2; ct_op_sel = ct_op_sel + 1) begin
-            ct_op_is_mul   = (ct_op_sel == 0) ? 1'b1 : 1'b0;
-            ct_op_is_mac61 = (ct_op_sel == 1) ? 1'b1 : 1'b0;
-            for (ct_cyc = 0; ct_cyc < 4; ct_cyc = ct_cyc + 1) begin
-                ct_cycle_cnt = ct_cyc[1:0];
-                exp_ct_done  = (ct_cyc == 3) ? 1'b1 : 1'b0;
-                exp_ct_stall = (ct_cyc == 3) ? 1'b0 : 1'b1;
-                exp_ct_next  = (ct_cyc == 3) ? 2'd0 : (ct_cyc[1:0] + 2'd1);
-
-                // Operand pair 0: rs1=0, rs2=0 (target of early-exit timing bugs!)
-                ct_rs1_val = 64'd0; ct_rs2_val = 64'd0; #1;
-                ref_busy  = ct_mul_busy;
-                ref_stall = ct_mul_stall;
-                ref_done  = ct_mul_done;
-                ref_early = ct_early_exit_en;
-                ref_next  = ct_next_cycle_cnt;
-                if (ct_mul_busy !== 1'b1 || ct_mul_stall !== exp_ct_stall ||
-                    ct_mul_done !== exp_ct_done || ct_early_exit_en !== 1'b0 ||
-                    ct_next_cycle_cnt !== exp_ct_next) begin
-                    $display("FAIL Test 9b: op=%0d cyc=%0d rs1=0 schedule mismatch!", ct_op_sel, ct_cyc);
-                    fail_count = fail_count + 1;
-                end
-
-                // Operand pair 1: arbitrary non-zero 64-bit secrets
-                ct_rs1_val = 64'hDEAD_BEEF_CAFE_BABE; ct_rs2_val = 64'h1234_5678_9ABC_DEF0; #1;
-                if (ct_mul_busy !== ref_busy || ct_mul_stall !== ref_stall ||
-                    ct_mul_done !== ref_done || ct_early_exit_en !== 1'b0 ||
-                    ct_early_exit_en !== ref_early || ct_next_cycle_cnt !== ref_next) begin
-                    $display("FAIL Test 9c: op=%0d cyc=%0d operand-dependent timing leak!", ct_op_sel, ct_cyc);
-                    fail_count = fail_count + 1;
-                end
-
-                // Operand pair 2: rs1=0, rs2=all-ones
-                ct_rs1_val = 64'd0; ct_rs2_val = 64'hFFFF_FFFF_FFFF_FFFF; #1;
-                if (ct_mul_busy !== ref_busy || ct_mul_stall !== ref_stall ||
-                    ct_mul_done !== ref_done || ct_early_exit_en !== 1'b0 ||
-                    ct_next_cycle_cnt !== ref_next) begin
-                    $display("FAIL Test 9d: op=%0d cyc=%0d rs1=0/rs2=max mismatch!", ct_op_sel, ct_cyc);
-                    fail_count = fail_count + 1;
-                end
-
-                // Operand pair 3: rs1=1, rs2=0
-                ct_rs1_val = 64'd1; ct_rs2_val = 64'd0; #1;
-                if (ct_mul_busy !== ref_busy || ct_mul_stall !== ref_stall ||
-                    ct_mul_done !== ref_done || ct_early_exit_en !== 1'b0 ||
-                    ct_next_cycle_cnt !== ref_next) begin
-                    $display("FAIL Test 9e: op=%0d cyc=%0d rs1=1/rs2=0 mismatch!", ct_op_sel, ct_cyc);
-                    fail_count = fail_count + 1;
-                end
-            end
-        end
-
-        // 9f: Non-multiply instruction stays idle regardless of operands
-        ct_op_is_mul = 1'b0; ct_op_is_mac61 = 1'b0; ct_cycle_cnt = 2'd3;
-        ct_rs1_val = 64'd0; ct_rs2_val = 64'hAAAA_5555_AAAA_5555; #1;
-        if (ct_mul_busy !== 1'b0 || ct_mul_stall !== 1'b0 || ct_mul_done !== 1'b0 ||
-            ct_early_exit_en !== 1'b0 || ct_next_cycle_cnt !== 2'd0) begin
-            $display("FAIL Test 9f: non-mul instruction asserted mul control wires!");
-            fail_count = fail_count + 1;
-        end
-
-        // Test 10: signed Q4.11 products (pp_q411_mac_tile)
-        q_rst_n = 1'b1; q_op_valid = 1'b1; q_cycle_cnt = 2'd3;
-        q_edge[0] = -16'sd32768; q_edge[1] = -16'sd32767; q_edge[2] = -16'sd2048;
-        q_edge[3] = -16'sd1;     q_edge[4] = 16'sd0;      q_edge[5] = 16'sd1;
-        q_edge[6] = 16'sd2048;   q_edge[7] = 16'sd32766;  q_edge[8] = 16'sd32767;
-        // 10a: every pair of edge values, from a zero, a positive and a negative sum
-        for (q_i = 0; q_i < 9; q_i = q_i + 1)
-            for (q_j = 0; q_j < 9; q_j = q_j + 1) begin
-                check_q411(q_edge[q_i], q_edge[q_j], 64'sd0);
-                check_q411(q_edge[q_i], q_edge[q_j], 64'sd4398046511104);
-                check_q411(q_edge[q_i], q_edge[q_j], -64'sd4398046511104);
-            end
-        // 10b: a running sum of 4,096 pseudo-random products (fixed seed)
-        q_seed = 32'd411; q_sum = 64'sd0;
-        for (q_i = 0; q_i < 4096; q_i = q_i + 1) begin
-            check_q411($random(q_seed), $random(q_seed), q_sum);
-            q_sum = $signed(q_acc_next);
-        end
-        // 10c: the known answer that the unsigned multiplier missed: -1 * 1 = -1, not 65535
-        q_w = 16'hFFFF; q_x = 16'h0001; q_acc = 64'd0; #1;
-        if (q_acc_next !== 64'hFFFF_FFFF_FFFF_FFFF || q_done !== 1'b1 || q_early !== 1'b0) begin
-            $display("FAIL Test 10c: -1 * 1 gave %0d", $signed(q_acc_next));
-            fail_count = fail_count + 1;
-        end
-
-        // Test 11: Tiny Tapeout wrapper (tt_um_physproof_guard)
-        // uo_out = {zeroize_en, vault_we, vault_ce, in_vault, pmp_locked, mac_ok, tag[1:0]}
-        tt_ui = 8'h00; tt_uio = 8'h00; tt_ena = 1'b1; tt_clk = 1'b0; tt_rst_n = 1'b1; #1;
-        tt_rst_n = 1'b0; #1; tt_rst_n = 1'b1;
-        check_tt(8'b0000_0111, 8'h00); // 11a: reset loads k1=7, k2=13, msg=42, and 7*42+13 = 307 is the expected tag
-        // 11b: the Vault gate, with 0x8000_1008 on the address pins
-        tt_ui = 8'h80; tt_uio = 8'hC7; check_tt(8'b1111_0111, 8'hEF); // M-mode write and zeroize
-        tt_uio = 8'h87;                check_tt(8'b1011_0111, 8'hEF); // M-mode read
-        tt_uio = 8'hC4;                check_tt(8'b0001_0111, 8'h00); // the same in U-mode
-        tt_uio = 8'h47;                check_tt(8'b1001_0111, 8'h00); // M-mode, denied by the PMP
-        tt_uio = 8'hCB;                check_tt(8'b1000_0111, 8'h00); // M-mode, 0x8000_2008 is outside the Vault
-        // 11c: message bytes shift in; pp_mac61_unit (Test 4) with the wrapper's keys gives the expected tag bits
-        k1 = 64'd7; k2 = 64'd13; exp_tag = 64'd307; tt_msg = 64'd42; tt_seed = 32'd61;
-        for (tt_i = 0; tt_i < 256; tt_i = tt_i + 1) begin
-            clock_tt($random(tt_seed), 8'h00);
-            tt_msg = {tt_msg[55:0], tt_ui};
-            msg = tt_msg;
-            #1 check_tt({5'b00000, verify_ok, tag_out[1:0]}, 8'h00);
-        end
-        // 11d: eight bytes that spell 42 replace the whole message
-        for (tt_i = 0; tt_i < 7; tt_i = tt_i + 1) clock_tt(8'h00, 8'h00);
-        clock_tt(8'h2A, 8'h00); check_tt(8'b0000_0111, 8'h00);
-        // 11e: nothing is stored while ena is low
-        tt_ena = 1'b0;
-        clock_tt(8'h01, 8'h00); check_tt(8'b0000_0111, 8'h00);
-        clock_tt(8'h9D, 8'hC0); check_tt(8'b0000_0111, 8'h00);
-        tt_ena = 1'b1;
-        // 11f: the PMP byte: written while unlocked, then locked until reset; the message stays as it is
-        clock_tt(8'h18, 8'hC0); check_tt(8'b0000_0111, 8'h00);
-        clock_tt(8'h9D, 8'hC0); check_tt(8'b0000_1111, 8'h00);
-        clock_tt(8'h00, 8'hC0); check_tt(8'b0000_1111, 8'h00);
-        clock_tt(8'h01, 8'h00); check_tt(8'b0000_1000, 8'h00); // msg = 42*256+1: tag 75284, low bits 00
-        tt_rst_n = 1'b0;        check_tt(8'b0000_0111, 8'h00); // 11g: reset needs no clock edge
+        ms_rst = 1'b0;
         tt_rst_n = 1'b1;
+        #1;
+
+        // Run all Lean-generated deterministic vectors across all 15 modules
+        run_lean_vectors;
+
+        // Dedicated mid-flight restart test on pp_mac61_seq (interrupt at step 3)
+        ms_k1 = 64'h123456789ABCDEF1; ms_k2 = 64'h0F0F0F0F0F0F0F0F;
+        ms_msg = 64'h1FFFFFFFFFFFFFFE; ms_exp = 64'd307;
+        clock_mac_seq(1'b1); // step 1
+        clock_mac_seq(1'b0); // step 2
+        clock_mac_seq(1'b0); // step 3 (dirty mid-flight!)
+        // Now restart cleanly with (7, 13, 42) -> must yield 307 after start + 5 clocks
+        check_mac61_seq(64'd7, 64'd13, 64'd42, 64'd307, 64'd307, 1'b1);
+
+        // Async reset mid-flight clears busy, done, tag_out, verify_ok immediately
+        clock_mac_seq(1'b1); // step 1
+        ms_rst = 1'b1; #1;
+        if (ms_busy !== 1'b0 || ms_done !== 1'b0 || ms_tag !== 64'd0 || ms_ok !== 1'b0) begin
+            $display("FAIL pp_mac61_seq async reset mid-flight!");
+            fail_count = fail_count + 1;
+        end
+        ms_rst = 1'b0; #1;
 
         if (fail_count == 0) begin
-            $display("RTL_TB_OK: All 10 PhysProof-SoC Verilog hardware gates passed!");
+            $display("RTL_TB_OK: All %0d Lean-generated PhysProof-SoC Verilog vectors passed across 15 modules!", vec_count);
         end else begin
-            $display("RTL_TB_FAIL: %0d failures", fail_count);
+            $display("RTL_TB_FAIL: %0d failures out of %0d vectors", fail_count, vec_count);
             $fatal;
         end
         $finish;

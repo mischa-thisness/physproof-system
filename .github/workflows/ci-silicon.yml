@@ -79,6 +79,7 @@ jobs:
           python3 scripts/check_layout.py
           python3 scripts/check_trust_surface.py --self-test
           python3 silicon/scripts/test_soc_loop.py
+          python3 silicon/scripts/test_rtl_mutants.py
           python3 silicon/scripts/test_extract_sky130_ppls.py
           python3 silicon/scripts/test_sky130_needed.py
           python3 scripts/test_lockstep.py
@@ -220,9 +221,9 @@ jobs:
           eq = (doc.get("eda") or {}).get("yosys_equiv") or {}
           eq_mods = eq.get("modules") or {}
           assert mut["passed"] and mut["killed_count"] >= 15 and mut["killed_count"] == mut["total_count"] == mut["controls_passed"] == mut["counterexamples_proved"], f"Expected >=15/15 killed HW mutants, each with a control and a counterexample, got {mut}"
-          assert ax["passed"] and ax["theorem_count"] == 54, f"Expected 54 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
+          assert ax["passed"] and ax["theorem_count"] == 64, f"Expected 64 SoC/Integration axiom-gated theorems, got {ax['theorem_count']}"
           assert eq.get("status") == "pass" and len(eq_mods) == 11 and all(v.get("status") == "proved_equiv" for v in eq_mods.values()), f"Expected 11/11 yosys equiv proved_equiv, got {eq}"
-          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/54 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/11 yosys equiv proved_equiv")
+          print(f"SoC gatekeeper summary VERIFIED: {ax['theorem_count']}/64 theorems, {mut['killed_count']}/{mut['total_count']} HW mutants killed, {len(eq_mods)}/11 yosys equiv proved_equiv")
           PY
           cat build/soc.json
 

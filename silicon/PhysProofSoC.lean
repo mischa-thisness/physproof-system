@@ -1,6 +1,8 @@
 import PhysProofSoC.RtlIr
 import PhysProofSoC.Mac61Tile
 import PhysProofSoC.Mac61Ir
+import PhysProofSoC.Mac61Seq
+import PhysProofSoC.TbVectors
 import PhysProofSoC.CtMulMutantArena
 import PhysProofSoC.LandauerTile
 import PhysProofSoC.SocCore
