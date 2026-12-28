@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (publishing without asking each time)
 - **Standing Permission to Publish (`AGENTS.md`, 2026-12-27):** the same rule in all four repositories says what Claude and Gemini may commit, merge and publish without asking, and what they still ask Mischa first. The checks are unchanged.
 
+### Added (the machine code of the CartPole controller computes its network)
+- **`os/PhysProofOS/CartPoleBytecode.lean` (Roadmap step 6, 2026-12-28):** `cartpole_bytecode_correct`: for every Q20 state with each coordinate in `[-2^39, 2^39]` in the arena, and any other register and memory contents, the 242 committed RV64IM words of `cartpole4d_rv64im.pcbm` halt at their `ecall` (`a7 = 93`) after exactly 242 steps, never overflow a signed 64-bit `add`, `sub`, `mul`, `addi` or `slli`, load and store only inside the arena, and leave the integer network `cartpoleNet` (4 → 8 → 1 Q4.11 ReLU, output clamp) in `a0` and at arena `+32`. `cartpole_bytecode_correct_certified` restricts it to an outward box around the certificate's parallelotope.
+  - The model is a self-contained 64-bit model of the 13 instructions the payload uses, not `PhysProofISA.Stage3Isa`. `fixture_sha256` recomputes the SHA-256 of the 1,106 bytes in the kernel; `scripts/extract_cartpole_words.py` (quick check `cartpole-bytes`) regenerates the byte lists from the fixture.
+  - Negative control `mutant_not_correct`: changing byte 3 of word 9 from `0x20` to `0x00` (one Q4.11 step on one weight) breaks the statement on the flight start state (`101051` instead of `101132`).
+  - Not covered: the official RV64 model, the loader and VM that run the payload, timing and interrupts, and the closed loop; the certified set lying inside the box comes from `physproof-forge`.
+
 ### Added (which changed messages the kernel confirms, and a second kernel that confirms none)
 - **What the published kernel confirms (`os/PhysProofOS/StrictMac.lean`, 2026-12-27):** `confirmed_exactly`: if the mailbox of `bootStage3SuperoptRom` holds a message with its tag, the kernel confirms another number to `B` if and only if it leaves the same remainder modulo `2^61 - 1`. `remainder_list`: it lists them; for each message there are 7 or 8 others. `example_confirmed`: for the message 1, the number `2^61` is one of them.
 - **A second kernel beside it, `bootStage3StrictRom` (`StrictMacStep.lean`):** it refuses messages of `2^61 - 1` or more in both calls. Two jumps of the published kernel are changed and four instructions appended.
