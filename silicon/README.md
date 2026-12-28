@@ -17,5 +17,7 @@ lake exe emit_core64                  # the Verilog of the RV64IM core, as in rt
 python3 scripts/core_lockstep.py      # runs it and the ISA model on the same programs (needs Verilator)
 lake exe emit_core64_irq              # the Verilog of the core with interrupts, as in rtl/pp_rv64im_irq_core.v
 python3 scripts/core_irq_lockstep.py  # the same comparison for it, with random interrupts
+lake exe emit_core64_clint            # the Verilog of the core with CLINT timer, as in rtl/pp_rv64im_clint_core.v
+python3 scripts/core_clint_lockstep.py # compares it with stepClint on 500 random + 34 fixed programs (needs Verilator)
 python3 scripts/core_wasm.py OUT.wasm # the same Verilog as WebAssembly; core_lockstep.py --wasm OUT.wasm tests it
 ```

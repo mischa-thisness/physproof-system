@@ -1,5 +1,6 @@
 import PhysProofSoC.SocCore
 import PhysProofISA.Stage3Interrupts
+import PhysProofISA.Stage3Clint
 
 /-!
 # Traces of the Lean machine models for the lockstep test
@@ -32,6 +33,7 @@ open PhysProofISA.Sv39Mmu
 open PhysProofISA.Stage3Isa
 open PhysProofSoC.SocCore
 open PhysProofISA.Stage3Irq
+open PhysProofISA.Stage3Clint
 
 namespace PhysProofSoC.LockstepTrace
 
@@ -228,6 +230,41 @@ def runIrqProgram (p : Program) (lines : List Char) : IO String := do
     m := { m' with base := rebuilt b image regs }
   return out ++ "end lines\n"
 
+/-- The machine with interrupts and a programmable CLINT timer. Step `i` sees `(ext, tick)` from `samples[i]`. -/
+def runClintProgram (p : Program) (samples : List (BitVec 1 × BitVec 64)) : IO String := do
+  let mut image := p.image
+  let mut m : ClintState := { irq := { base := (let img := image; { mem := imageByte img }) } }
+  let mut out := s!"program {p.name}\n"
+  for (ext, tick) in samples do
+    let smp : Sample := ⟨ext, tick⟩
+    let a := m.irq.base
+    let m' := stepClint smp m
+    let b := m'.irq.base
+    if a.halted then
+      out := out ++ s!"{hex a.pc.toNat} {if b.halted then "idle" else "wake"} {a.privMode.toNat}"
+      if b.pc != a.pc then throw <| IO.userError s!"{p.name}: `wfi` changes the program counter"
+    let mut word := none
+    if !a.halted then
+      match m.irq.taken (m.lines smp) with
+      | some code => out := out ++ s!"{hex a.pc.toNat} irq {a.privMode.toNat} code={code.toNat}"
+      | none =>
+        word := some (leanIsa.word a a)
+        out := out ++ instructionText a b (leanIsa.word a a)
+    let written := match word with
+      | some w => if (clintAccess a).isSome || (tookTrap a b && fetchFailed a b) then [] else writtenDwords a w
+      | none => []
+    let (text, image', regs) ← changes p.name (if a.halted then { a with pc := a.pc - 4#64 } else a) b written image false
+    out := out ++ text
+    if m'.irq.mie != m.irq.mie then out := out ++ s!" mie={hex m'.irq.mie.toNat}"
+    if m'.irq.soft != m.irq.soft then out := out ++ s!" soft={hex m'.irq.soft.toNat}"
+    if m'.msip != m.msip then out := out ++ s!" msip={hex m'.msip.toNat}"
+    if m'.mtimecmp != m.mtimecmp then out := out ++ s!" mtimecmp={hex m'.mtimecmp.toNat}"
+    if m'.offset != m.offset then out := out ++ s!" offset={hex m'.offset.toNat}"
+    out := out ++ s!" cycle={hex (readCsr3 b CSR_MCYCLE).toNat} instret={hex (readCsr3 b CSR_MINSTRET).toNat}\n"
+    image := image'
+    m := { m' with irq := { m'.irq with base := rebuilt b image regs } }
+  return out ++ "end samples\n"
+
 /-- One line for each step of `stepIrq`: program counter and mode before it, `irq=<code>` if an interrupt is taken, `halted=1`
     if the machine waits after the step, and what has changed. -/
 def runSailProgram (p : Program) : IO String := do
@@ -323,18 +360,43 @@ def runIrqs (path linesPath : String) : IO Unit := do
     unless name == p.name do throw <| IO.userError s!"{linesPath}: {name} in place of {p.name}"
     runIrqProgram p digits.toList
 
+def parseClintSamples (s : String) : Except String (List (BitVec 1 × BitVec 64)) := do
+  if s.isEmpty then return []
+  let mut out : Array (BitVec 1 × BitVec 64) := #[]
+  for tok in s.splitOn "," do
+    match tok.splitOn ":" with
+    | [eStr, tStr] =>
+      let e ← parseHex eStr
+      let t ← parseHex tStr
+      out := out.push (BitVec.ofNat 1 e, BitVec.ofNat 64 t)
+    | _ => throw s!"bad sample token: {tok}"
+  return out.toList
+
+def runClints (path samplesPath : String) : IO Unit := do
+  let lines := (← IO.FS.lines samplesPath).map (·.splitOn " ")
+  run "lean-clint" path fun p count => do
+    let some [name, payload] := lines[count]? | throw <| IO.userError s!"{samplesPath}: nothing for {p.name}"
+    unless name == p.name do throw <| IO.userError s!"{samplesPath}: {name} in place of {p.name}"
+    match parseClintSamples payload with
+    | .ok smps => runClintProgram p smps
+    | .error e => throw <| IO.userError s!"{samplesPath} ({p.name}): {e}"
+
 end PhysProofSoC.LockstepTrace
 
 open PhysProofSoC.LockstepTrace in
 def main (args : List String) : IO UInt32 := do
   let usage := "usage: lockstep_trace lean-isa|lean-soc <programs> [compare all memory in every n-th program]\n\
     \x20      lockstep_trace lean-irq <programs> <lines>\n\
+    \x20      lockstep_trace lean-clint <programs> <samples>\n\
     \x20      lockstep_trace lean-irq-sail <programs>"
   if ["lean-irq-sail"] == args.take 1 && args.length == 2 then
     run "lean-irq-sail" (args.getD 1 "") fun p _ => runSailProgram p
     return 0
   if let ["lean-irq", path, lines] := args then
     runIrqs path lines
+    return 0
+  if let ["lean-clint", path, samples] := args then
+    runClints path samples
     return 0
   let some (model, path, every) := (match args with
     | [m, p] => some (m, p, 0)

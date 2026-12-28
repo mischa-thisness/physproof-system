@@ -168,6 +168,13 @@ jobs:
           python3 silicon/scripts/core_irq_lockstep.py
           (cd silicon && bash ../scripts/run_bwrap_lake.sh lake exe clint_trace)
 
+      - name: Run the Verilog of the core with CLINT timer and its Lean model in lockstep
+        working-directory: .
+        run: |
+          (cd silicon && bash ../scripts/run_bwrap_lake.sh lake build emit_core64_clint lockstep_trace)
+          python3 silicon/scripts/core_clint_lockstep.py
+          python3 silicon/scripts/core_clint_lockstep.py --faults
+
       - name: Compile the core for the browser and compare that version with the ISA model
         working-directory: .
         run: |

@@ -229,6 +229,13 @@ CHECKS: list[Check] = [
         needs=("lake", "verilator"),
         after=("lean-silicon",),
     ),
+    Check(
+        "core64-clint",
+        "the printed Verilog of the core with CLINT timer and its model agree step by step",
+        (py("silicon/scripts/core_clint_lockstep.py"), py("silicon/scripts/core_clint_lockstep.py", "--faults")),
+        needs=("lake", "verilator"),
+        after=("lean-silicon",),
+    ),
     # Simulators and netlists
     Check(
         "eda",

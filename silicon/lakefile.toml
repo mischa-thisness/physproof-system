@@ -25,6 +25,7 @@ defaultTargets = [
   "PhysProofSoC.Core64IrqAccess",
   "PhysProofSoC.Core64IrqCorrect",
   "PhysProofSoC.Core64Clint",
+  "PhysProofSoC.Core64ClintPrint",
   "PhysProofSoC.Core64ClintCorrect"
 ]
 
@@ -59,6 +60,7 @@ roots = [
   "PhysProofSoC.Core64IrqAccess",
   "PhysProofSoC.Core64IrqCorrect",
   "PhysProofSoC.Core64Clint",
+  "PhysProofSoC.Core64ClintPrint",
   "PhysProofSoC.Core64ClintCorrect"
 ]
 
@@ -76,6 +78,11 @@ root = "PhysProofSoC.EmitCore64"
 [[lean_exe]]
 name = "emit_core64_irq"
 root = "PhysProofSoC.EmitCore64Irq"
+
+# Prints rtl/pp_rv64im_clint_core.v.
+[[lean_exe]]
+name = "emit_core64_clint"
+root = "PhysProofSoC.EmitCore64Clint"
 
 # Runs `Core64Clint` and its model side by side on small programs.
 [[lean_exe]]
