@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (weekly run of the documented commands)
+- **Documented Commands (`README.md`):** no command block in this repository was marked for the weekly run, so it reported "0 of 0" and failed. The block with the three checks that need only Python is now marked, and the run fails if one of them fails.
+
 ### Added (first verified Stage-1 kernel image containing real `rustc`-compiled Rust — Roadmap step 3)
 - **Compiled Stage-1 trap handler (`os/firmware/src/lib.rs`, `os/firmware/rv64-bin/src/lib.rs`, `os/PhysProofOS/Stage1RustcRom.lean`, 2026-12-28):** `rv64_stage1_trap_handler` is compiled by pinned `rustc 1.100.0` (`riscv64gc-unknown-none-elf`, `-C target-feature=-c,-zca`, `opt-level = 2`, 0 relocations) to 19 uncompressed RV64I+Zicsr words (76 bytes, SHA-256 `525adf71...`) and spliced at `0x8000_0064` into `bootIsolationRustcRom` (`os/build/boot_isolation_rustc.bin`, 44 M-mode instructions / 176 bytes).
   - `isolation_rustc_traps_and_boots_ok`: `bootIsolationRustcRom` satisfies `BootProof.passesIsolationContract` on the fixed 3-instruction U-mode payload `umodeAttackPayload` (GPR scrub, locked 4-entry PMP `0x9B9D_1818`, U-mode vault read trapped with `mcause = 5`, Secret Vault `0xA5` preserved, `"PMP_OK\n"` emitted on UART0, `wfi` halt in 45 cycles); `isolation_rustc_equiv_{baseline,superopt}` give the same final observation for that one program.

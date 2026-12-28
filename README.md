@@ -59,6 +59,7 @@
 
 *The proof counts in the pictures on this page are from 16 and 19 December 2026. The [observatory](https://physproof.thisness.us/#verify) shows the current ones.*
 
+<!-- docs-gate:run -->
 ```bash
 # 1. Zero-dependency symbolic verifier: prove bare-metal PCBM state machine UNSAT + kill 5/5 adversarial mutants
 python metal/scripts/verify_pcbm_demo.py --self-test
