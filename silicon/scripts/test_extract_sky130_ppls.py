@@ -161,6 +161,8 @@ class SignoffStatusTests(unittest.TestCase):
                     {
                         "status": "proved_equiv",
                         "mutant_control": "killed",
+                        "base_case_status": "proved",
+                        "base_case_mutant_control": "killed",
                         "bmc_status": "proved",
                         "bmc_mutant_control": "killed",
                         "equiv_cells_proven": 147,
@@ -190,6 +192,7 @@ class SignoffStatusTests(unittest.TestCase):
             self.assertEqual(metrics["unannotated_nets_filtered"], 0)
             self.assertEqual(metrics["netlist_lec"]["status"], "proved_equiv")
             self.assertEqual(metrics["netlist_lec"]["mutant_control"], "killed")
+            self.assertEqual(metrics["netlist_lec"]["base_case_status"], "proved")
             self.assertEqual(metrics["netlist_lec"]["bmc_status"], "proved")
             self.assertEqual(len(published), 2)
 
@@ -202,6 +205,14 @@ class SignoffStatusTests(unittest.TestCase):
             lec_mut.write_text(json.dumps({"status": "proved_equiv", "mutant_control": "failed"}), encoding="utf-8")
             rc3, metrics3, _, pub3 = self.extract(CLEAN, "--lec-json", str(lec_mut), "--publish", token="t")
             self.assertEqual((rc3, metrics3["status"], pub3), (3, "fail", []))
+
+            lec_base_fail = pathlib.Path(tmp) / "lec_base_fail.json"
+            lec_base_fail.write_text(
+                json.dumps({"status": "proved_equiv", "mutant_control": "killed", "base_case_status": "fail"}),
+                encoding="utf-8",
+            )
+            rc4a, metrics4a, _, pub4a = self.extract(CLEAN, "--lec-json", str(lec_base_fail), "--publish", token="t")
+            self.assertEqual((rc4a, metrics4a["status"], pub4a), (3, "fail", []))
 
             lec_bmc_fail = pathlib.Path(tmp) / "lec_bmc_fail.json"
             lec_bmc_fail.write_text(

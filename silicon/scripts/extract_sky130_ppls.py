@@ -442,6 +442,10 @@ def signoff_status(metrics: dict[str, Any]) -> tuple[str, list[str]]:
             errors.append(f"netlist_lec={lec.get('status')}")
         if "mutant_control" in lec and lec.get("mutant_control") not in ("killed", "skipped"):
             errors.append(f"netlist_lec_mutant={lec.get('mutant_control')}")
+        if "base_case_status" in lec and lec.get("base_case_status") != "proved":
+            errors.append(f"netlist_lec_base_case={lec.get('base_case_status')}")
+        if "base_case_mutant_control" in lec and lec.get("base_case_mutant_control") not in ("killed", "skipped"):
+            errors.append(f"netlist_lec_base_case_mutant={lec.get('base_case_mutant_control')}")
         if "bmc_status" in lec and lec.get("bmc_status") != "proved":
             errors.append(f"netlist_lec_bmc={lec.get('bmc_status')}")
         if "bmc_mutant_control" in lec and lec.get("bmc_mutant_control") not in ("killed", "skipped"):

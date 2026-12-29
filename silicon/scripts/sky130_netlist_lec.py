@@ -2,7 +2,7 @@
 """
 PhysProof-SoC — Post-PnR SKY130A Gate-Level Netlist vs RTL Formal Equivalence (Roadmap §7.4).
 
-Uses Yosys to establish two complementary equivalence checks between the Lean-emitted RTL
+Uses Yosys to establish three complementary equivalence checks between the Lean-emitted RTL
 (`silicon/rtl/physproof_soc.v`) and the placed-and-routed SKY130A gate-level netlist
 (`runs/sky130_guard/final/nl/<design>.nl.v`) linked with the official SkyWater
 `sky130_fd_sc_hd` Liberty cell definitions (`read_liberty`):
@@ -10,24 +10,31 @@ Uses Yosys to establish two complementary equivalence checks between the Lean-em
   1. Inductive equivalence (`equiv_make` + `async2sync` + `equiv_struct` +
      `equiv_simple -undef` + `equiv_induct -undef -seq 4` + `equiv_status -assert`),
      recording `equiv_simple_proven` and `equiv_induct_additional` separately.
-  2. Bounded base-case equivalence from reset (`miter -equiv -flatten -make_assert
-     -make_outputs` + `sat -seq 7 -enable_undef -set-def-inputs -set-at 1 in_rst_n 0
+  2. Exact base-case equivalence on all `$equiv` cells (`equiv_miter -assert -undef` +
+     `sat -seq 6 -enable_undef -set-def-inputs -set-at 1 rst_n 0 -prove-asserts -verify`),
+     proving every unproven `$equiv` cell (every internal register and output cutpoint)
+     from reset across 6 cycles (cycle 1 `rst_n = 0`, cycles 2..6 free defined inputs),
+     strictly covering `equiv_induct`'s 4-cycle base window.
+  3. Bounded primary-output equivalence from reset (`miter -equiv -flatten -make_assert
+     -make_outputs` + `sat -seq 10 -enable_undef -set-def-inputs -set-at 1 in_rst_n 0
      -prove trigger 0 -verify`), proving bit-exact primary-output agreement (`uo_out`,
-     `uio_out`, `uio_oe`) across 7 cycles from reset (cycle 1 `rst_n = 0`, cycles 2..7
-     free defined inputs including free `rst_n`), strictly covering `equiv_induct`'s
-     4-cycle base window and a complete 6-clock `pp_mac61_seq` computation.
+     `uio_out`, `uio_oe`) across 10 cycles from reset (cycle 1 reset, cycle 2 start,
+     cycles 3..7 steps 1..5, cycles 8..10 post-completion `done`/`mac_ok`/tag observation).
 
 Fail-closed guarantees:
   - Missing RTL, netlist, Liberty file, or `yosys` binary exits non-zero.
   - Every non-physical cell instantiated in the post-PnR netlist must be defined in the
     Liberty file; only verified zero-output physical-only cells (`tap*`, `fill*`, `decap*`,
     `diode*`, `endcap*`, `probec*`) may be stubbed/stripped.
-  - Passing requires BOTH Yosys proofs to succeed (`rc == 0`, `equiv_cells_proven > 0`,
-    `equiv_cells_unproven == 0`, and `SAT proof finished - no model found: SUCCESS!`).
+  - Passing requires ALL THREE Yosys proofs to succeed (`rc == 0`, `equiv_cells_proven > 0`,
+    `equiv_cells_unproven == 0`, `base_case_assert_cells > 0`, and
+    `SAT proof finished - no model found: SUCCESS!` on both base-case and output BMC).
   - With `--mutant-test`, runs a diverse negative-control suite across real post-PnR
-    datapath (`pp_mac61_seq`), security-gate (`pp_vault_gate`, `pp_pmp_lock_byte`), and
-    control cells against inductive LEC, plus dedicated reset-polarity mutants against
-    the bounded base-case reset miter (`bmc_mutant_control == "killed"`).
+    datapath (`pp_mac61_seq`, incl. `msg_reg[10]` reset-polarity flip), security-gate
+    (`pp_vault_gate`, `pp_pmp_lock_byte`), and control cells against inductive LEC, plus
+    dedicated reset-polarity mutants against BOTH the `equiv_miter` base-case check
+    (`base_case_mutant_control == "killed"`) and the 10-cycle output BMC
+    (`bmc_mutant_control == "killed"`).
 """
 from __future__ import annotations
 
@@ -79,6 +86,7 @@ _EQUIV_SUMMARY_RE = re.compile(
     r"Of\s+those\s+cells\s+(\d+)\s+are\s+proven\s+and\s+(\d+)\s+are\s+unproven\."
 )
 _EQUIV_UNPROVEN_ERR_RE = re.compile(r"Found\s+(?:a\s+total\s+of\s+)?(\d+)\s+unproven\s+\$equiv\s+cells")
+_STAT_ASSERT_RE = re.compile(r"^\s*(?:(\d+)\s+\$assert|\$assert\s+(\d+))\s*$", re.MULTILINE)
 
 # Pin-compatible combinational gate swaps (identical pin names and arity).
 _PIN_COMPATIBLE_SWAPS: tuple[tuple[str, str], ...] = (
@@ -294,6 +302,46 @@ def make_yosys_script(
     )
 
 
+def make_base_case_script(
+    rtl_path: pathlib.Path,
+    netlist_path: pathlib.Path,
+    liberty_path: pathlib.Path,
+    stub_path: pathlib.Path | None,
+    design: str,
+    physical_types: list[str],
+    base_cycles: int = 6,
+) -> str:
+    """Build Yosys script proving the base case from reset across ALL unproven `$equiv` cells."""
+    delete_clause = ""
+    if physical_types:
+        targets = " ".join(f"t:{ct}" for ct in physical_types)
+        delete_clause = f"delete {targets};\n"
+    stub_clause = f"read_verilog {stub_path.as_posix()};\n" if stub_path is not None else ""
+    return (
+        f"read_verilog {rtl_path.as_posix()};\n"
+        f"hierarchy -check -top {design};\n"
+        "proc; flatten; opt; splitnets;\n"
+        "design -stash gold;\n"
+        f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path.as_posix()};\n"
+        f"{stub_clause}"
+        f"read_verilog {netlist_path.as_posix()};\n"
+        f"hierarchy -check -top {design};\n"
+        f"{delete_clause}"
+        "proc; flatten; opt; splitnets;\n"
+        "design -stash gate;\n"
+        f"design -copy-from gold -as gold {design};\n"
+        f"design -copy-from gate -as gate {design};\n"
+        "equiv_make gold gate equiv;\n"
+        "hierarchy -top equiv;\n"
+        "async2sync;\n"
+        "equiv_struct;\n"
+        "equiv_status;\n"
+        "equiv_miter -assert -undef equiv_base equiv;\n"
+        "stat equiv_base;\n"
+        f"sat -seq {base_cycles} -enable_undef -set-def-inputs -set-at 1 rst_n 0 -prove-asserts -verify equiv_base;\n"
+    )
+
+
 def make_bmc_script(
     rtl_path: pathlib.Path,
     netlist_path: pathlib.Path,
@@ -301,9 +349,9 @@ def make_bmc_script(
     stub_path: pathlib.Path | None,
     design: str,
     physical_types: list[str],
-    bmc_cycles: int = 7,
+    bmc_cycles: int = 10,
 ) -> str:
-    """Build Yosys script for bounded base-case equivalence from reset (`in_rst_n = 0` at step 1, free thereafter)."""
+    """Build Yosys script for bounded primary-output equivalence from reset (`in_rst_n = 0` at step 1, free thereafter)."""
     delete_clause = ""
     if physical_types:
         targets = " ".join(f"t:{ct}" for ct in physical_types)
@@ -361,6 +409,27 @@ def parse_yosys_equiv_output(rc: int, out: str) -> dict[str, Any]:
         "equiv_simple_proven": simple_proven,
         "equiv_induct_additional": induct_additional,
         "success_banner": success_banner,
+    }
+
+
+def parse_yosys_base_case_output(rc: int, out: str) -> dict[str, Any]:
+    """Parse Yosys `equiv_miter -assert -undef` + `sat -seq N -prove-asserts -verify` output fail-closed."""
+    assert_matches = list(_STAT_ASSERT_RE.finditer(out))
+    assert_cells = int(assert_matches[-1].group(1) or assert_matches[-1].group(2)) if assert_matches else 0
+    proved = rc == 0 and assert_cells > 0 and "SAT proof finished - no model found: SUCCESS!" in out
+    counterexample = (
+        rc != 0
+        and rc != 124
+        and (
+            "SAT proof finished - model found: FAIL!" in out
+            or "ERROR: Called with -verify and proof did fail!" in out
+        )
+    )
+    return {
+        "proved": proved,
+        "counterexample_found": counterexample,
+        "assert_cells": assert_cells,
+        "rc": rc,
     }
 
 
@@ -473,22 +542,24 @@ def generate_negative_control_mutants(netlist_text: str) -> list[dict[str, str]]
                 }
             )
 
-    # 1-5: Actual pp_mac61_seq datapath cells (low-bit comb, high-bit Mersenne-fold comb,
-    #      bit-0 reset flop, msg_reg shift/input comb, and mac_ok tag-comparator gate)
+    # 1-6: Actual pp_mac61_seq datapath cells (low-bit comb, high-bit Mersenne-fold comb,
+    #      bit-0 reset flop, msg_reg shift/input comb, msg_reg[10] internal reset-polarity
+    #      flop, and mac_ok tag-comparator gate)
     add_comb("dp_mac_tag_low_comb", "pp_mac61_seq_datapath", r"mac_tag\[[0-9]\]")
     add_comb("dp_mac_tag_high_comb", "pp_mac61_seq_datapath", r"mac_tag\[(?:[1-5][0-9]|6[0-2])\]")
     add_ff("dp_mac_tag0_reset_flip", "pp_mac61_seq_datapath", r"mac_tag\[0\]", bmc=True)
     add_comb("dp_msg_reg_comb", "pp_mac61_seq_datapath", r"msg_reg\[")
+    add_ff("dp_msg_reg10_reset_flip", "pp_mac61_seq_datapath", r"msg_reg\[10\]", bmc=True)
     add_comb("dp_mac_ok_comparator", "pp_mac61_seq_datapath", r"mac_ok_")
 
-    # 6-7: pp_vault_gate security-gate cells (vault_we / vault_zeroize_en / in_vault)
+    # 7-8: pp_vault_gate security-gate cells (vault_we / vault_zeroize_en / in_vault)
     add_comb("sec_vault_gate_we", "pp_vault_gate", r"u_vgate\.vault_we")
     add_comb("sec_vault_gate_decode", "pp_vault_gate", r"(?:in_vault|u_vgate\.vault_zeroize_en|u_vgate\.vault_ce)")
 
-    # 8: pp_pmp_lock_byte security flop (pmp_locked reset polarity)
+    # 9: pp_pmp_lock_byte security flop (pmp_locked reset polarity)
     add_ff("sec_pmp_lock_reset_flip", "pp_pmp_lock_byte", r"pmp_locked", bmc=True)
 
-    # 9: Control flop (mac_done reset polarity)
+    # 10: Control flop (mac_done reset polarity)
     add_ff("ctrl_mac_done_reset_flip", "control", r"mac_done")
 
     # Fallback for tiny synthetic unit-test netlists
@@ -547,9 +618,14 @@ def run_lec(
     mutant_test: bool = False,
     timeout: int = 180,
     equiv_induct_seq: int = 4,
-    bmc_cycles: int = 7,
+    base_cycles: int = 6,
+    bmc_cycles: int = 10,
     work_dir: pathlib.Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    if base_cycles < equiv_induct_seq + 1:
+        raise ValueError(
+            f"base_cycles ({base_cycles}) must be at least equiv_induct_seq + 1 ({equiv_induct_seq + 1})"
+        )
     netlist_text = netlist_path.read_text(encoding="utf-8")
     total_insts, ports_by_type = inspect_netlist_cells(netlist_text)
     if total_insts == 0:
@@ -586,7 +662,20 @@ def run_lec(
         rc, out, dt_s = run_yosys(yosys_bin, ys, timeout)
         parsed = parse_yosys_equiv_output(rc, out)
 
-        # 2. Bounded base-case equivalence from reset (miter + sat -seq)
+        # 2. Exact base-case equivalence from reset across ALL unproven `$equiv` cells
+        ys_base = make_base_case_script(
+            rtl_path=rtl_path,
+            netlist_path=netlist_path,
+            liberty_path=liberty_path,
+            stub_path=stub_path,
+            design=design,
+            physical_types=physical_types,
+            base_cycles=base_cycles,
+        )
+        rc_base, out_base, dt_base = run_yosys(yosys_bin, ys_base, timeout)
+        parsed_base = parse_yosys_base_case_output(rc_base, out_base)
+
+        # 3. Bounded primary-output equivalence from reset across a full MAC run (miter + sat -seq)
         ys_bmc = make_bmc_script(
             rtl_path=rtl_path,
             netlist_path=netlist_path,
@@ -599,18 +688,23 @@ def run_lec(
         rc_bmc, out_bmc, dt_bmc = run_yosys(yosys_bin, ys_bmc, timeout)
         parsed_bmc = parse_yosys_bmc_output(rc_bmc, out_bmc)
 
-        both_proved = parsed["proved"] and parsed_bmc["proved"]
+        all_proved = parsed["proved"] and parsed_base["proved"] and parsed_bmc["proved"]
 
         result: dict[str, Any] = {
             "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "status": "proved_equiv" if both_proved else "fail",
+            "status": "proved_equiv" if all_proved else "fail",
             "mutant_control": "skipped" if not mutant_test else "not_run",
+            "base_case_status": "proved" if parsed_base["proved"] else "fail",
+            "base_case_cycles": base_cycles,
+            "base_case_assert_cells": parsed_base["assert_cells"],
+            "base_case_elapsed_s": dt_base,
+            "base_case_mutant_control": "skipped" if not mutant_test else "not_run",
             "bmc_status": "proved" if parsed_bmc["proved"] else "fail",
             "bmc_reset_cycles": bmc_cycles,
             "bmc_elapsed_s": dt_bmc,
             "bmc_mutant_control": "skipped" if not mutant_test else "not_run",
             "design_name": design,
-            "method": "yosys_liberty_equiv_induct_plus_sat_bmc",
+            "method": "yosys_liberty_equiv_induct_plus_equiv_miter_base_plus_sat_bmc",
             "yosys_version": yosys_ver,
             "rtl_file": rtl_path.name,
             "rtl_sha256": sha256_file(rtl_path),
@@ -631,27 +725,35 @@ def run_lec(
             "mutants_killed": 0,
             "mutants_total": 0,
             "mutants": [],
+            "base_case_mutants": [],
             "bmc_mutants": [],
         }
         if not parsed["proved"]:
             err_lines = [ln.strip() for ln in out.splitlines() if "ERROR:" in ln or "unproven" in ln]
             result["diagnostic"] = scrub("; ".join(err_lines[-4:]) or out.strip()[-300:])[:400]
             return 1, result
+        if not parsed_base["proved"]:
+            err_lines = [ln.strip() for ln in out_base.splitlines() if "ERROR:" in ln or "FAIL" in ln]
+            result["diagnostic"] = "equiv_miter base case failed: " + scrub("; ".join(err_lines[-4:]) or out_base.strip()[-300:])[:360]
+            return 1, result
         if not parsed_bmc["proved"]:
             err_lines = [ln.strip() for ln in out_bmc.splitlines() if "ERROR:" in ln or "FAIL" in ln]
-            result["diagnostic"] = "BMC reset base case failed: " + scrub("; ".join(err_lines[-4:]) or out_bmc.strip()[-300:])[:360]
+            result["diagnostic"] = "BMC reset output miter failed: " + scrub("; ".join(err_lines[-4:]) or out_bmc.strip()[-300:])[:360]
             return 1, result
 
         if mutant_test:
             mutants = generate_negative_control_mutants(netlist_text)
             if not mutants:
                 result["mutant_control"] = "failed"
+                result["base_case_mutant_control"] = "failed"
                 result["bmc_mutant_control"] = "failed"
                 result["diagnostic"] = "No negative-control mutation site found in netlist"
                 return 1, result
 
             all_killed = True
             mutant_records: list[dict[str, Any]] = []
+            base_records: list[dict[str, Any]] = []
+            all_base_killed = True
             bmc_records: list[dict[str, Any]] = []
             all_bmc_killed = True
 
@@ -703,6 +805,34 @@ def run_lec(
                 mutant_records.append(rec)
 
                 if mut["bmc_target"]:
+                    ys_mbase = make_base_case_script(
+                        rtl_path=rtl_path,
+                        netlist_path=mut_path,
+                        liberty_path=liberty_path,
+                        stub_path=mut_stub_path,
+                        design=design,
+                        physical_types=mut_phys,
+                        base_cycles=base_cycles,
+                    )
+                    rc_mbase, out_mbase, dt_mbase = run_yosys(yosys_bin, ys_mbase, timeout)
+                    parsed_mbase = parse_yosys_base_case_output(rc_mbase, out_mbase)
+                    base_killed = parsed_mbase["counterexample_found"] and not parsed_mbase["proved"]
+                    if not base_killed:
+                        all_base_killed = False
+                    baserec: dict[str, Any] = {
+                        "id": mid,
+                        "bucket": mut["bucket"],
+                        "instance": mut["instance"],
+                        "killed": base_killed,
+                        "base_case_cycles": base_cycles,
+                        "base_case_assert_cells": parsed_mbase["assert_cells"],
+                        "elapsed_s": dt_mbase,
+                        "description": mut["description"],
+                    }
+                    if not base_killed:
+                        baserec["diagnostic"] = scrub(out_mbase.strip()[-300:])
+                    base_records.append(baserec)
+
                     ys_mb = make_bmc_script(
                         rtl_path=rtl_path,
                         netlist_path=mut_path,
@@ -734,9 +864,11 @@ def run_lec(
             result["mutants_killed"] = sum(1 for m in mutant_records if m["killed"])
             result["mutants_total"] = len(mutant_records)
             result["mutant_control"] = "killed" if all_killed else "failed"
+            result["base_case_mutants"] = base_records
+            result["base_case_mutant_control"] = "killed" if (base_records and all_base_killed) else "failed"
             result["bmc_mutants"] = bmc_records
             result["bmc_mutant_control"] = "killed" if (bmc_records and all_bmc_killed) else "failed"
-            if not all_killed or not bmc_records or not all_bmc_killed:
+            if not all_killed or not base_records or not all_base_killed or not bmc_records or not all_bmc_killed:
                 return 1, result
 
         return 0, result
@@ -759,7 +891,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Also run diverse negative-control netlist mutants (LEC + reset BMC) and require every mutant to be killed",
     )
     ap.add_argument("--seq", type=int, default=4, help="Max induction depth for equiv_induct (default: 4)")
-    ap.add_argument("--bmc-cycles", type=int, default=7, help="Bounded reset BMC cycles for sat -seq (default: 7)")
+    ap.add_argument(
+        "--base-cycles",
+        type=int,
+        default=6,
+        help="Exact equiv_miter base-case cycles from reset on all $equiv cells (default: 6)",
+    )
+    ap.add_argument(
+        "--bmc-cycles",
+        type=int,
+        default=10,
+        help="Bounded primary-output reset BMC cycles for sat -seq (default: 10)",
+    )
     ap.add_argument("--timeout", type=int, default=180, help="Per-run Yosys timeout in seconds")
     args = ap.parse_args(argv)
 
@@ -809,6 +952,7 @@ def main(argv: list[str] | None = None) -> int:
             mutant_test=args.mutant_test,
             timeout=args.timeout,
             equiv_induct_seq=args.seq,
+            base_cycles=args.base_cycles,
             bmc_cycles=args.bmc_cycles,
             work_dir=out_path.parent,
         )
@@ -821,6 +965,7 @@ def main(argv: list[str] | None = None) -> int:
 
     mut_summary = (
         f" · LEC mutants={report['mutants_killed']}/{report['mutants_total']} ({report['mutant_control']})"
+        f" · base-case mutants={sum(1 for m in report['base_case_mutants'] if m['killed'])}/{len(report['base_case_mutants'])} ({report['base_case_mutant_control']})"
         f" · BMC mutants={sum(1 for m in report['bmc_mutants'] if m['killed'])}/{len(report['bmc_mutants'])} ({report['bmc_mutant_control']})"
         if args.mutant_test
         else ""
@@ -829,8 +974,10 @@ def main(argv: list[str] | None = None) -> int:
         f"[sky130-lec] Yosys {report['status'].upper()}: {report['design_name']} "
         f"({report['equiv_cells_proven']}/{report['equiv_cells_total']} $equiv: "
         f"{report['equiv_simple_proven']} simple + {report['equiv_induct_additional']} induct, "
+        f"equiv_miter base {report['base_case_cycles']}cyc {report['base_case_assert_cells']} $assert {report['base_case_status'].upper()}, "
         f"BMC {report['bmc_reset_cycles']}cyc {report['bmc_status'].upper()}, "
-        f"{report['netlist_cell_instances']} SKY130 cells, {report['elapsed_s']}s + {report['bmc_elapsed_s']}s){mut_summary}"
+        f"{report['netlist_cell_instances']} SKY130 cells, "
+        f"{report['elapsed_s']}s + {report['base_case_elapsed_s']}s + {report['bmc_elapsed_s']}s){mut_summary}"
     )
     if rc != 0:
         print(json.dumps(report, indent=2), file=sys.stderr)
