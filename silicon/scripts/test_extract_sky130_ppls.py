@@ -157,13 +157,40 @@ class SignoffStatusTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lec_ok = pathlib.Path(tmp) / "lec_ok.json"
             lec_ok.write_text(
-                json.dumps({"status": "proved_equiv", "mutant_control": "killed", "equiv_cells_proven": 147}),
+                json.dumps(
+                    {
+                        "status": "proved_equiv",
+                        "mutant_control": "killed",
+                        "bmc_status": "proved",
+                        "bmc_mutant_control": "killed",
+                        "equiv_cells_proven": 147,
+                    }
+                ),
                 encoding="utf-8",
             )
-            rc, metrics, _, published = self.extract(CLEAN, "--lec-json", str(lec_ok), "--publish", token="t")
+            rc, metrics, _, published = self.extract(
+                {
+                    **CLEAN,
+                    "design__max_slew_violation__count": 141,
+                    "design__max_fanout_violation__count": 1,
+                    "design__max_cap_violation__count": 0,
+                    "timing__unannotated_net__count": 24,
+                    "timing__unannotated_net_filtered__count": 0,
+                },
+                "--lec-json",
+                str(lec_ok),
+                "--publish",
+                token="t",
+            )
             self.assertEqual((rc, metrics["status"]), (0, "pass"))
+            self.assertEqual(metrics["max_slew_violations"], 141)
+            self.assertEqual(metrics["max_fanout_violations"], 1)
+            self.assertEqual(metrics["max_cap_violations"], 0)
+            self.assertEqual(metrics["unannotated_nets"], 24)
+            self.assertEqual(metrics["unannotated_nets_filtered"], 0)
             self.assertEqual(metrics["netlist_lec"]["status"], "proved_equiv")
             self.assertEqual(metrics["netlist_lec"]["mutant_control"], "killed")
+            self.assertEqual(metrics["netlist_lec"]["bmc_status"], "proved")
             self.assertEqual(len(published), 2)
 
             lec_fail = pathlib.Path(tmp) / "lec_fail.json"
@@ -175,6 +202,14 @@ class SignoffStatusTests(unittest.TestCase):
             lec_mut.write_text(json.dumps({"status": "proved_equiv", "mutant_control": "failed"}), encoding="utf-8")
             rc3, metrics3, _, pub3 = self.extract(CLEAN, "--lec-json", str(lec_mut), "--publish", token="t")
             self.assertEqual((rc3, metrics3["status"], pub3), (3, "fail", []))
+
+            lec_bmc_fail = pathlib.Path(tmp) / "lec_bmc_fail.json"
+            lec_bmc_fail.write_text(
+                json.dumps({"status": "proved_equiv", "mutant_control": "killed", "bmc_status": "fail"}),
+                encoding="utf-8",
+            )
+            rc4, metrics4, _, pub4 = self.extract(CLEAN, "--lec-json", str(lec_bmc_fail), "--publish", token="t")
+            self.assertEqual((rc4, metrics4["status"], pub4), (3, "fail", []))
 
 
 if __name__ == "__main__":

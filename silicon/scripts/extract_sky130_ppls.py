@@ -442,6 +442,10 @@ def signoff_status(metrics: dict[str, Any]) -> tuple[str, list[str]]:
             errors.append(f"netlist_lec={lec.get('status')}")
         if "mutant_control" in lec and lec.get("mutant_control") not in ("killed", "skipped"):
             errors.append(f"netlist_lec_mutant={lec.get('mutant_control')}")
+        if "bmc_status" in lec and lec.get("bmc_status") != "proved":
+            errors.append(f"netlist_lec_bmc={lec.get('bmc_status')}")
+        if "bmc_mutant_control" in lec and lec.get("bmc_mutant_control") not in ("killed", "skipped"):
+            errors.append(f"netlist_lec_bmc_mutant={lec.get('bmc_mutant_control')}")
     if errors:
         return "fail", errors
     missing = [f"{k} missing" for k in SIGNOFF_ERROR_COUNTS + SIGNOFF_SLACKS + SIGNOFF_SETTINGS if metrics.get(k) is None]
@@ -497,6 +501,11 @@ def extract_signoff_metrics(
     drc_err = pick_metric(raw_m, "magic__drc_error__count")
     lvs_err = pick_metric(raw_m, "design__lvs_error__count")
     ant_err = pick_metric(raw_m, "route__antenna_violation__count", "antenna__violating__nets")
+    slew_vio = pick_metric(raw_m, "design__max_slew_violation__count")
+    fanout_vio = pick_metric(raw_m, "design__max_fanout_violation__count")
+    cap_vio = pick_metric(raw_m, "design__max_cap_violation__count")
+    unann_nets = pick_metric(raw_m, "timing__unannotated_net__count")
+    unann_nets_filtered = pick_metric(raw_m, "timing__unannotated_net_filtered__count")
     stdcell_count = pick_metric(raw_m, "design__instance__count__stdcell")
 
     # CI sets LIBRELANE_VERSION to the version that it installs.
@@ -540,6 +549,11 @@ def extract_signoff_metrics(
         "magic_drc_errors": int(drc_err) if isinstance(drc_err, (int, float)) else None,
         "netgen_lvs_errors": int(lvs_err) if isinstance(lvs_err, (int, float)) else None,
         "antenna_violations": int(ant_err) if isinstance(ant_err, (int, float)) else None,
+        "max_slew_violations": int(slew_vio) if isinstance(slew_vio, (int, float)) else None,
+        "max_fanout_violations": int(fanout_vio) if isinstance(fanout_vio, (int, float)) else None,
+        "max_cap_violations": int(cap_vio) if isinstance(cap_vio, (int, float)) else None,
+        "unannotated_nets": int(unann_nets) if isinstance(unann_nets, (int, float)) else None,
+        "unannotated_nets_filtered": int(unann_nets_filtered) if isinstance(unann_nets_filtered, (int, float)) else None,
         "module_breakdown": bd,
         "lef_exact_matches": def_info["lef_hits"],
         "lef_fallbacks": 0,  # a cell without a LEF size stops the script
