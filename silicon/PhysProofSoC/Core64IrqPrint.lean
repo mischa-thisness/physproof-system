@@ -5,7 +5,9 @@ import PhysProofSoC.Core64Irq
 
 `verilog` is `coreIrq` as text. The register `lines` gets its next value from the port `irq_lines`: bit 0 is the software line,
 bit 1 the timer and bit 2 the external one. So the processor sees a line one clock edge after the port has it, which is the
-cycle that `run` counts. The printer is not verified, as for `Core64`.
+cycle that `run` counts. Printer soundness for the emitted Lean string `verilog` against our Lean IEEE 1364-2005
+subset model is proved in `PhysProofSoC.Core64PrinterSound` (`core64Irq_verilog_sound`, `core64Irq_verilog_refines_stepIrq`);
+equality with `silicon/rtl/pp_rv64im_irq_core.v` and Verilator execution are checked by `silicon/scripts/core_irq_lockstep.py`.
 -/
 
 namespace PhysProofSoC.Core64Irq

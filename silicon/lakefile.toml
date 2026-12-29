@@ -18,6 +18,8 @@ defaultTargets = [
   "PhysProofSoC.Q411Ir",
   "PhysProofSoC.SiliconScopeLedger",
   "PhysProofSoC.Hdl",
+  "PhysProofSoC.VerilogSemantics",
+  "PhysProofSoC.VerilogPrinterSound",
   "PhysProofSoC.Core64",
   "PhysProofSoC.Core64Correct",
   "PhysProofSoC.Core64Inside",
@@ -29,6 +31,7 @@ defaultTargets = [
   "PhysProofSoC.Core64Clint",
   "PhysProofSoC.Core64ClintPrint",
   "PhysProofSoC.Core64ClintCorrect",
+  "PhysProofSoC.Core64PrinterSound",
   "emit_tb_vectors"
 ]
 
@@ -56,6 +59,8 @@ roots = [
   "PhysProofSoC.Q411Ir",
   "PhysProofSoC.SiliconScopeLedger",
   "PhysProofSoC.Hdl",
+  "PhysProofSoC.VerilogSemantics",
+  "PhysProofSoC.VerilogPrinterSound",
   "PhysProofSoC.Core64",
   "PhysProofSoC.Core64Correct",
   "PhysProofSoC.Core64Inside",
@@ -66,7 +71,8 @@ roots = [
   "PhysProofSoC.Core64IrqCorrect",
   "PhysProofSoC.Core64Clint",
   "PhysProofSoC.Core64ClintPrint",
-  "PhysProofSoC.Core64ClintCorrect"
+  "PhysProofSoC.Core64ClintCorrect",
+  "PhysProofSoC.Core64PrinterSound"
 ]
 
 # Test program of scripts/lockstep/, which is why it is not a default target.

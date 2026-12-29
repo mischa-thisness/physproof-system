@@ -16,4 +16,7 @@ import PhysProofSoC.Q411MacTile
 import PhysProofSoC.Q411Ir
 import PhysProofSoC.SiliconScopeLedger
 import PhysProofSoC.Hdl
+import PhysProofSoC.VerilogSemantics
+import PhysProofSoC.VerilogPrinterSound
 import PhysProofSoC.Core64Correct
+import PhysProofSoC.Core64PrinterSound

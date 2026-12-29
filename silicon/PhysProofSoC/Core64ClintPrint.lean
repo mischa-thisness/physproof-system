@@ -6,7 +6,10 @@ import PhysProofSoC.Core64IrqPrint
 
 `verilog` is `coreClint` as text. The register `ext` gets its next value from the port `irq_ext` (external interrupt MEIP);
 the software (`msip`) and timer (`mtime >= mtimecmp`) lines are driven internally from the CLINT registers mapped at
-`0x0200_0000`, `0x0200_4000` and `0x0200_BFF8`. The printer is not verified, as for `Core64` and `Core64Irq`.
+`0x0200_0000`, `0x0200_4000` and `0x0200_BFF8`. Printer soundness for the emitted Lean string `verilog` against our
+Lean IEEE 1364-2005 subset model is proved in `PhysProofSoC.Core64PrinterSound` (`core64Clint_verilog_sound`,
+`core64Clint_verilog_refines_stepClint`); equality with `silicon/rtl/pp_rv64im_clint_core.v` and Verilator execution
+are checked by `silicon/scripts/core_clint_lockstep.py`.
 -/
 
 namespace PhysProofSoC.Core64Clint

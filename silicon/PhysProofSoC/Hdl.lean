@@ -13,8 +13,10 @@ by width, so an expression with a wrong width does not type-check, and there is 
   width of its context, because the types say so. Verilog's rule that widens operands to the context therefore never
   changes a value. This differs from `PhysProofSoC.RtlIr`, which computes in 128 bits.
 
-The printer itself is not verified. `silicon/scripts/core_lockstep.py` compares the printed core with the ISA model on
-programs.
+Soundness of `Module.verilog` against our Lean model of the IEEE 1364-2005 subset is proved in
+`PhysProofSoC.VerilogPrinterSound` and instantiated on all three `Core64*` cores in `PhysProofSoC.Core64PrinterSound`
+(about the emitted Lean strings). `silicon/scripts/core_lockstep.py` checks that the committed `.v` file matches the
+emitter and compares it with the ISA model under Verilator.
 -/
 
 namespace PhysProofSoC.Hdl
@@ -218,13 +220,13 @@ structure Names (R W : Nat → Type) (M : Nat → Nat → Type) where
   /-- Signals that leave the module, with the name of the port. -/
   outputs : List (String × Σ w, Ref R W w)
 
-private def hexDigits : Nat → Nat → List Char → List Char
+def hexDigits : Nat → Nat → List Char → List Char
   | 0, _, acc => acc
   | k + 1, v, acc => hexDigits k (v / 16) (Nat.digitChar (v % 16) :: acc)
 
-private def hexLit (w v : Nat) : String := s!"{w}'h{String.ofList (hexDigits ((w + 3) / 4) v [])}"
+def hexLit (w v : Nat) : String := s!"{w}'h{String.ofList (hexDigits ((w + 3) / 4) v [])}"
 
-private def range (w : Nat) : String := if w = 1 then "" else s!"[{w - 1}:0] "
+def range (w : Nat) : String := if w = 1 then "" else s!"[{w - 1}:0] "
 
 variable (N : Names R W M)
 

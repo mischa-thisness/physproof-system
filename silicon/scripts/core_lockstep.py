@@ -7,9 +7,10 @@
     python3 silicon/scripts/core_lockstep.py --wasm FILE                   the WebAssembly version from core_wasm.py;
                                                                            a pass is recorded in the .json file next to it
 
-The theorem about the core (`PhysProofSoC.Core64Correct`) is about its Lean source. It says nothing about the printer and the
-tools behind it, and this test does: it checks that the committed Verilog is the printed one, builds it with Verilator and
-compares what every instruction does.
+`PhysProofSoC.Core64Correct` is about the Lean `Hdl.Module` circuit, and `PhysProofSoC.Core64PrinterSound` proves soundness
+of the emitted Lean Verilog string (`Core64.verilog`) against our Lean IEEE 1364-2005 subset model (`VerilogSemantics.lean`).
+Neither covers the committed `.v` file on disk or external EDA tools; this test checks that `silicon/rtl/pp_rv64im_core.v`
+matches the emitter byte-for-byte, builds it with Verilator, and compares what every instruction does.
 Needs `lake` and `verilator`, for `--wasm` instead of the latter `node`.
 """
 from __future__ import annotations
