@@ -84,6 +84,7 @@ jobs:
           python3 silicon/scripts/test_sky130_needed.py
           python3 silicon/scripts/test_sky130_netlist_lec.py
           python3 silicon/scripts/test_sky130_sweep.py
+          python3 silicon/scripts/test_core_kernel_verilog.py
           python3 scripts/test_lockstep.py
 
       - name: Detect RTL/EDA changes for SKY130A GDSII gating
@@ -177,6 +178,13 @@ jobs:
           (cd silicon && bash ../scripts/run_bwrap_lake.sh lake build emit_core64_clint lockstep_trace)
           python3 silicon/scripts/core_clint_lockstep.py
           python3 silicon/scripts/core_clint_lockstep.py --faults
+
+      - name: Boot the verified Stage-3 kernel ROMs on printed Verilog pp_rv64im_clint_core.v in lockstep
+        working-directory: .
+        run: |
+          (cd integration && bash ../scripts/run_bwrap_lake.sh lake build emit_kernel_roms)
+          python3 silicon/scripts/core_kernel_verilog.py
+          python3 silicon/scripts/core_kernel_verilog.py --faults
 
       - name: Compile the core for the browser and compare that version with the ISA model
         working-directory: .

@@ -62,6 +62,7 @@ UNBUILT_LEAN_FILES: list[tuple[str, str]] = [
     (r"silicon/PhysProofSoC/EmitCore64\.lean", "prints the Verilog of Core64, built and run by silicon/scripts/core_lockstep.py"),
     (r"silicon/PhysProofSoC/EmitCore64Irq\.lean", "prints the Verilog of Core64Irq, built and run by silicon/scripts/core_irq_lockstep.py"),
     (r"silicon/PhysProofSoC/EmitCore64Clint\.lean", "prints the Verilog of Core64Clint, built and run by silicon/scripts/core_clint_lockstep.py"),
+    (r"integration/PhysProofSystem/EmitKernelRoms\.lean", "exports verified Stage-3 kernel ROMs as JSON, built and run by silicon/scripts/core_kernel_verilog.py"),
     (r"silicon/PhysProofSoC/ClintTrace\.lean", "test program without theorems, built and run by ci-silicon.yml"),
 ]
 
@@ -285,6 +286,7 @@ open Lean import I"""
             write(root, "silicon/PhysProofSoC/EmitCore64.lean", "import PhysProofSoC.Basic\n")
             write(root, "silicon/PhysProofSoC/EmitCore64Irq.lean", "import PhysProofSoC.Basic\n")
             write(root, "silicon/PhysProofSoC/EmitCore64Clint.lean", "import PhysProofSoC.Basic\n")
+            write(root, "integration/PhysProofSystem/EmitKernelRoms.lean", "import PhysProofSystem.Basic\n")
             write(root, "silicon/PhysProofSoC/ClintTrace.lean", "import PhysProofSoC.Basic\n")
             write(root, "os/scripts/stage3_nop_sweep.lean", "import PhysProofOS.Basic\n")
             for script in ("epistemic_gate_core", "audit_env"):

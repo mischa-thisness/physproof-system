@@ -8,6 +8,7 @@ defaultTargets = [
   "PhysProofSystem.CoreIrqBoot",
   "PhysProofSystem.CoreIsolation",
   "PhysProofSystem.CorePreemptIsolation",
+  "PhysProofSystem.CoreRoundRobinIsolation",
   "emit_soc"
 ]
 
@@ -32,9 +33,14 @@ roots = [
   "PhysProofSystem.CoreBoot",
   "PhysProofSystem.CoreIrqBoot",
   "PhysProofSystem.CoreIsolation",
-  "PhysProofSystem.CorePreemptIsolation"
+  "PhysProofSystem.CorePreemptIsolation",
+  "PhysProofSystem.CoreRoundRobinIsolation"
 ]
 
 [[lean_exe]]
 name = "emit_soc"
 root = "PhysProofSystem.EmitMain"
+
+[[lean_exe]]
+name = "emit_kernel_roms"
+root = "PhysProofSystem.EmitKernelRoms"
