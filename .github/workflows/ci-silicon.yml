@@ -82,6 +82,8 @@ jobs:
           python3 silicon/scripts/test_rtl_mutants.py
           python3 silicon/scripts/test_extract_sky130_ppls.py
           python3 silicon/scripts/test_sky130_needed.py
+          python3 silicon/scripts/test_sky130_netlist_lec.py
+          python3 silicon/scripts/test_sky130_sweep.py
           python3 scripts/test_lockstep.py
 
       - name: Detect RTL/EDA changes for SKY130A GDSII gating
@@ -378,10 +380,12 @@ jobs:
           path: /home/runner/.ciel
           key: ciel-sky130A-librelane-${{ env.LIBRELANE_VERSION }}
 
-      - name: Install LibreLane ${{ env.LIBRELANE_VERSION }}
+      - name: Install LibreLane ${{ env.LIBRELANE_VERSION }} & Yosys (for §7.4 post-PnR LEC)
         run: |
           mkdir -p "$PDK_ROOT" runs/sky130_guard build
           pip install --no-cache-dir "librelane==${LIBRELANE_VERSION}"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends yosys
 
       - name: Harden tt_um_physproof_guard to SKY130A GDSII (LibreLane)
         env:
@@ -402,6 +406,16 @@ jobs:
             --force-run-dir runs/sky130_guard \
             --hide-progress-bar \
             eda/sky130_guard.json
+
+      - name: Formal Equivalence Check (SKY130A Post-PnR Netlist vs RTL + Mutant Kill, §7.4)
+        run: |
+          python3 scripts/sky130_netlist_lec.py \
+            --rtl rtl/physproof_soc.v \
+            --run-dir runs/sky130_guard \
+            --design tt_um_physproof_guard \
+            --out build/sky130_lec.json \
+            --mutant-test
+          cat build/sky130_lec.json
 
       - name: Extract Real SKY130 DEF/LEF Geometry -> PPLS (/soc-die.bin) & Publish
         env:
@@ -425,11 +439,12 @@ jobs:
             --design tt_um_physproof_guard \
             --out-ppls build/soc-die.bin \
             --out-metrics build/sky130_metrics.json \
+            --lec-json build/sky130_lec.json \
             --merge-manifest build/soc.json \
             $EXTRA_FLAGS
           cat build/sky130_metrics.json
 
-      - name: Upload SKY130A GDSII, DEF, Signoff Metrics & PPLS Binary
+      - name: Upload SKY130A GDSII, DEF, Signoff Metrics, LEC & PPLS Binary
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -437,6 +452,7 @@ jobs:
           path: |
             silicon/build/soc-die.bin
             silicon/build/sky130_metrics.json
+            silicon/build/sky130_lec.json
             silicon/build/soc.json
             silicon/runs/sky130_guard/final/gds/tt_um_physproof_guard.gds
             silicon/runs/sky130_guard/final/def/tt_um_physproof_guard.def

@@ -153,6 +153,29 @@ class SignoffStatusTests(unittest.TestCase):
         self.assertNotIn("pp_mac61_unit", metrics["module_breakdown"])
         self.assertEqual(metrics["active_logic_cells"], 2)
 
+    def test_lec_json_merged_and_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lec_ok = pathlib.Path(tmp) / "lec_ok.json"
+            lec_ok.write_text(
+                json.dumps({"status": "proved_equiv", "mutant_control": "killed", "equiv_cells_proven": 147}),
+                encoding="utf-8",
+            )
+            rc, metrics, _, published = self.extract(CLEAN, "--lec-json", str(lec_ok), "--publish", token="t")
+            self.assertEqual((rc, metrics["status"]), (0, "pass"))
+            self.assertEqual(metrics["netlist_lec"]["status"], "proved_equiv")
+            self.assertEqual(metrics["netlist_lec"]["mutant_control"], "killed")
+            self.assertEqual(len(published), 2)
+
+            lec_fail = pathlib.Path(tmp) / "lec_fail.json"
+            lec_fail.write_text(json.dumps({"status": "fail", "mutant_control": "not_run"}), encoding="utf-8")
+            rc2, metrics2, _, pub2 = self.extract(CLEAN, "--lec-json", str(lec_fail), "--publish", token="t")
+            self.assertEqual((rc2, metrics2["status"], pub2), (3, "fail", []))
+
+            lec_mut = pathlib.Path(tmp) / "lec_mut.json"
+            lec_mut.write_text(json.dumps({"status": "proved_equiv", "mutant_control": "failed"}), encoding="utf-8")
+            rc3, metrics3, _, pub3 = self.extract(CLEAN, "--lec-json", str(lec_mut), "--publish", token="t")
+            self.assertEqual((rc3, metrics3["status"], pub3), (3, "fail", []))
+
 
 if __name__ == "__main__":
     unittest.main()

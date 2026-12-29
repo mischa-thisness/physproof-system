@@ -27,6 +27,7 @@ INPUTS = (
     "silicon/PhysProofSoC/RtlIr.lean",
     "integration/PhysProofSystem/EmitMain.lean",
     "silicon/scripts/extract_sky130_ppls.py",
+    "silicon/scripts/sky130_netlist_lec.py",
 )
 
 

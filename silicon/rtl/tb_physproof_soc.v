@@ -21,6 +21,7 @@
 module tb_physproof_soc;
     integer fail_count;
     integer vec_count;
+    integer lean_vec_count;
 
     // 1. Vault Gate signals
     reg  [1:0]  vg_priv;
@@ -476,6 +477,7 @@ module tb_physproof_soc;
 
         // Run all Lean-generated deterministic vectors across all 15 modules
         run_lean_vectors;
+        lean_vec_count = vec_count;
 
         // Dedicated mid-flight restart test on pp_mac61_seq (interrupt at step 3)
         ms_k1 = 64'h123456789ABCDEF1; ms_k2 = 64'h0F0F0F0F0F0F0F0F;
@@ -496,7 +498,7 @@ module tb_physproof_soc;
         ms_rst = 1'b0; #1;
 
         if (fail_count == 0) begin
-            $display("RTL_TB_OK: All %0d Lean-generated PhysProof-SoC Verilog vectors passed across 15 modules!", vec_count);
+            $display("RTL_TB_OK: All %0d Lean-generated PhysProof-SoC Verilog vectors (+ %0d mid-flight restart check) passed across 15 modules!", lean_vec_count, vec_count - lean_vec_count);
         end else begin
             $display("RTL_TB_FAIL: %0d failures out of %0d vectors", fail_count, vec_count);
             $fatal;

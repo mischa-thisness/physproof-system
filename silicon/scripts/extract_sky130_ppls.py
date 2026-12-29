@@ -436,6 +436,12 @@ def signoff_status(metrics: dict[str, Any]) -> tuple[str, list[str]]:
     pass           all error counts are 0 and both slacks are at least 0
     """
     errors = [f"{k}={metrics[k]}" for k in SIGNOFF_ERROR_COUNTS if metrics.get(k)]
+    lec = metrics.get("netlist_lec")
+    if isinstance(lec, dict):
+        if lec.get("status") != "proved_equiv":
+            errors.append(f"netlist_lec={lec.get('status')}")
+        if "mutant_control" in lec and lec.get("mutant_control") not in ("killed", "skipped"):
+            errors.append(f"netlist_lec_mutant={lec.get('mutant_control')}")
     if errors:
         return "fail", errors
     missing = [f"{k} missing" for k in SIGNOFF_ERROR_COUNTS + SIGNOFF_SLACKS + SIGNOFF_SETTINGS if metrics.get(k) is None]
@@ -451,6 +457,7 @@ def extract_signoff_metrics(
     gds_path: pathlib.Path | None,
     ppls_path: pathlib.Path,
     ppls_bytes: bytes,
+    lec_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     metrics_path = run_dir / "final" / "metrics.json"
     raw_m: dict[str, Any] = {}
@@ -541,6 +548,8 @@ def extract_signoff_metrics(
         "ppls_size_bytes": len(ppls_bytes),
         "ppls_sha256": sha256_file(ppls_path),
     }
+    if lec_report is not None:
+        metrics["netlist_lec"] = lec_report
     # The unrounded slacks decide: -0.00004 is a miss.
     status, reasons = signoff_status({**metrics, "setup_wns_ns": wns, "hold_wns_ns": hold_wns})
     return {"status": status, "status_reasons": reasons, **metrics}
@@ -616,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lef", action="append", default=[], help="Optional explicit LEF file path(s)")
     ap.add_argument("--out-ppls", default="build/soc-die.bin", help="Output PPLS binary path")
     ap.add_argument("--out-metrics", default="build/sky130_metrics.json", help="Output SKY130 metrics JSON path")
+    ap.add_argument("--lec-json", default="", help="Optional sky130_netlist_lec.py JSON report to merge into netlist_lec")
     ap.add_argument("--merge-manifest", default="", help="Optional existing soc.json path to merge eda.sky130_librelane into")
     ap.add_argument("--publish", action="store_true", help="Publish soc/soc-die.bin (and merged soc/manifest.json) to R2")
     ap.add_argument("--stream", action="store_true", help="Stream SKY130 signoff summary to room=soc")
@@ -654,7 +664,22 @@ def main(argv: list[str] | None = None) -> int:
         def_info["die_h_nm"],
     )
 
-    metrics = extract_signoff_metrics(run_dir, def_info, gds_path, out_ppls, ppls_bytes)
+    lec_report: dict[str, Any] | None = None
+    if args.lec_json:
+        lpath = pathlib.Path(args.lec_json)
+        if not lpath.is_absolute():
+            lpath = ROOT / lpath
+        if not lpath.is_file():
+            raise SystemExit(f"SKY130 netlist LEC report not found: {lpath}")
+        try:
+            parsed_lec = json.loads(lpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Cannot read {lpath}: {exc}")
+        if not isinstance(parsed_lec, dict):
+            raise SystemExit(f"Cannot read {lpath}: not a JSON object")
+        lec_report = parsed_lec
+
+    metrics = extract_signoff_metrics(run_dir, def_info, gds_path, out_ppls, ppls_bytes, lec_report=lec_report)
     out_metrics = pathlib.Path(args.out_metrics)
     if not out_metrics.is_absolute():
         out_metrics = ROOT / out_metrics

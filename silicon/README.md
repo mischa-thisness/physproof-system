@@ -15,6 +15,8 @@ cargo test --manifest-path crates/soc-wasm/Cargo.toml
 python3 scripts/soc_loop.py --out build/soc.json
 lake exe emit_tb_vectors --check rtl/tb_vectors.vh # checks the 1,601 Lean-generated SoC testbench vectors
 python3 scripts/rtl_mutants.py        # runs single-site RTL mutation sweep against tb_physproof_soc.v (needs iverilog)
+python3 scripts/sky130_netlist_lec.py --mutant-test # SKY130A post-PnR netlist vs RTL formal equiv + mutant kill (needs yosys + SKY130A PDK)
+python3 scripts/sky130_sweep.py --dry-run           # LibreLane 3.0.17 SKY130A layout/strategy sweep harness
 lake exe emit_core64                  # the Verilog of the RV64IM core, as in rtl/pp_rv64im_core.v
 python3 scripts/core_lockstep.py      # runs it and the ISA model on the same programs (needs Verilator)
 lake exe emit_core64_irq              # the Verilog of the core with interrupts, as in rtl/pp_rv64im_irq_core.v
