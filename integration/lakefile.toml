@@ -9,6 +9,7 @@ defaultTargets = [
   "PhysProofSystem.CoreIsolation",
   "PhysProofSystem.CorePreemptIsolation",
   "PhysProofSystem.CoreRoundRobinIsolation",
+  "PhysProofSystem.CoreRoundRobinNoTimer",
   "emit_soc"
 ]
 
@@ -34,7 +35,8 @@ roots = [
   "PhysProofSystem.CoreIrqBoot",
   "PhysProofSystem.CoreIsolation",
   "PhysProofSystem.CorePreemptIsolation",
-  "PhysProofSystem.CoreRoundRobinIsolation"
+  "PhysProofSystem.CoreRoundRobinIsolation",
+  "PhysProofSystem.CoreRoundRobinNoTimer"
 ]
 
 [[lean_exe]]

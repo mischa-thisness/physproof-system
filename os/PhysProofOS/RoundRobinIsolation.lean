@@ -2197,7 +2197,7 @@ private theorem rr_parked_never_runs {mem : BitVec 64 → BitVec 8}
     steps `(k1', k2')`, spanning either a single U-mode instruction, a returning ecall, or a full
     preemptive context switch `d → d.other → d` (with arbitrary, possibly unequal step counts for
     `d.other` in the two runs!). -/
-private theorem rr_domViewEq_advance {mem1 mem2 : BitVec 64 → BitVec 8}
+theorem rr_domViewEq_advance {mem1 mem2 : BitVec 64 → BitVec 8}
     (hRom1 : RRRomLoaded mem1) (hRom2 : RRRomLoaded mem2)
     (r0 r0' : BitVec 5 → BitVec 64) (smps1 smps2 : Nat → Sample) (d : Dom)
     {k1 k2 k1' k2' : Nat}
