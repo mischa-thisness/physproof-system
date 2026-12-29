@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (speed of the demo tile, 29 December 2026)
+- **"What Not to Claim" (`README.md`, `llms.txt`):** the shared text no longer says that the SKY130 demo tile misses its 50 MHz target. By the tool's calculation, setup and hold are met at 50 MHz in all nine corners, and the figure for the slowest is 53.63 MHz. Up to 141 signals in the slow corners still change too slowly, and one net exceeds its fanout limit. The tile has not been made, and Lean proves nothing about its layout.
+- **First Command in the README:** it no longer promises a proof ("prove ... UNSAT"). Without the `z3` package, `verify_pcbm_demo.py` compares address ranges only.
+
 ### Added (SKY130A post-PnR netlist formal equivalence & LibreLane 3.0.17 50 MHz timing closure — Roadmap §7.4–7.5)
 - **SKY130A Post-PnR Gate-Level Netlist vs RTL Formal Equivalence (`silicon/scripts/sky130_netlist_lec.py`, `silicon/scripts/test_sky130_netlist_lec.py`, `silicon/scripts/extract_sky130_ppls.py`, `silicon/scripts/sky130_needed.py`, `.github/workflows/ci-silicon.yml`, 2026-12-29):**
   - Checks sequential equivalence between Lean-emitted RTL `silicon/rtl/physproof_soc.v` and the placed-and-routed SKY130A gate-level netlist `final/nl/tt_um_physproof_guard.nl.v` using Yosys (`0.52` in CI) and the official SkyWater `sky130_fd_sc_hd__tt_025C_1v80.lib` cell definitions, stripping only verified zero-output physical-only cells (`decap`, `fill`, `tapvpwrvgnd`) and failing closed on any unknown non-physical cell or missing input.
