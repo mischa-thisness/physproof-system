@@ -21,24 +21,26 @@ Stage-3 RV64IM executing machine (`Stage3Isa`) using the single shared Sv39 page
    - PMP is checked on the translated physical address on EVERY TLB hit (`pmpGate`), so even a
      stale/poisoned TLB can NEVER bypass hardware PMP protection of M-mode ROM or Secret Vault
      (`translateStage3Tlb_denies_rom_and_vault`).
-2. **Universal TLB Coherence & Refinement to `stepStage3`:**
+2. **Universal TLB Coherence & Single-Step Refinement to `stepStage3`:**
    - `tlbCoherent3_nil` & `tlbCoherent3_after_sfence_all`: empty or globally flushed TLBs are
      unconditionally coherent for any post-update machine state.
-   - `sfenceVmaTlb_asid_preserves_other_asids` & `tlbCoherent3_after_sfence_asid`: ASID-scoped
-     `sfence.vma x0, rs2` evicts all non-global entries for the target ASID while preserving other
-     ASIDs.
+   - `sfenceVmaTlb_asid_mem` & `tlbCoherent3_after_sfence_asid`: ASID-scoped `sfence.vma x0, rs2`
+     evicts all non-global entries for the target ASID while retaining surviving entries for other
+     ASIDs or global (`G = 1`) mappings.
    - `translateStage3Tlb_eq_translateStage3_of_coherent`: under `tlbCoherent3`, TLB translation
      returns the exact same `TransResult` as `translateStage3` AND preserves `tlbCoherent3` on
      TLB fills across all 3 page sizes (4 KiB / 2 MiB / 1 GiB).
-   - `stepStage3Tlb_refines_stepStage3_of_coherent`: under `tlbCoherent3` (for fetch and
-     `dataView`), one step of `stepStage3Tlb` produces the exact same architectural state (modulo
-     `mmuWalks`, since TLB hits avoid page-table walks) as `stepStage3`.
+   - `stepStage3Tlb_refines_stepStage3_of_coherent`: for a single step starting from a coherent
+     TLB (`tlbCoherent3`), `stepStage3Tlb` produces the exact same architectural state (modulo
+     `mmuWalks`, since TLB hits avoid page-table walks) as `stepStage3`. Preserving `tlbCoherent3`
+     across a whole multi-step run (since a store to a page table can break coherence until
+     `sfence.vma`) is not proved here.
 3. **Same-ASID Concrete Witness (`ASIDLEN = 16`, empty initial TLB):**
-   - `same_asid_unmap_without_sfence_hits_stale_tlb` & `same_asid_unmap_with_sfence_faults`:
-     starting from an empty TLB with `asidTagged = true`, after U-mode reads `VA 0x3000` and
-     M-mode unmaps it in memory for the same ASID (`ASID = 1`), returning without `sfence.vma`
-     still reads the unmapped page from the stale TLB, whereas `sfence.vma` (global, ASID-scoped,
-     or VA-scoped) forces a walk and raises `CAUSE_LOAD_PAGE_FAULT` (`mcause = 13`).
+   - `same_asid_unmap_tlb_witness`: starting from an empty TLB with `asidTagged = true`, after
+     U-mode reads `VA 0x3000` and M-mode unmaps it in memory for the same ASID (`ASID = 1`),
+     returning without `sfence.vma` still reads `0x5EEDCAFE` from the stale TLB (`mcause = 3`),
+     whereas global `sfence.vma x0, x0` or VA-scoped `sfence.vma a1, x0` forces a walk and raises
+     `CAUSE_LOAD_PAGE_FAULT` (`mcause = 13`, `mtval = 0x3000`, `a2 = 0`).
 -/
 
 namespace PhysProofISA.Stage3Tlb
