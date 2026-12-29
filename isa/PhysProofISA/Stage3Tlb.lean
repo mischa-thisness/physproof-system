@@ -1,23 +1,26 @@
 import PhysProofISA.ExecView
 
 /-!
-# PhysProofISA.Stage3Tlb — Real Hardware Sv39 TLB in the Executing Stage-3 Machine
+# PhysProofISA.Stage3Tlb — Model of an Sv39 TLB in the Executing Stage-3 Machine
 
-Layers an explicit hardware Translation Lookaside Buffer (`tlb : List HwTlbEntry`) over the
-Stage-3 RV64IM executing machine (`Stage3Isa`) using the single shared Sv39 page-table walker
-`Sv39Mmu.sv39WalkCore`, while leaving `Stage3State` / `stepStage3` untouched for `Core64` /
-`SocCore` / Sail lockstep compatibility:
+Layers a model of one possible Sv39 Translation Lookaside Buffer (`tlb : List HwTlbEntry`, an
+unlimited list of valid last-level entries; the RISC-V specification also allows other
+implementations) over the Stage-3 RV64IM executing machine (`Stage3Isa`) using the single shared
+Sv39 page-table walker `Sv39Mmu.sv39WalkCore`, while leaving `Stage3State` / `stepStage3` untouched
+for `Core64` / `SocCore` / Sail lockstep compatibility:
 
-1. **Real Hardware TLB Caching & Superpage Matching (`HwTlbEntry`, `TlbConfig`):**
+1. **Sv39 TLB Model & Superpage Matching (`HwTlbEntry`, `TlbConfig`):**
    - Caches valid leaf translations `(asid, vpn, level, pte)` populated on TLB misses by
      `sv39WalkStage3` (`sv39WalkCore`), supporting 4 KiB (`level = 0`), 2 MiB (`level = 1`),
      and 1 GiB (`level = 2`) pages via shared `leafPaOfLevel`.
    - `TlbConfig.asidTagged`: distinguishes a spec-compliant 16-bit ASID-tagged TLB
      (`asidTagged = true`, `ASIDLEN = 16`, Priv Spec v1.12 §4.1.11) from an untagged TLB
      (`asidTagged = false`, matching VPN across address-space switches until `sfence.vma`).
-   - Full `sfence.vma rs1, rs2` invalidation semantics (RISC-V Priv Spec v1.12 §4.2.1 Table 4.1):
+   - Models the four cases of `sfence.vma rs1, rs2` invalidation in RISC-V Priv Spec v1.12 §4.2.1:
      global flush (`x0, x0`), ASID-scoped flush (`x0, rs2`, preserving `G = 1` entries),
-     VA-scoped flush (`rs1, x0`), and `(VA, ASID)`-scoped flush (`rs1, rs2`).
+     VA-scoped flush (`rs1, x0`), and `(VA, ASID)`-scoped flush (`rs1, rs2`). For an invalid
+     (non-canonical) address in `rs1`, the specification says no effect whereas this model still
+     removes entries with matching VPN bits (removing more entries is allowed by the specification).
    - PMP is checked on the translated physical address on EVERY TLB hit (`pmpGate`), so even a
      stale/poisoned TLB can NEVER bypass hardware PMP protection of M-mode ROM or Secret Vault
      (`translateStage3Tlb_denies_rom_and_vault`).
@@ -83,12 +86,14 @@ def vpnMatchesLevel (entryVpn queryVpn : BitVec 27) : Nat → Bool
 def hwTlbMatches (cfg : TlbConfig) (asid : BitVec 16) (va : BitVec 64) (e : HwTlbEntry) : Bool :=
   (pteG e.pte || !cfg.asidTagged || e.asid == asid) && vpnMatchesLevel e.vpn (vaVpn va) e.level
 
-/-- Full RISC-V Privileged Spec v1.12 §4.2.1 Table 4.1 `sfence.vma rs1, rs2` invalidation:
+/-- The four cases of `sfence.vma rs1, rs2` invalidation in RISC-V Priv Spec v1.12 §4.2.1:
     - `rs1 = x0, rs2 = x0`: evict all entries (global and non-global).
     - `rs1 = x0, rs2 ≠ x0`: evict all non-global entries matching `asid = regs[rs2][15:0]`
       (or all non-global entries if `!cfg.asidTagged`).
     - `rs1 ≠ x0, rs2 = x0`: evict all entries (including global) matching `va = regs[rs1]`.
-    - `rs1 ≠ x0, rs2 ≠ x0`: evict all non-global entries matching `(va, asid)`. -/
+    - `rs1 ≠ x0, rs2 ≠ x0`: evict all non-global entries matching `(va, asid)`.
+    Note: for an invalid (non-canonical) address in `rs1`, the specification says no effect whereas
+    this model removes matching entries (removing more entries is allowed by the specification). -/
 def sfenceVmaTlb (cfg : TlbConfig) (st : Stage3State) (rs1 rs2 : BitVec 5)
     (tlb : List HwTlbEntry) : List HwTlbEntry :=
   if rs1 == 0#5 && rs2 == 0#5 then

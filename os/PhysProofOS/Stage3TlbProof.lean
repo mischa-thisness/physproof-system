@@ -2,38 +2,45 @@ import PhysProofISA.Stage3Tlb
 import PhysProofOS.Stage3Sv39Ipc
 
 /-!
-# PhysProofOS.Stage3TlbProof — Real TLB Contract & Missing-`sfence.vma` Negative Controls for Stage-3 Kernel ROMs
+# PhysProofOS.Stage3TlbProof — Sv39 TLB Contract & Missing-`sfence.vma` Negative Controls for Stage-3 Kernel ROMs
 
 Verifies both Stage-3 M-mode kernel ROMs (`bootStage3SuperoptRom` and `bootStage3BaselineRom`) on
-the TLB-equipped executing machine (`PhysProofISA.Stage3Tlb.stepStage3Tlb`) with **0 `sorry`**,
-**0 `Lean.ofReduceBool`**, and **0 custom axioms** (`⊆ [propext, Classical.choice, Quot.sound]`):
+the layered Sv39 TLB model (`PhysProofISA.Stage3Tlb.stepStage3Tlb`, an unlimited list of valid
+last-level entries) with **0 `sorry`**, **0 `Lean.ofReduceBool`**, and **0 custom axioms**
+(`⊆ [propext, Classical.choice, Quot.sound]`):
 
 1. **Positive Contract (`passesStage3TlbContract`):**
    - Both `bootStage3SuperoptRom` (`330` cycles) and `bootStage3BaselineRom` (`353` cycles) pass all
      three TLB boot scenarios (cold boot under `ASIDLEN = 16`, warm-reset stale TLB under
      `ASIDLEN = 16`, and cold empty-TLB boot under an untagged TLB `asidTagged = false`) while
-     achieving real TLB hits (`tlbHits = 17`, `mmuWalks = 6` instead of `23` walks) and matching
-     `expectedStage3Obs` on every architectural register, CSR, PMP lock, UART byte
-     (`"IPC_MAC_REJ_MMU_OK\n"`), Vault canary/key, IPC mailbox, and Domain A/B DRAM word.
+     achieving TLB hits (`tlbHits = 17`, `mmuWalks = 6` instead of `23` walks) and matching
+     `expectedStage3Obs` on every field of `Stage3Observable` except the walk counter (`mmuWalks`).
 2. **Negative Controls — Removing `sfence.vma` (Replaced by `nop = 0x00000013`) FAILS the Contract:**
+   - Here `cycles` in `∀ cycles, passesStage3TlbContract ... cycles = false` is the cycle-count
+     parameter compared by the contract, while every concrete run itself executes the same fixed
+     length (`STAGE3_FUEL = 355` steps).
    - **Removing `sfence.vma` #2** (context switch `SATP_DOMA → SATP_DOMB` at `0x1CC` superopt /
      `0x280` baseline): even starting from an **empty TLB (`[]`)** under an untagged TLB
      (`asidTagged = false`), Domain A's `sd a0, 0(VA 0x3000)` populates the TLB with
      `VA 0x3000 → PA 0x8000_3000`; without `sfence.vma` #2, Domain B's `ld a1, 0(VA 0x3000)` hits
      that live TLB entry, silently reads the value in Domain A's private page (**`0x5EED_CAFE`**)
-     into `a1`, skips the
-     Sv39 Load Page Fault (`mcause = 13`), omits `"MMU_"` from UART (`"IPC_MAC_REJ_OK\n"`), and
-     **FAILS `passesStage3TlbContract` for ALL cycle counts** — even though the old TLB-free
-     `passesStage3Contract` accepted it (`= true`).
+     into `a1`, skips the Sv39 Load Page Fault (`mcause = 13`), omits `"MMU_"` from UART
+     (`"IPC_MAC_REJ_OK\n"`), and **FAILS `passesStage3TlbContract` for every `cycles` parameter**
+     (proved accepted by `passesStage3Contract` for superopt and by `passesStage3Boot` for baseline).
    - **Removing `sfence.vma` #1** (post-boot page-table flush before entering Domain A at `0x130`
      superopt / `0x194` baseline): under spec-compliant `ASIDLEN = 16` (`asidTagged = true`) with
-     a warm-reset stale `ASID = 1` TLB entry (`VA 0x3000 → PA 0x8000_5000`), Domain A writes
-     `0x5EED_CAFE` into Domain B's page (`DOMA_DATA_BASE` stays `0`) and **FAILS
-     `passesStage3TlbContract` for ALL cycle counts** — even though `passesStage3Contract = true`.
+     a warm-reset stale `ASID = 1` TLB entry (`VA 0x3000 → PA 0x8000_5000`), the theorem proves
+     that Domain A's own page (`DOMA_DATA_BASE`) stays `0` (in a step-by-step run the stale entry
+     directs Domain A's store onto Domain B's page) and **FAILS `passesStage3TlbContract` for
+     every `cycles` parameter** (proved accepted by `passesStage3Contract` for superopt and by
+     `passesStage3Boot` for baseline).
    - **Removing BOTH `sfence.vma` instructions**: under `ASIDLEN = 16` (`asidTagged = true`) with
      a single warm-reset stale `ASID = 2` TLB entry (mirroring `stage3ProbeState`'s stale DRAM
-     PTE), Domain B hits the stale `ASID = 2` entry, reads Domain A's **`0x5EED_CAFE`** into `a1`,
-     omits `"MMU_"`, and **FAILS `passesStage3TlbContract` for ALL cycle counts**.
+     PTE), Domain B hits the stale `ASID = 2` entry, reads the value in Domain A's private page
+     (**`0x5EED_CAFE`**) into `a1`, and omits `"MMU_"`, while under `asidTagged = false` from an
+     empty TLB UART omits `"MMU_"` and the mutant **FAILS `passesStage3TlbContract` for every
+     `cycles` parameter** (neither `passesStage3Contract` nor `passesStage3Boot` is stated for
+     these two controls).
    - **Honest scope note:** On a spec-compliant `ASIDLEN = 16` (`asidTagged = true`) TLB starting
      from an empty TLB, non-global (`G = 0`) entries tagged `ASID = 1` legitimately do not match
      `ASID = 2` (RISC-V Priv Spec v1.12 §4.1.11); same-ASID empty-TLB unmap failure under
@@ -220,8 +227,8 @@ private theorem stage3_superopt_tlb_untagged_ok :
   decide +kernel
 
 /-- Exact TLB hit & hardware PTW counts for `bootStage3SuperoptRom` on cold boot (`cfgAsid16`):
-    `17` real TLB hits and `6` hardware PTW walks (`17 + 6 = 23`), matching `expectedStage3Obs`
-    on every architectural field. -/
+    `17` TLB hits and `6` PTW walks (`17 + 6 = 23`), matching `expectedStage3Obs` on every field
+    of `Stage3Observable` except `mmuWalks`. -/
 theorem stage3_superopt_tlb_cold_metrics :
     let m := runStage3Tlb cfgAsid16 STAGE3_FUEL (mkStage3TlbState bootStage3SuperoptRom [])
     m.base.halted = true ∧
@@ -336,7 +343,8 @@ set_option maxHeartbeats 1200000 in
        private page (`STAGE3_IPC_MSG = 0x5EED_CAFE`) into `a1` (`x11`), skips the Sv39 Load Page
        Fault
        (`mcause = 13`), omits `"MMU_"` from UART (`"IPC_MAC_REJ_OK\n"`), and
-    3. `passesStage3TlbContract bootStage3SuperoptNoSfence2 cycles = false` for ALL `cycles : Nat`! -/
+    3. `passesStage3TlbContract bootStage3SuperoptNoSfence2 cycles = false` for every `cycles : Nat`
+       parameter (the concrete run itself always executes `STAGE3_FUEL = 355` steps). -/
 theorem stage3_superopt_no_sfence2_leaks_and_fails_tlb_contract :
     passesStage3Contract bootStage3SuperoptNoSfence2 330 = true ∧
     (let m := runStage3Tlb cfgUntagged STAGE3_FUEL (mkStage3TlbState bootStage3SuperoptNoSfence2 []);
@@ -363,10 +371,11 @@ set_option maxRecDepth 65536 in
 set_option maxHeartbeats 1200000 in
 /-- **Negative Control 2 (Superopt, `ASIDLEN = 16`, missing `sfence.vma` #1 at `0x130`):**
     1. The old TLB-free contract `passesStage3Contract` blindly accepts the mutant (`= true`).
-    2. On `stepStage3Tlb cfgAsid16` (`asidTagged = true`) with `stage3WarmResetStaleTlb`, Domain A's
-       store to `VA 0x3000` hits the stale `ASID = 1` entry (`→ PA 0x8000_5000`), leaving
-       `DOMA_DATA_BASE` unpopulated (`0#64` instead of `0x5EED_CAFE`), and
-    3. `passesStage3TlbContract bootStage3SuperoptNoSfence1 cycles = false` for ALL `cycles : Nat`! -/
+    2. On `stepStage3Tlb cfgAsid16` (`asidTagged = true`) with `stage3WarmResetStaleTlb`, the
+       theorem proves `DOMA_DATA_BASE` stays `0#64` instead of `0x5EED_CAFE` (in a step-by-step
+       run the stale `ASID = 1` entry directs Domain A's store onto Domain B's page), and
+    3. `passesStage3TlbContract bootStage3SuperoptNoSfence1 cycles = false` for every `cycles : Nat`
+       parameter (the concrete run itself always executes `STAGE3_FUEL = 355` steps). -/
 theorem stage3_superopt_no_sfence1_fails_asid_tlb_contract :
     passesStage3Contract bootStage3SuperoptNoSfence1 330 = true ∧
     (let m := runStage3Tlb cfgAsid16 STAGE3_FUEL
@@ -393,8 +402,10 @@ set_option maxRecDepth 65536 in
 set_option maxHeartbeats 1200000 in
 /-- **Negative Control 3 (Superopt, `ASIDLEN = 16`, missing BOTH `sfence.vma` instructions):**
     Under `cfgAsid16` (`asidTagged = true`) with `stage3WarmResetDomBStaleTlb` (mirroring
-    `stage3ProbeState`'s stale DRAM PTE), Domain B reads Domain A's `STAGE3_IPC_MSG` (`0x5EED_CAFE`)
-    directly into `a1`, omits `"MMU_"` from UART, and fails `passesStage3TlbContract` for ALL cycles. -/
+    `stage3ProbeState`'s stale DRAM PTE), Domain B reads the value in Domain A's private page
+    (`STAGE3_IPC_MSG = 0x5EED_CAFE`) into `a1` and omits `"MMU_"` from UART, while under
+    `cfgUntagged` from an empty TLB UART omits `"MMU_"` and `passesStage3TlbContract` fails for
+    every `cycles` parameter (each concrete run executes `STAGE3_FUEL = 355` steps). -/
 theorem stage3_superopt_no_sfence_both_leaks_on_asid_tlb :
     (let m := runStage3Tlb cfgAsid16 STAGE3_FUEL
         (mkStage3TlbState bootStage3SuperoptNoSfenceBoth stage3WarmResetDomBStaleTlb);
@@ -421,8 +432,9 @@ theorem stage3_superopt_no_sfence_both_leaks_on_asid_tlb :
 set_option maxRecDepth 65536 in
 set_option maxHeartbeats 1200000 in
 /-- **Negative Control 4 (Baseline, empty initial TLB, missing `sfence.vma` #2 at `0x280`):**
-    Exact baseline mirror of Negative Control 1: `passesStage3Boot = true`, yet Domain B leaks
-    `0x5EED_CAFE` into `a1`, omits `"MMU_"`, and fails `passesStage3TlbContract` for ALL cycles. -/
+    Exact baseline mirror of Negative Control 1: `passesStage3Boot = true`, yet Domain B reads the
+    value in Domain A's private page (`0x5EED_CAFE`) into `a1`, omits `"MMU_"`, and fails
+    `passesStage3TlbContract` for every `cycles` parameter (`STAGE3_FUEL = 355` steps per run). -/
 theorem stage3_baseline_no_sfence2_leaks_and_fails_tlb_contract :
     passesStage3Boot bootStage3BaselineNoSfence2 353 = true ∧
     (let m := runStage3Tlb cfgUntagged STAGE3_FUEL (mkStage3TlbState bootStage3BaselineNoSfence2 []);
@@ -448,9 +460,10 @@ theorem stage3_baseline_no_sfence2_leaks_and_fails_tlb_contract :
 set_option maxRecDepth 65536 in
 set_option maxHeartbeats 1200000 in
 /-- **Negative Control 5 (Baseline, `ASIDLEN = 16`, missing `sfence.vma` #1 at `0x194`):**
-    Exact baseline mirror of Negative Control 2: `passesStage3Boot = true`, yet Domain A writes
-    into Domain B's page via the stale `ASID = 1` entry (`DOMA_DATA_BASE = 0`) and fails
-    `passesStage3TlbContract` for ALL cycles. -/
+    Exact baseline mirror of Negative Control 2: `passesStage3Boot = true`, yet the theorem proves
+    `DOMA_DATA_BASE = 0` (in a step-by-step run the stale `ASID = 1` entry directs Domain A's store
+    onto Domain B's page) and `passesStage3TlbContract` fails for every `cycles` parameter
+    (`STAGE3_FUEL = 355` steps per run). -/
 theorem stage3_baseline_no_sfence1_fails_asid_tlb_contract :
     passesStage3Boot bootStage3BaselineNoSfence1 353 = true ∧
     (let m := runStage3Tlb cfgAsid16 STAGE3_FUEL
