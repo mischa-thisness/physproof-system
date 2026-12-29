@@ -20,7 +20,8 @@ the TLB-equipped executing machine (`PhysProofISA.Stage3Tlb.stepStage3Tlb`) with
      `0x280` baseline): even starting from an **empty TLB (`[]`)** under an untagged TLB
      (`asidTagged = false`), Domain A's `sd a0, 0(VA 0x3000)` populates the TLB with
      `VA 0x3000 → PA 0x8000_3000`; without `sfence.vma` #2, Domain B's `ld a1, 0(VA 0x3000)` hits
-     that live TLB entry, silently reads Domain A's secret **`0x5EED_CAFE`** into `a1`, skips the
+     that live TLB entry, silently reads the value in Domain A's private page (**`0x5EED_CAFE`**)
+     into `a1`, skips the
      Sv39 Load Page Fault (`mcause = 13`), omits `"MMU_"` from UART (`"IPC_MAC_REJ_OK\n"`), and
      **FAILS `passesStage3TlbContract` for ALL cycle counts** — even though the old TLB-free
      `passesStage3Contract` accepted it (`= true`).
@@ -292,7 +293,7 @@ theorem stage3_baseline_passes_tlb_contract :
       stage3_baseline_tlb_warm_ok, stage3_baseline_tlb_untagged_ok]
   rfl
 
-/-! ### Section 3: Negative Controls — Removing `sfence.vma` Fails the Contract & Leaks Secrets -/
+/-! ### Section 3: Negative Controls — Removing `sfence.vma` Fails the Contract & Reads Across Domains -/
 
 /-- Superopt ROM with `sfence.vma` #1 (`0x130`, post-boot page-table flush) replaced by `nop`. -/
 def bootStage3SuperoptNoSfence1 : List (BitVec 32) :=
@@ -331,8 +332,9 @@ set_option maxHeartbeats 1200000 in
 /-- **Negative Control 1 (Superopt, empty initial TLB, missing `sfence.vma` #2 at `0x1CC`):**
     1. The old TLB-free contract `passesStage3Contract` blindly accepts the mutant (`= true`).
     2. On `stepStage3Tlb cfgUntagged` starting from an **EMPTY TLB (`[]`)**, Domain B hits Domain A's
-       live TLB entry for `VA 0x3000 → PA 0x8000_3000`, silently loads Domain A's secret
-       `STAGE3_IPC_MSG` (`0x5EED_CAFE`) into `a1` (`x11`), skips the Sv39 Load Page Fault
+       live TLB entry for `VA 0x3000 → PA 0x8000_3000`, silently loads the value in Domain A's
+       private page (`STAGE3_IPC_MSG = 0x5EED_CAFE`) into `a1` (`x11`), skips the Sv39 Load Page
+       Fault
        (`mcause = 13`), omits `"MMU_"` from UART (`"IPC_MAC_REJ_OK\n"`), and
     3. `passesStage3TlbContract bootStage3SuperoptNoSfence2 cycles = false` for ALL `cycles : Nat`! -/
 theorem stage3_superopt_no_sfence2_leaks_and_fails_tlb_contract :
