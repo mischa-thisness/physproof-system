@@ -19,6 +19,8 @@ on:
       - 'scripts/headline_signature_pins.json'
       - 'scripts/wasm_verify_gate.mjs'
       - 'scripts/test_export_proofs_gate.py'
+      - 'scripts/test_burst_s08_gates.py'
+      - 'scripts/test_burst_s09_gates.py'
       - 'scripts/publish_release.py'
       - 'scripts/test_publish_release.py'
       - 'scripts/nanoda-verify/**'
@@ -41,6 +43,8 @@ on:
       - 'scripts/headline_signature_pins.json'
       - 'scripts/wasm_verify_gate.mjs'
       - 'scripts/test_export_proofs_gate.py'
+      - 'scripts/test_burst_s08_gates.py'
+      - 'scripts/test_burst_s09_gates.py'
       - 'scripts/publish_release.py'
       - 'scripts/test_publish_release.py'
       - 'scripts/nanoda-verify/**'
@@ -133,6 +137,8 @@ jobs:
           python3 scripts/check_trust_surface.py --self-test
           python3 scripts/ndjson_signature_gate.py --self-test
           python3 scripts/test_export_proofs_gate.py
+          python3 scripts/test_burst_s08_gates.py
+          python3 scripts/test_burst_s09_gates.py
           python3 scripts/test_publish_release.py
           for pkg in isa os silicon integration; do
             (cd "$pkg" && bash ../scripts/run_bwrap_lake.sh lake build)
