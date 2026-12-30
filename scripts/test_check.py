@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -150,6 +151,11 @@ class TableTests(unittest.TestCase):
         steps = [s for c in check.CHECKS for s in c.steps or check.unit_test_steps(check.REPO, check.CHECKS)]
         used = [(check.REPO / s.cwd / a).resolve() for s in steps for a in s.argv if Path(a).name.startswith("test_")]
         self.assertEqual(sorted(used), sorted(files))
+
+    def test_every_test_file_runs_on_github(self) -> None:
+        workflows = "".join(p.read_text(encoding="utf-8") for p in (check.REPO / ".github" / "workflows").glob("*.yml"))
+        files = {p.name for pattern in check.TEST_GLOBS for p in check.REPO.glob(pattern)}
+        self.assertEqual([], sorted(name for name in files if not re.search(rf"python3 \S*/{re.escape(name)}\b", workflows)))
 
     def test_test_file_named_by_a_check_is_not_a_unit_test(self) -> None:
         own = check.Check("own", "", (check.py("scripts/test_check.py"),))

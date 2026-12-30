@@ -79,8 +79,10 @@ jobs:
           python3 scripts/check_layout.py
           python3 scripts/check_trust_surface.py --self-test
           python3 silicon/scripts/test_soc_loop.py
+          python3 silicon/scripts/test_burst_s10_soc_loop.py
           python3 silicon/scripts/test_rtl_mutants.py
           python3 silicon/scripts/test_extract_sky130_ppls.py
+          python3 silicon/scripts/test_burst_s10_sky130_inputs.py
           python3 silicon/scripts/test_sky130_needed.py
           python3 silicon/scripts/test_sky130_netlist_lec.py
           python3 silicon/scripts/test_sky130_sweep.py

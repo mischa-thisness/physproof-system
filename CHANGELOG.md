@@ -112,6 +112,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Existing theorems on `bootStage3SuperoptRom`, `bootStage3BaselineRom`, `core64_correct`, `core64_irq_correct`, and `stepStage3` are unchanged.
   - Not covered: switching back and forth between domains (multi-switch scheduling), running `bootStage3PreemptStrictRom` on the printed Verilog, a formal proof of `Core64ClintPrint`, wall-clock timing side channels (confidentiality compares instruction boundaries `t k`, not cycle counts), confidentiality of Domain A when the timer expires at different instructions (`hTicks` is assumed), a forger who knows the fixed public MAC keys in the ROM, intra-instruction cycles for `core_preempt_integrity`, and external pins beyond `ext`.
 
+### Fixed (six test files that GitHub never ran)
+- **`.github/workflows/`:** `test_burst_s07_vmt_capture.py`, `test_burst_s08_superopt.py`, `test_burst_s08_gates.py`, `test_burst_s09_gates.py`, `test_burst_s10_sky130_inputs.py` and `test_burst_s10_soc_loop.py` ran only with `scripts/check.py`. Now they run on GitHub too, next to the tests of the same scripts, and `scripts/test_check.py` fails if a test file is in no workflow.
+
 ### Fixed (weekly run of the documented commands)
 - **Documented Commands (`README.md`):** no command block in this repository was marked for the weekly run, so it reported "0 of 0" and failed. The block with the three checks that need only Python is now marked, and the run fails if one of them fails.
 

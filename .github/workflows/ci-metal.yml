@@ -133,6 +133,7 @@ jobs:
           python3 scripts/verify_pcbm_demo.py --self-test
           python3 tools/vmt-qemu-capture/capture_qemu_trace.py --self-test
           python3 scripts/test_metal_status.py
+          python3 scripts/test_burst_s07_vmt_capture.py
           python3 scripts/build_metal_status.py --self-test
           # The gates come from the result files of the steps above, and only if they are for this commit.
           python3 scripts/build_metal_status.py --out metal-status.json
