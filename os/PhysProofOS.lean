@@ -23,3 +23,5 @@ import PhysProofOS.CartPoleBytecode
 import PhysProofOS.Stage1RustcRom
 import PhysProofOS.RoundRobinNoTimer
 import PhysProofOS.RoundRobinUart
+import PhysProofOS.IsolationTlb
+import PhysProofOS.RoundRobinTlb
