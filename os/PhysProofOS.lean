@@ -22,3 +22,5 @@ import PhysProofOS.Q411PcbmCompiler0
 import PhysProofOS.CartPoleBytecode
 import PhysProofOS.Stage1RustcRom
 import PhysProofOS.RoundRobinNoTimer
+import PhysProofOS.IsolationTlb
+import PhysProofOS.RoundRobinTlb
