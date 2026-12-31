@@ -4742,6 +4742,2055 @@ theorem roundRobinTlb_multi_switch_ipc_pair_witness (cfg1 cfg2 : TlbConfig)
 
 /-! ### Section 6: Sharpness / Negative Controls — Why Both `sfence.vma` Instructions Are Necessary -/
 
+/-- Memory equivalence modulo the 4 bytes of ROM word `wIdx`, where `m1` carries `rrNopWord` at `rrPcOf wIdx`. -/
+private def MemEqModWord (wIdx : Nat) (m1 m2 : BitVec 64 → BitVec 8) : Prop :=
+  (∀ a, a ≠ rrPcOf wIdx → a ≠ rrPcOf wIdx + 1#64 → a ≠ rrPcOf wIdx + 2#64 → a ≠ rrPcOf wIdx + 3#64 → m1 a = m2 a) ∧
+  readU32 m1 (rrPcOf wIdx) = rrNopWord
+
+/-- `ClintState` equivalence modulo ROM word `wIdx` and `mmuWalks`. -/
+private def ClintEqModWord (wIdx : Nat) (a b : ClintState) : Prop :=
+  MemEqModWord wIdx a.irq.base.mem b.irq.base.mem ∧
+  ClintArchEqModWalks { a with irq := { a.irq with base := { a.irq.base with mem := b.irq.base.mem } } } b
+
+private theorem clintEqModWord_with {wIdx : Nat} {a b : ClintState} (h : ClintEqModWord wIdx a b) :
+    a = { b with irq := { b.irq with base := { b.irq.base with mem := a.irq.base.mem, mmuWalks := a.irq.base.mmuWalks } } } := by
+  have hEq := h.2
+  cases a with | mk ia msipa cmpa offa =>
+  cases b with | mk ib msipb cmpb offb =>
+  cases ia with | mk ba miea softa =>
+  cases ib with | mk bb mieb softb =>
+  cases ba; cases bb
+  unfold ClintArchEqModWalks at hEq; cases hEq; rfl
+
+private theorem memEqModWord_outside_rom {wIdx : Nat} (hw : wIdx < 322) {m1 m2 : BitVec 64 → BitVec 8}
+    (h : MemEqModWord wIdx m1 m2) {a : BitVec 64} (ha : a.toNat < 0x80000000 ∨ 0x80000508 ≤ a.toNat) :
+    m1 a = m2 a := by
+  have hNe : ∀ j, j < 4 → a ≠ rrPcOf wIdx + BitVec.ofNat 64 j := fun j hj e => by
+    subst e; unfold rrPcOf at ha; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at ha; omega
+  have h0 := hNe 0 (by decide); rw [BitVec.add_zero] at h0
+  exact h.1 a h0 (hNe 1 (by decide)) (hNe 2 (by decide)) (hNe 3 (by decide))
+
+private theorem memEqModWord_readU32_ne {wIdx idx : Nat} (hw : wIdx < 322) (hi : idx < 322) (hne : idx ≠ wIdx)
+    {m1 m2 : BitVec 64 → BitVec 8} (h : MemEqModWord wIdx m1 m2) :
+    readU32 m1 (rrPcOf idx) = readU32 m2 (rrPcOf idx) := by
+  refine readU32_congr_rr fun j hj => ?_
+  have hNe : ∀ j', j' < 4 → rrPcOf idx + BitVec.ofNat 64 j ≠ rrPcOf wIdx + BitVec.ofNat 64 j' := fun j' hj' e => by
+    have hN := congrArg BitVec.toNat e
+    unfold rrPcOf at hN; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hN; omega
+  have h0 := hNe 0 (by decide); rw [BitVec.add_zero] at h0
+  exact h.1 _ h0 (hNe 1 (by decide)) (hNe 2 (by decide)) (hNe 3 (by decide))
+
+private theorem memEqModWord_readU64_ge {wIdx : Nat} (hw : wIdx < 322) {m1 m2 : BitVec 64 → BitVec 8}
+    (h : MemEqModWord wIdx m1 m2) {a : BitVec 64} (hLo : 0x80001000 ≤ a.toNat) (hHi : a.toNat + 8 < 2 ^ 64) :
+    readU64 m1 a = readU64 m2 a :=
+  readU64_congr_rr fun j hj =>
+    memEqModWord_outside_rom hw h (.inr (by rw [BitVec.toNat_add, BitVec.toNat_ofNat]; omega))
+
+private theorem memEqModWord_writeByte_ge {wIdx : Nat} (hw : wIdx < 322) {m1 m2 : BitVec 64 → BitVec 8}
+    (h : MemEqModWord wIdx m1 m2) {pa : BitVec 64} (hLo : 0x80001000 ≤ pa.toNat) (v : BitVec 8) :
+    MemEqModWord wIdx (writeByte m1 pa v) (writeByte m2 pa v) := by
+  refine ⟨fun a h0 h1 h2 h3 => ?_, ?_⟩
+  · unfold writeByte; split
+    · rfl
+    · exact h.1 a h0 h1 h2 h3
+  · refine (readU32_congr_rr fun j hj => ?_).trans h.2
+    have hNe : rrPcOf wIdx + BitVec.ofNat 64 j ≠ pa := fun e => by
+      subst e; unfold rrPcOf at hLo; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hLo; omega
+    unfold writeByte; simp [hNe]
+
+private theorem memEqModWord_writeU64_ge {wIdx : Nat} (hw : wIdx < 322) {m1 m2 : BitVec 64 → BitVec 8}
+    (h : MemEqModWord wIdx m1 m2) {pa : BitVec 64} (hLo : 0x80001000 ≤ pa.toNat) (hHi : pa.toNat + 8 < 2 ^ 64)
+    (v : BitVec 64) :
+    MemEqModWord wIdx (writeU64 m1 pa v) (writeU64 m2 pa v) := by
+  unfold writeU64
+  have hB : ∀ j, j < 8 → 0x80001000 ≤ (pa + BitVec.ofNat 64 j).toNat := fun j hj => by
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  exact memEqModWord_writeByte_ge hw
+    (memEqModWord_writeByte_ge hw
+      (memEqModWord_writeByte_ge hw
+        (memEqModWord_writeByte_ge hw
+          (memEqModWord_writeByte_ge hw
+            (memEqModWord_writeByte_ge hw
+              (memEqModWord_writeByte_ge hw
+                (memEqModWord_writeByte_ge hw h hLo _)
+                (hB 1 (by decide)) _)
+              (hB 2 (by decide)) _)
+            (hB 3 (by decide)) _)
+          (hB 4 (by decide)) _)
+        (hB 5 (by decide)) _)
+      (hB 6 (by decide)) _)
+    (hB 7 (by decide)) _
+
+private theorem memEqModWord_overlay (wIdx : Nat) (hw : wIdx < 322)
+    (aP bP : List (BitVec 32)) (bg : BitVec 64 → BitVec 8) :
+    MemEqModWord wIdx
+      (rrOverlayCustomRom (rrReplaceWord bootStage3RoundRobinRom wIdx rrNopWord) aP bP bg)
+      (rrOverlayPrograms aP bP bg) := by
+  have hLen : bootStage3RoundRobinRom.length = 322 := by decide +kernel
+  constructor
+  · intro a h0 h1 h2 h3
+    unfold rrOverlayCustomRom rrOverlayPrograms rrReplaceWord loadWordListByte
+    by_cases hLt : a < MROM_BASE
+    · simp only [hLt, ↓reduceIte]
+      rfl
+    · simp only [hLt, ↓reduceIte]
+      have hGe : 0x80000000 ≤ a.toNat := by
+        rw [BitVec.lt_def] at hLt
+        have hM : MROM_BASE.toNat = 0x80000000 := by decide
+        omega
+      have hSub : (a - MROM_BASE).toNat = a.toNat - 0x80000000 := by
+        have hM : MROM_BASE.toNat = 0x80000000 := by decide
+        rw [BitVec.toNat_sub_of_le (by rw [BitVec.le_def, hM]; exact hGe), hM]
+      have hNeIdx : (a - MROM_BASE).toNat / 4 ≠ wIdx := fun e => by
+        rw [hSub] at e
+        have hRem : (a.toNat - 0x80000000) % 4 = 0 ∨ (a.toNat - 0x80000000) % 4 = 1 ∨
+            (a.toNat - 0x80000000) % 4 = 2 ∨ (a.toNat - 0x80000000) % 4 = 3 := by omega
+        have hEqA : ∀ j, j < 4 → (a.toNat - 0x80000000) % 4 = j → a = rrPcOf wIdx + BitVec.ofNat 64 j := fun j hj hr => by
+          apply BitVec.eq_of_toNat_eq; unfold rrPcOf
+          simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rcases hRem with hr | hr | hr | hr
+        · have he := hEqA 0 (by decide) hr; rw [BitVec.add_zero] at he; exact h0 he
+        · exact h1 (hEqA 1 (by decide) hr)
+        · exact h2 (hEqA 2 (by decide) hr)
+        · exact h3 (hEqA 3 (by decide) hr)
+      rw [List.getElem?_set_ne hNeIdx.symm]
+      rfl
+  · have hAt : ∀ j, j < 4 →
+        rrOverlayCustomRom (rrReplaceWord bootStage3RoundRobinRom wIdx rrNopWord) aP bP bg (rrPcOf wIdx + BitVec.ofNat 64 j) =
+        rrNopWord.extractLsb' (j * 8) 8 := by
+      intro j hj
+      unfold rrOverlayCustomRom rrReplaceWord loadWordListByte
+      have hNotLt : ¬(rrPcOf wIdx + BitVec.ofNat 64 j < MROM_BASE) := by
+        rw [BitVec.lt_def]; unfold rrPcOf MROM_BASE
+        simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+      have hSub : (rrPcOf wIdx + BitVec.ofNat 64 j - MROM_BASE).toNat = 4 * wIdx + j := by
+        have hM : MROM_BASE.toNat = 0x80000000 := by decide
+        have hP : (rrPcOf wIdx + BitVec.ofNat 64 j).toNat = 0x80000000 + 4 * wIdx + j := by
+          unfold rrPcOf; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+        rw [BitVec.toNat_sub_of_le (by rw [BitVec.le_def, hM, hP]; omega), hP, hM]; omega
+      simp only [hNotLt, ↓reduceIte, hSub, show (4 * wIdx + j) / 4 = wIdx by omega,
+        show (4 * wIdx + j) % 4 = j by omega]
+      rw [List.getElem?_set_self (by omega)]
+    unfold readU32
+    have h0 := hAt 0 (by decide); rw [BitVec.add_zero] at h0
+    rw [h0, hAt 1 (by decide), hAt 2 (by decide), hAt 3 (by decide)]
+    decide
+
+private theorem rrRom_no_subword_ls :
+    ∀ k : Fin 322,
+      (match decodeStage3 (rrRomWord k.val) with
+       | .base (.lb _ _ _) | .base (.lbu _ _ _) | .base (.lh _ _ _) | .base (.lhu _ _ _)
+       | .base (.lw _ _ _) | .base (.lwu _ _ _) | .base (.sh _ _ _) | .base (.sw _ _ _) => false
+       | _ => true) = true := by
+  decide +kernel
+
+private theorem rrRom_sfence_iff :
+    ∀ k : Fin 322,
+      (match decodeStage3 (rrRomWord k.val) with
+       | .sfenceVma rs1 rs2 => (k.val == 98 || k.val == 252) && rs1 == 0#5 && rs2 == 0#5
+       | _ => !(k.val == 98 || k.val == 252)) = true := by
+  decide +kernel
+
+private theorem s3ExecBody_eqModMemWalks {st1 st2 st1' st2' : Stage3State} {w : BitVec 32} {ins : Stage3Instr}
+    (h1 : st1 = { st2 with mem := st1.mem, mmuWalks := st1.mmuWalks })
+    (h1' : st1' = { st2' with mem := st1.mem, mmuWalks := st1'.mmuWalks })
+    (hNotLS : (match ins with
+      | .base (.lb _ _ _) | .base (.lbu _ _ _) | .base (.lh _ _ _) | .base (.lhu _ _ _)
+      | .base (.lw _ _ _) | .base (.lwu _ _ _) | .base (.ld _ _ _)
+      | .base (.sb _ _ _) | .base (.sh _ _ _) | .base (.sw _ _ _) | .base (.sd _ _ _) => false
+      | _ => true) = true) :
+    (s3ExecBody st1 st1' w ins).mem = st1.mem ∧
+    (s3ExecBody st2 st2' w ins).mem = st2'.mem ∧
+    s3ExecBody st1 st1' w ins =
+      { s3ExecBody st2 st2' w ins with mem := st1.mem, mmuWalks := (s3ExecBody st1 st1' w ins).mmuWalks } := by
+  generalize st1.mem = m1, st1.mmuWalks = w1, st1'.mmuWalks = w1' at h1 h1' ⊢
+  subst h1; subst h1'
+  have hReg : ∀ r, readReg3 { st2' with mem := m1, mmuWalks := w1' } r = readReg3 st2' r := fun _ => rfl
+  have hCsrR : ∀ c, readCsr3 { st2' with mem := m1, mmuWalks := w1' } c = readCsr3 st2' c := fun _ => rfl
+  have hTrap : ∀ c v,
+      (trap3 { st2' with mem := m1, mmuWalks := w1' } c v).mem = m1 ∧
+      (trap3 st2' c v).mem = st2'.mem ∧
+      trap3 { st2' with mem := m1, mmuWalks := w1' } c v =
+        { trap3 st2' c v with mem := m1, mmuWalks := (trap3 { st2' with mem := m1, mmuWalks := w1' } c v).mmuWalks } := by
+    intro c v; unfold trap3; split <;> exact ⟨rfl, rfl, rfl⟩
+  have hWReg : ∀ rd v,
+      (writeReg3 { st2' with mem := m1, mmuWalks := w1' } rd v).mem = m1 ∧
+      (writeReg3 st2' rd v).mem = st2'.mem ∧
+      writeReg3 { st2' with mem := m1, mmuWalks := w1' } rd v =
+        { writeReg3 st2' rd v with mem := m1, mmuWalks := w1' } := by
+    intro rd v; unfold writeReg3; split <;> exact ⟨rfl, rfl, rfl⟩
+  have hWCsrEq : ∀ (b : Stage3State) (w : Nat) c v,
+      writeCsr3 { b with mem := m1, mmuWalks := w } c v = { writeCsr3 b c v with mem := m1, mmuWalks := w } := by
+    intro b w c v; unfold writeCsr3; dsimp only
+    cases (c == CSR_MSTATUS) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MTVEC) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MEPC) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MCAUSE) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MTVAL) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPCFG0) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR0) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨0, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR1) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨1, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR2) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨2, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR3) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨3, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR4) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨4, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR5) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨5, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR6) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨6, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR7) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨7, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_SATP) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_SSTATUS) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+  have hWCsrMem : ∀ (b : Stage3State) c v, (writeCsr3 b c v).mem = b.mem := by
+    intro b c v; unfold writeCsr3; dsimp only
+    cases (c == CSR_MSTATUS) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MTVEC) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MEPC) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MCAUSE) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MTVAL) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPCFG0) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR0) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨0, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR1) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨1, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR2) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨2, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR3) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨3, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR4) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨4, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR5) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨5, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR6) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨6, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR7) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 b.pmpcfg0 ⟨7, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_SATP) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_SSTATUS) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+  have hWCsr : ∀ (a b : Stage3State) (w : Nat) c v, a = { b with mem := m1, mmuWalks := w } →
+      (writeCsr3 a c v).mem = m1 ∧ (writeCsr3 b c v).mem = b.mem ∧
+      writeCsr3 a c v = { writeCsr3 b c v with mem := m1, mmuWalks := w } := by
+    intro a b w c v hab; rw [hab, hWCsrEq]; exact ⟨rfl, hWCsrMem b c v, rfl⟩
+  unfold s3ExecBody
+  cases ins with
+  | fence => exact ⟨rfl, rfl, rfl⟩
+  | sfenceVma _ _ => dsimp only; split <;> first | exact hTrap _ _ | exact ⟨rfl, rfl, rfl⟩
+  | sret => dsimp only; split <;> first | exact hTrap _ _ | exact ⟨rfl, rfl, rfl⟩
+  | mul rd _ _ | mulhu rd _ _ | divu rd _ _ | remu rd _ _ | mulDiv _ rd _ _
+  | addw rd _ _ | subw rd _ _ | sllw rd _ _ | srlw rd _ _ | sraw rd _ _ =>
+    dsimp only; rw [hReg, hReg]; obtain ⟨_, _, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, (hWReg rd _).2.1, rfl⟩
+  | addiw rd _ _ | slliw rd _ _ | srliw rd _ _ | sraiw rd _ _ =>
+    dsimp only; rw [hReg]; obtain ⟨_, _, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, (hWReg rd _).2.1, rfl⟩
+  | base b =>
+    cases b with
+    | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | ld _ _ _
+    | sb _ _ _ | sh _ _ _ | sw _ _ _ | sd _ _ _ => cases hNotLS
+    | lui rd _ | auipc rd _ =>
+      dsimp only; obtain ⟨_, _, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, (hWReg rd _).2.1, rfl⟩
+    | addi rd _ _ | slti rd _ _ | sltiu rd _ _ | xori rd _ _ | ori rd _ _ | andi rd _ _
+    | slli rd _ _ | srli rd _ _ | srai rd _ _ =>
+      dsimp only; rw [hReg]; obtain ⟨_, _, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, (hWReg rd _).2.1, rfl⟩
+    | add rd _ _ | sub rd _ _ | sll rd _ _ | slt rd _ _ | sltu rd _ _ | xor rd _ _
+    | srl rd _ _ | sra rd _ _ | or rd _ _ | and rd _ _ =>
+      dsimp only; rw [hReg, hReg]; obtain ⟨_, _, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, (hWReg rd _).2.1, rfl⟩
+    | beq _ _ _ | bne _ _ _ | blt _ _ _ | bge _ _ _ | bltu _ _ _ | bgeu _ _ _ =>
+      dsimp only; rw [hReg, hReg]; split <;> first | exact hTrap _ _ | exact ⟨rfl, rfl, rfl⟩
+    | jal rd _ =>
+      dsimp only; split
+      · exact hTrap _ _
+      · obtain ⟨_, _, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, (hWReg rd _).2.1, rfl⟩
+    | jalr rd _ _ =>
+      dsimp only; rw [hReg]; split
+      · exact hTrap _ _
+      · obtain ⟨_, _, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, (hWReg rd _).2.1, rfl⟩
+    | csrrw rd _ c | csrrwi rd _ c =>
+      dsimp only; rw [hCsrR]; split
+      · exact hTrap _ _
+      · obtain ⟨_, hmb, hw⟩ := hWReg rd _
+        obtain ⟨hm1, hm2, hwc⟩ := hWCsr _ _ w1' c _ hw
+        rw [hwc]; exact ⟨rfl, hm2.trans hmb, rfl⟩
+    | csrrs rd _ c | csrrc rd _ c | csrrsi rd _ c | csrrci rd _ c =>
+      dsimp only; rw [hCsrR]; split
+      · exact hTrap _ _
+      · split
+        · obtain ⟨_, hmb, hw⟩ := hWReg rd _
+          obtain ⟨hm1, hm2, hwc⟩ := hWCsr _ _ w1' c _ hw
+          rw [hwc]; exact ⟨rfl, hm2.trans hmb, rfl⟩
+        · obtain ⟨_, hmb, hw⟩ := hWReg rd _; rw [hw]; exact ⟨rfl, hmb, rfl⟩
+    | ecall | ebreak | illegal _ => dsimp only; exact hTrap _ _
+    | wfi => dsimp only; split <;> first | exact hTrap _ _ | exact ⟨rfl, rfl, rfl⟩
+    | mret => dsimp only; split <;> first | exact hTrap _ _ | exact ⟨rfl, rfl, rfl⟩
+
+/-- Unified single-step M-mode mutant simulation: for `wIdx ∈ {98, 252}`, preserves `ClintEqModWord wIdx`
+    on `stepClint` AND tracks `tlb` on `stepClintTlb` via `stepClintTlb_mmode_refines` (no flush at `wIdx`!). -/
+private theorem rr_mmode_step_eqModWord (cfg : TlbConfig) (i : Sample) {wIdx idx : Nat}
+    (hw : wIdx = 98 ∨ wIdx = 252) (hIdx : idx < 322)
+    {mMut mOk : ClintState} {mtMut : ClintTlbState}
+    (hEqM : ClintEqModWord wIdx mMut mOk)
+    (hEqT : ClintArchEqModWalks mtMut.clint mMut)
+    (hPriv : mOk.irq.base.privMode = PRIV_M)
+    (hMprv : mOk.irq.base.mstatus.getLsbD 17 = false)
+    (hMie : mOk.irq.base.mstatus.getLsbD 3 = false)
+    (hHalt : mOk.irq.base.halted = false)
+    (hRom : RRRomLoaded mOk.irq.base.mem)
+    (hPc : mOk.irq.base.pc = rrPcOf idx)
+    (hPmp : mOk.irq.base.pmpcfg0 = 0#64 ∨ stage3PmpActive mOk.irq.base)
+    (hMemSafe : idx ≠ wIdx →
+      (∀ rd rs1 imm, decodeStage3 (rrRomWord idx) = .base (.ld rd rs1 imm) →
+        let pa := readReg3 mOk.irq.base rs1 + imm.signExtend 64
+        clintAt pa 8 ≠ none ∨ (0x80001000 ≤ pa.toNat ∧ pa.toNat + 8 < 2 ^ 64)) ∧
+      (∀ rs1 rs2 imm, decodeStage3 (rrRomWord idx) = .base (.sd rs1 rs2 imm) →
+        let pa := readReg3 mOk.irq.base rs1 + imm.signExtend 64
+        clintAt pa 8 ≠ none ∨ (0x80001000 ≤ pa.toNat ∧ pa.toNat + 8 < 2 ^ 64)) ∧
+      (∀ rs1 rs2 imm, decodeStage3 (rrRomWord idx) = .base (.sb rs1 rs2 imm) →
+        let pa := readReg3 mOk.irq.base rs1 + imm.signExtend 64
+        pa = UART0_BASE ∨ 0x80001000 ≤ pa.toNat)) :
+    ClintEqModWord wIdx (stepClint i mMut) (stepClint i mOk) ∧
+    ClintArchEqModWalks (stepClintTlb cfg i mtMut).clint (stepClint i mMut) ∧
+    (stepClintTlb cfg i mtMut).tlb = (if (idx = 98 ∨ idx = 252) ∧ idx ≠ wIdx then [] else mtMut.tlb) := by
+  have hwLt : wIdx < 322 := by rcases hw with rfl | rfl <;> decide
+  have hmW := clintEqModWord_with hEqM
+  have htW := clintArchEq_with (clintArchEq_symm hEqT)
+  have hPrivM : mMut.irq.base.privMode = PRIV_M := by rw [hmW]; exact hPriv
+  have hMprvM : mMut.irq.base.mstatus.getLsbD 17 = false := by rw [hmW]; exact hMprv
+  have hHaltM : mMut.irq.base.halted = false := by rw [hmW]; exact hHalt
+  have hPcM : mMut.irq.base.pc = rrPcOf idx := by rw [hmW]; exact hPc
+  have hTakenOk := rr_taken_none_of_mie0 mOk hPriv hMie (mOk.lines i)
+  have hTakenM : mMut.irq.taken (mMut.lines i) = none :=
+    rr_taken_none_of_mie0 mMut hPrivM (by rw [hmW]; exact hMie) (mMut.lines i)
+  have hStartsOk : mOk.starts i = true := by unfold ClintState.starts; rw [hHalt, hTakenOk]; rfl
+  have hStartsM : mMut.starts i = true := by unfold ClintState.starts; rw [hHaltM, hTakenM]; rfl
+  have hDram := inDramRange_rrPcOf idx hIdx
+  have hGateOk : pmpGate { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } (rrPcOf idx) (rrPcOf idx) 4 .exec = .ok (rrPcOf idx) := by
+    rcases hPmp with h0 | hAct
+    · exact pmpGate_rrPcOf_of_zero _ hPriv h0 idx
+    · exact pmpGate_rrPcOf_of_active _ hPriv hAct idx hIdx
+  have hGateM : pmpGate { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } (rrPcOf idx) (rrPcOf idx) 4 .exec = .ok (rrPcOf idx) := by
+    rcases hPmp with h0 | hAct
+    · exact pmpGate_rrPcOf_of_zero _ hPrivM (by rw [hmW]; exact h0) idx
+    · exact pmpGate_rrPcOf_of_active _ hPrivM (by rw [hmW]; exact hAct) idx hIdx
+  have hGateT : pmpGate { mtMut.clint.irq.base with mcycle := mtMut.clint.irq.base.mcycle + 1 }
+      mtMut.clint.irq.base.pc mtMut.clint.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+    rw [clintArchEq_pc hEqT, hPcM]
+    rcases hPmp with h0 | hAct
+    · exact pmpGate_rrPcOf_of_zero _ (by rw [htW]; exact hPrivM) (by rw [htW, hmW]; exact h0) idx
+    · exact pmpGate_rrPcOf_of_active _ (by rw [htW]; exact hPrivM) (by rw [htW, hmW]; exact hAct) idx hIdx
+  have hTlbRef := stepClintTlb_mmode_refines cfg i mtMut (by rw [htW]; exact hPrivM) (by rw [htW]; exact hMprvM)
+  have hTlbArch : ClintArchEqModWalks (stepClintTlb cfg i mtMut).clint (stepClint i mMut) :=
+    clintArchEq_trans hTlbRef.1 (stepClint_archEqModWalks i hEqT)
+  have hTlbMem : mtMut.clint.irq.base.mem = mMut.irq.base.mem := clintArchEq_mem hEqT
+  have hStartsT : mtMut.clint.starts i = true := by rw [htW]; exact hStartsM
+  have hTlbEq : (stepClintTlb cfg i mtMut).tlb = (if (idx = 98 ∨ idx = 252) ∧ idx ≠ wIdx then [] else mtMut.tlb) := by
+    by_cases hEqW : idx = wIdx
+    · subst hEqW
+      have hFalse : ((idx = 98 ∨ idx = 252) ∧ idx ≠ idx) = False := by simp
+      simp only [hFalse, ↓reduceIte]
+      apply hTlbRef.2.2
+      intro pcPa _ hG _ rs1 rs2
+      rw [hGateT] at hG; cases hG
+      rw [hTlbMem, hEqM.1.2]
+      have hD : decodeStage3 rrNopWord = .base (.addi 0#5 0#5 0#12) := by decide
+      rw [hD]; intro hc; cases hc
+    · have hW : readU32 mtMut.clint.irq.base.mem (rrPcOf idx) = rrRomWord idx := by
+        rw [hTlbMem, memEqModWord_readU32_ne hwLt hIdx hEqW hEqM.1]; exact hRom idx hIdx
+      have hSf := rrRom_sfence_iff ⟨idx, hIdx⟩
+      by_cases hIsSf : idx = 98 ∨ idx = 252
+      · split
+        · apply hTlbRef.2.1 (rrPcOf idx) hStartsT hGateT hDram
+          rw [hW]
+          cases hD : decodeStage3 (rrRomWord idx) with
+          | sfenceVma rs1 rs2 =>
+            rw [hD] at hSf; simp only [Bool.and_eq_true, beq_iff_eq] at hSf
+            rw [hSf.1.2, hSf.2]
+          | _ => rw [hD] at hSf; rcases hIsSf with rfl | rfl <;> simp at hSf
+        · rename_i hc; exact absurd ⟨hIsSf, hEqW⟩ hc
+      · have hCond : ((idx = 98 ∨ idx = 252) ∧ idx ≠ wIdx) = False := by simp [hIsSf]
+        simp only [hCond, ↓reduceIte]
+        apply hTlbRef.2.2
+        intro pcPa _ hG _ rs1 rs2
+        rw [hGateT] at hG; cases hG
+        rw [hW]; intro hD; rw [hD] at hSf
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hSf
+        exact hIsSf hSf.1.1
+  refine ⟨?_, hTlbArch, hTlbEq⟩
+  -- Prove `ClintEqModWord wIdx (stepClint i mMut) (stepClint i mOk)`
+  have hBwOk : bumpWalk { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } =
+      { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } := by unfold bumpWalk; rw [hPriv]; rfl
+  have hBwM : bumpWalk { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } =
+      { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } := by unfold bumpWalk; rw [hPrivM]; rfl
+  have hBdOk : bumpDataWalk { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } =
+      { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } := by
+    unfold bumpDataWalk effectivePriv; rw [hPriv, hMprv]; rfl
+  have hBdM : bumpDataWalk { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } =
+      { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } := by
+    unfold bumpDataWalk effectivePriv; rw [hPrivM, hMprvM]; rfl
+  have hTrOk : translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } mOk.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+    rw [hPc]; unfold translateStage3
+    have hC : ({ mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+        satpMode { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+      change (mOk.irq.base.privMode == PRIV_M || _) = true; rw [hPriv]; rfl
+    rw [hC]; exact hGateOk
+  have hTrM : translateStage3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } mMut.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+    rw [hPcM]; unfold translateStage3
+    have hC : ({ mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+        satpMode { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+      change (mMut.irq.base.privMode == PRIV_M || _) = true; rw [hPrivM]; rfl
+    rw [hC]; exact hGateM
+  have hWordOk := hRom idx hIdx
+  have hFwOk : PhysProofISA.Stage3Irq.fetchWord mOk.irq.base = some (rrRomWord idx) := by
+    unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBwOk, hTrOk]; dsimp only; rw [hDram]; simp [hWordOk]
+  by_cases hEqW : idx = wIdx
+  · subst hEqW
+    have hD_ok : decodeStage3 (rrRomWord idx) = .sfenceVma 0#5 0#5 := by
+      rcases hw with rfl | rfl <;> decide +kernel
+    have hD_m : decodeStage3 rrNopWord = .base (.addi 0#5 0#5 0#12) := by decide
+    have hFwM : PhysProofISA.Stage3Irq.fetchWord mMut.irq.base = some rrNopWord := by
+      unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBwM, hTrM]; dsimp only; rw [hDram]; simp [hEqM.1.2]
+    have hCaOk : clintAccess mOk.irq.base = none := by unfold clintAccess; rw [hFwOk]; dsimp only; rw [hD_ok]; rfl
+    have hIaOk : irqAccess mOk.irq.base = none := by unfold irqAccess; rw [hFwOk]; dsimp only; rw [hD_ok]; rfl
+    have hCaM : clintAccess mMut.irq.base = none := by unfold clintAccess; rw [hFwM]; dsimp only; rw [hD_m]; rfl
+    have hIaM : irqAccess mMut.irq.base = none := by unfold irqAccess; rw [hFwM]; dsimp only; rw [hD_m]; rfl
+    have hStepOk : stepClint i mOk = { mOk with irq := { mOk.irq with base := { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1, pc := mOk.irq.base.pc + 4#64 } } } := by
+      unfold stepClint; rw [hStartsOk, hCaOk]; simp only [↓reduceIte]
+      have hIrq : stepIrq (mOk.lines i) mOk.irq = { mOk.irq with base := stepStage3 mOk.irq.base } := by
+        unfold stepIrq; rw [hHalt, hTakenOk]; dsimp only; rw [hIaOk]; rfl
+      rw [hIrq, stepStage3_eq_execBody mOk.irq.base _ (rrPcOf idx) (rrRomWord idx) hHalt hBwOk hTrOk hDram hWordOk, hD_ok]
+      unfold s3ExecBody; dsimp only
+      have hSfOk : sfenceIllegal mOk.irq.base.privMode mOk.irq.base.mstatus = false := by unfold sfenceIllegal; rw [hPriv]; rfl
+      rw [hSfOk]; simp
+    have hStepM : stepClint i mMut = { mMut with irq := { mMut.irq with base := { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1, pc := mMut.irq.base.pc + 4#64 } } } := by
+      unfold stepClint; rw [hStartsM, hCaM]; simp only [↓reduceIte]
+      have hIrq : stepIrq (mMut.lines i) mMut.irq = { mMut.irq with base := stepStage3 mMut.irq.base } := by
+        unfold stepIrq; rw [hHaltM, hTakenM]; dsimp only; rw [hIaM]; rfl
+      rw [hIrq, stepStage3_eq_execBody mMut.irq.base _ (rrPcOf idx) rrNopWord hHaltM hBwM hTrM hDram hEqM.1.2, hD_m]
+      unfold s3ExecBody writeReg3; simp
+    rw [hStepM, hStepOk]
+    exact ⟨hEqM.1, by rw [hmW]; rfl⟩
+  · have hWordM : readU32 mMut.irq.base.mem (rrPcOf idx) = rrRomWord idx :=
+      (memEqModWord_readU32_ne hwLt hIdx hEqW hEqM.1).trans hWordOk
+    have hFwM : PhysProofISA.Stage3Irq.fetchWord mMut.irq.base = some (rrRomWord idx) := by
+      unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBwM, hTrM]; dsimp only; rw [hDram]; simp [hWordM]
+    have hTrDataEq : ∀ va w acc,
+        translateStage3 (bumpDataWalk (PhysProofISA.Stage3Clint.running mMut.irq.base)).dataView va w acc =
+        translateStage3 (bumpDataWalk (PhysProofISA.Stage3Clint.running mOk.irq.base)).dataView va w acc := by
+      intro va w acc
+      unfold PhysProofISA.Stage3Clint.running
+      rw [hBwM, hBwOk, hBdM, hBdOk,
+        translateStage3_mmode_dataView { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } hPrivM hMprvM,
+        translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv]
+      rw [hmW]; rfl
+    have hRegsEq : mMut.irq.base.regs = mOk.irq.base.regs := by rw [hmW]
+    have hCaEq : clintAccess mMut.irq.base = clintAccess mOk.irq.base := by
+      unfold clintAccess; rw [hFwM, hFwOk]; dsimp only
+      have hDa : dataAccessOf mMut.irq.base (decodeStage3 (rrRomWord idx)) =
+          dataAccessOf mOk.irq.base (decodeStage3 (rrRomWord idx)) := by
+        unfold dataAccessOf readReg3; rw [hRegsEq]
+      rw [hDa]
+      cases dataAccessOf mOk.irq.base (decodeStage3 (rrRomWord idx)) with
+      | none => rfl
+      | some a => dsimp only; rw [hTrDataEq]
+    have hIaEq : irqAccess mMut.irq.base = irqAccess mOk.irq.base := by
+      have hCsr : csrAccessOf mMut.irq.base (decodeStage3 (rrRomWord idx)) =
+          csrAccessOf mOk.irq.base (decodeStage3 (rrRomWord idx)) := by
+        unfold csrAccessOf readReg3; rw [hRegsEq]
+      unfold irqAccess; rw [hFwM, hFwOk]; dsimp only; rw [hCsr, hPrivM, hPriv]
+    have hWmem : ∀ (st : Stage3State) rd v, (writeReg3 st rd v).mem = st.mem :=
+      fun st rd v => by unfold writeReg3; split <;> rfl
+    have hTrapMem : ∀ (st : Stage3State) c v, (trap3 st c v).mem = st.mem :=
+      fun st c v => by unfold trap3; split <;> rfl
+    unfold stepClint; rw [hStartsM, hStartsOk, hCaEq]; simp only [↓reduceIte]
+    cases hCa : clintAccess mOk.irq.base with
+    | some x =>
+      rcases x with ⟨a, r, p⟩
+      dsimp only; unfold ClintState.access
+      unfold PhysProofISA.Stage3Clint.running; rw [hBwM, hBwOk, hBdM, hBdOk]
+      split
+      · refine ⟨hEqM.1, ?_⟩
+        rw [hmW]; cases r <;> rfl
+      · refine ⟨?_, ?_⟩
+        · dsimp only; rw [hWmem, hWmem]; exact hEqM.1
+        · rw [hmW]; unfold writeReg3; split <;> rfl
+    | none =>
+      dsimp only
+      have hIrqOk : stepIrq (mOk.lines i) mOk.irq =
+          match irqAccess mOk.irq.base with
+          | some a => mOk.irq.access (mOk.lines i) a
+          | none => { mOk.irq with base := stepStage3 mOk.irq.base } := by
+        unfold stepIrq; rw [hHalt, hTakenOk]; rfl
+      have hIrqM : stepIrq (mMut.lines i) mMut.irq =
+          match irqAccess mMut.irq.base with
+          | some a => mMut.irq.access (mMut.lines i) a
+          | none => { mMut.irq with base := stepStage3 mMut.irq.base } := by
+        unfold stepIrq; rw [hHaltM, hTakenM]; rfl
+      rw [hIrqM, hIrqOk, hIaEq]
+      cases hIa : irqAccess mOk.irq.base with
+      | some a =>
+        dsimp only; unfold IrqState.access
+        refine ⟨?_, ?_⟩
+        · dsimp only; rw [hWmem, hWmem]; exact hEqM.1
+        · rw [hmW]; unfold writeReg3; split <;> rfl
+      | none =>
+        dsimp only
+        rw [stepStage3_eq_execBody mMut.irq.base _ (rrPcOf idx) (rrRomWord idx) hHaltM hBwM hTrM hDram hWordM,
+            stepStage3_eq_execBody mOk.irq.base _ (rrPcOf idx) (rrRomWord idx) hHalt hBwOk hTrOk hDram hWordOk]
+        have hNoSub := rrRom_no_subword_ls ⟨idx, hIdx⟩
+        obtain ⟨hSafeLd, hSafeSd, hSafeSb⟩ := hMemSafe hEqW
+        have hNonLS : ∀ (ins : Stage3Instr),
+            (match ins with
+              | .base (.lb _ _ _) | .base (.lbu _ _ _) | .base (.lh _ _ _) | .base (.lhu _ _ _)
+              | .base (.lw _ _ _) | .base (.lwu _ _ _) | .base (.ld _ _ _)
+              | .base (.sb _ _ _) | .base (.sh _ _ _) | .base (.sw _ _ _) | .base (.sd _ _ _) => false
+              | _ => true) = true →
+            ClintEqModWord wIdx
+              { mMut with irq := { mMut.irq with base := s3ExecBody mMut.irq.base { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } (rrRomWord idx) ins } }
+              { mOk with irq := { mOk.irq with base := s3ExecBody mOk.irq.base { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } (rrRomWord idx) ins } } := by
+          intro ins hNotLS
+          obtain ⟨hm1, hm2, heq⟩ := s3ExecBody_eqModMemWalks
+            (st1 := mMut.irq.base) (st2 := mOk.irq.base)
+            (st1' := { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 })
+            (st2' := { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 })
+            (w := rrRomWord idx) (ins := ins) (by rw [hmW]) (by rw [hmW]) hNotLS
+          refine ⟨?_, ?_⟩
+          · dsimp only; rw [hm1, hm2]; exact hEqM.1
+          · unfold ClintArchEqModWalks; dsimp only; rw [heq]; rw [hmW]
+        cases hD : decodeStage3 (rrRomWord idx) with
+        | base b =>
+          rw [hD] at hNoSub
+          cases b with
+          | lb _ _ _ | lbu _ _ _ | lh _ _ _ | lhu _ _ _ | lw _ _ _ | lwu _ _ _ | sh _ _ _ | sw _ _ _ => cases hNoSub
+          | ld rd rs1 imm =>
+            unfold s3ExecBody doLoad3; dsimp only; rw [hBdM, hBdOk]
+            have hVaEq : readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64 =
+                readReg3 mOk.irq.base rs1 + imm.signExtend 64 := by unfold readReg3; dsimp only; rw [hRegsEq]
+            have hTrEq : translateStage3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read =
+                translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read := by
+              rw [translateStage3_mmode_dataView { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } hPrivM hMprvM,
+                  translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv, hmW]; rfl
+            rw [hTrEq]
+            cases hTr : translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read with
+            | pageFault | misaligned =>
+              dsimp only; refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+            | accessFault =>
+              dsimp only
+              have hAfa : accessFaultAddr3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                  (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read =
+                  accessFaultAddr3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                  (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read := by
+                unfold accessFaultAddr3
+                rw [hVaEq]
+                have hTr1 : translateStage3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 1 .read =
+                    translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 1 .read := by
+                  rw [translateStage3_mmode_dataView { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } hPrivM hMprvM,
+                      translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv, hmW]; rfl
+                rw [hTr1]; rw [hmW]; rfl
+              rw [hAfa]; refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+            | ok pa =>
+              dsimp only
+              have hPaEq : pa = readReg3 mOk.irq.base rs1 + imm.signExtend 64 := by
+                rw [translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv] at hTr
+                unfold pmpGate at hTr
+                split at hTr
+                · split at hTr <;> cases hTr
+                · split at hTr <;> cases hTr; rfl
+              have hNotClint : clintAt pa 8 = none := by
+                unfold clintAccess at hCa; rw [hFwOk] at hCa; dsimp only at hCa; rw [hD] at hCa
+                dsimp only [dataAccessOf] at hCa; unfold PhysProofISA.Stage3Clint.running at hCa
+                rw [hBwOk, hBdOk] at hCa
+                have hTr' : translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 8 .read = .ok pa := hTr
+                rw [hTr'] at hCa; dsimp only at hCa
+                cases hc : clintAt pa 8 with
+                | none => rfl
+                | some _ => rw [hc] at hCa; cases hCa
+              have hRng : 0x80001000 ≤ pa.toNat ∧ pa.toNat + 8 < 2 ^ 64 := by
+                rcases hSafeLd rd rs1 imm hD with hC | hR
+                · exact absurd hNotClint (by rw [← hPaEq] at hC; exact hC)
+                · rw [← hPaEq] at hR; exact hR
+              change ClintEqModWord wIdx
+                { mMut with irq := { mMut.irq with base :=
+                    (if inDramRange pa 8 then
+                      { writeReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rd (readU64 mMut.irq.base.mem pa) with pc := mMut.irq.base.pc + 4#64 }
+                    else trap3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } CAUSE_LOAD_FAULT (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+                { mOk with irq := { mOk.irq with base :=
+                    (if inDramRange pa 8 then
+                      { writeReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rd (readU64 mOk.irq.base.mem pa) with pc := mOk.irq.base.pc + 4#64 }
+                    else trap3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } CAUSE_LOAD_FAULT (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+              cases inDramRange pa 8 with
+              | true =>
+                simp only [↓reduceIte]
+                have hVal : readU64 mMut.irq.base.mem pa = readU64 mOk.irq.base.mem pa :=
+                  memEqModWord_readU64_ge hwLt hEqM.1 hRng.1 hRng.2
+                rw [hVal]
+                refine ⟨?_, ?_⟩
+                · dsimp only; rw [hWmem, hWmem]; exact hEqM.1
+                · rw [hmW]; unfold writeReg3; split <;> rfl
+              | false =>
+                simp only [Bool.false_eq_true, ↓reduceIte]
+                refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+          | sd rs1 rs2 imm =>
+            unfold s3ExecBody doStore3; dsimp only; rw [hBdM, hBdOk]
+            have hVaEq : readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64 =
+                readReg3 mOk.irq.base rs1 + imm.signExtend 64 := by unfold readReg3; dsimp only; rw [hRegsEq]
+            have hValEq : readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs2 =
+                readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs2 := by unfold readReg3; dsimp only; rw [hRegsEq]
+            have hTrEq : translateStage3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write =
+                translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write := by
+              rw [translateStage3_mmode_dataView { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } hPrivM hMprvM,
+                  translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv, hmW]; rfl
+            rw [hTrEq, hValEq]
+            cases hTr : translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write with
+            | pageFault | misaligned =>
+              dsimp only; refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+            | accessFault =>
+              dsimp only
+              have hAfa : accessFaultAddr3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                  (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write =
+                  accessFaultAddr3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                  (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write := by
+                unfold accessFaultAddr3; rw [hVaEq]
+                have hTr1 : translateStage3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 1 .write =
+                    translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 1 .write := by
+                  rw [translateStage3_mmode_dataView { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } hPrivM hMprvM,
+                      translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv, hmW]; rfl
+                rw [hTr1]; rw [hmW]; rfl
+              rw [hAfa]; refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+            | ok pa =>
+              dsimp only
+              have hPaEq : pa = readReg3 mOk.irq.base rs1 + imm.signExtend 64 := by
+                rw [translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv] at hTr
+                unfold pmpGate at hTr
+                split at hTr
+                · split at hTr <;> cases hTr
+                · split at hTr <;> cases hTr; rfl
+              have hNotClint : clintAt pa 8 = none := by
+                unfold clintAccess at hCa; rw [hFwOk] at hCa; dsimp only at hCa; rw [hD] at hCa
+                dsimp only [dataAccessOf] at hCa; unfold PhysProofISA.Stage3Clint.running at hCa
+                rw [hBwOk, hBdOk] at hCa
+                have hTr' : translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 8 .write = .ok pa := hTr
+                rw [hTr'] at hCa; dsimp only at hCa
+                cases hc : clintAt pa 8 with
+                | none => rfl
+                | some _ => rw [hc] at hCa; cases hCa
+              have hRng : 0x80001000 ≤ pa.toNat ∧ pa.toNat + 8 < 2 ^ 64 := by
+                rcases hSafeSd rs1 rs2 imm hD with hC | hR
+                · exact absurd hNotClint (by rw [← hPaEq] at hC; exact hC)
+                · rw [← hPaEq] at hR; exact hR
+              change ClintEqModWord wIdx
+                { mMut with irq := { mMut.irq with base :=
+                    (if inDramRange pa 8 then
+                      { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1, mem := writeU64 mMut.irq.base.mem pa (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs2), pc := mMut.irq.base.pc + 4#64 }
+                    else trap3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } CAUSE_STORE_FAULT (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+                { mOk with irq := { mOk.irq with base :=
+                    (if inDramRange pa 8 then
+                      { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1, mem := writeU64 mOk.irq.base.mem pa (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs2), pc := mOk.irq.base.pc + 4#64 }
+                    else trap3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } CAUSE_STORE_FAULT (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+              cases inDramRange pa 8 with
+              | true =>
+                simp only [↓reduceIte]
+                exact ⟨memEqModWord_writeU64_ge hwLt hEqM.1 hRng.1 hRng.2 _, by rw [hmW]; rfl⟩
+              | false =>
+                simp only [Bool.false_eq_true, ↓reduceIte]
+                refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+          | sb rs1 rs2 imm =>
+            unfold s3ExecBody doStore3; dsimp only; rw [hBdM, hBdOk]
+            have hVaEq : readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64 =
+                readReg3 mOk.irq.base rs1 + imm.signExtend 64 := by unfold readReg3; dsimp only; rw [hRegsEq]
+            have hValEq : readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs2 =
+                readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs2 := by unfold readReg3; dsimp only; rw [hRegsEq]
+            have hTrEq : translateStage3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 1 .write =
+                translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 1 .write := by
+              rw [translateStage3_mmode_dataView { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } hPrivM hMprvM,
+                  translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv, hmW]; rfl
+            rw [hTrEq, hValEq]
+            cases hTr : translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 1 .write with
+            | pageFault | misaligned =>
+              dsimp only; refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+            | accessFault =>
+              dsimp only
+              have hAfa : accessFaultAddr3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                  (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 1 .write =
+                  accessFaultAddr3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                  (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 1 .write := by
+                unfold accessFaultAddr3; rw [hVaEq]
+                have hTr1 : translateStage3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 1 .write =
+                    translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                    (readReg3 mOk.irq.base rs1 + imm.signExtend 64) 1 .write := by
+                  rw [translateStage3_mmode_dataView { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } hPrivM hMprvM,
+                      translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv, hmW]; rfl
+                rw [hTr1]; rw [hmW]; rfl
+              rw [hAfa]; refine ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, ?_⟩; rw [hmW]; unfold trap3; split <;> rfl
+            | ok pa =>
+              dsimp only
+              have hPaEq : pa = readReg3 mOk.irq.base rs1 + imm.signExtend 64 := by
+                rw [translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } hPriv hMprv] at hTr
+                unfold pmpGate at hTr
+                split at hTr
+                · split at hTr <;> cases hTr
+                · split at hTr <;> cases hTr; rfl
+              have hSbSafe := hSafeSb rs1 rs2 imm hD
+              rw [← hPaEq] at hSbSafe
+              let vByte := (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs2).extractLsb' 0 8
+              change ClintEqModWord wIdx
+                { mMut with irq := { mMut.irq with base :=
+                    (match storeBytePhys3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } pa vByte with
+                    | some st2 => { st2 with pc := mMut.irq.base.pc + 4#64 }
+                    | none => trap3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } CAUSE_STORE_FAULT (readReg3 { mMut.irq.base with mcycle := mMut.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+                { mOk with irq := { mOk.irq with base :=
+                    (match storeBytePhys3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } pa vByte with
+                    | some st2 => { st2 with pc := mOk.irq.base.pc + 4#64 }
+                    | none => trap3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } CAUSE_STORE_FAULT (readReg3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+              unfold storeBytePhys3
+              cases hUart : (pa == UART0_BASE) with
+              | true => simp only [↓reduceIte]; exact ⟨hEqM.1, by rw [hmW]; rfl⟩
+              | false =>
+                simp only [Bool.false_eq_true, ↓reduceIte]
+                cases (UART0_BASE < pa && pa < UART0_BASE + 8#64) with
+                | true => simp only [↓reduceIte]; exact ⟨hEqM.1, by rw [hmW]; rfl⟩
+                | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte]
+                  cases inDram pa with
+                  | true =>
+                    simp only [↓reduceIte]
+                    rcases hSbSafe with rfl | hLo
+                    · exact absurd (by decide : (UART0_BASE == UART0_BASE) = true) (by rw [hUart]; decide)
+                    · exact ⟨memEqModWord_writeByte_ge hwLt hEqM.1 hLo _, by rw [hmW]; rfl⟩
+                  | false =>
+                    simp only [Bool.false_eq_true, ↓reduceIte]
+                    exact ⟨by dsimp only; rw [hTrapMem, hTrapMem]; exact hEqM.1, by rw [hmW]; unfold trap3; split <;> rfl⟩
+          | _ => exact hNonLS _ rfl
+        | _ => exact hNonLS _ rfl
+
+/-- Address invariant for boot prefix `0..61`, ensuring every `sb`/`sd` writes in `[0x80001000, 0x8000F000)`. -/
+private def pre62T0Val (idx : Nat) : Option (BitVec 64) :=
+  if idx == 1 || idx == 2 || (7 ≤ idx && idx ≤ 11) then some 0x80008000#64
+  else if 12 ≤ idx && idx ≤ 14 then some 0x80009000#64
+  else if 15 ≤ idx && idx ≤ 20 then some 0x8000A000#64
+  else if 21 ≤ idx && idx ≤ 24 then some 0x8000B000#64
+  else if 25 ≤ idx && idx ≤ 27 then some 0x8000C000#64
+  else if 28 ≤ idx && idx ≤ 34 then some 0x8000D000#64
+  else if idx == 35 then some 0x80001088#64
+  else if 36 ≤ idx && idx ≤ 62 then some 0x80001000#64
+  else none
+
+private def Pre62AddrInv (idx : Nat) (m : ClintState) : Prop :=
+  (1 ≤ idx ∧ idx ≤ 4 → 0x80008000 ≤ (m.irq.base.regs 5#5).toNat ∧ (m.irq.base.regs 5#5).toNat < 0x8000E000 ∧ (m.irq.base.regs 5#5).toNat % 8 = 0) ∧
+  (idx = 5 → 0x80008000 ≤ (m.irq.base.regs 5#5).toNat ∧ (m.irq.base.regs 5#5).toNat ≤ 0x8000E000 ∧ (m.irq.base.regs 5#5).toNat % 8 = 0) ∧
+  (idx = 6 → m.irq.base.regs 5#5 = 0x8000E000#64) ∧
+  (2 ≤ idx ∧ idx ≤ 6 → m.irq.base.regs 7#5 = 0x6000#64) ∧
+  (3 ≤ idx ∧ idx ≤ 5 → m.irq.base.regs 6#5 = 0x8000E000#64) ∧
+  (8 ≤ idx ∧ idx ≤ 34 → m.irq.base.regs 7#5 = 0x1000#64) ∧
+  (∀ v, pre62T0Val idx = some v → m.irq.base.regs 5#5 = v) ∧
+  (54 ≤ idx ∧ idx ≤ 56 → 0x80001100 ≤ (m.irq.base.regs 6#5).toNat ∧ (m.irq.base.regs 6#5).toNat < 0x80001300 ∧ (m.irq.base.regs 6#5).toNat % 8 = 0) ∧
+  (idx = 57 → 0x80001100 ≤ (m.irq.base.regs 6#5).toNat ∧ (m.irq.base.regs 6#5).toNat ≤ 0x80001300 ∧ (m.irq.base.regs 6#5).toNat % 8 = 0) ∧
+  (55 ≤ idx ∧ idx ≤ 57 → m.irq.base.regs 7#5 = 0x80001300#64)
+
+private def rrPre62AddrWordOk (idx : Nat) : Bool :=
+  match decodeStage3 (rrRomWord idx) with
+  | .base (.lui rd imm20) =>
+    (rd != 5#5) &&
+    (if 3 ≤ idx && idx ≤ 5 then rd != 6#5 else true) &&
+    (if 54 ≤ idx && idx ≤ 57 then rd != 6#5 else true) &&
+    (if 2 ≤ idx && idx ≤ 6 then rd != 7#5 else true) &&
+    (if 8 ≤ idx && idx ≤ 34 then rd != 7#5 else true) &&
+    (if 55 ≤ idx && idx ≤ 57 then rd != 7#5 else true) &&
+    (if idx == 1 then rd == 7#5 && imm20 == 6#20 else true) &&
+    (if idx == 7 then rd == 7#5 && imm20 == 1#20 else true)
+  | .base (.auipc rd imm20) =>
+    (idx == 0 && rd == 5#5 && imm20 == 8#20) ||
+    (idx == 34 && rd == 5#5 && imm20 == 1#20)
+  | .base (.addi rd rs1 imm12) =>
+    (if idx == 4 then rd == 5#5 && rs1 == 5#5 && imm12 == 8#12
+     else if idx == 35 then rd == 5#5 && rs1 == 5#5 && imm12 == (-136#12)
+     else if idx == 53 then rd == 6#5 && rs1 == 5#5 && imm12 == 0x100#12
+     else if idx == 54 then rd == 7#5 && rs1 == 5#5 && imm12 == 0x300#12
+     else if idx == 56 then rd == 6#5 && rs1 == 6#5 && imm12 == 8#12
+     else rd != 5#5 && rd != 7#5 && (if (3 ≤ idx && idx ≤ 5) || (54 ≤ idx && idx ≤ 57) then rd != 6#5 else true))
+  | .base (.ori rd _ _) | .base (.slli rd _ _) =>
+    rd != 5#5 && rd != 7#5 && (if (3 ≤ idx && idx ≤ 5) || (54 ≤ idx && idx ≤ 57) then rd != 6#5 else true)
+  | .base (.add rd rs1 rs2) =>
+    (if idx == 2 then rd == 6#5 && rs1 == 5#5 && rs2 == 7#5
+     else if idx == 11 || idx == 14 || idx == 20 || idx == 24 || idx == 27 then rd == 5#5 && rs1 == 5#5 && rs2 == 7#5
+     else rd != 5#5 && rd != 7#5 && (if (3 ≤ idx && idx ≤ 5) || (54 ≤ idx && idx ≤ 57) then rd != 6#5 else true))
+  | .base (.sub rd rs1 rs2) =>
+    (if idx == 6 then rd == 5#5 && rs1 == 5#5 && rs2 == 7#5
+     else rd != 5#5 && rd != 7#5 && (if (3 ≤ idx && idx ≤ 5) || (54 ≤ idx && idx ≤ 57) then rd != 6#5 else true))
+  | .base (.sb rs1 _ imm12) => idx == 37 && rs1 == 5#5 && imm12 == 0#12
+  | .base (.sd rs1 _ imm12) =>
+    let off := BitVec.signExtend 64 imm12
+    (idx == 3 && rs1 == 5#5 && imm12 == 0#12) ||
+    (idx == 55 && rs1 == 6#5 && imm12 == 0#12) ||
+    (10 ≤ idx && idx != 35 && rs1 == 5#5 && decide (off.toNat ≤ 0x200))
+  | .base (.bne rs1 rs2 off) =>
+    (idx == 5 && rs1 == 5#5 && rs2 == 6#5 && off == (-8#13)) ||
+    (idx == 57 && rs1 == 6#5 && rs2 == 7#5 && off == (-8#13))
+  | _ => false
+
+private theorem rrPre62AddrWordOk_all : ∀ k : Fin 62, rrPre62AddrWordOk k.val = true := by
+  decide +kernel
+
+private theorem pre62T0Val_ge10 : ∀ k : Fin 62, 10 ≤ k.val → k.val ≠ 35 →
+    (match pre62T0Val k.val with
+     | some v => decide (0x80001000 ≤ v.toNat) && decide (v.toNat ≤ 0x8000D000)
+     | none => false) = true := by
+  decide +kernel
+
+private theorem pre62T0Val_step_eq : ∀ k : Fin 62,
+    k.val ≠ 0 → k.val ≠ 2 → k.val ≠ 6 → k.val ≠ 11 → k.val ≠ 14 → k.val ≠ 20 →
+    k.val ≠ 24 → k.val ≠ 27 → k.val ≠ 34 → k.val ≠ 35 →
+    pre62T0Val k.val = pre62T0Val (k.val + 1) := by
+  decide +kernel
+
+private theorem rrPre62_addr_step (i : Sample) {m : ClintState} {idx : Nat} (hIdx : idx < 62)
+    (hPriv : m.irq.base.privMode = PRIV_M) (hHalt : m.irq.base.halted = false)
+    (hMs : m.irq.base.mstatus = 0x0000000A00001800#64) (hMtvec : m.irq.base.mtvec = 0#64)
+    (hCfg : m.irq.base.pmpcfg0 = 0#64) (hRom : RRRomLoaded m.irq.base.mem)
+    (hPc : m.irq.base.pc = rrPcOf idx) (hNotTr : (stepClint i m).irq.base.trapped = false)
+    (hAddr : Pre62AddrInv idx m) :
+    (∀ rd rs1 imm, decodeStage3 (rrRomWord idx) = .base (.ld rd rs1 imm) → False) ∧
+    (∀ rs1 rs2 imm, decodeStage3 (rrRomWord idx) = .base (.sd rs1 rs2 imm) →
+      0x80001000 ≤ (readReg3 m.irq.base rs1 + imm.signExtend 64).toNat ∧
+      (readReg3 m.irq.base rs1 + imm.signExtend 64).toNat + 8 < 2 ^ 64) ∧
+    (∀ rs1 rs2 imm, decodeStage3 (rrRomWord idx) = .base (.sb rs1 rs2 imm) →
+      0x80001000 ≤ (readReg3 m.irq.base rs1 + imm.signExtend 64).toNat) ∧
+    (∀ idx', idx' ≤ 62 → (stepClint i m).irq.base.pc = rrPcOf idx' → Pre62AddrInv idx' (stepClint i m)) := by
+  have hW := rrPre62AddrWordOk_all ⟨idx, hIdx⟩
+  unfold rrPre62AddrWordOk at hW
+  have hSafeSd : ∀ rs1 rs2 imm, decodeStage3 (rrRomWord idx) = .base (.sd rs1 rs2 imm) →
+      0x80001000 ≤ (readReg3 m.irq.base rs1 + imm.signExtend 64).toNat ∧
+      (readReg3 m.irq.base rs1 + imm.signExtend 64).toNat + 8 < 2 ^ 64 := by
+    intro rs1 rs2 imm hD; rw [hD] at hW
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, bne_iff_ne] at hW
+    rcases hW with (⟨⟨rfl, rfl⟩, rfl⟩ | ⟨⟨rfl, rfl⟩, rfl⟩) | ⟨⟨⟨hGe10, hNe35⟩, rfl⟩, hOff⟩
+    · have ht0 := hAddr.1 ⟨by omega, by omega⟩
+      change 0x80001000 ≤ (m.irq.base.regs 5#5 + BitVec.signExtend 64 0#12).toNat ∧
+        (m.irq.base.regs 5#5 + BitVec.signExtend 64 0#12).toNat + 8 < 2 ^ 64
+      rw [show BitVec.signExtend 64 0#12 = 0#64 by decide, BitVec.add_zero]; omega
+    · have ht1 := hAddr.2.2.2.2.2.2.2.1 ⟨by omega, by omega⟩
+      change 0x80001000 ≤ (m.irq.base.regs 6#5 + BitVec.signExtend 64 0#12).toNat ∧
+        (m.irq.base.regs 6#5 + BitVec.signExtend 64 0#12).toNat + 8 < 2 ^ 64
+      rw [show BitVec.signExtend 64 0#12 = 0#64 by decide, BitVec.add_zero]; omega
+    · have hv : 0x80001000 ≤ (m.irq.base.regs 5#5).toNat ∧ (m.irq.base.regs 5#5).toNat ≤ 0x8000D000 := by
+        have hP := pre62T0Val_ge10 ⟨idx, hIdx⟩ hGe10 hNe35
+        cases hV : pre62T0Val idx with
+        | none => rw [hV] at hP; cases hP
+        | some v =>
+          rw [hV] at hP; simp only [Bool.and_eq_true, decide_eq_true_eq] at hP
+          rw [hAddr.2.2.2.2.2.2.1 v hV]; exact hP
+      change 0x80001000 ≤ (m.irq.base.regs 5#5 + BitVec.signExtend 64 imm).toNat ∧
+        (m.irq.base.regs 5#5 + BitVec.signExtend 64 imm).toNat + 8 < 2 ^ 64
+      rw [BitVec.toNat_add]; omega
+  have hSafeSb : ∀ rs1 rs2 imm, decodeStage3 (rrRomWord idx) = .base (.sb rs1 rs2 imm) →
+      0x80001000 ≤ (readReg3 m.irq.base rs1 + imm.signExtend 64).toNat := by
+    intro rs1 rs2 imm hD; rw [hD] at hW
+    simp only [Bool.and_eq_true, beq_iff_eq] at hW
+    rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+    have ht0 : m.irq.base.regs 5#5 = 0x80001000#64 := hAddr.2.2.2.2.2.2.1 0x80001000#64 (by decide)
+    change 0x80001000 ≤ (m.irq.base.regs 5#5 + BitVec.signExtend 64 0#12).toNat
+    rw [ht0]; decide
+  refine ⟨(fun rd rs1 imm hD => by rw [hD] at hW; cases hW), hSafeSd, hSafeSb, ?_⟩
+  intro idx' hIdx' hPc'
+  have hMprv : m.irq.base.mstatus.getLsbD 17 = false := by rw [hMs]; decide
+  have hMie : m.irq.base.mstatus.getLsbD 3 = false := by rw [hMs]; decide
+  have hTaken := rr_taken_none_of_mie0 m hPriv hMie (m.lines i)
+  have hStarts : m.starts i = true := by unfold ClintState.starts; rw [hHalt, hTaken]; rfl
+  have hBw : bumpWalk { m.irq.base with mcycle := m.irq.base.mcycle + 1 } =
+      { m.irq.base with mcycle := m.irq.base.mcycle + 1 } := by unfold bumpWalk; rw [hPriv]; rfl
+  have hBd : bumpDataWalk { m.irq.base with mcycle := m.irq.base.mcycle + 1 } =
+      { m.irq.base with mcycle := m.irq.base.mcycle + 1 } := by
+    unfold bumpDataWalk effectivePriv; rw [hPriv, hMprv]; rfl
+  have hGate := pmpGate_rrPcOf_of_zero { m.irq.base with mcycle := m.irq.base.mcycle + 1 } hPriv hCfg idx
+  have hTrM : translateStage3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } m.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+    rw [hPc]; unfold translateStage3
+    have hC : ({ m.irq.base with mcycle := m.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+        satpMode { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+      change (m.irq.base.privMode == PRIV_M || _) = true; rw [hPriv]; rfl
+    rw [hC]; exact hGate
+  have hDram := inDramRange_rrPcOf idx (by omega)
+  have hWord := hRom idx (by omega)
+  have hSucc := rrPcOf_succ idx
+  have hFw : PhysProofISA.Stage3Irq.fetchWord m.irq.base = some (rrRomWord idx) := by
+    unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw, hTrM]; dsimp only; rw [hDram]; simp [hWord]
+  have hCa : clintAccess m.irq.base = none := by
+    unfold clintAccess; rw [hFw]; dsimp only
+    cases hD : decodeStage3 (rrRomWord idx) with
+    | base b =>
+      rw [hD] at hW
+      cases b with
+      | sd rs1 rs2 imm =>
+        dsimp only [dataAccessOf]; unfold PhysProofISA.Stage3Clint.running; rw [hBw, hBd]
+        rw [translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } hPriv hMprv]
+        have hRng := hSafeSd rs1 rs2 imm hD
+        cases ht : pmpGate { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+            (readReg3 m.irq.base rs1 + imm.signExtend 64) (readReg3 m.irq.base rs1 + imm.signExtend 64) 8 .write with
+        | ok pa =>
+          have hPaEq : pa = readReg3 m.irq.base rs1 + imm.signExtend 64 := by
+            unfold pmpGate at ht; split at ht
+            · split at ht <;> cases ht
+            · split at ht <;> cases ht; rfl
+          subst hPaEq; dsimp only
+          have hNc : clintAt (readReg3 m.irq.base rs1 + imm.signExtend 64) 8 = none := by
+            unfold clintAt MTIMECMP_ADDR MTIME_ADDR
+            have h1 : readReg3 m.irq.base rs1 + imm.signExtend 64 ≠ 0x02004000#64 := fun e => by
+              have := congrArg BitVec.toNat e; simp only [BitVec.toNat_ofNat] at this; omega
+            have h2 : readReg3 m.irq.base rs1 + imm.signExtend 64 ≠ 0x0200BFF8#64 := fun e => by
+              have := congrArg BitVec.toNat e; simp only [BitVec.toNat_ofNat] at this; omega
+            simp [h1, h2]
+          rw [hNc]; rfl
+        | _ => rfl
+      | sb _ _ _ => rfl
+      | lui _ _ | auipc _ _ | addi _ _ _ | ori _ _ _ | slli _ _ _ | add _ _ _ | sub _ _ _ | bne _ _ _ => rfl
+      | _ => cases hW
+    | _ => rw [hD] at hW; cases hW
+  have hIa : irqAccess m.irq.base = none := by
+    unfold irqAccess; rw [hFw]; dsimp only
+    cases hD : decodeStage3 (rrRomWord idx) with
+    | base b => rw [hD] at hW; cases b <;> first | cases hW | rfl
+    | _ => rw [hD] at hW; cases hW
+  have hStep : stepClint i m =
+      let st' := s3ExecBody m.irq.base { m.irq.base with mcycle := m.irq.base.mcycle + 1 }
+        (rrRomWord idx) (decodeStage3 (rrRomWord idx))
+      { m with irq := { m.irq with base := st' } } := by
+    unfold stepClint; rw [hStarts, hCa]; simp only [↓reduceIte]
+    have hIrq : stepIrq (m.lines i) m.irq = { m.irq with base := stepStage3 m.irq.base } := by
+      unfold stepIrq; rw [hHalt, hTaken]; dsimp only; rw [hIa]; rfl
+    rw [hIrq, stepStage3_eq_execBody m.irq.base _ (rrPcOf idx) (rrRomWord idx) hHalt hBw hTrM hDram hWord]
+  have hPcInj : ∀ a b, a ≤ 62 → b ≤ 62 → rrPcOf a = rrPcOf b → a = b := fun a b ha hb he => by
+    have hN := congrArg BitVec.toNat he; unfold rrPcOf at hN; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hN; omega
+  have hNoTrap : ∀ c v, stepClint i m = { m with irq := { m.irq with base := trap3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } c v } } → False := by
+    intro c v he; have ht : (stepClint i m).irq.base.trapped = true := by rw [he]; unfold trap3; simp [hMtvec]
+    rw [ht] at hNotTr; cases hNotTr
+  have hKeepRegs : ∀ (hNext : idx' = idx + 1) (rd : BitVec 5) (val : BitVec 64),
+      (∀ r, (stepClint i m).irq.base.regs r = (writeReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rd val).regs r) →
+      (rd ≠ 5#5 → idx ≠ 0 → idx ≠ 4 → idx ≠ 5 → idx ≠ 6 → idx ≠ 11 → idx ≠ 14 → idx ≠ 20 → idx ≠ 24 → idx ≠ 27 → idx ≠ 34 → idx ≠ 35 →
+       (3 ≤ idx ∧ idx ≤ 5 → rd ≠ 6#5) → (54 ≤ idx ∧ idx ≤ 57 → rd ≠ 6#5) →
+       (2 ≤ idx ∧ idx ≤ 6 → rd ≠ 7#5) → (8 ≤ idx ∧ idx ≤ 34 → rd ≠ 7#5) → (55 ≤ idx ∧ idx ≤ 57 → rd ≠ 7#5) →
+       idx ≠ 1 → idx ≠ 2 → idx ≠ 7 → idx ≠ 53 → idx ≠ 54 → idx ≠ 56 → idx ≠ 57 →
+       Pre62AddrInv idx' (stepClint i m)) := by
+    intro hNext rd val hR hN5 h0 h4 h5 h6 h11 h14 h20 h24 h27 h34 h35 hN6a hN6b hN7a hN7b hN7c h1 h2 h7 h53 h54 h56 h57
+    subst hNext
+    have hr5 : (stepClint i m).irq.base.regs 5#5 = m.irq.base.regs 5#5 := by rw [hR]; exact writeReg3_other_rr _ rd 5#5 val hN5
+    refine ⟨(fun h => by rw [hr5]; exact hAddr.1 (by omega)),
+            (fun h => by omega),
+            (fun h => by omega),
+            (fun h => by rw [hR, writeReg3_other_rr _ rd 7#5 val (hN7a (by omega))]; exact hAddr.2.2.2.1 (by omega)),
+            (fun h => by rw [hR, writeReg3_other_rr _ rd 6#5 val (hN6a (by omega))]; exact hAddr.2.2.2.2.1 (by omega)),
+            (fun h => by rw [hR, writeReg3_other_rr _ rd 7#5 val (hN7b (by omega))]; exact hAddr.2.2.2.2.2.1 (by omega)),
+            (fun v hv => by
+              rw [hr5]; apply hAddr.2.2.2.2.2.2.1 v
+              rw [pre62T0Val_step_eq ⟨idx, hIdx⟩ h0 h2 h6 h11 h14 h20 h24 h27 h34 h35]; exact hv),
+            (fun h => by rw [hR, writeReg3_other_rr _ rd 6#5 val (hN6b (by omega))]; exact hAddr.2.2.2.2.2.2.2.1 (by omega)),
+            (fun h => by omega),
+            (fun h => by rw [hR, writeReg3_other_rr _ rd 7#5 val (hN7c (by omega))]; exact hAddr.2.2.2.2.2.2.2.2.2 (by omega))⟩
+  cases hD : decodeStage3 (rrRomWord idx) with
+  | base b =>
+    rw [hD] at hW hStep
+    cases b with
+    | lui rd imm20 =>
+      unfold s3ExecBody at hStep; dsimp only at hStep
+      have hNext : idx' = idx + 1 := hPcInj idx' (idx + 1) hIdx' (by omega) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+      simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hW
+      rcases hW with ⟨⟨⟨⟨⟨⟨⟨hN5, hN6a⟩, hN6b⟩, hN7a⟩, hN7b⟩, hN7c⟩, hI1⟩, hI7⟩
+      have hR : ∀ r, (stepClint i m).irq.base.regs r = (writeReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rd (BitVec.signExtend 64 (imm20 ++ 0#12))).regs r :=
+        fun r => by rw [hStep]
+      by_cases h1 : idx = 1
+      · subst h1; subst hNext; simp only [↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hI1; rcases hI1 with ⟨rfl, rfl⟩
+        refine ⟨(fun _ => by rw [hR, writeReg3_other_rr _ 7#5 5#5 _ (by decide)]; exact hAddr.1 (by omega)),
+                (fun h => by omega), (fun h => by omega),
+                (fun _ => by rw [hR]; unfold writeReg3; simp only [show (7#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]; decide),
+                (fun h => by omega), (fun h => by omega),
+                (fun v hv => by
+                  rw [show pre62T0Val (1 + 1) = some 0x80008000#64 by decide] at hv; cases hv
+                  rw [hR, writeReg3_other_rr _ 7#5 5#5 _ (by decide)]
+                  exact hAddr.2.2.2.2.2.2.1 0x80008000#64 (by decide)),
+                (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+      · by_cases h7 : idx = 7
+        · subst h7; subst hNext; simp only [↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hI7; rcases hI7 with ⟨rfl, rfl⟩
+          refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                  (fun _ => by rw [hR]; unfold writeReg3; simp only [show (7#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]; decide),
+                  (fun v hv => by
+                    rw [show pre62T0Val (7 + 1) = some 0x80008000#64 by decide] at hv; cases hv
+                    rw [hR, writeReg3_other_rr _ 7#5 5#5 _ (by decide)]
+                    exact hAddr.2.2.2.2.2.2.1 0x80008000#64 (by decide)),
+                  (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+        · have hSpec : idx ≠ 0 ∧ idx ≠ 2 ∧ idx ≠ 4 ∧ idx ≠ 5 ∧ idx ≠ 6 ∧ idx ≠ 11 ∧ idx ≠ 14 ∧ idx ≠ 20 ∧ idx ≠ 24 ∧ idx ≠ 27 ∧ idx ≠ 34 ∧ idx ≠ 35 ∧ idx ≠ 53 ∧ idx ≠ 54 ∧ idx ≠ 56 ∧ idx ≠ 57 := by
+            have hK : ∀ j ∈ ([0, 2, 4, 5, 6, 11, 14, 20, 24, 27, 34, 35, 53, 54, 56, 57] : List Nat),
+                (match decodeStage3 (rrRomWord j) with | .base (.lui _ _) => false | _ => true) = true := by decide +kernel
+            refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+              (intro he; have hj := hK idx (by rw [he]; simp); rw [hD] at hj; cases hj)
+          exact hKeepRegs hNext rd _ hR hN5 hSpec.1 hSpec.2.2.1 hSpec.2.2.2.1 hSpec.2.2.2.2.1
+            hSpec.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.1
+            hSpec.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.1
+            (fun h => by simp [h.1, h.2] at hN6a; exact hN6a)
+            (fun h => by simp [h.1, h.2] at hN6b; exact hN6b) (fun h => by simp [h.1, h.2] at hN7a; exact hN7a)
+            (fun h => by simp [h.1, h.2] at hN7b; exact hN7b) (fun h => by simp [h.1, h.2] at hN7c; exact hN7c)
+            h1 hSpec.2.1 h7 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+            hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+    | auipc rd imm20 =>
+      unfold s3ExecBody at hStep; dsimp only at hStep
+      have hNext : idx' = idx + 1 := hPcInj idx' (idx + 1) hIdx' (by omega) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hW
+      rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩ | ⟨⟨rfl, rfl⟩, rfl⟩
+      · subst hNext
+        have hVal : (stepClint i m).irq.base.regs 5#5 = 0x80008000#64 := by
+          rw [hStep]; dsimp only; rw [hPc]; unfold writeReg3 rrPcOf
+          simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]; decide
+        refine ⟨(fun _ => by rw [hVal]; decide),
+                (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                (fun v hv => by rw [show pre62T0Val (0 + 1) = some 0x80008000#64 by decide] at hv; cases hv; exact hVal),
+                (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+      · subst hNext
+        have hVal : (stepClint i m).irq.base.regs 5#5 = 0x80001088#64 := by
+          rw [hStep]; dsimp only; rw [hPc]; unfold writeReg3 rrPcOf
+          simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]; decide
+        refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                (fun v hv => by rw [show pre62T0Val (34 + 1) = some 0x80001088#64 by decide] at hv; cases hv; exact hVal),
+                (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+    | addi rd rs1 imm12 =>
+      unfold s3ExecBody at hStep; dsimp only at hStep
+      have hNext : idx' = idx + 1 := hPcInj idx' (idx + 1) hIdx' (by omega) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+      have hR : ∀ r, (stepClint i m).irq.base.regs r = (writeReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rd
+          (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rs1 + BitVec.signExtend 64 imm12)).regs r := fun _ => by rw [hStep]
+      by_cases h4 : idx = 4
+      · subst h4; subst hNext; simp only [beq_self_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+        rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+        have ht0 := hAddr.1 ⟨by decide, by decide⟩
+        refine ⟨(fun h => by omega),
+                (fun _ => by
+                  rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                  change 0x80008000 ≤ (m.irq.base.regs 5#5 + BitVec.signExtend 64 8#12).toNat ∧
+                    (m.irq.base.regs 5#5 + BitVec.signExtend 64 8#12).toNat ≤ 0x8000E000 ∧
+                    (m.irq.base.regs 5#5 + BitVec.signExtend 64 8#12).toNat % 8 = 0
+                  rw [show BitVec.signExtend 64 8#12 = 8#64 by decide, BitVec.toNat_add, BitVec.toNat_ofNat]; omega),
+                (fun h => by omega),
+                (fun _ => by rw [hR, writeReg3_other_rr _ 5#5 7#5 _ (by decide)]; exact hAddr.2.2.2.1 (by decide)),
+                (fun _ => by rw [hR, writeReg3_other_rr _ 5#5 6#5 _ (by decide)]; exact hAddr.2.2.2.2.1 (by decide)),
+                (fun h => by omega), (fun v hv => by rw [show pre62T0Val (4 + 1) = none by decide] at hv; cases hv),
+                (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+      · by_cases h35 : idx = 35
+        · subst h35; subst hNext; simp only [show (35 == 4) = false by decide, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+          rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+          have ht0 : m.irq.base.regs 5#5 = 0x80001088#64 := hAddr.2.2.2.2.2.2.1 0x80001088#64 (by decide)
+          refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                  (fun v hv => by
+                    rw [show pre62T0Val (35 + 1) = some 0x80001000#64 by decide] at hv; cases hv
+                    rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                    change m.irq.base.regs 5#5 + BitVec.signExtend 64 (-136#12) = 0x80001000#64
+                    rw [ht0]; decide),
+                  (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+        · by_cases h53 : idx = 53
+          · subst h53; subst hNext; simp only [show (53 == 4) = false by decide, show (53 == 35) = false by decide, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+            rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+            have ht0 : m.irq.base.regs 5#5 = 0x80001000#64 := hAddr.2.2.2.2.2.2.1 0x80001000#64 (by decide)
+            refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                    (fun v hv => by
+                      rw [show pre62T0Val (53 + 1) = some 0x80001000#64 by decide] at hv; cases hv
+                      rw [hR, writeReg3_other_rr _ 6#5 5#5 _ (by decide)]; exact ht0),
+                    (fun _ => by
+                      rw [hR]; unfold writeReg3; simp only [show (6#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                      change 0x80001100 ≤ (m.irq.base.regs 5#5 + BitVec.signExtend 64 0x100#12).toNat ∧
+                        (m.irq.base.regs 5#5 + BitVec.signExtend 64 0x100#12).toNat < 0x80001300 ∧
+                        (m.irq.base.regs 5#5 + BitVec.signExtend 64 0x100#12).toNat % 8 = 0
+                      rw [ht0]; decide),
+                    (fun h => by omega), (fun h => by omega)⟩
+          · by_cases h54 : idx = 54
+            · subst h54; subst hNext; simp only [show (54 == 4) = false by decide, show (54 == 35) = false by decide, show (54 == 53) = false by decide, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+              rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+              have ht0 : m.irq.base.regs 5#5 = 0x80001000#64 := hAddr.2.2.2.2.2.2.1 0x80001000#64 (by decide)
+              refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                      (fun v hv => by
+                        rw [show pre62T0Val (54 + 1) = some 0x80001000#64 by decide] at hv; cases hv
+                        rw [hR, writeReg3_other_rr _ 7#5 5#5 _ (by decide)]; exact ht0),
+                      (fun _ => by rw [hR, writeReg3_other_rr _ 7#5 6#5 _ (by decide)]; exact hAddr.2.2.2.2.2.2.2.1 (by decide)),
+                      (fun h => by omega),
+                      (fun _ => by
+                        rw [hR]; unfold writeReg3; simp only [show (7#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                        change m.irq.base.regs 5#5 + BitVec.signExtend 64 0x300#12 = 0x80001300#64
+                        rw [ht0]; decide)⟩
+            · by_cases h56 : idx = 56
+              · subst h56; subst hNext; simp only [show (56 == 4) = false by decide, show (56 == 35) = false by decide, show (56 == 53) = false by decide, show (56 == 54) = false by decide, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+                rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+                have ht0 : m.irq.base.regs 5#5 = 0x80001000#64 := hAddr.2.2.2.2.2.2.1 0x80001000#64 (by decide)
+                have ht1 := hAddr.2.2.2.2.2.2.2.1 ⟨by decide, by decide⟩
+                refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                        (fun v hv => by
+                          rw [show pre62T0Val (56 + 1) = some 0x80001000#64 by decide] at hv; cases hv
+                          rw [hR, writeReg3_other_rr _ 6#5 5#5 _ (by decide)]; exact ht0),
+                        (fun h => by omega),
+                        (fun _ => by
+                          rw [hR]; unfold writeReg3; simp only [show (6#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                          change 0x80001100 ≤ (m.irq.base.regs 6#5 + BitVec.signExtend 64 8#12).toNat ∧
+                            (m.irq.base.regs 6#5 + BitVec.signExtend 64 8#12).toNat ≤ 0x80001300 ∧
+                            (m.irq.base.regs 6#5 + BitVec.signExtend 64 8#12).toNat % 8 = 0
+                          rw [show BitVec.signExtend 64 8#12 = 8#64 by decide, BitVec.toNat_add, BitVec.toNat_ofNat]; omega),
+                        (fun _ => by rw [hR, writeReg3_other_rr _ 6#5 7#5 _ (by decide)]; exact hAddr.2.2.2.2.2.2.2.2.2 (by decide))⟩
+              · simp only [show (idx == 4) = false from beq_false_of_ne h4, show (idx == 35) = false from beq_false_of_ne h35,
+                  show (idx == 53) = false from beq_false_of_ne h53, show (idx == 54) = false from beq_false_of_ne h54,
+                  show (idx == 56) = false from beq_false_of_ne h56, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, bne_iff_ne] at hW
+                have hSpec : idx ≠ 0 ∧ idx ≠ 1 ∧ idx ≠ 2 ∧ idx ≠ 5 ∧ idx ≠ 6 ∧ idx ≠ 7 ∧ idx ≠ 11 ∧ idx ≠ 14 ∧ idx ≠ 20 ∧ idx ≠ 24 ∧ idx ≠ 27 ∧ idx ≠ 34 ∧ idx ≠ 57 := by
+                  have hK : ∀ j ∈ ([0, 1, 2, 5, 6, 7, 11, 14, 20, 24, 27, 34, 57] : List Nat),
+                      (match decodeStage3 (rrRomWord j) with | .base (.addi _ _ _) => false | _ => true) = true := by decide +kernel
+                  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+                    (intro he; have hj := hK idx (by rw [he]; simp); rw [hD] at hj; cases hj)
+                exact hKeepRegs hNext rd _ hR hW.1.1 hSpec.1 h4 hSpec.2.2.2.1 hSpec.2.2.2.2.1
+                  hSpec.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.1
+                  hSpec.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.1 h35
+                  (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+                  (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+                  (fun _ => hW.1.2) (fun _ => hW.1.2) (fun _ => hW.1.2)
+                  hSpec.2.1 hSpec.2.2.1 hSpec.2.2.2.2.2.1 h53 h54 h56 hSpec.2.2.2.2.2.2.2.2.2.2.2.2
+    | ori rd _ _ | slli rd _ _ =>
+      unfold s3ExecBody at hStep; dsimp only at hStep
+      have hNext : idx' = idx + 1 := hPcInj idx' (idx + 1) hIdx' (by omega) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+      simp only [Bool.and_eq_true, bne_iff_ne] at hW
+      have hSpec : idx ≠ 0 ∧ idx ≠ 1 ∧ idx ≠ 2 ∧ idx ≠ 4 ∧ idx ≠ 5 ∧ idx ≠ 6 ∧ idx ≠ 7 ∧ idx ≠ 11 ∧ idx ≠ 14 ∧ idx ≠ 20 ∧ idx ≠ 24 ∧ idx ≠ 27 ∧ idx ≠ 34 ∧ idx ≠ 35 ∧ idx ≠ 53 ∧ idx ≠ 54 ∧ idx ≠ 56 ∧ idx ≠ 57 := by
+        have hK : ∀ j ∈ ([0, 1, 2, 4, 5, 6, 7, 11, 14, 20, 24, 27, 34, 35, 53, 54, 56, 57] : List Nat),
+            (match decodeStage3 (rrRomWord j) with | .base (.ori _ _ _) | .base (.slli _ _ _) => false | _ => true) = true := by decide +kernel
+        refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+          (intro he; have hj := hK idx (by rw [he]; simp); rw [hD] at hj; cases hj)
+      exact hKeepRegs hNext rd _ (fun _ => by rw [hStep]) hW.1.1 hSpec.1 hSpec.2.2.2.1 hSpec.2.2.2.2.1 hSpec.2.2.2.2.2.1
+        hSpec.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.1
+        hSpec.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+        (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+        (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+        (fun _ => hW.1.2) (fun _ => hW.1.2) (fun _ => hW.1.2)
+        hSpec.2.1 hSpec.2.2.1 hSpec.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+        hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+    | add rd rs1 rs2 =>
+      unfold s3ExecBody at hStep; dsimp only at hStep
+      have hNext : idx' = idx + 1 := hPcInj idx' (idx + 1) hIdx' (by omega) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+      have hR : ∀ r, (stepClint i m).irq.base.regs r = (writeReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rd
+          (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rs1 + readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rs2)).regs r :=
+        fun _ => by rw [hStep]
+      by_cases h2 : idx = 2
+      · subst h2; subst hNext; simp only [↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+        rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+        have ht0 : m.irq.base.regs 5#5 = 0x80008000#64 := hAddr.2.2.2.2.2.2.1 0x80008000#64 (by decide)
+        have ht2 : m.irq.base.regs 7#5 = 0x6000#64 := hAddr.2.2.2.1 ⟨by decide, by decide⟩
+        refine ⟨(fun _ => by rw [hR, writeReg3_other_rr _ 6#5 5#5 _ (by decide), ht0]; decide),
+                (fun h => by omega), (fun h => by omega),
+                (fun _ => by rw [hR, writeReg3_other_rr _ 6#5 7#5 _ (by decide)]; exact ht2),
+                (fun _ => by
+                  rw [hR]; unfold writeReg3; simp only [show (6#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                  change m.irq.base.regs 5#5 + m.irq.base.regs 7#5 = 0x8000E000#64
+                  rw [ht0, ht2]; decide),
+                (fun h => by omega), (fun v hv => by rw [show pre62T0Val (2 + 1) = none by decide] at hv; cases hv),
+                (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+      · by_cases hStepT0 : idx = 11 ∨ idx = 14 ∨ idx = 20 ∨ idx = 24 ∨ idx = 27
+        · have hCond : (idx == 2) = false := beq_false_of_ne h2
+          have hCond2 : (idx == 11 || idx == 14 || idx == 20 || idx == 24 || idx == 27) = true := by
+            rcases hStepT0 with rfl | rfl | rfl | rfl | rfl <;> decide
+          simp only [hCond, hCond2, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+          rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+          subst hNext
+          have ht2 : m.irq.base.regs 7#5 = 0x1000#64 := hAddr.2.2.2.2.2.1 (by rcases hStepT0 with rfl | rfl | rfl | rfl | rfl <;> omega)
+          rcases hStepT0 with rfl | rfl | rfl | rfl | rfl
+          · refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                    (fun _ => by rw [hR, writeReg3_other_rr _ 5#5 7#5 _ (by decide)]; exact ht2),
+                    (fun v hv => by
+                      rw [show pre62T0Val (11 + 1) = some 0x80009000#64 by decide] at hv; cases hv
+                      have ht0 := hAddr.2.2.2.2.2.2.1 0x80008000#64 (by decide)
+                      rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                      change m.irq.base.regs 5#5 + m.irq.base.regs 7#5 = 0x80009000#64; rw [ht0, ht2]; decide),
+                    (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+          · refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                    (fun _ => by rw [hR, writeReg3_other_rr _ 5#5 7#5 _ (by decide)]; exact ht2),
+                    (fun v hv => by
+                      rw [show pre62T0Val (14 + 1) = some 0x8000A000#64 by decide] at hv; cases hv
+                      have ht0 := hAddr.2.2.2.2.2.2.1 0x80009000#64 (by decide)
+                      rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                      change m.irq.base.regs 5#5 + m.irq.base.regs 7#5 = 0x8000A000#64; rw [ht0, ht2]; decide),
+                    (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+          · refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                    (fun _ => by rw [hR, writeReg3_other_rr _ 5#5 7#5 _ (by decide)]; exact ht2),
+                    (fun v hv => by
+                      rw [show pre62T0Val (20 + 1) = some 0x8000B000#64 by decide] at hv; cases hv
+                      have ht0 := hAddr.2.2.2.2.2.2.1 0x8000A000#64 (by decide)
+                      rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                      change m.irq.base.regs 5#5 + m.irq.base.regs 7#5 = 0x8000B000#64; rw [ht0, ht2]; decide),
+                    (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+          · refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                    (fun _ => by rw [hR, writeReg3_other_rr _ 5#5 7#5 _ (by decide)]; exact ht2),
+                    (fun v hv => by
+                      rw [show pre62T0Val (24 + 1) = some 0x8000C000#64 by decide] at hv; cases hv
+                      have ht0 := hAddr.2.2.2.2.2.2.1 0x8000B000#64 (by decide)
+                      rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                      change m.irq.base.regs 5#5 + m.irq.base.regs 7#5 = 0x8000C000#64; rw [ht0, ht2]; decide),
+                    (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+          · refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                    (fun _ => by rw [hR, writeReg3_other_rr _ 5#5 7#5 _ (by decide)]; exact ht2),
+                    (fun v hv => by
+                      rw [show pre62T0Val (27 + 1) = some 0x8000D000#64 by decide] at hv; cases hv
+                      have ht0 := hAddr.2.2.2.2.2.2.1 0x8000C000#64 (by decide)
+                      rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                      change m.irq.base.regs 5#5 + m.irq.base.regs 7#5 = 0x8000D000#64; rw [ht0, ht2]; decide),
+                    (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+        · have hCond : (idx == 2) = false := beq_false_of_ne h2
+          have hCond2 : (idx == 11 || idx == 14 || idx == 20 || idx == 24 || idx == 27) = false := by
+            simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne]; omega
+          simp only [hCond, hCond2, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, bne_iff_ne] at hW
+          have hSpec : idx ≠ 0 ∧ idx ≠ 1 ∧ idx ≠ 4 ∧ idx ≠ 5 ∧ idx ≠ 6 ∧ idx ≠ 7 ∧ idx ≠ 34 ∧ idx ≠ 35 ∧ idx ≠ 53 ∧ idx ≠ 54 ∧ idx ≠ 56 ∧ idx ≠ 57 := by
+            have hK : ∀ j ∈ ([0, 1, 4, 5, 6, 7, 34, 35, 53, 54, 56, 57] : List Nat),
+                (match decodeStage3 (rrRomWord j) with | .base (.add _ _ _) => false | _ => true) = true := by decide +kernel
+            refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+              (intro he; have hj := hK idx (by rw [he]; simp); rw [hD] at hj; cases hj)
+          exact hKeepRegs hNext rd _ hR hW.1.1 hSpec.1 hSpec.2.2.1 hSpec.2.2.2.1 hSpec.2.2.2.2.1
+            (by omega) (by omega) (by omega) (by omega) (by omega)
+            hSpec.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.1
+            (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+            (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+            (fun _ => hW.1.2) (fun _ => hW.1.2) (fun _ => hW.1.2)
+            hSpec.2.1 h2 hSpec.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.1
+            hSpec.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2
+    | sub rd rs1 rs2 =>
+      unfold s3ExecBody at hStep; dsimp only at hStep
+      have hNext : idx' = idx + 1 := hPcInj idx' (idx + 1) hIdx' (by omega) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+      have hR : ∀ r, (stepClint i m).irq.base.regs r = (writeReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rd
+          (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rs1 - readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rs2)).regs r :=
+        fun _ => by rw [hStep]
+      by_cases h6 : idx = 6
+      · subst h6; subst hNext; simp only [↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hW
+        rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+        have ht0 : m.irq.base.regs 5#5 = 0x8000E000#64 := hAddr.2.2.1 rfl
+        have ht2 : m.irq.base.regs 7#5 = 0x6000#64 := hAddr.2.2.2.1 ⟨by decide, by decide⟩
+        refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                (fun v hv => by
+                  rw [show pre62T0Val (6 + 1) = some 0x80008000#64 by decide] at hv; cases hv
+                  rw [hR]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+                  change m.irq.base.regs 5#5 - m.irq.base.regs 7#5 = 0x80008000#64
+                  rw [ht0, ht2]; decide),
+                (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+      · simp only [show (idx == 6) = false from beq_false_of_ne h6, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, bne_iff_ne] at hW
+        have hSpec : idx ≠ 0 ∧ idx ≠ 1 ∧ idx ≠ 2 ∧ idx ≠ 4 ∧ idx ≠ 5 ∧ idx ≠ 7 ∧ idx ≠ 11 ∧ idx ≠ 14 ∧ idx ≠ 20 ∧ idx ≠ 24 ∧ idx ≠ 27 ∧ idx ≠ 34 ∧ idx ≠ 35 ∧ idx ≠ 53 ∧ idx ≠ 54 ∧ idx ≠ 56 ∧ idx ≠ 57 := by
+          have hK : ∀ j ∈ ([0, 1, 2, 4, 5, 7, 11, 14, 20, 24, 27, 34, 35, 53, 54, 56, 57] : List Nat),
+              (match decodeStage3 (rrRomWord j) with | .base (.sub _ _ _) => false | _ => true) = true := by decide +kernel
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+            (intro he; have hj := hK idx (by rw [he]; simp); rw [hD] at hj; cases hj)
+        exact hKeepRegs hNext rd _ hR hW.1.1 hSpec.1 hSpec.2.2.2.1 hSpec.2.2.2.2.1 h6
+          hSpec.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.1
+          hSpec.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.1
+          (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+          (fun h => by have := hW.2; simp [h.1, h.2] at this; exact this)
+          (fun _ => hW.1.2) (fun _ => hW.1.2) (fun _ => hW.1.2)
+          hSpec.2.1 hSpec.2.2.1 hSpec.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+          hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+    | sb rs1 rs2 imm12 =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hW; rcases hW with ⟨⟨rfl, rfl⟩, rfl⟩
+      generalize hst1 : ({ m.irq.base with mcycle := m.irq.base.mcycle + 1 } : Stage3State) = st1 at hStep
+      have hBdS : bumpDataWalk st1 = st1 := by rw [← hst1]; exact hBd
+      unfold s3ExecBody doStore3 at hStep; dsimp only at hStep; rw [hBdS] at hStep
+      cases hTrS : translateStage3 st1.dataView (readReg3 st1 5#5 + BitVec.signExtend 64 0#12) 1 .write with
+      | pageFault | accessFault | misaligned =>
+        rw [hTrS] at hStep; dsimp only at hStep; rw [← hst1] at hStep; exact absurd hStep (hNoTrap _ _)
+      | ok pa =>
+        rw [hTrS] at hStep; dsimp only at hStep
+        cases hSb : storeBytePhys3 st1 pa ((readReg3 st1 rs2).extractLsb' 0 8) with
+        | none =>
+          rw [hSb] at hStep; dsimp only at hStep; rw [← hst1] at hStep; exact absurd hStep (hNoTrap _ _)
+        | some st2 =>
+          have hBase : (stepClint i m).irq.base = { st2 with pc := m.irq.base.pc + 4#64 } := by rw [hStep, hSb]; rfl
+          have hR2 : st2.regs = m.irq.base.regs := by
+            unfold storeBytePhys3 at hSb
+            split at hSb
+            · cases hSb; rw [← hst1]
+            · split at hSb
+              · cases hSb; rw [← hst1]
+              · split at hSb
+                · cases hSb; rw [← hst1]
+                · cases hSb
+          have hNext : idx' = 38 := hPcInj idx' 38 hIdx' (by decide) (by rw [← hPc', hBase]; dsimp only; rw [hPc, hSucc])
+          subst hNext
+          refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                  (fun v hv => by
+                    rw [show pre62T0Val 38 = some 0x80001000#64 by decide] at hv; cases hv
+                    rw [hBase]; dsimp only; rw [hR2]
+                    exact hAddr.2.2.2.2.2.2.1 0x80001000#64 (by decide)),
+                  (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+    | sd rs1 rs2 imm12 =>
+      unfold s3ExecBody doStore3 at hStep; dsimp only at hStep; rw [hBd] at hStep
+      cases hTrS : translateStage3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+          (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } rs1 + BitVec.signExtend 64 imm12) 8 .write with
+      | pageFault | accessFault | misaligned => rw [hTrS] at hStep; dsimp only at hStep; exact absurd hStep (hNoTrap _ _)
+      | ok pa =>
+        rw [hTrS] at hStep; dsimp only at hStep
+        cases hInD : inDramRange pa 8 with
+        | false => rw [hInD] at hStep; simp only [Bool.false_eq_true, ↓reduceIte] at hStep; exact absurd hStep (hNoTrap _ _)
+        | true =>
+          rw [hInD] at hStep; simp only [↓reduceIte] at hStep
+          have hNext : idx' = idx + 1 := hPcInj idx' (idx + 1) hIdx' (by omega) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+          have hSpec : idx ≠ 0 ∧ idx ≠ 1 ∧ idx ≠ 2 ∧ idx ≠ 4 ∧ idx ≠ 5 ∧ idx ≠ 6 ∧ idx ≠ 7 ∧ idx ≠ 11 ∧ idx ≠ 14 ∧ idx ≠ 20 ∧ idx ≠ 24 ∧ idx ≠ 27 ∧ idx ≠ 34 ∧ idx ≠ 35 ∧ idx ≠ 53 ∧ idx ≠ 54 ∧ idx ≠ 56 ∧ idx ≠ 57 := by
+            have hK : ∀ j ∈ ([0, 1, 2, 4, 5, 6, 7, 11, 14, 20, 24, 27, 34, 35, 53, 54, 56, 57] : List Nat),
+                (match decodeStage3 (rrRomWord j) with | .base (.sd _ _ _) => false | _ => true) = true := by decide +kernel
+            refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+              (intro he; have hj := hK idx (by rw [he]; simp); rw [hD] at hj; cases hj)
+          exact hKeepRegs hNext 0#5 0#64 (fun _ => by rw [hStep]; rfl) (by decide) hSpec.1 hSpec.2.2.2.1 hSpec.2.2.2.2.1 hSpec.2.2.2.2.2.1
+            hSpec.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.1
+            hSpec.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+            (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => by decide)
+            hSpec.2.1 hSpec.2.2.1 hSpec.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+            hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hSpec.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+    | bne rs1 rs2 off =>
+      unfold s3ExecBody at hStep; dsimp only at hStep
+      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hW
+      rcases hW with ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩
+      · have hTgt : m.irq.base.pc + BitVec.signExtend 64 (-8#13) = rrPcOf 3 := by rw [hPc]; unfold rrPcOf; decide
+        have hAl : jumpMisaligned (m.irq.base.pc + BitVec.signExtend 64 (-8#13)) = false := by rw [hTgt]; decide
+        rw [hAl, hTgt] at hStep; simp only [Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hStep
+        have ht0 := hAddr.2.1 rfl
+        have ht1 : m.irq.base.regs 6#5 = 0x8000E000#64 := hAddr.2.2.2.2.1 ⟨by decide, by decide⟩
+        have ht2 : m.irq.base.regs 7#5 = 0x6000#64 := hAddr.2.2.2.1 ⟨by decide, by decide⟩
+        by_cases hEq : m.irq.base.regs 5#5 = 0x8000E000#64
+        · have hB : (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 5#5 !=
+              readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 6#5) = false := by
+            change (m.irq.base.regs 5#5 != m.irq.base.regs 6#5) = false; rw [hEq, ht1]; decide
+          rw [hB] at hStep; simp only [Bool.false_eq_true, ↓reduceIte] at hStep
+          have hNext : idx' = 6 := hPcInj idx' 6 hIdx' (by decide) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+          subst hNext
+          refine ⟨(fun h => by omega), (fun h => by omega), (fun _ => by rw [hStep]; exact hEq),
+                  (fun _ => by rw [hStep]; exact ht2), (fun h => by omega), (fun h => by omega),
+                  (fun v hv => by rw [show pre62T0Val 6 = none by decide] at hv; cases hv),
+                  (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+        · have hB : (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 5#5 !=
+              readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 6#5) = true := by
+            change (m.irq.base.regs 5#5 != m.irq.base.regs 6#5) = true; rw [ht1, bne_iff_ne]; exact hEq
+          rw [hB] at hStep; simp only [↓reduceIte] at hStep
+          have hNext : idx' = 3 := hPcInj idx' 3 hIdx' (by decide) (by rw [← hPc', hStep])
+          subst hNext
+          have hLt : (m.irq.base.regs 5#5).toNat < 0x8000E000 := by
+            have hNeN : (m.irq.base.regs 5#5).toNat ≠ 0x8000E000 := fun e => hEq (BitVec.eq_of_toNat_eq e)
+            omega
+          refine ⟨(fun _ => by rw [hStep]; exact ⟨ht0.1, hLt, ht0.2.2⟩),
+                  (fun h => by omega), (fun h => by omega),
+                  (fun _ => by rw [hStep]; exact ht2), (fun _ => by rw [hStep]; exact ht1),
+                  (fun h => by omega), (fun v hv => by rw [show pre62T0Val 3 = none by decide] at hv; cases hv),
+                  (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+      · have hTgt : m.irq.base.pc + BitVec.signExtend 64 (-8#13) = rrPcOf 55 := by rw [hPc]; unfold rrPcOf; decide
+        have hAl : jumpMisaligned (m.irq.base.pc + BitVec.signExtend 64 (-8#13)) = false := by rw [hTgt]; decide
+        rw [hAl, hTgt] at hStep; simp only [Bool.and_false, Bool.false_eq_true, ↓reduceIte] at hStep
+        have ht0 : m.irq.base.regs 5#5 = 0x80001000#64 := hAddr.2.2.2.2.2.2.1 0x80001000#64 (by decide)
+        have ht1 := hAddr.2.2.2.2.2.2.2.2.1 rfl
+        have ht2 : m.irq.base.regs 7#5 = 0x80001300#64 := hAddr.2.2.2.2.2.2.2.2.2 ⟨by decide, by decide⟩
+        by_cases hEq : m.irq.base.regs 6#5 = 0x80001300#64
+        · have hB : (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 6#5 !=
+              readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 7#5) = false := by
+            change (m.irq.base.regs 6#5 != m.irq.base.regs 7#5) = false; rw [hEq, ht2]; decide
+          rw [hB] at hStep; simp only [Bool.false_eq_true, ↓reduceIte] at hStep
+          have hNext : idx' = 58 := hPcInj idx' 58 hIdx' (by decide) (by rw [← hPc', hStep]; dsimp only; rw [hPc, hSucc])
+          subst hNext
+          refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                  (fun v hv => by rw [show pre62T0Val 58 = some 0x80001000#64 by decide] at hv; cases hv; rw [hStep]; exact ht0),
+                  (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩
+        · have hB : (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 6#5 !=
+              readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 7#5) = true := by
+            change (m.irq.base.regs 6#5 != m.irq.base.regs 7#5) = true; rw [ht2, bne_iff_ne]; exact hEq
+          rw [hB] at hStep; simp only [↓reduceIte] at hStep
+          have hNext : idx' = 55 := hPcInj idx' 55 hIdx' (by decide) (by rw [← hPc', hStep])
+          subst hNext
+          have hLt : (m.irq.base.regs 6#5).toNat < 0x80001300 := by
+            have hNeN : (m.irq.base.regs 6#5).toNat ≠ 0x80001300 := fun e => hEq (BitVec.eq_of_toNat_eq e)
+            omega
+          refine ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+                  (fun v hv => by rw [show pre62T0Val 55 = some 0x80001000#64 by decide] at hv; cases hv; rw [hStep]; exact ht0),
+                  (fun _ => by rw [hStep]; exact ⟨ht1.1, hLt, ht1.2.2⟩),
+                  (fun h => by omega), (fun _ => by rw [hStep]; exact ht2)⟩
+    | _ => cases hW
+  | _ => rw [hD] at hW; cases hW
+
+private theorem rr_handler_mut_step (cfg : TlbConfig) (i : Sample) {wIdx : Nat} {s0 : BitVec 64}
+    {tlb0 : List HwTlbEntry} {idx : Nat} {mOk mMut : ClintState} {mtOk mtMut : ClintTlbState}
+    (hw : wIdx = 98 ∨ wIdx = 252) (h : RRHandlerInv cfg s0 tlb0 idx mOk mtOk)
+    (hEqM : ClintEqModWord wIdx mMut mOk) (hEqT : ClintArchEqModWalks mtMut.clint mMut) :
+    ClintEqModWord wIdx (stepClint i mMut) (stepClint i mOk) ∧
+    ClintArchEqModWalks (stepClintTlb cfg i mtMut).clint (stepClint i mMut) ∧
+    (stepClintTlb cfg i mtMut).tlb = (if idx = 252 ∧ wIdx ≠ 252 then [] else mtMut.tlb) := by
+  have hMprv : mOk.irq.base.mstatus.getLsbD 17 = false := by rw [h.mstatus]; decide
+  have hMie : mOk.irq.base.mstatus.getLsbD 3 = false := by rw [h.mstatus]; decide
+  have hInst := rrHandlerInstr_ok ⟨idx - 102, by have := h.idxLo; have := h.idxHi; omega⟩
+  rw [show 102 + (idx - 102) = idx by have := h.idxLo; omega] at hInst
+  unfold rrHandlerInstrOk at hInst
+  have hRes := rr_mmode_step_eqModWord cfg i hw h.idxHi hEqM hEqT h.priv hMprv hMie h.halted h.rom h.pc (.inr h.pmp)
+    (fun _ => ⟨fun rd rs1 imm hD => by
+      rw [hD] at hInst; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+      rcases hInst.2 with (((⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨rfl, h1⟩, rfl⟩)
+      · have hT1 : mOk.irq.base.regs 6#5 = 0x0200C000#64 := h.regs.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (.inr rfl)
+        left; change clintAt (mOk.irq.base.regs 6#5 + BitVec.signExtend 64 (-8#12)) 8 ≠ none
+        rw [hT1]; decide
+      · right
+        obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inl ⟨rfl, hLo, hHi, hOff⟩)
+        have hVa : readReg3 mOk.irq.base 31#5 + imm.signExtend 64 = 0x80001000#64 + BitVec.ofNat 64 (8 * k.val) := hk
+        rw [hVa]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := k.isLt; omega
+      · right
+        obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inl ⟨rfl, hLo, hHi, hOff⟩))
+        have hVa : readReg3 mOk.irq.base 8#5 + imm.signExtend 64 = 0x80001000#64 + BitVec.ofNat 64 (8 * k.val) := hk
+        rw [hVa]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := k.isLt; omega
+      · right
+        obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inr ⟨rfl, h1.elim Or.inl (Or.inr ∘ Or.inr), rfl⟩))
+        have hVa : readReg3 mOk.irq.base 6#5 + BitVec.signExtend 64 0x088#12 = 0x80001000#64 + BitVec.ofNat 64 (8 * k.val) := hk
+        rw [hVa]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := k.isLt; omega,
+    fun rs1 rs2 imm hD => by
+      rw [hD] at hInst; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+      rcases hInst.2 with (((⟨⟨rfl, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨rfl, rfl⟩, rfl⟩)
+      · have hT0 : mOk.irq.base.regs 5#5 = 0x02004000#64 := h.regs.2.2.2.2.2.2.2.2.2.1 ⟨by omega, by omega⟩
+        left; change clintAt (mOk.irq.base.regs 5#5 + BitVec.signExtend 64 0#12) 8 ≠ none
+        rw [hT0]; decide
+      · right
+        obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inl ⟨rfl, hLo, hHi, hOff⟩)
+        have hVa : readReg3 mOk.irq.base 31#5 + imm.signExtend 64 = 0x80001000#64 + BitVec.ofNat 64 (8 * k.val) := hk
+        rw [hVa]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := k.isLt; omega
+      · right
+        obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inl ⟨rfl, by omega, hHi, hOff⟩))
+        have hVa : readReg3 mOk.irq.base 8#5 + imm.signExtend 64 = 0x80001000#64 + BitVec.ofNat 64 (8 * k.val) := hk
+        rw [hVa]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := k.isLt; omega
+      · right
+        obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inr ⟨rfl, .inr (.inl rfl), rfl⟩))
+        have hVa : readReg3 mOk.irq.base 6#5 + BitVec.signExtend 64 0x088#12 = 0x80001000#64 + BitVec.ofNat 64 (8 * k.val) := hk
+        rw [hVa]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; have := k.isLt; omega,
+    fun rs1 rs2 imm hD => by
+      rw [hD] at hInst; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+      rcases hInst with ⟨⟨⟨_, rfl⟩, hRng⟩, rfl⟩
+      have hT1 : mOk.irq.base.regs 6#5 = UART0_BASE := h.regs.2.2.2.2.2.2.2.2.2.2.1 hRng
+      left; change mOk.irq.base.regs 6#5 + BitVec.signExtend 64 0#12 = UART0_BASE
+      rw [hT1]; decide⟩)
+  have hNe98 : idx ≠ 98 := by have := h.idxLo; omega
+  have hIfEq : ((idx = 98 ∨ idx = 252) ∧ idx ≠ wIdx) ↔ (idx = 252 ∧ wIdx ≠ 252) := by
+    constructor
+    · rintro ⟨h1 | h1, h2⟩
+      · exact absurd h1 hNe98
+      · exact ⟨h1, fun e => h2 (h1.trans e.symm)⟩
+    · rintro ⟨h1, h2⟩
+      exact ⟨.inr h1, fun e => h2 (e.symm.trans h1)⟩
+  refine ⟨hRes.1, hRes.2.1, ?_⟩
+  rw [hRes.2.2]
+  by_cases hc : (idx = 98 ∨ idx = 252) ∧ idx ≠ wIdx
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hc), ite_eq_left_of_eq_true _ _ (eq_true (hIfEq.mp hc))]
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hc), ite_eq_right_of_eq_false _ _ (eq_false (mt hIfEq.mpr hc))]
+
+private theorem rr_handler_mut_refines (cfg : TlbConfig) (n : Nat) (smps : Nat → Sample)
+    {wIdx : Nat} (hw : wIdx = 98 ∨ wIdx = 252) {s0 : BitVec 64} {tlb0 : List HwTlbEntry}
+    {idx : Nat} {mOk mMut : ClintState} {mtOk mtMut : ClintTlbState}
+    (h : RRHandlerInv cfg s0 tlb0 idx mOk mtOk)
+    (hNo252 : wIdx = 98 → 253 ≤ idx ∧ idx ≤ 294)
+    (hMode : ∀ k, k < n → (runClint k smps mOk).irq.base.privMode = PRIV_M ∧ (runClint k smps mOk).irq.base.halted = false)
+    (hEqM : ClintEqModWord wIdx mMut mOk) (hEqT : ClintArchEqModWalks mtMut.clint mMut) :
+    ClintEqModWord wIdx (runClint n smps mMut) (runClint n smps mOk) ∧
+    ClintArchEqModWalks (runClintTlb cfg n smps mtMut).clint (runClint n smps mMut) ∧
+    (runClintTlb cfg n smps mtMut).tlb = mtMut.tlb := by
+  induction n generalizing smps idx mOk mMut mtOk mtMut with
+  | zero => exact ⟨hEqM, hEqT, rfl⟩
+  | succ n ih =>
+    obtain ⟨hEq1, hMret, hWfi, hStay⟩ := rr_handler_step cfg (smps 0) h
+    obtain ⟨hM1, hT1, hTlb1⟩ := rr_handler_mut_step cfg (smps 0) (wIdx := wIdx) hw h hEqM hEqT
+    have hTlbKeep : (stepClintTlb cfg (smps 0) mtMut).tlb = mtMut.tlb := by
+      rw [hTlb1]; split
+      · rename_i hc; rcases hw with rfl | rfl
+        · have := (hNo252 rfl).1; omega
+        · exact absurd rfl hc.2
+      · rfl
+    by_cases h294 : idx = 294
+    · obtain ⟨hU, _, _⟩ := hMret h294
+      cases n with
+      | zero => exact ⟨hM1, hT1, hTlbKeep⟩
+      | succ n =>
+        have hM := (hMode 1 (by omega)).1
+        change (stepClint (smps 0) mOk).irq.base.privMode = PRIV_M at hM
+        rw [hU] at hM; cases hM
+    · by_cases h304 : idx = 304
+      · have hH := hWfi h304
+        cases n with
+        | zero => exact ⟨hM1, hT1, hTlbKeep⟩
+        | succ n =>
+          have hM := (hMode 1 (by omega)).2
+          change (stepClint (smps 0) mOk).irq.base.halted = false at hM
+          rw [hH] at hM; cases hM
+      · obtain ⟨idx', hInv'⟩ := hStay h294 h304
+        have hNo252' : wIdx = 98 → 253 ≤ idx' ∧ idx' ≤ 294 := by
+          intro h98
+          have ⟨hGe, hLe⟩ := hNo252 h98
+          have hLt294 : idx < 294 := by omega
+          have hK253 : ∀ k : Fin 41,
+              (match decodeStage3 (rrRomWord (253 + k.val)) with
+               | .base (.lui _ _) | .base (.ld _ _ _) | .base (.add _ _ _) | .base (.sd _ _ _)
+               | .base (.addi _ _ _) | .base (.csrrw _ _ _) => true
+               | _ => false) = true := by decide +kernel
+          have hKi := hK253 ⟨idx - 253, by omega⟩
+          rw [show 253 + (idx - 253) = idx by omega] at hKi
+          have hMprv : mOk.irq.base.mstatus.getLsbD 17 = false := by rw [h.mstatus]; decide
+          have hMie : mOk.irq.base.mstatus.getLsbD 3 = false := by rw [h.mstatus]; decide
+          have hTaken := rr_taken_none_of_mie0 mOk h.priv hMie (mOk.lines (smps 0))
+          have hStarts : mOk.starts (smps 0) = true := by unfold ClintState.starts; rw [h.halted, hTaken]; rfl
+          have hBw : bumpWalk { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } =
+              { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } := by unfold bumpWalk; rw [h.priv]; rfl
+          have hBd : bumpDataWalk { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } =
+              { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } := by
+            unfold bumpDataWalk effectivePriv; rw [h.priv, hMprv]; rfl
+          have hGate := pmpGate_rrPcOf_of_active { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } h.priv h.pmp idx h.idxHi
+          have hTrM : translateStage3 { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } mOk.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+            rw [h.pc]; unfold translateStage3
+            have hC : ({ mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+                satpMode { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+              change (mOk.irq.base.privMode == PRIV_M || _) = true; rw [h.priv]; rfl
+            rw [hC]; exact hGate
+          have hDram := inDramRange_rrPcOf idx h.idxHi
+          have hWord := h.rom idx h.idxHi
+          have hSucc := rrPcOf_succ idx
+          have hFw : PhysProofISA.Stage3Irq.fetchWord mOk.irq.base = some (rrRomWord idx) := by
+            unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw, hTrM]; dsimp only; rw [hDram]; simp [hWord]
+          have hInst := rrHandlerInstr_ok ⟨idx - 102, by have := h.idxLo; have := h.idxHi; omega⟩
+          rw [show 102 + (idx - 102) = idx by have := h.idxLo; omega] at hInst
+          unfold rrHandlerInstrOk at hInst
+          have hStepPc : (stepClint (smps 0) mOk).irq.base.pc = rrPcOf (idx + 1) := by
+            unfold stepClint; rw [hStarts]; simp only [↓reduceIte]
+            cases hCa : clintAccess mOk.irq.base with
+            | some x =>
+              rcases x with ⟨a, r, p⟩; dsimp only; unfold ClintState.access; dsimp only
+              split <;> (cases r <;> (dsimp only [PhysProofISA.Stage3Clint.running]; rw [hBw, hBd, h.pc, hSucc]))
+            | none =>
+              dsimp only
+              have hIrq : stepIrq (mOk.lines (smps 0)) mOk.irq =
+                  match irqAccess mOk.irq.base with
+                  | some a => mOk.irq.access (mOk.lines (smps 0)) a
+                  | none => { mOk.irq with base := stepStage3 mOk.irq.base } := by
+                unfold stepIrq; rw [h.halted, hTaken]; rfl
+              rw [hIrq]
+              cases hIa : irqAccess mOk.irq.base with
+              | some a => dsimp only; unfold IrqState.access; dsimp only; rw [h.pc, hSucc]
+              | none =>
+                dsimp only
+                rw [stepStage3_eq_execBody mOk.irq.base _ (rrPcOf idx) (rrRomWord idx) h.halted hBw hTrM hDram hWord]
+                cases hD : decodeStage3 (rrRomWord idx) with
+                | base b =>
+                  rw [hD] at hKi hInst
+                  cases b with
+                  | lui _ _ | addi _ _ _ | add _ _ _ => unfold s3ExecBody; dsimp only; rw [h.pc, hSucc]
+                  | ld rd rs1 imm =>
+                    unfold s3ExecBody doLoad3; dsimp only; rw [hBd]
+                    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+                    rcases hInst.2 with (((⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨rfl, h1⟩, rfl⟩)
+                    · exfalso
+                      have hT1 : mOk.irq.base.regs 6#5 = 0x0200C000#64 := h.regs.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (.inr rfl)
+                      have hPg := pmpGate_mmode_clint_ok { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                        (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp
+                      have hVa : readReg3 mOk.irq.base 6#5 + BitVec.signExtend 64 (-8#12) = MTIME_ADDR := by
+                        change mOk.irq.base.regs 6#5 + _ = _; rw [hT1]; decide
+                      unfold clintAccess at hCa; rw [hFw] at hCa; dsimp only at hCa; rw [hD] at hCa
+                      dsimp only [dataAccessOf] at hCa; unfold PhysProofISA.Stage3Clint.running at hCa
+                      rw [hBw, hBd, hVa, translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hCa
+                      dsimp only at hCa; rw [hPg.2.2.1] at hCa; cases hCa
+                    · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inl ⟨rfl, hLo, hHi, hOff⟩)
+                      have hPg := pmpGate_mmode_dram8_ok { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                        (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .read
+                      rw [hk, translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } h.priv hMprv, hPg.1]; dsimp only
+                      rw [hPg.2.1]; simp only [↓reduceIte, h.pc, hSucc]
+                    · omega
+                    · omega
+                  | sd rs1 rs2 imm =>
+                    unfold s3ExecBody doStore3; dsimp only; rw [hBd]
+                    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+                    rcases hInst.2 with (((⟨⟨rfl, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨rfl, rfl⟩, rfl⟩)
+                    · exfalso
+                      have hT0 : mOk.irq.base.regs 5#5 = 0x02004000#64 := h.regs.2.2.2.2.2.2.2.2.2.1 ⟨by omega, by omega⟩
+                      have hPg := pmpGate_mmode_clint_ok { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                        (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp
+                      have hVa : readReg3 mOk.irq.base 5#5 + BitVec.signExtend 64 0#12 = MTIMECMP_ADDR := by
+                        change mOk.irq.base.regs 5#5 + _ = _; rw [hT0]; decide
+                      unfold clintAccess at hCa; rw [hFw] at hCa; dsimp only at hCa; rw [hD] at hCa
+                      dsimp only [dataAccessOf] at hCa; unfold PhysProofISA.Stage3Clint.running at hCa
+                      rw [hBw, hBd, hVa, translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } h.priv hMprv, hPg.2.1] at hCa
+                      dsimp only at hCa; rw [hPg.2.2.2] at hCa; cases hCa
+                    · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inl ⟨rfl, hLo, hHi, hOff⟩)
+                      have hPg := pmpGate_mmode_dram8_ok { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 }.dataView
+                        (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .write
+                      rw [hk, translateStage3_mmode_dataView { mOk.irq.base with mcycle := mOk.irq.base.mcycle + 1 } h.priv hMprv, hPg.1]; dsimp only
+                      rw [hPg.2.1]; simp only [↓reduceIte, h.pc, hSucc]
+                    · omega
+                    · omega
+                  | csrrw rd rs1 csr =>
+                    unfold s3ExecBody; dsimp only
+                    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hInst
+                    rcases hInst.2 with (((((rfl | rfl) | rfl) | rfl) | ⟨⟨rfl, h251⟩, _⟩) | ⟨⟨rfl, _⟩, _⟩)
+                    · have hLeg : (mOk.irq.base.privMode < csrPriv mOk.irq.base.mstatus CSR_MSCRATCH || csrReadOnly CSR_MSCRATCH || !csrExists CSR_MSCRATCH) = false := by
+                        rw [h.priv, privM_lt_false]; decide
+                      rw [hLeg]; simp only [Bool.false_eq_true, ↓reduceIte, h.pc, hSucc]
+                    · have hLeg : (mOk.irq.base.privMode < csrPriv mOk.irq.base.mstatus CSR_MCAUSE || csrReadOnly CSR_MCAUSE || !csrExists CSR_MCAUSE) = false := by
+                        rw [h.priv, privM_lt_false]; decide
+                      rw [hLeg]; simp only [Bool.false_eq_true, ↓reduceIte, h.pc, hSucc]
+                    · have hLeg : (mOk.irq.base.privMode < csrPriv mOk.irq.base.mstatus CSR_MTVAL || csrReadOnly CSR_MTVAL || !csrExists CSR_MTVAL) = false := by
+                        rw [h.priv, privM_lt_false]; decide
+                      rw [hLeg]; simp only [Bool.false_eq_true, ↓reduceIte, h.pc, hSucc]
+                    · have hLeg : (mOk.irq.base.privMode < csrPriv mOk.irq.base.mstatus CSR_MEPC || csrReadOnly CSR_MEPC || !csrExists CSR_MEPC) = false := by
+                        rw [h.priv, privM_lt_false]; decide
+                      rw [hLeg]; simp only [Bool.false_eq_true, ↓reduceIte, h.pc, hSucc]
+                    · omega
+                    · exfalso
+                      unfold irqAccess at hIa; rw [hFw] at hIa; dsimp only at hIa; rw [hD] at hIa
+                      dsimp only [csrAccessOf] at hIa; rw [h.priv] at hIa
+                      simp only [show (PRIV_M == PRIV_M && (CSR_MIE == CSR_MIE || CSR_MIE == CSR_MIP)) = true by decide, ↓reduceIte] at hIa
+                      cases hIa
+                  | _ => cases hKi
+                | _ => rw [hD] at hKi; cases hKi
+          have hN := congrArg BitVec.toNat (hInv'.pc.symm.trans hStepPc)
+          unfold rrPcOf at hN; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hN
+          have := hInv'.idxHi; omega
+        obtain ⟨hMn, hTn, hTlbn⟩ := ih (fun k => smps (k + 1)) hInv' hNo252'
+          (fun k hk => hMode (k + 1) (Nat.succ_lt_succ hk)) hM1 hT1
+        exact ⟨hMn, hTn, hTlbn.trans hTlbKeep⟩
+
+private theorem boot62Step_mut_sound (cfg : TlbConfig) (i : Sample) {wIdx : Nat}
+    (hw : wIdx = 98 ∨ wIdx = 252) {s s' : Boot62Sym} {mOk mMut : ClintState} {mtMut : ClintTlbState}
+    (hm : s.Matches mOk) (hs : boot62Step s = some s')
+    (hEqM : ClintEqModWord wIdx mMut mOk) (hEqT : ClintArchEqModWalks mtMut.clint mMut) :
+    s'.Matches (stepClint i mOk) ∧
+    ClintEqModWord wIdx (stepClint i mMut) (stepClint i mOk) ∧
+    ClintArchEqModWalks (stepClintTlb cfg i mtMut).clint (stepClint i mMut) ∧
+    (stepClintTlb cfg i mtMut).tlb = (if s.pcIdx = 98 ∧ wIdx ≠ 98 then [] else mtMut.tlb) := by
+  have hm' := (boot62Step_sound cfg i (mt := mkClintTlbState mOk []) hm hs (clintArchEq_refl mOk) (fun _ => rfl)).1
+  rcases hm with ⟨hPriv, hHalt, hRom, hPc, _, _, _, hMs, _, _, hCfg, hA0, hA1, hA2, hA3, hA4, hA5, hA6, hA7⟩
+  have hOk : boot62StateOk s = true := by
+    unfold boot62Step at hs; cases h : boot62StateOk s; · rw [h] at hs; simp at hs
+    · rfl
+  unfold boot62StateOk at hOk
+  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq] at hOk
+  rcases hOk with ⟨⟨⟨⟨hGe62, hLt102⟩, hMprv⟩, hMie⟩, hPmp⟩
+  have hPmpM : mOk.irq.base.pmpcfg0 = 0#64 ∨ stage3PmpActive mOk.irq.base := by
+    rcases hPmp with h0 | ⟨⟨⟨⟨⟨⟨⟨⟨hc, ha0⟩, ha1⟩, ha2⟩, ha3⟩, ha4⟩, ha5⟩, ha6⟩, ha7⟩
+    · exact .inl (hCfg.trans h0)
+    · exact .inr ⟨hCfg.trans hc, hA0.trans ha0, hA1.trans ha1, hA2.trans ha2, hA3.trans ha3,
+        hA4.trans ha4, hA5.trans ha5, hA6.trans ha6, hA7.trans ha7⟩
+  have hNoLS : ∀ k : Fin 40,
+      (match decodeStage3 (rrRomWord (62 + k.val)) with
+       | .base (.ld _ _ _) | .base (.sd _ _ _) | .base (.sb _ _ _) => false
+       | _ => true) = true := by decide +kernel
+  have hK := hNoLS ⟨s.pcIdx - 62, by omega⟩
+  rw [show 62 + (s.pcIdx - 62) = s.pcIdx by omega] at hK
+  have hStep := rr_mmode_step_eqModWord cfg i hw (by omega) hEqM hEqT hPriv
+    (by rw [hMs]; exact hMprv) (by rw [hMs]; exact hMie) hHalt hRom hPc hPmpM
+    (fun _ => ⟨(fun _ _ _ hD => by rw [hD] at hK; cases hK),
+               (fun _ _ _ hD => by rw [hD] at hK; cases hK),
+               (fun _ _ _ hD => by rw [hD] at hK; cases hK)⟩)
+  have hIfEq : ((s.pcIdx = 98 ∨ s.pcIdx = 252) ∧ s.pcIdx ≠ wIdx) ↔ (s.pcIdx = 98 ∧ wIdx ≠ 98) := by
+    constructor
+    · rintro ⟨h1 | h1, h2⟩
+      · exact ⟨h1, fun e => h2 (h1.trans e.symm)⟩
+      · omega
+    · rintro ⟨h1, h2⟩
+      exact ⟨.inl h1, fun e => h2 (e.symm.trans h1)⟩
+  refine ⟨hm', hStep.1, hStep.2.1, ?_⟩
+  rw [hStep.2.2]
+  by_cases hc : (s.pcIdx = 98 ∨ s.pcIdx = 252) ∧ s.pcIdx ≠ wIdx
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true hc), ite_eq_left_of_eq_true _ _ (eq_true (hIfEq.mp hc))]
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false hc), ite_eq_right_of_eq_false _ _ (eq_false (mt hIfEq.mpr hc))]
+
+private theorem boot62Step_flushed_of_ne98 {s s' : Boot62Sym} (h98 : s.pcIdx ≠ 98)
+    (hs : boot62Step s = some s') : s'.flushed = s.flushed := by
+  have hSetFl : ∀ s0 rd v s1, boot62SetReg s0 rd v = some s1 → s1.flushed = s0.flushed := by
+    intro s0 rd v s1 h; unfold boot62SetReg at h
+    repeat (split at h <;> first | (cases h; rfl) | skip)
+    cases h
+  have hCsrFl : ∀ s0 csr v s1, boot62WriteCsr s0 csr v = some s1 → s1.flushed = s0.flushed := by
+    intro s0 csr v s1; unfold boot62WriteCsr; dsimp only
+    cases (csr == CSR_MSTATUS) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_MTVEC) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_MSCRATCH) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_SATP) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPCFG0) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR0) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR1) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR2) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR3) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR4) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR5) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR6) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (csr == CSR_PMPADDR7) with | true => simp only [↓reduceIte]; intro h; cases h; rfl | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]; intro h; cases h
+  unfold boot62Step at hs
+  split at hs
+  · cases hs
+  · dsimp only at hs
+    cases hD : decodeStage3 (rrRomWord s.pcIdx) with
+    | sfenceVma rs1 rs2 =>
+      rw [hD] at hs; dsimp only at hs
+      split at hs
+      · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact absurd hc.2 h98
+      · cases hs
+    | base b =>
+      rw [hD] at hs
+      cases b with
+      | lui rd imm20 =>
+        dsimp only at hs
+        cases h1 : boot62SetReg s rd (BitVec.signExtend 64 (imm20 ++ 0#12)) with
+        | none => rw [h1] at hs; cases hs
+        | some s0 => rw [h1] at hs; cases hs; exact hSetFl s rd _ s0 h1
+      | auipc rd imm20 =>
+        dsimp only at hs
+        cases h1 : boot62SetReg s rd (rrPcOf s.pcIdx + BitVec.signExtend 64 (imm20 ++ 0#12)) with
+        | none => rw [h1] at hs; cases hs
+        | some s0 => rw [h1] at hs; cases hs; exact hSetFl s rd _ s0 h1
+      | addi rd rs1 imm12 =>
+        dsimp only at hs
+        cases h1 : boot62GetReg s rs1 with
+        | none => rw [h1] at hs; cases hs
+        | some v1 =>
+          rw [h1] at hs; dsimp only [Option.bind] at hs
+          cases h2 : boot62SetReg s rd (v1 + BitVec.signExtend 64 imm12) with
+          | none => rw [h2] at hs; cases hs
+          | some s0 => rw [h2] at hs; cases hs; exact hSetFl s rd _ s0 h2
+      | ori rd rs1 imm12 =>
+        dsimp only at hs
+        cases h1 : boot62GetReg s rs1 with
+        | none => rw [h1] at hs; cases hs
+        | some v1 =>
+          rw [h1] at hs; dsimp only [Option.bind] at hs
+          cases h2 : boot62SetReg s rd (v1 ||| BitVec.signExtend 64 imm12) with
+          | none => rw [h2] at hs; cases hs
+          | some s0 => rw [h2] at hs; cases hs; exact hSetFl s rd _ s0 h2
+      | slli rd rs1 shamt =>
+        dsimp only at hs
+        cases h1 : boot62GetReg s rs1 with
+        | none => rw [h1] at hs; cases hs
+        | some v1 =>
+          rw [h1] at hs; dsimp only [Option.bind] at hs
+          cases h2 : boot62SetReg s rd (v1 <<< shamt.toNat) with
+          | none => rw [h2] at hs; cases hs
+          | some s0 => rw [h2] at hs; cases hs; exact hSetFl s rd _ s0 h2
+      | or rd rs1 rs2 =>
+        dsimp only at hs
+        cases h1 : boot62GetReg s rs1 with
+        | none => rw [h1] at hs; cases hs
+        | some v1 =>
+          rw [h1] at hs; dsimp only [Option.bind] at hs
+          cases h2 : boot62GetReg s rs2 with
+          | none => rw [h2] at hs; cases hs
+          | some v2 =>
+            rw [h2] at hs; dsimp only [Option.bind] at hs
+            cases h3 : boot62SetReg s rd (v1 ||| v2) with
+            | none => rw [h3] at hs; cases hs
+            | some s0 => rw [h3] at hs; cases hs; exact hSetFl s rd _ s0 h3
+      | csrrw rd rs1 csr =>
+        dsimp only at hs
+        split at hs
+        · cases h1 : boot62GetReg s rs1 with
+          | none => rw [h1] at hs; cases hs
+          | some v1 =>
+            rw [h1] at hs; dsimp only [Option.bind] at hs
+            cases h2 : boot62WriteCsr s csr v1 with
+            | none => rw [h2] at hs; cases hs
+            | some s0 => rw [h2] at hs; cases hs; exact hCsrFl s csr _ s0 h2
+        · cases hs
+      | csrrc rd rs1 csr =>
+        dsimp only at hs
+        split at hs
+        · cases h1 : boot62GetReg s rs1 with
+          | none => rw [h1] at hs; cases hs
+          | some v1 => rw [h1] at hs; cases hs; rfl
+        · cases hs
+      | jal rd off =>
+        dsimp only at hs
+        split at hs
+        · cases h1 : rrTargetIdx s.pcIdx (BitVec.signExtend 64 off) with
+          | none => rw [h1] at hs; cases hs
+          | some j => rw [h1] at hs; cases hs; rfl
+        · cases hs
+      | _ => dsimp only at hs; cases hs
+    | _ => rw [hD] at hs; dsimp only at hs; cases hs
+
+private theorem boot62Run_mut_sound (cfg : TlbConfig) (n : Nat) (smps : Nat → Sample)
+    {wIdx : Nat} (hw : wIdx = 98 ∨ wIdx = 252) {s s' : Boot62Sym} {mOk mMut : ClintState} {mtMut : ClintTlbState}
+    (hm : s.Matches mOk) (hr : boot62Run n s = some s')
+    (hEqM : ClintEqModWord wIdx mMut mOk) (hEqT : ClintArchEqModWalks mtMut.clint mMut)
+    (hFl : wIdx = 252 → s.flushed = true → mtMut.tlb = []) :
+    s'.Matches (runClint n smps mOk) ∧
+    ClintEqModWord wIdx (runClint n smps mMut) (runClint n smps mOk) ∧
+    ClintArchEqModWalks (runClintTlb cfg n smps mtMut).clint (runClint n smps mMut) ∧
+    (wIdx = 98 → (runClintTlb cfg n smps mtMut).tlb = mtMut.tlb) ∧
+    (wIdx = 252 → s'.flushed = true → (runClintTlb cfg n smps mtMut).tlb = []) := by
+  induction n generalizing smps s mOk mMut mtMut with
+  | zero =>
+    unfold boot62Run at hr; cases hr
+    exact ⟨hm, hEqM, hEqT, fun _ => rfl, hFl⟩
+  | succ n ih =>
+    unfold boot62Run at hr
+    cases hs1 : boot62Step s with
+    | none => rw [hs1] at hr; cases hr
+    | some s1 =>
+      rw [hs1] at hr
+      obtain ⟨hm1, hM1, hT1, hTlb1⟩ := boot62Step_mut_sound cfg (smps 0) hw hm hs1 hEqM hEqT
+      have hFl1 : wIdx = 252 → s1.flushed = true → (stepClintTlb cfg (smps 0) mtMut).tlb = [] := by
+        intro h252 hf1
+        rw [hTlb1]
+        by_cases h98 : s.pcIdx = 98
+        · simp [h98, h252]
+        · have hFlEq : s1.flushed = s.flushed := boot62Step_flushed_of_ne98 h98 hs1
+          simp only [h98, false_and, ↓reduceIte]
+          exact hFl h252 (hFlEq ▸ hf1)
+      have hKeep98 : wIdx = 98 → (stepClintTlb cfg (smps 0) mtMut).tlb = mtMut.tlb := by
+        intro h98; rw [hTlb1]; simp [h98]
+      obtain ⟨hmn, hMn, hTn, h98n, h252n⟩ := ih (fun k => smps (k + 1)) hm1 hr hM1 hT1 hFl1
+      exact ⟨hmn, hMn, hTn, fun h98 => (h98n h98).trans (hKeep98 h98), h252n⟩
+
+/-- **Reset-to-User Mutant Boot Simulation (`rr_boot_mut_sim`):**
+    for `wIdx ∈ {98, 252}` and any `MemEqModWord wIdx memMut memOk` (`RRRomLoaded memOk`),
+    after `RR_BOOT_STEPS = 9546`:
+    1. `afterClint RR_BOOT_STEPS memMut` matches `afterClint RR_BOOT_STEPS memOk` modulo ROM word `wIdx`;
+    2. `afterClintTlb cfg RR_BOOT_STEPS memMut _ _ initTlb` matches `afterClint RR_BOOT_STEPS memMut`;
+    3. if `wIdx = 98` (boot `sfence.vma` replaced by `nop`), `tlb` stays `initTlb` (UNFLUSHED!);
+    4. if `wIdx = 252` (switch `sfence.vma` replaced by `nop`), boot's `sfence.vma` at word `98` still flushes `tlb` to `[]`! -/
+private theorem rr_boot_mut_sim (cfg : TlbConfig) {wIdx : Nat} (hw : wIdx = 98 ∨ wIdx = 252)
+    {memMut memOk : BitVec 64 → BitVec 8} (hMemEq : MemEqModWord wIdx memMut memOk)
+    (hRomOk : RRRomLoaded memOk) (r0 : BitVec 5 → BitVec 64) (smps : Nat → Sample)
+    (initTlb : List HwTlbEntry) :
+    ClintEqModWord wIdx (afterClint RR_BOOT_STEPS memMut r0 smps) (afterClint RR_BOOT_STEPS memOk r0 smps) ∧
+    ClintArchEqModWalks (afterClintTlb cfg RR_BOOT_STEPS memMut r0 smps initTlb).clint
+      (afterClint RR_BOOT_STEPS memMut r0 smps) ∧
+    (wIdx = 98 → (afterClintTlb cfg RR_BOOT_STEPS memMut r0 smps initTlb).tlb = initTlb) ∧
+    (wIdx = 252 → (afterClintTlb cfg RR_BOOT_STEPS memMut r0 smps initTlb).tlb = []) := by
+  have hb := rr_boot_runs memOk hRomOk r0 smps
+  dsimp only at hb
+  have hPrivBootEnd : (afterClint RR_BOOT_STEPS memOk r0 smps).irq.base.privMode = PRIV_U := by unfold afterClint; exact hb.1
+  have hSatpBootEnd : (afterClint RR_BOOT_STEPS memOk r0 smps).irq.base.satp = SATP_DOMA := by unfold afterClint; exact hb.2.2.2.2.2.2.2.2.2.2.2.1
+  have hTrBootEnd : (afterClint RR_BOOT_STEPS memOk r0 smps).irq.base.trapped = false := by unfold afterClint; exact hb.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have hModeBoot : ∀ k, k < RR_BOOT_STEPS → (afterClint k memOk r0 smps).irq.base.privMode = PRIV_M ∧ (afterClint k memOk r0 smps).irq.base.halted = false := by
+    unfold afterClint; exact hb.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have hMemBoot : ∀ k, k ≤ RR_BOOT_STEPS → ∀ a, inRRBootWritable a = false → (afterClint k memOk r0 smps).irq.base.mem a = memOk a := by
+    unfold afterClint; exact hb.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have hTrFalse : ∀ k, k ≤ RR_BOOT_STEPS → (afterClint k memOk r0 smps).irq.base.trapped = false := by
+    intro k hk
+    cases hT : (afterClint k memOk r0 smps).irq.base.trapped
+    · rfl
+    · have hMono := runClint_trapped_mono (RR_BOOT_STEPS - k) (fun j => smps (k + j)) (afterClint k memOk r0 smps) hT
+      have hAdd : runClint (RR_BOOT_STEPS - k) (fun j => smps (k + j)) (afterClint k memOk r0 smps) = afterClint RR_BOOT_STEPS memOk r0 smps := by
+        unfold afterClint; rw [← runClint_add, Nat.add_sub_of_le hk]
+      rw [hAdd, hTrBootEnd] at hMono; cases hMono
+  have hRomAt : ∀ k, k ≤ RR_BOOT_STEPS → RRRomLoaded (afterClint k memOk r0 smps).irq.base.mem := by
+    intro k hk i hi
+    apply (readU32_congr_rr (n := memOk) fun b hbLt => ?_).trans (hRomOk i hi)
+    apply hMemBoot k hk
+    have hLt : (rrPcOf i + BitVec.ofNat 64 b).toNat < 0x80001000 := by
+      unfold rrPcOf; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    cases hB : inRRBootWritable (rrPcOf i + BitVec.ofNat 64 b)
+    · rfl
+    · generalize hx : rrPcOf i + BitVec.ofNat 64 b = x at hLt hB
+      unfold inRRBootWritable inPtPages PhysProofOS.PreemptStrict.inVaultFixed inMailbox inSchedMeta inCtxAll at hB
+      simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq,
+        BitVec.le_def, BitVec.lt_def, BitVec.toNat_ofNat,
+        STAGE3_VAULT_CANARY_ADDR, STAGE3_VAULT_K1_ADDR, STAGE3_VAULT_K2_ADDR] at hB
+      rcases hB with (((⟨h1, _⟩ | ((h1 | ⟨h1, _⟩) | ⟨h1, _⟩)) | ⟨h1, _⟩) | ⟨h1, _⟩) | ⟨h1, _⟩
+      · omega
+      · have := congrArg BitVec.toNat h1; simp only [BitVec.toNat_ofNat] at this; omega
+      · omega
+      · omega
+      · omega
+      · omega
+      · omega
+  let Pre62M (k : Nat) : Prop :=
+    let mOk := afterClint k memOk r0 smps
+    let mMut := afterClint k memMut r0 smps
+    let mtMut := afterClintTlb cfg k memMut r0 smps initTlb
+    mOk.irq.base.privMode = PRIV_M ∧ mOk.irq.base.halted = false ∧
+    mOk.irq.base.mstatus = 0x0000000A00001800#64 ∧ mOk.irq.base.mtvec = 0#64 ∧
+    mOk.irq.base.pmpcfg0 = 0#64 ∧ mOk.irq.base.satp = 0#64 ∧
+    (mOk.irq.base.pmpaddr0 = 0#64 ∧ mOk.irq.base.pmpaddr1 = 0#64 ∧
+     mOk.irq.base.pmpaddr2 = 0#64 ∧ mOk.irq.base.pmpaddr3 = 0#64 ∧
+     mOk.irq.base.pmpaddr4 = 0#64 ∧ mOk.irq.base.pmpaddr5 = 0#64 ∧
+     mOk.irq.base.pmpaddr6 = 0#64 ∧ mOk.irq.base.pmpaddr7 = 0#64) ∧
+    ClintEqModWord wIdx mMut mOk ∧ ClintArchEqModWalks mtMut.clint mMut ∧ mtMut.tlb = initTlb ∧
+    ∃ idx, idx ≤ 62 ∧ mOk.irq.base.pc = rrPcOf idx ∧ Pre62AddrInv idx mOk
+  have hPre0 : Pre62M 0 := by
+    dsimp only [Pre62M]
+    refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+      ⟨hMemEq, rfl⟩, rfl, rfl, 0, by decide, rfl,
+      ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+       (fun h => by omega), (fun v hv => by unfold pre62T0Val at hv; cases hv),
+       (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩⟩
+  have hPreStep : ∀ k, k ≤ RR_BOOT_STEPS →
+      (∀ j, j ≤ k → Pre62M j ∧ (j < k → (afterClint j memOk r0 smps).irq.base.pc ≠ rrPcOf 62)) ∨
+      ∃ k62, k62 ≤ k ∧ (afterClint k62 memOk r0 smps).irq.base.pc = rrPcOf 62 ∧ Pre62M k62 := by
+    intro k hk
+    induction k with
+    | zero => left; intro j hj; cases Nat.eq_zero_of_le_zero hj; exact ⟨hPre0, fun h => by omega⟩
+    | succ k ih =>
+      rcases ih (by omega) with hAll | ⟨k62, hk62, hpc62, hp62⟩
+      · have hPk := (hAll k (Nat.le_refl _)).1
+        have ⟨hPriv, hHalt, hMs, hMv, hCfg, hSatp, ⟨hA0, hA1, hA2, hA3, hA4, hA5, hA6, hA7⟩,
+          hEqM, hEqT, hTlbK, idx, hIdxLe, hPcK, hAddrK⟩ := hPk
+        by_cases hIs62 : idx = 62
+        · right; exact ⟨k, by omega, by rw [hPcK, hIs62], hPk⟩
+        · have hIdxLt : idx < 62 := by omega
+          have hNextOk : afterClint (k + 1) memOk r0 smps = stepClint (smps k) (afterClint k memOk r0 smps) := by
+            unfold afterClint; rw [runClint_add]; rfl
+          have hNextMut : afterClint (k + 1) memMut r0 smps = stepClint (smps k) (afterClint k memMut r0 smps) := by
+            unfold afterClint; rw [runClint_add]; rfl
+          have hNextTlb : afterClintTlb cfg (k + 1) memMut r0 smps initTlb = stepClintTlb cfg (smps k) (afterClintTlb cfg k memMut r0 smps initTlb) := by
+            rw [afterClintTlb_add]; rfl
+          have hNotTr : (stepClint (smps k) (afterClint k memOk r0 smps)).irq.base.trapped = false := by
+            rw [← hNextOk]; exact hTrFalse (k + 1) hk
+          have hSt := rrPre62_step (smps k) (afterClint k memOk r0 smps) idx hIdxLt hPriv hHalt hMs hMv hCfg hSatp hA0 hA1 hA2 hA3 hA4 hA5 hA6 hA7
+            (hRomAt k (by omega)) hPcK hNotTr
+          have hAddrSt := rrPre62_addr_step (smps k) hIdxLt hPriv hHalt hMs hMv hCfg (hRomAt k (by omega)) hPcK hNotTr hAddrK
+          have hMprv : (afterClint k memOk r0 smps).irq.base.mstatus.getLsbD 17 = false := by rw [hMs]; decide
+          have hMie : (afterClint k memOk r0 smps).irq.base.mstatus.getLsbD 3 = false := by rw [hMs]; decide
+          have hMutSt := rr_mmode_step_eqModWord cfg (smps k) hw (by omega) hEqM hEqT hPriv hMprv hMie hHalt
+            (hRomAt k (by omega)) hPcK (.inl hCfg)
+            (fun _ => ⟨fun rd rs1 imm hD => absurd hD (hAddrSt.1 rd rs1 imm),
+                       fun rs1 rs2 imm hD => .inr (hAddrSt.2.1 rs1 rs2 imm hD),
+                       fun rs1 rs2 imm hD => .inr (hAddrSt.2.2.1 rs1 rs2 imm hD)⟩)
+          have hTlbNext : (stepClintTlb cfg (smps k) (afterClintTlb cfg k memMut r0 smps initTlb)).tlb = initTlb := by
+            rw [hMutSt.2.2]
+            have hNc : ¬((idx = 98 ∨ idx = 252) ∧ idx ≠ wIdx) := by omega
+            simp only [hNc, ↓reduceIte]; exact hTlbK
+          have hNe62 : (afterClint k memOk r0 smps).irq.base.pc ≠ rrPcOf 62 := fun e => by
+            rw [hPcK] at e; have hN := congrArg BitVec.toNat e
+            unfold rrPcOf at hN; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hN; omega
+          obtain ⟨idx', hIdx'Le, hPc'⟩ := hSt.2.2.2.2.2.2.2
+          left; intro j hj
+          by_cases hje : j = k + 1
+          · subst hje
+            exact ⟨⟨by rw [hNextOk]; exact hSt.1, by rw [hNextOk]; exact hSt.2.1,
+              by rw [hNextOk]; exact hSt.2.2.1, by rw [hNextOk]; exact hSt.2.2.2.1,
+              by rw [hNextOk]; exact hSt.2.2.2.2.1, by rw [hNextOk]; exact hSt.2.2.2.2.2.1,
+              by rw [hNextOk]; exact hSt.2.2.2.2.2.2.1,
+              by rw [hNextMut, hNextOk]; exact hMutSt.1,
+              by rw [hNextTlb, hNextMut]; exact hMutSt.2.1,
+              by rw [hNextTlb]; exact hTlbNext,
+              idx', hIdx'Le, by rw [hNextOk]; exact hPc',
+              by rw [hNextOk]; exact hAddrSt.2.2.2 idx' hIdx'Le hPc'⟩, fun h => by omega⟩
+          · refine ⟨(hAll j (by omega)).1, fun _ => ?_⟩
+            by_cases hjk : j = k
+            · subst hjk; exact hNe62
+            · exact (hAll j (by omega)).2 (by omega)
+      · right; exact ⟨k62, by omega, hpc62, hp62⟩
+  obtain ⟨k62, hk62Le, hPc62, ⟨hPriv62, hHalt62, hMs62, hMv62, hCfg62, hSatp62,
+      ⟨hA0, hA1, hA2, hA3, hA4, hA5, hA6, hA7⟩, hEqM62, hEqT62, hTlb62, _⟩⟩ :
+      ∃ k62, k62 ≤ RR_BOOT_STEPS ∧ (afterClint k62 memOk r0 smps).irq.base.pc = rrPcOf 62 ∧ Pre62M k62 := by
+    rcases hPreStep RR_BOOT_STEPS (Nat.le_refl _) with hAll | hEx
+    · have hSatpEnd := (hAll RR_BOOT_STEPS (Nat.le_refl _)).1.2.2.2.2.2.1
+      rw [hSatpBootEnd] at hSatpEnd; exact absurd hSatpEnd (by decide)
+    · exact hEx
+  -- Stage 2: 40 steps `62..101 -> 253`
+  have hm62 : boot62Init.Matches (afterClint k62 memOk r0 smps) :=
+    ⟨hPriv62, hHalt62, hRomAt k62 hk62Le, hPc62,
+     (fun h => by cases h), (fun h => by cases h), (fun h => by cases h),
+     hMs62, hMv62, hSatp62, hCfg62, hA0, hA1, hA2, hA3, hA4, hA5, hA6, hA7⟩
+  obtain ⟨hm253, hEqM253, hEqT253, hTlb253_98, hTlb253_252⟩ :=
+    boot62Run_mut_sound cfg 40 (fun j => smps (k62 + j)) hw hm62 boot62Run_40 hEqM62 hEqT62 (fun _ h => by cases h)
+  have hk253Le : k62 + 40 ≤ RR_BOOT_STEPS := by
+    apply Classical.byContradiction; intro hGt
+    have hSub : RR_BOOT_STEPS - k62 < 40 := by omega
+    have hSplit : boot62Run 40 boot62Init = (boot62Run (RR_BOOT_STEPS - k62) boot62Init).bind (boot62Run (40 - (RR_BOOT_STEPS - k62))) := by
+      have hAdd : ∀ a b s, boot62Run (a + b) s = (boot62Run a s).bind (boot62Run b) := by
+        intro a; induction a with
+        | zero => intro b s; simp only [Nat.zero_add]; rfl
+        | succ a ih => intro b s; rw [Nat.succ_add]; unfold boot62Run; cases boot62Step s with | none => rfl | some s1 => exact ih b s1
+      rw [← hAdd (RR_BOOT_STEPS - k62) (40 - (RR_BOOT_STEPS - k62)), Nat.add_sub_of_le (by omega)]
+    have h40 := boot62Run_40; rw [hSplit] at h40
+    cases hr : boot62Run (RR_BOOT_STEPS - k62) boot62Init with
+    | none => rw [hr] at h40; cases h40
+    | some s =>
+      have hms := (boot62Run_sound cfg (RR_BOOT_STEPS - k62) (fun j => smps (k62 + j))
+        (mt := mkClintTlbState (afterClint k62 memOk r0 smps) []) hm62 hr (clintArchEq_refl _) (fun h => by cases h)).1
+      have hAdd : runClint (RR_BOOT_STEPS - k62) (fun j => smps (k62 + j)) (afterClint k62 memOk r0 smps) =
+          afterClint RR_BOOT_STEPS memOk r0 smps := by unfold afterClint; rw [← runClint_add, Nat.add_sub_of_le hk62Le]
+      have hP := hms.1; rw [hAdd, hPrivBootEnd] at hP; cases hP
+  -- Stage 3: boot tail `253..294` via `rr_handler_mut_refines`
+  have hMOk253 : runClint 40 (fun j => smps (k62 + j)) (afterClint k62 memOk r0 smps) = afterClint (k62 + 40) memOk r0 smps := by
+    unfold afterClint; rw [← runClint_add]
+  have hMMut253 : runClint 40 (fun j => smps (k62 + j)) (afterClint k62 memMut r0 smps) = afterClint (k62 + 40) memMut r0 smps := by
+    unfold afterClint; rw [← runClint_add]
+  have hTMut253 : runClintTlb cfg 40 (fun j => smps (k62 + j)) (afterClintTlb cfg k62 memMut r0 smps initTlb) =
+      afterClintTlb cfg (k62 + 40) memMut r0 smps initTlb := by rw [← afterClintTlb_add]
+  rw [hMOk253] at hm253 hEqM253; rw [hMMut253] at hEqM253 hEqT253; rw [hTMut253] at hEqT253 hTlb253_98 hTlb253_252
+  rcases hm253 with ⟨hPriv253, hHalt253, hRom253, hPc253, _, _, hT6_253, hMs253, _, hSatp253, hCfg253,
+    hA0', hA1', hA2', hA3', hA4', hA5', hA6', hA7'⟩
+  have hInv253 : RRHandlerInv cfg SATP_DOMA [] 253 (afterClint (k62 + 40) memOk r0 smps)
+      (mkClintTlbState (afterClint (k62 + 40) memOk r0 smps) []) :=
+    { idxLo := by decide, idxHi := by decide, priv := hPriv253, halted := hHalt253, mstatus := hMs253,
+      pmp := ⟨hCfg253, hA0', hA1', hA2', hA3', hA4', hA5', hA6', hA7'⟩, rom := hRom253, pc := hPc253,
+      regs := ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega),
+        (fun h => by rcases h with ⟨_, _⟩ | ⟨_, _⟩ <;> first | exact .inl (hT6_253 rfl) | omega),
+        (fun h => by omega), (fun h => by rcases h with ⟨_, _⟩ | ⟨_, _⟩ <;> omega),
+        (fun h => by omega), (fun h => by omega), (fun h => by omega), (fun h => by omega),
+        (fun h => by rcases h with ⟨_, _⟩ | ⟨_, _⟩ <;> omega), (fun h => by omega), (fun h => by omega),
+        (fun h => by omega), (fun h => by omega), (fun h => by omega)⟩,
+      archEq := rfl, tlbOk := .inl (.inl rfl) }
+  obtain ⟨hEndM, hEndT, hEndTlb⟩ := rr_handler_mut_refines cfg (RR_BOOT_STEPS - (k62 + 40)) (fun j => smps (k62 + 40 + j)) hw
+    hInv253 (fun _ => ⟨by decide, by decide⟩)
+    (fun j hj => by
+      have hA : runClint j (fun i => smps (k62 + 40 + i)) (afterClint (k62 + 40) memOk r0 smps) = afterClint (k62 + 40 + j) memOk r0 smps := by
+        unfold afterClint; rw [← runClint_add]
+      rw [hA]; exact hModeBoot (k62 + 40 + j) (by omega))
+    hEqM253 hEqT253
+  have hEndOk : runClint (RR_BOOT_STEPS - (k62 + 40)) (fun j => smps (k62 + 40 + j)) (afterClint (k62 + 40) memOk r0 smps) =
+      afterClint RR_BOOT_STEPS memOk r0 smps := by unfold afterClint; rw [← runClint_add, Nat.add_sub_of_le hk253Le]
+  have hEndMut : runClint (RR_BOOT_STEPS - (k62 + 40)) (fun j => smps (k62 + 40 + j)) (afterClint (k62 + 40) memMut r0 smps) =
+      afterClint RR_BOOT_STEPS memMut r0 smps := by unfold afterClint; rw [← runClint_add, Nat.add_sub_of_le hk253Le]
+  have hEndTlbEq : runClintTlb cfg (RR_BOOT_STEPS - (k62 + 40)) (fun j => smps (k62 + 40 + j)) (afterClintTlb cfg (k62 + 40) memMut r0 smps initTlb) =
+      afterClintTlb cfg RR_BOOT_STEPS memMut r0 smps initTlb := by rw [← afterClintTlb_add, Nat.add_sub_of_le hk253Le]
+  rw [hEndOk, hEndMut] at hEndM; rw [hEndTlbEq, hEndMut] at hEndT; rw [hEndTlbEq] at hEndTlb
+  exact ⟨hEndM, hEndT, fun h98 => hEndTlb.trans ((hTlb253_98 h98).trans hTlb62),
+    fun h252 => hEndTlb.trans (hTlb253_252 h252 rfl)⟩
+
+private theorem rrRefUser_walk_pmp_neg :
+    sv39WalkStage3 (rrRefUser .A) 0x2000#64 .exec = .ok PTE_DOMA_CODE DOMA_CODE_BASE 0 ∧
+    pmpGate (rrRefUser .A) 0x2000#64 DOMA_CODE_BASE 4 .exec = .ok DOMA_CODE_BASE ∧
+    pmpGate (rrRefUser .A) 0x2004#64 (DOMA_CODE_BASE + 4#64) 4 .exec = .ok (DOMA_CODE_BASE + 4#64) ∧
+    pmpGate (rrRefUser .A) 0x2008#64 (DOMA_CODE_BASE + 8#64) 4 .exec = .ok (DOMA_CODE_BASE + 8#64) ∧
+    pmpGate (rrRefUser .A) 0x200C#64 (DOMA_CODE_BASE + 12#64) 4 .exec = .ok (DOMA_CODE_BASE + 12#64) ∧
+    sv39WalkStage3 (rrRefUser .A) 0x3000#64 .read = .ok PTE_DOMA_DATA DOMA_DATA_BASE 0 ∧
+    pmpGate (rrRefUser .A) 0x3000#64 DOMA_DATA_BASE 8 .read = .ok DOMA_DATA_BASE ∧
+    pmpGate (rrRefUser .A) 0x3000#64 DOMB_DATA_BASE 8 .read = .ok DOMB_DATA_BASE ∧
+    sv39WalkStage3 (rrRefUser .B) 0x4000#64 .exec = .ok PTE_DOMB_CODE DOMB_CODE_BASE 0 ∧
+    pmpGate (rrRefUser .B) 0x4000#64 DOMB_CODE_BASE 4 .exec = .ok DOMB_CODE_BASE ∧
+    pmpGate (rrRefUser .B) 0x4004#64 (DOMB_CODE_BASE + 4#64) 4 .exec = .ok (DOMB_CODE_BASE + 4#64) ∧
+    sv39WalkStage3 (rrRefUser .B) 0x3000#64 .read = .pageFault ∧
+    pmpGate (rrRefUser .B) 0x3000#64 DOMA_DATA_BASE 8 .read = .ok DOMA_DATA_BASE := by
+  decide +kernel
+
 /-- Domain A probe payload for Negative Control 1: loads `VA 0x3000` (populating the TLB with
     Domain A's private page `PA 0x8000_3000`) and exits via `SYS_EXIT = 5` without sending IPC. -/
 def negSwitchDomA : List (BitVec 32) :=
@@ -4760,6 +6809,2953 @@ def negSwitchDomB : List (BitVec 32) :=
 def negBootDomA : List (BitVec 32) :=
   [ encLui 5#5  3#20
   , encLd  11#5 5#5 0#12 ]
+
+private theorem rr_writeU64_disj {m : BitVec 64 → BitVec 8} {x a : BitVec 64}
+    (h : a.toNat < x.toNat ∨ x.toNat + 8 ≤ a.toNat) (hW : x.toNat + 8 < 2 ^ 64) (v : BitVec 64) :
+    writeU64 m x v a = m a := by
+  have hNe : ∀ j, j < 8 → a ≠ x + BitVec.ofNat 64 j := fun j hj e => by
+    subst e; rw [BitVec.toNat_add, BitVec.toNat_ofNat] at h; omega
+  have h0 := hNe 0 (by decide); rw [BitVec.add_zero] at h0
+  unfold writeU64 writeByte
+  simp only [beq_iff_eq, h0, hNe 1 (by decide), hNe 2 (by decide), hNe 3 (by decide),
+    hNe 4 (by decide), hNe 5 (by decide), hNe 6 (by decide), hNe 7 (by decide), ↓reduceIte]
+
+private theorem rr_negBoot_step0_lui (cfg : TlbConfig) (smp : Sample) (mt0 : ClintTlbState)
+    (hPriv0 : mt0.clint.irq.base.privMode = PRIV_U) (hHalt0 : mt0.clint.irq.base.halted = false)
+    (hPc0 : mt0.clint.irq.base.pc = 0x2000#64) (hSatp0 : mt0.clint.irq.base.satp = SATP_DOMA)
+    (hMs0 : mt0.clint.irq.base.mstatus = 0x0000000A00000080#64) (hPmp0 : stage3PmpActive mt0.clint.irq.base)
+    (hPt0 : ∀ a, inPtPages a = true → mt0.clint.irq.base.mem a = cleanPtMem a)
+    (hMie0 : mt0.clint.irq.mie = 128#64) (hSoft0 : mt0.clint.irq.soft = 0#64)
+    (hMsip0 : mt0.clint.msip = 0#1) (hOff0 : mt0.clint.offset = 0#64)
+    (hUlt0 : BitVec.ult smp.tick mt0.clint.mtimecmp = true)
+    (hW0 : readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE = encLui 5#5 3#20)
+    (hFind0 : mt0.tlb.find? (hwTlbMatches cfg (satpAsid SATP_DOMA) 0x2000#64) = none) :
+    let eA0 : HwTlbEntry := { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x2000#64, level := 0, pte := PTE_DOMA_CODE }
+    let mt1 := stepClintTlb cfg smp mt0
+    mt1.clint.irq.base.privMode = PRIV_U ∧ mt1.clint.irq.base.halted = false ∧
+    mt1.clint.irq.base.pc = 0x2004#64 ∧ mt1.clint.irq.base.satp = SATP_DOMA ∧
+    mt1.clint.irq.base.mstatus = 0x0000000A00000080#64 ∧ stage3PmpActive mt1.clint.irq.base ∧
+    mt1.clint.irq.base.mem = mt0.clint.irq.base.mem ∧ mt1.clint.irq.base.regs 5#5 = 0x3000#64 ∧
+    mt1.clint.irq.mie = 128#64 ∧ mt1.clint.irq.soft = 0#64 ∧
+    mt1.clint.msip = 0#1 ∧ mt1.clint.offset = 0#64 ∧ mt1.clint.mtimecmp = mt0.clint.mtimecmp ∧
+    mt1.tlb = eA0 :: mt0.tlb ∧ mt1.tlbHits = mt0.tlbHits := by
+  dsimp only
+  have hTaken0 : mt0.clint.irq.taken (mt0.clint.lines smp) = none := rr_umode_taken_none_tlb hMie0 hSoft0 hMsip0 hOff0 hUlt0
+  have hStarts0 : mt0.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt0, hTaken0]; rfl
+  let eA0 : HwTlbEntry := { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x2000#64, level := 0, pte := PTE_DOMA_CODE }
+  let m0 : Stage3TlbState := { base := { mt0.clint.irq.base with mcycle := mt0.clint.irq.base.mcycle + 1 }, tlb := mt0.tlb, tlbHits := mt0.tlbHits }
+  have hTr0 : translateStage3Tlb cfg m0 mt0.clint.irq.base.pc 4 .exec =
+      (.ok DOMA_CODE_BASE, { m0 with base := { m0.base with mmuWalks := m0.base.mmuWalks + 1 }, tlb := eA0 :: mt0.tlb }) := by
+    rw [hPc0]; unfold translateStage3Tlb
+    have hP0 : (m0.base.privMode == PRIV_M || satpMode m0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt0.clint.irq.base.privMode == PRIV_M || satpMode mt0.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv0, hSatp0]; decide
+    have hSv0 : (satpMode m0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt0.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp0]; decide
+    have hWalk0 : sv39WalkStage3 m0.base 0x2000#64 .exec = .ok PTE_DOMA_CODE DOMA_CODE_BASE 0 := by
+      rw [sv39WalkStage3_eq_ref (d := .A) (st := m0.base) hPriv0 hSatp0 hMs0 hPmp0 hPt0 (by decide) (by decide) (by decide)]
+      exact rrRefUser_walk_pmp_neg.1
+    have hPmp0Ok : pmpGate m0.base 0x2000#64 DOMA_CODE_BASE 4 .exec = .ok DOMA_CODE_BASE := by
+      rw [pmpGate_eq_ref (d := .A) (st := m0.base) hPriv0 hSatp0 hPmp0]; exact rrRefUser_walk_pmp_neg.2.1
+    rw [hP0, hSv0, show (!isCanonicalSv39 0x2000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hSatp0' : m0.base.satp = SATP_DOMA := hSatp0
+    rw [hSatp0', hFind0]; dsimp only; rw [hWalk0]; dsimp only; rw [hPmp0Ok]
+  have hDec0 : decodeStage3 (encLui 5#5 3#20) = .base (.lui 5#5 3#20) := by decide
+  have hCa0 : clintAccessTlb cfg mt0 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb cfg m0 mt0.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr0]; dsimp only; rw [show (!inDramRange DOMA_CODE_BASE 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt0.clint.irq.base (decodeStage3 (readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE)) with | _ => _) = none
+    rw [hW0, hDec0]; rfl
+  have hMt1Eq : stepClintTlb cfg smp mt0 =
+      { clint := { mt0.clint with irq := { mt0.clint.irq with base :=
+          { writeReg3 { m0.base with mmuWalks := m0.base.mmuWalks + 1 } 5#5 0x3000#64 with pc := 0x2004#64 } } }
+      , tlb := eA0 :: mt0.tlb, tlbHits := mt0.tlbHits } := by
+    unfold stepClintTlb; rw [hStarts0, hCa0]; simp only [↓reduceIte]
+    have hIrq0 : stepIrqTlb cfg (mt0.clint.lines smp) mt0 =
+        let next := stepStage3Tlb cfg mt0.toStage3Tlb
+        { clint := { mt0.clint with irq := { mt0.clint.irq with base := next.base } }
+        , tlb := next.tlb, tlbHits := next.tlbHits } := by
+      unfold stepIrqTlb; rw [hHalt0, hTaken0]; simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [rr_umode_irqAccessTlb_none cfg mt0.toStage3Tlb hPriv0]
+    have hStep0 : stepStage3Tlb cfg mt0.toStage3Tlb =
+        { base := { writeReg3 { m0.base with mmuWalks := m0.base.mmuWalks + 1 } 5#5 0x3000#64 with pc := 0x2004#64 }
+        , tlb := eA0 :: mt0.tlb, tlbHits := mt0.tlbHits } := by
+      unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+      have hStop0 : mt0.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt0
+      rw [hStop0]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (let (fRes, mFetch) := translateStage3Tlb cfg m0 mt0.clint.irq.base.pc 4 .exec; _) = _
+      rw [hTr0]; dsimp only; rw [show (!inDramRange DOMA_CODE_BASE 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (let word := readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE; _) = _
+      rw [hW0, hDec0]; dsimp only [s3ExecBody]
+      rw [show mt0.clint.irq.base.pc + 4#64 = 0x2004#64 by rw [hPc0]; decide,
+          show BitVec.signExtend 64 ((3#20) ++ 0#12) = 0x3000#64 by decide]
+    rw [hIrq0, hStep0]
+  obtain ⟨hWpriv, hWms, _, hWsatp, hWcfg, hWa0, hWa1, hWa2, hWa3, hWa4, hWa5, hWa6, hWa7, hWhalt, hWmem⟩ :=
+    writeReg3_fields { m0.base with mmuWalks := m0.base.mmuWalks + 1 } 5#5 0x3000#64
+  rw [hMt1Eq]; dsimp only
+  refine ⟨hWpriv.trans hPriv0, hWhalt.trans hHalt0, rfl, hWsatp.trans hSatp0, hWms.trans hMs0,
+    ⟨hWcfg.trans hPmp0.1, hWa0.trans hPmp0.2.1, hWa1.trans hPmp0.2.2.1,
+     hWa2.trans hPmp0.2.2.2.1, hWa3.trans hPmp0.2.2.2.2.1, hWa4.trans hPmp0.2.2.2.2.2.1,
+     hWa5.trans hPmp0.2.2.2.2.2.2.1, hWa6.trans hPmp0.2.2.2.2.2.2.2.1, hWa7.trans hPmp0.2.2.2.2.2.2.2.2⟩,
+    hWmem, ?_, hMie0, hSoft0, hMsip0, hOff0, rfl, rfl, rfl⟩
+  unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+
+private theorem rr_negBoot_step1_ld (smp : Sample) (mt1 : ClintTlbState) (isStale : Bool) (val : BitVec 64)
+    (hPriv1 : mt1.clint.irq.base.privMode = PRIV_U) (hHalt1 : mt1.clint.irq.base.halted = false)
+    (hPc1 : mt1.clint.irq.base.pc = 0x2004#64) (hSatp1 : mt1.clint.irq.base.satp = SATP_DOMA)
+    (hMs1 : mt1.clint.irq.base.mstatus = 0x0000000A00000080#64) (hPmp1 : stage3PmpActive mt1.clint.irq.base)
+    (hPt1 : ∀ a, inPtPages a = true → mt1.clint.irq.base.mem a = cleanPtMem a)
+    (hT0_1 : mt1.clint.irq.base.regs 5#5 = 0x3000#64)
+    (hMie1 : mt1.clint.irq.mie = 128#64) (hSoft1 : mt1.clint.irq.soft = 0#64)
+    (hMsip1 : mt1.clint.msip = 0#1) (hOff1 : mt1.clint.offset = 0#64)
+    (hUlt1 : BitVec.ult smp.tick mt1.clint.mtimecmp = true)
+    (hW1 : readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12)
+    (hDA : readU64 mt1.clint.irq.base.mem DOMA_DATA_BASE = 0#64)
+    (hDB : readU64 mt1.clint.irq.base.mem DOMB_DATA_BASE = val)
+    (hTlb1 : mt1.tlb = { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x2000#64, level := 0, pte := PTE_DOMA_CODE } ::
+      (if isStale then staleAsid1DomBTlb else [])) :
+    let mt2 := stepClintTlb rrCfgAsid16 smp mt1
+    RRRunningTlb .A mt2 ∧
+    (isStale = true → mt2.tlbHits > 0 ∧ mt2.clint.irq.base.regs 11#5 = val) ∧
+    (isStale = false → mt2.clint.irq.base.regs 11#5 = 0#64) := by
+  dsimp only
+  let eA0 : HwTlbEntry := { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x2000#64, level := 0, pte := PTE_DOMA_CODE }
+  have hTaken1 : mt1.clint.irq.taken (mt1.clint.lines smp) = none :=
+    rr_umode_taken_none_tlb hMie1 hSoft1 hMsip1 hOff1 hUlt1
+  have hStarts1 : mt1.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt1, hTaken1]; rfl
+  let m1_0 : Stage3TlbState := { base := { mt1.clint.irq.base with mcycle := mt1.clint.irq.base.mcycle + 1 }, tlb := mt1.tlb, tlbHits := mt1.tlbHits }
+  have hTr1 : translateStage3Tlb rrCfgAsid16 m1_0 mt1.clint.irq.base.pc 4 .exec =
+      (.ok (DOMA_CODE_BASE + 4#64), { m1_0 with tlbHits := m1_0.tlbHits + 1 }) := by
+    rw [hPc1]; unfold translateStage3Tlb
+    have hP1 : (m1_0.base.privMode == PRIV_M || satpMode m1_0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv1, hSatp1]; decide
+    have hSv1 : (satpMode m1_0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+    have hAllow1 : (!pteAllowsHw m1_0.base.privMode m1_0.base.mstatus eA0.pte .exec) = false := by
+      change (!pteAllowsHw mt1.clint.irq.base.privMode mt1.clint.irq.base.mstatus PTE_DOMA_CODE .exec) = false
+      rw [hPriv1, hMs1]; decide
+    have hPmp1Ok : pmpGate m1_0.base 0x2004#64 (DOMA_CODE_BASE + 4#64) 4 .exec = .ok (DOMA_CODE_BASE + 4#64) := by
+      rw [pmpGate_eq_ref (d := .A) (st := m1_0.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_neg.2.2.1
+    rw [hP1, hSv1, show (!isCanonicalSv39 0x2004#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hTlb1' : m1_0.tlb = eA0 :: (if isStale then staleAsid1DomBTlb else []) := hTlb1
+    have hSatp1' : m1_0.base.satp = SATP_DOMA := hSatp1
+    rw [hTlb1', hSatp1']; dsimp only [List.find?]
+    rw [show hwTlbMatches rrCfgAsid16 (satpAsid SATP_DOMA) 0x2004#64 eA0 = true by decide]; dsimp only
+    rw [hAllow1]; simp only [Bool.false_eq_true, ↓reduceIte,
+      show leafPaOfLevel eA0.pte 0x2004#64 eA0.level = DOMA_CODE_BASE + 4#64 by decide, hPmp1Ok]
+  have hDec1 : decodeStage3 (encLd 11#5 5#5 0#12) = .base (.ld 11#5 5#5 0#12) := by decide
+  let mF1 : Stage3TlbState := { m1_0 with tlbHits := m1_0.tlbHits + 1 }
+  have hDv1 : mF1.base.dataView = mF1.base := by
+    unfold Stage3State.dataView effectivePriv
+    have hCond : (mF1.base.privMode == PRIV_M && mF1.base.mstatus.getLsbD 17) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M && _) = false; rw [hPriv1]; rfl
+    rw [hCond]; rfl
+  have hDataVa : readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := by
+    change mt1.clint.irq.base.regs 5#5 + _ = _; rw [hT0_1]; decide
+  cases isStale with
+  | true =>
+    have hTd : translateDataTlb rrCfgAsid16 mF1 0x3000#64 8 .read =
+        (.ok DOMB_DATA_BASE, { mF1 with tlbHits := mF1.tlbHits + 1 }) := by
+      unfold translateDataTlb; rw [hDv1]; dsimp only; unfold translateStage3Tlb
+      have hP : (mF1.base.privMode == PRIV_M || satpMode mF1.base.satp == SATP_MODE_BARE) = false := by
+        change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+        rw [hPriv1, hSatp1]; decide
+      have hSv : (satpMode mF1.base.satp != SATP_MODE_SV39) = false := by
+        change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+      rw [hP, hSv, show (!isCanonicalSv39 0x3000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      have hTlbF : mF1.tlb = eA0 :: staleAsid1DomBTlb := hTlb1
+      have hSatpF : mF1.base.satp = SATP_DOMA := hSatp1
+      rw [hTlbF, hSatpF]
+      have hFindS : (eA0 :: staleAsid1DomBTlb).find? (hwTlbMatches rrCfgAsid16 (satpAsid SATP_DOMA) 0x3000#64) =
+          some { asid := 1#16, vpn := vaVpn 0x3000#64, level := 0, pte := PTE_DOMB_DATA } := by decide
+      rw [hFindS]; dsimp only
+      have hAl : (!pteAllowsHw mF1.base.privMode mF1.base.mstatus PTE_DOMB_DATA .read) = false := by
+        change (!pteAllowsHw mt1.clint.irq.base.privMode mt1.clint.irq.base.mstatus PTE_DOMB_DATA .read) = false
+        rw [hPriv1, hMs1]; decide
+      have hPg : pmpGate mF1.base 0x3000#64 DOMB_DATA_BASE 8 .read = .ok DOMB_DATA_BASE := by
+        rw [pmpGate_eq_ref (d := .A) (st := mF1.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.2.1
+      rw [hAl]; simp only [Bool.false_eq_true, ↓reduceIte,
+        show leafPaOfLevel PTE_DOMB_DATA 0x3000#64 0 = DOMB_DATA_BASE by decide, hPg]
+    have hCa1 : clintAccessTlb rrCfgAsid16 mt1 = none := by
+      unfold clintAccessTlb; dsimp only
+      change (let (fRes, mFetch) := translateStage3Tlb rrCfgAsid16 m1_0 mt1.clint.irq.base.pc 4 .exec; _) = none
+      rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (match dataAccessOf mt1.clint.irq.base (decodeStage3 (readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64))) with | _ => _) = none
+      rw [hW1, hDec1]; dsimp only [dataAccessOf]
+      change (let (dRes, mData) := translateDataTlb rrCfgAsid16 mF1 (readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12) 8 .read; _) = none
+      rw [hDataVa, hTd]; dsimp only; rw [show clintAt DOMB_DATA_BASE 8 = none by decide]; rfl
+    have hStep1 : stepClintTlb rrCfgAsid16 smp mt1 =
+        { clint := { mt1.clint with irq := { mt1.clint.irq with base :=
+            { writeReg3 mF1.base 11#5 val with pc := 0x2008#64 } } }
+        , tlb := mF1.tlb, tlbHits := mF1.tlbHits + 1 } := by
+      unfold stepClintTlb; rw [hStarts1, hCa1]; simp only [↓reduceIte]
+      have hIrq1 : stepIrqTlb rrCfgAsid16 (mt1.clint.lines smp) mt1 =
+          let next := stepStage3Tlb rrCfgAsid16 mt1.toStage3Tlb
+          { clint := { mt1.clint with irq := { mt1.clint.irq with base := next.base } }
+          , tlb := next.tlb, tlbHits := next.tlbHits } := by
+        unfold stepIrqTlb; rw [hHalt1, hTaken1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [rr_umode_irqAccessTlb_none rrCfgAsid16 mt1.toStage3Tlb hPriv1]
+      have hS1 : stepStage3Tlb rrCfgAsid16 mt1.toStage3Tlb =
+          { base := { writeReg3 mF1.base 11#5 val with pc := 0x2008#64 }, tlb := mF1.tlb, tlbHits := mF1.tlbHits + 1 } := by
+        unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+        have hStop1 : mt1.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt1
+        rw [hStop1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let (fRes, mFetch) := translateStage3Tlb rrCfgAsid16 m1_0 mt1.clint.irq.base.pc 4 .exec; _) = _
+        rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let word := readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64); _) = _
+        rw [hW1, hDec1]; dsimp only; unfold doLoad3Tlb
+        have hVa1 : readReg3 mF1.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := hDataVa
+        rw [hVa1, hTd]; dsimp only; rw [show inDramRange DOMB_DATA_BASE 8 = true by decide]; simp only [↓reduceIte]
+        have hRd : readU64 mF1.base.mem DOMB_DATA_BASE = val := hDB
+        rw [hRd, show mt1.clint.irq.base.pc + 4#64 = 0x2008#64 by rw [hPc1]; decide]
+      rw [hIrq1, hS1]
+    rw [hStep1]
+    have hWf2 := writeReg3_fields mF1.base 11#5 val
+    exact ⟨⟨hWf2.1.trans hPriv1, hWf2.2.2.2.1.trans hSatp1⟩,
+      (fun _ => ⟨Nat.succ_pos _, by
+        simp only [writeReg3, show (11#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]⟩),
+      (fun h => by cases h)⟩
+  | false =>
+    let eAD : HwTlbEntry := { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x3000#64, level := 0, pte := PTE_DOMA_DATA }
+    have hTd : translateDataTlb rrCfgAsid16 mF1 0x3000#64 8 .read =
+        (.ok DOMA_DATA_BASE, { mF1 with base := { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 }, tlb := eAD :: mF1.tlb }) := by
+      unfold translateDataTlb; rw [hDv1]; dsimp only; unfold translateStage3Tlb
+      have hP : (mF1.base.privMode == PRIV_M || satpMode mF1.base.satp == SATP_MODE_BARE) = false := by
+        change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+        rw [hPriv1, hSatp1]; decide
+      have hSv : (satpMode mF1.base.satp != SATP_MODE_SV39) = false := by
+        change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+      rw [hP, hSv, show (!isCanonicalSv39 0x3000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      have hTlbF : mF1.tlb = [eA0] := hTlb1
+      have hSatpF : mF1.base.satp = SATP_DOMA := hSatp1
+      rw [hTlbF, hSatpF]
+      have hFindN : [eA0].find? (hwTlbMatches rrCfgAsid16 (satpAsid SATP_DOMA) 0x3000#64) = none := by decide
+      rw [hFindN]; dsimp only
+      have hW : sv39WalkStage3 mF1.base 0x3000#64 .read = .ok PTE_DOMA_DATA DOMA_DATA_BASE 0 := by
+        rw [sv39WalkStage3_eq_ref (d := .A) (st := mF1.base) hPriv1 hSatp1 hMs1 hPmp1 hPt1 (by decide) (by decide) (by decide)]
+        exact rrRefUser_walk_pmp_neg.2.2.2.2.2.1
+      have hPg : pmpGate mF1.base 0x3000#64 DOMA_DATA_BASE 8 .read = .ok DOMA_DATA_BASE := by
+        rw [pmpGate_eq_ref (d := .A) (st := mF1.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.1
+      rw [hW]; dsimp only; rw [hPg, ← hTlbF]
+    have hCa1 : clintAccessTlb rrCfgAsid16 mt1 = none := by
+      unfold clintAccessTlb; dsimp only
+      change (let (fRes, mFetch) := translateStage3Tlb rrCfgAsid16 m1_0 mt1.clint.irq.base.pc 4 .exec; _) = none
+      rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (match dataAccessOf mt1.clint.irq.base (decodeStage3 (readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64))) with | _ => _) = none
+      rw [hW1, hDec1]; dsimp only [dataAccessOf]
+      change (let (dRes, mData) := translateDataTlb rrCfgAsid16 mF1 (readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12) 8 .read; _) = none
+      rw [hDataVa, hTd]; dsimp only; rw [show clintAt DOMA_DATA_BASE 8 = none by decide]; rfl
+    have hStep1 : stepClintTlb rrCfgAsid16 smp mt1 =
+        { clint := { mt1.clint with irq := { mt1.clint.irq with base :=
+            { writeReg3 { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 } 11#5 0#64 with pc := 0x2008#64 } } }
+        , tlb := eAD :: mF1.tlb, tlbHits := mF1.tlbHits } := by
+      unfold stepClintTlb; rw [hStarts1, hCa1]; simp only [↓reduceIte]
+      have hIrq1 : stepIrqTlb rrCfgAsid16 (mt1.clint.lines smp) mt1 =
+          let next := stepStage3Tlb rrCfgAsid16 mt1.toStage3Tlb
+          { clint := { mt1.clint with irq := { mt1.clint.irq with base := next.base } }
+          , tlb := next.tlb, tlbHits := next.tlbHits } := by
+        unfold stepIrqTlb; rw [hHalt1, hTaken1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [rr_umode_irqAccessTlb_none rrCfgAsid16 mt1.toStage3Tlb hPriv1]
+      have hS1 : stepStage3Tlb rrCfgAsid16 mt1.toStage3Tlb =
+          { base := { writeReg3 { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 } 11#5 0#64 with pc := 0x2008#64 }
+          , tlb := eAD :: mF1.tlb, tlbHits := mF1.tlbHits } := by
+        unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+        have hStop1 : mt1.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt1
+        rw [hStop1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let (fRes, mFetch) := translateStage3Tlb rrCfgAsid16 m1_0 mt1.clint.irq.base.pc 4 .exec; _) = _
+        rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let word := readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64); _) = _
+        rw [hW1, hDec1]; dsimp only; unfold doLoad3Tlb
+        have hVa1 : readReg3 mF1.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := hDataVa
+        rw [hVa1, hTd]; dsimp only; rw [show inDramRange DOMA_DATA_BASE 8 = true by decide]; simp only [↓reduceIte]
+        have hRd : readU64 { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 }.mem DOMA_DATA_BASE = 0#64 := hDA
+        rw [hRd, show mt1.clint.irq.base.pc + 4#64 = 0x2008#64 by rw [hPc1]; decide]
+      rw [hIrq1, hS1]
+    rw [hStep1]
+    have hWf2 := writeReg3_fields { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 } 11#5 0#64
+    exact ⟨⟨hWf2.1.trans hPriv1, hWf2.2.2.2.1.trans hSatp1⟩,
+      (fun h => by cases h),
+      (fun _ => by
+        simp only [writeReg3, show (11#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true])⟩
+
+private theorem rr_loadWordListByte_none_ge {base addr : BitVec 64} {ws : List (BitVec 32)}
+    (h1 : base.toNat + 4 * ws.length ≤ addr.toNat) (h2 : base.toNat ≤ addr.toNat) :
+    loadWordListByte base ws addr = none := by
+  unfold loadWordListByte; split
+  · rfl
+  · have hsub : (addr - base).toNat = addr.toNat - base.toNat :=
+      BitVec.toNat_sub_of_le (by rw [BitVec.le_def]; exact h2)
+    dsimp only; rw [hsub, List.getElem?_eq_none (by omega)]
+
+private theorem rr_loadWordListByte_none_lt {base addr : BitVec 64} {ws : List (BitVec 32)}
+    (h : addr.toNat < base.toNat) : loadWordListByte base ws addr = none := by
+  unfold loadWordListByte
+  have hLt : addr < base := by rw [BitVec.lt_def]; exact h
+  simp only [hLt, ↓reduceIte]
+
+private theorem rr_negBoot_mem (val : BitVec 64) :
+    let baseMut := rrOverlayCustomRom bootStage3RoundRobinNoBootSfenceRom negBootDomA [] (fun _ => 0#8)
+    let memMut := writeU64 baseMut DOMB_DATA_BASE val
+    let baseOk := rrOverlayPrograms negBootDomA [] (fun _ => 0#8)
+    let memOk := writeU64 baseOk DOMB_DATA_BASE val
+    RRRomLoaded memOk ∧ MemEqModWord 98 memMut memOk ∧
+    readU32 memOk DOMA_CODE_BASE = encLui 5#5 3#20 ∧
+    readU32 memOk (DOMA_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 ∧
+    readU64 memOk DOMB_DATA_BASE = val ∧ readU64 memOk DOMA_DATA_BASE = 0#64 := by
+  dsimp only
+  let baseMut := rrOverlayCustomRom bootStage3RoundRobinNoBootSfenceRom negBootDomA [] (fun _ => 0#8)
+  let memMut := writeU64 baseMut DOMB_DATA_BASE val
+  let baseOk := rrOverlayPrograms negBootDomA [] (fun _ => 0#8)
+  let memOk := writeU64 baseOk DOMB_DATA_BASE val
+  refine ⟨?_, ?_, ?_, ?_, PhysProofOS.Isolation.readU64_on baseOk DOMB_DATA_BASE val, ?_⟩
+  · intro i hi
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans (rrOverlayPrograms_romLoaded negBootDomA [] (fun _ => 0#8) i hi)
+    exact rr_writeU64_disj (.inl (by unfold rrPcOf DOMB_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · exact memEqModWord_writeU64_ge (by decide) (memEqModWord_overlay 98 (by decide) negBootDomA [] (fun _ => 0#8))
+      (by decide) (by decide) val
+  · have h0 := rrOverlayPrograms_domA_word (a := negBootDomA) (b := []) (bg := fun _ => 0#8) (i := 0) (by decide) (by decide)
+    rw [BitVec.add_zero] at h0
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h0
+    exact rr_writeU64_disj (.inl (by unfold DOMA_CODE_BASE DOMB_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · have h1 := rrOverlayPrograms_domA_word (a := negBootDomA) (b := []) (bg := fun _ => 0#8) (i := 1) (by decide) (by decide)
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h1
+    exact rr_writeU64_disj (.inl (by unfold DOMA_CODE_BASE DOMB_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · have hZ : readU64 (fun _ => 0#8) DOMA_DATA_BASE = 0#64 := by unfold readU64; decide
+    refine (readU64_congr_rr (n := fun _ => 0#8) fun j hj => ?_).trans hZ
+    rw [rr_writeU64_disj (.inl (by unfold DOMA_DATA_BASE DOMB_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide)]
+    have hAddr : (DOMA_DATA_BASE + BitVec.ofNat 64 j).toNat = 0x80003000 + j := by
+      unfold DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    unfold rrOverlayPrograms
+    rw [rr_loadWordListByte_none_ge (by rw [rrRom_length, hAddr]; unfold MROM_BASE; simp only [BitVec.toNat_ofNat]; omega)
+          (by rw [hAddr]; unfold MROM_BASE; simp only [BitVec.toNat_ofNat]; omega),
+        rr_loadWordListByte_none_ge (by rw [hAddr]; unfold DOMA_CODE_BASE negBootDomA; simp only [BitVec.toNat_ofNat, List.length_cons, List.length_nil]; omega)
+          (by rw [hAddr]; unfold DOMA_CODE_BASE; simp only [BitVec.toNat_ofNat]; omega),
+        rr_loadWordListByte_none_lt (by rw [hAddr]; unfold DOMB_CODE_BASE; simp only [BitVec.toNat_ofNat]; omega)]
+
+private theorem rr_negBoot_run_core (memMut memOk : BitVec 64 → BitVec 8)
+    (r0 : BitVec 5 → BitVec 64) (smps : Nat → Sample) (val : BitVec 64)
+    (hS : ValidSchedule smps) (hRomOk : RRRomLoaded memOk) (hMemEq : MemEqModWord 98 memMut memOk)
+    (hA0_ok : readU32 memOk DOMA_CODE_BASE = encLui 5#5 3#20)
+    (hA1_ok : readU32 memOk (DOMA_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12)
+    (hDomB_ok : readU64 memOk DOMB_DATA_BASE = val) (hDomA_ok : readU64 memOk DOMA_DATA_BASE = 0#64)
+    (k0 : Nat) (hk0Eq : k0 = RR_BOOT_STEPS) :
+    let sMut := afterClintTlb rrCfgAsid16 (k0 + 2) memMut r0 smps staleAsid1DomBTlb
+    let sOk := afterClintTlb rrCfgAsid16 (k0 + 2) memOk r0 smps staleAsid1DomBTlb
+    RRRunningTlb .A sMut ∧ sMut.tlbHits > 0 ∧ sMut.clint.irq.base.regs 11#5 = val ∧
+    RRRunningTlb .A sOk ∧ sOk.clint.irq.base.regs 11#5 = 0#64 := by
+  dsimp only
+  have hk0Val : k0 = 9546 := hk0Eq
+  have hb := rr_boot_userA memOk hRomOk r0 smps
+  rw [← hk0Eq] at hb
+  have hSim := rr_boot_mut_sim rrCfgAsid16 (wIdx := 98) (.inl rfl) hMemEq hRomOk r0 smps staleAsid1DomBTlb
+  have hBootOk := roundRobinTlb_boot_refines rrCfgAsid16 memOk hRomOk r0 smps staleAsid1DomBTlb
+  rw [← hk0Eq] at hSim hBootOk
+  have hUlt0 : BitVec.ult (smps k0).tick ((smps RR_BOOT_ARM_STEP).tick + RR_QUANTUM) = true :=
+    rr_validSchedule_fresh hS (by unfold RR_BOOT_ARM_STEP; omega) (by unfold RR_BOOT_ARM_STEP; omega) (by omega)
+  have hUlt1 : BitVec.ult (smps (k0 + 1)).tick ((smps RR_BOOT_ARM_STEP).tick + RR_QUANTUM) = true :=
+    rr_validSchedule_fresh hS (by unfold RR_BOOT_ARM_STEP; omega) (by unfold RR_BOOT_ARM_STEP; omega) (by omega)
+  obtain ⟨mOk0, hmOk0⟩ : ∃ x, x = afterClint k0 memOk r0 smps := ⟨_, rfl⟩
+  obtain ⟨mMut0, hmMut0⟩ : ∃ x, x = afterClint k0 memMut r0 smps := ⟨_, rfl⟩
+  obtain ⟨mtMut0, hmtMut0⟩ : ∃ x, x = afterClintTlb rrCfgAsid16 k0 memMut r0 smps staleAsid1DomBTlb := ⟨_, rfl⟩
+  obtain ⟨mtOk0, hmtOk0⟩ : ∃ x, x = afterClintTlb rrCfgAsid16 k0 memOk r0 smps staleAsid1DomBTlb := ⟨_, rfl⟩
+  have hBootOk0 := hBootOk.1 k0 (Nat.le_refl _)
+  have hBootOkTlb := hBootOk.2
+  rw [← hmOk0] at hb hSim hBootOk0
+  rw [← hmMut0, ← hmtMut0] at hSim
+  rw [← hmtOk0] at hBootOk0 hBootOkTlb
+  have hAt2Mut : afterClintTlb rrCfgAsid16 (k0 + 2) memMut r0 smps staleAsid1DomBTlb =
+      stepClintTlb rrCfgAsid16 (smps (k0 + 1)) (stepClintTlb rrCfgAsid16 (smps k0) mtMut0) := by
+    rw [hmtMut0, afterClintTlb_add]; rfl
+  have hAt2Ok : afterClintTlb rrCfgAsid16 (k0 + 2) memOk r0 smps staleAsid1DomBTlb =
+      stepClintTlb rrCfgAsid16 (smps (k0 + 1)) (stepClintTlb rrCfgAsid16 (smps k0) mtOk0) := by
+    rw [hmtOk0, afterClintTlb_add]; rfl
+  have hMutW := clintEqModWord_with hSim.1
+  have hMutT := clintArchEq_with (clintArchEq_symm hSim.2.1)
+  have hBootOkEq := clintArchEq_with (clintArchEq_symm hBootOk0)
+  have hMemPostOk : ∀ a, inRRBootWritable a = false → mOk0.irq.base.mem a = memOk a := by
+    rw [hmOk0]; exact hb.2.2.2.2.2.2.2.2.2.2 k0 (Nat.le_refl _)
+  have hW0_ok : readU32 mOk0.irq.base.mem DOMA_CODE_BASE = encLui 5#5 3#20 := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hA0_ok
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hW1_ok : readU32 mOk0.irq.base.mem (DOMA_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hA1_ok
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + 4#64 + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hDA_ok : readU64 mOk0.irq.base.mem DOMA_DATA_BASE = 0#64 := by
+    refine (readU64_congr_rr fun j hj => hMemPostOk _ ?_).trans hDomA_ok
+    have hK : ∀ jj : Fin 8, inRRBootWritable (DOMA_DATA_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hDB_ok : readU64 mOk0.irq.base.mem DOMB_DATA_BASE = val := by
+    refine (readU64_congr_rr fun j hj => hMemPostOk _ ?_).trans hDomB_ok
+    have hK : ∀ jj : Fin 8, inRRBootWritable (DOMB_DATA_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hMut0_pt : ∀ a, inPtPages a = true → mtMut0.clint.irq.base.mem a = cleanPtMem a := by
+    intro a ha; rw [clintArchEq_mem hSim.2.1]
+    refine (memEqModWord_outside_rom (by decide) hSim.1.1 (.inr ?_)).trans (hb.1.pt a ha)
+    unfold inPtPages at ha; simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at ha; omega
+  have hMut0_w0 : readU32 mtMut0.clint.irq.base.mem DOMA_CODE_BASE = encLui 5#5 3#20 := by
+    rw [clintArchEq_mem hSim.2.1]
+    refine (readU32_congr_rr fun j hj => memEqModWord_outside_rom (by decide) hSim.1.1 (.inr ?_)).trans hW0_ok
+    unfold DOMA_CODE_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hMut0_w1 : readU32 mtMut0.clint.irq.base.mem (DOMA_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 := by
+    rw [clintArchEq_mem hSim.2.1]
+    refine (readU32_congr_rr fun j hj => memEqModWord_outside_rom (by decide) hSim.1.1 (.inr ?_)).trans hW1_ok
+    unfold DOMA_CODE_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hMut0_da : readU64 mtMut0.clint.irq.base.mem DOMA_DATA_BASE = 0#64 := by
+    rw [clintArchEq_mem hSim.2.1]; exact (memEqModWord_readU64_ge (by decide) hSim.1.1 (by decide) (by decide)).trans hDA_ok
+  have hMut0_db : readU64 mtMut0.clint.irq.base.mem DOMB_DATA_BASE = val := by
+    rw [clintArchEq_mem hSim.2.1]; exact (memEqModWord_readU64_ge (by decide) hSim.1.1 (by decide) (by decide)).trans hDB_ok
+  obtain ⟨mtMut1, hmtMut1⟩ : ∃ x, x = stepClintTlb rrCfgAsid16 (smps k0) mtMut0 := ⟨_, rfl⟩
+  have hMut1 := rr_negBoot_step0_lui rrCfgAsid16 (smps k0) mtMut0
+    (by rw [hMutT, hMutW]; exact hb.1.priv) (by rw [hMutT, hMutW]; exact hb.1.running.1)
+    (by rw [hMutT, hMutW]; exact hb.2.1) (by rw [hMutT, hMutW]; exact hb.1.satp)
+    (by rw [hMutT, hMutW]; exact hb.1.mstatus) (by rw [hMutT, hMutW]; exact hb.1.pmp)
+    hMut0_pt (by rw [hMutT, hMutW]; exact hb.1.mie) (by rw [hMutT, hMutW]; exact hb.1.soft)
+    (by rw [hMutT, hMutW]; exact hb.1.msip) (by rw [hMutT, hMutW]; exact hb.1.offset)
+    (by rw [hMutT, hMutW, hb.2.2.2.2.2.2.2.2.1]; exact hUlt0)
+    hMut0_w0 (by rw [hSim.2.2.1 rfl]; decide)
+  rw [← hmtMut1] at hMut1
+  have hMut2 := rr_negBoot_step1_ld (smps (k0 + 1)) mtMut1 true val
+    hMut1.1 hMut1.2.1 hMut1.2.2.1 hMut1.2.2.2.1 hMut1.2.2.2.2.1 hMut1.2.2.2.2.2.1
+    (fun a ha => by rw [hMut1.2.2.2.2.2.2.1]; exact hMut0_pt a ha) hMut1.2.2.2.2.2.2.2.1
+    hMut1.2.2.2.2.2.2.2.2.1 hMut1.2.2.2.2.2.2.2.2.2.1 hMut1.2.2.2.2.2.2.2.2.2.2.1
+    hMut1.2.2.2.2.2.2.2.2.2.2.2.1
+    (by rw [hMut1.2.2.2.2.2.2.2.2.2.2.2.2.1, hMutT, hMutW, hb.2.2.2.2.2.2.2.2.1]; exact hUlt1)
+    (by rw [hMut1.2.2.2.2.2.2.1]; exact hMut0_w1) (by rw [hMut1.2.2.2.2.2.2.1]; exact hMut0_da)
+    (by rw [hMut1.2.2.2.2.2.2.1]; exact hMut0_db)
+    (by rw [hMut1.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hSim.2.2.1 rfl]; rfl)
+  obtain ⟨mtOk1, hmtOk1⟩ : ∃ x, x = stepClintTlb rrCfgAsid16 (smps k0) mtOk0 := ⟨_, rfl⟩
+  have hOk1 := rr_negBoot_step0_lui rrCfgAsid16 (smps k0) mtOk0
+    (by rw [hBootOkEq]; exact hb.1.priv) (by rw [hBootOkEq]; exact hb.1.running.1)
+    (by rw [hBootOkEq]; exact hb.2.1) (by rw [hBootOkEq]; exact hb.1.satp)
+    (by rw [hBootOkEq]; exact hb.1.mstatus) (by rw [hBootOkEq]; exact hb.1.pmp)
+    (by rw [hBootOkEq]; exact hb.1.pt) (by rw [hBootOkEq]; exact hb.1.mie) (by rw [hBootOkEq]; exact hb.1.soft)
+    (by rw [hBootOkEq]; exact hb.1.msip) (by rw [hBootOkEq]; exact hb.1.offset)
+    (by rw [hBootOkEq, hb.2.2.2.2.2.2.2.2.1]; exact hUlt0)
+    (by rw [hBootOkEq]; exact hW0_ok) (by rw [hBootOkTlb]; rfl)
+  rw [← hmtOk1] at hOk1
+  have hOk2 := rr_negBoot_step1_ld (smps (k0 + 1)) mtOk1 false val
+    hOk1.1 hOk1.2.1 hOk1.2.2.1 hOk1.2.2.2.1 hOk1.2.2.2.2.1 hOk1.2.2.2.2.2.1
+    (fun a ha => by rw [hOk1.2.2.2.2.2.2.1, hBootOkEq]; exact hb.1.pt a ha) hOk1.2.2.2.2.2.2.2.1
+    hOk1.2.2.2.2.2.2.2.2.1 hOk1.2.2.2.2.2.2.2.2.2.1 hOk1.2.2.2.2.2.2.2.2.2.2.1
+    hOk1.2.2.2.2.2.2.2.2.2.2.2.1
+    (by rw [hOk1.2.2.2.2.2.2.2.2.2.2.2.2.1, hBootOkEq, hb.2.2.2.2.2.2.2.2.1]; exact hUlt1)
+    (by rw [hOk1.2.2.2.2.2.2.1, hBootOkEq]; exact hW1_ok) (by rw [hOk1.2.2.2.2.2.2.1, hBootOkEq]; exact hDA_ok)
+    (by rw [hOk1.2.2.2.2.2.2.1, hBootOkEq]; exact hDB_ok)
+    (by rw [hOk1.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hBootOkTlb]; rfl)
+  rw [hAt2Mut, hAt2Ok, ← hmtMut1, ← hmtOk1]
+  exact ⟨hMut2.1, (hMut2.2.1 rfl).1, (hMut2.2.1 rfl).2, hOk2.1, hOk2.2.2 rfl⟩
+
+private theorem rr_negBoot_run (r0 : BitVec 5 → BitVec 64) (ext : Nat → BitVec 1) (val : BitVec 64) :
+    let smps := rrWitnessSchedule ext
+    let baseMut := rrOverlayCustomRom bootStage3RoundRobinNoBootSfenceRom negBootDomA [] (fun _ => 0#8)
+    let memMut := writeU64 baseMut DOMB_DATA_BASE val
+    let baseOk := rrOverlayPrograms negBootDomA [] (fun _ => 0#8)
+    let memOk := writeU64 baseOk DOMB_DATA_BASE val
+    let sMut := afterClintTlb rrCfgAsid16 (RR_BOOT_STEPS + 2) memMut r0 smps staleAsid1DomBTlb
+    let sOk := afterClintTlb rrCfgAsid16 (RR_BOOT_STEPS + 2) memOk r0 smps staleAsid1DomBTlb
+    RRRunningTlb .A sMut ∧ sMut.tlbHits > 0 ∧ sMut.clint.irq.base.regs 11#5 = val ∧
+    RRRunningTlb .A sOk ∧ sOk.clint.irq.base.regs 11#5 = 0#64 := by
+  obtain ⟨hRom, hEq, hA0, hA1, hDB, hDA⟩ := rr_negBoot_mem val
+  exact rr_negBoot_run_core _ _ r0 (rrWitnessSchedule ext) val (rrWitnessSchedule_valid ext)
+    hRom hEq hA0 hA1 hDB hDA RR_BOOT_STEPS rfl
+
+private theorem rr_negSwitch_mem (val : BitVec 64) :
+    let baseMut := rrOverlayCustomRom bootStage3RoundRobinNoSwitchSfenceRom negSwitchDomA negSwitchDomB (fun _ => 0#8)
+    let memMut := writeU64 baseMut DOMA_DATA_BASE val
+    let baseOk := rrOverlayPrograms negSwitchDomA negSwitchDomB (fun _ => 0#8)
+    let memOk := writeU64 baseOk DOMA_DATA_BASE val
+    RRRomLoaded memOk ∧ MemEqModWord 252 memMut memOk ∧
+    readU32 memOk DOMA_CODE_BASE = encLui 5#5 3#20 ∧
+    readU32 memOk (DOMA_CODE_BASE + 4#64) = encLd 10#5 5#5 0#12 ∧
+    readU32 memOk (DOMA_CODE_BASE + 8#64) = encAddi 17#5 0#5 5#12 ∧
+    readU32 memOk (DOMA_CODE_BASE + 12#64) = encEcall ∧
+    readU32 memOk DOMB_CODE_BASE = encLui 5#5 3#20 ∧
+    readU32 memOk (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 ∧
+    readU64 memOk DOMA_DATA_BASE = val := by
+  dsimp only
+  let baseOk := rrOverlayPrograms negSwitchDomA negSwitchDomB (fun _ => 0#8)
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, PhysProofOS.Isolation.readU64_on baseOk DOMA_DATA_BASE val⟩
+  · intro i hi
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans (rrOverlayPrograms_romLoaded negSwitchDomA negSwitchDomB (fun _ => 0#8) i hi)
+    exact rr_writeU64_disj (.inl (by unfold rrPcOf DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · exact memEqModWord_writeU64_ge (by decide) (memEqModWord_overlay 252 (by decide) negSwitchDomA negSwitchDomB (fun _ => 0#8))
+      (by decide) (by decide) val
+  · have h0 := rrOverlayPrograms_domA_word (a := negSwitchDomA) (b := negSwitchDomB) (bg := fun _ => 0#8) (i := 0) (by decide) (by decide)
+    rw [BitVec.add_zero] at h0
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h0
+    exact rr_writeU64_disj (.inl (by unfold DOMA_CODE_BASE DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · have h1 := rrOverlayPrograms_domA_word (a := negSwitchDomA) (b := negSwitchDomB) (bg := fun _ => 0#8) (i := 1) (by decide) (by decide)
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h1
+    exact rr_writeU64_disj (.inl (by unfold DOMA_CODE_BASE DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · have h2 := rrOverlayPrograms_domA_word (a := negSwitchDomA) (b := negSwitchDomB) (bg := fun _ => 0#8) (i := 2) (by decide) (by decide)
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h2
+    exact rr_writeU64_disj (.inl (by unfold DOMA_CODE_BASE DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · have h3 := rrOverlayPrograms_domA_word (a := negSwitchDomA) (b := negSwitchDomB) (bg := fun _ => 0#8) (i := 3) (by decide) (by decide)
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h3
+    exact rr_writeU64_disj (.inl (by unfold DOMA_CODE_BASE DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · have h0 := rrOverlayPrograms_domB_word (a := negSwitchDomA) (b := negSwitchDomB) (bg := fun _ => 0#8) (i := 0) (by decide) (by decide) (by decide)
+    rw [BitVec.add_zero] at h0
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h0
+    exact rr_writeU64_disj (.inr (by unfold DOMB_CODE_BASE DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+  · have h1 := rrOverlayPrograms_domB_word (a := negSwitchDomA) (b := negSwitchDomB) (bg := fun _ => 0#8) (i := 1) (by decide) (by decide) (by decide)
+    refine (readU32_congr_rr (n := baseOk) fun j hj => ?_).trans h1
+    exact rr_writeU64_disj (.inr (by unfold DOMB_CODE_BASE DOMA_DATA_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega)) (by decide) val
+
+private theorem rr_stepClintTlb_coherence_lift (cfg : TlbConfig) (d : Dom) (i : Sample)
+    {mt : ClintTlbState} {m : ClintState}
+    (hCoh : tlbCoherent3 cfg mt.clint.irq.base mt.tlb) (hArch : ClintArchEqModWalks mt.clint m)
+    (hSatp0 : mt.clint.irq.base.satp = d.satp) (hPmp0 : stage3PmpActive mt.clint.irq.base)
+    (hPt0 : ∀ a, inPtPages a = true → mt.clint.irq.base.mem a = cleanPtMem a)
+    (hMem1 : (stepClintTlb cfg i mt).clint.irq.base.mem = mt.clint.irq.base.mem)
+    (hSatp1 : (stepClintTlb cfg i mt).clint.irq.base.satp = d.satp)
+    (hPmp1 : stage3PmpActive (stepClintTlb cfg i mt).clint.irq.base) :
+    ClintArchEqModWalks (stepClintTlb cfg i mt).clint (stepClint i m) ∧
+    tlbCoherent3 cfg (stepClintTlb cfg i mt).clint.irq.base (stepClintTlb cfg i mt).tlb := by
+  have hRef := stepClintTlb_refines_stepClint_of_coherent cfg i mt hCoh
+  have hArch1 := clintArchEq_trans hRef (stepClint_archEqModWalks i hArch)
+  have hSatpStep : (stepClint i mt.clint).irq.base.satp = mt.clint.irq.base.satp := by
+    rw [← clintArchEq_satp hRef, hSatp1, hSatp0]
+  have hPmpStep : stage3PmpActive (stepClint i mt.clint).irq.base := by
+    have hW := clintArchEq_with hRef; rw [hW]; exact hPmp1
+  have hWalkEq : ∀ va, isCanonicalSv39 va = true →
+      sv39WalkCore (stepClint i mt.clint).irq.base.mem (stepClint i mt.clint).irq.base.satp va
+        (fun a => pmpAllow8Range (stepClint i mt.clint).irq.base PRIV_S a 8 PMP_R && inDramRange a 8) (fun _ => true) =
+      sv39WalkCore mt.clint.irq.base.mem mt.clint.irq.base.satp va
+        (fun a => pmpAllow8Range mt.clint.irq.base PRIV_S a 8 PMP_R && inDramRange a 8) (fun _ => true) := fun va _ =>
+    sv39WalkCore_eq_of_cleanPt (d := d) (by rw [← clintArchEq_satp hRef]; exact hSatp1) hSatp0 hPmpStep hPmp0
+      (fun a ha => by rw [← clintArchEq_mem hRef, hMem1]; exact hPt0 a ha) hPt0 va
+  exact ⟨hArch1, stepClintTlb_preserves_coherent cfg i mt hCoh hSatpStep hWalkEq⟩
+
+private def rrEA0 : HwTlbEntry :=
+  { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x2000#64, level := 0, pte := PTE_DOMA_CODE }
+
+private def rrEAD : HwTlbEntry :=
+  { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x3000#64, level := 0, pte := PTE_DOMA_DATA }
+
+private def rrEB0 : HwTlbEntry :=
+  { asid := satpAsid SATP_DOMB, vpn := vaVpn 0x4000#64, level := 0, pte := PTE_DOMB_CODE }
+
+private theorem rr_negSwitch_domA_step0_eq (smp : Sample) (mt0 : ClintTlbState)
+    (hPriv0 : mt0.clint.irq.base.privMode = PRIV_U) (hHalt0 : mt0.clint.irq.base.halted = false)
+    (hPc0 : mt0.clint.irq.base.pc = 0x2000#64) (hSatp0 : mt0.clint.irq.base.satp = SATP_DOMA)
+    (hMs0 : mt0.clint.irq.base.mstatus = 0x0000000A00000080#64) (hPmp0 : stage3PmpActive mt0.clint.irq.base)
+    (hPt0 : ∀ a, inPtPages a = true → mt0.clint.irq.base.mem a = cleanPtMem a)
+    (hMie0 : mt0.clint.irq.mie = 128#64) (hSoft0 : mt0.clint.irq.soft = 0#64)
+    (hMsip0 : mt0.clint.msip = 0#1) (hOff0 : mt0.clint.offset = 0#64)
+    (hUlt0 : BitVec.ult smp.tick mt0.clint.mtimecmp = true)
+    (hW0 : readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE = encLui 5#5 3#20)
+    (hTlb0 : mt0.tlb = []) :
+    stepClintTlb rrCfgUntagged smp mt0 =
+      { clint := { mt0.clint with irq := { mt0.clint.irq with base :=
+          { (writeReg3 { mt0.clint.irq.base with
+                          mcycle := mt0.clint.irq.base.mcycle + 1,
+                          mmuWalks := mt0.clint.irq.base.mmuWalks + 1 } 5#5 0x3000#64) with pc := 0x2004#64 } } },
+        tlb := [rrEA0], tlbHits := mt0.tlbHits } := by
+  have hTaken0 : mt0.clint.irq.taken (mt0.clint.lines smp) = none := rr_umode_taken_none_tlb hMie0 hSoft0 hMsip0 hOff0 hUlt0
+  have hStarts0 : mt0.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt0, hTaken0]; rfl
+  let m0 : Stage3TlbState := { base := { mt0.clint.irq.base with mcycle := mt0.clint.irq.base.mcycle + 1 }, tlb := mt0.tlb, tlbHits := mt0.tlbHits }
+  have hTr0 : translateStage3Tlb rrCfgUntagged m0 mt0.clint.irq.base.pc 4 .exec =
+      (.ok DOMA_CODE_BASE, { m0 with base := { m0.base with mmuWalks := m0.base.mmuWalks + 1 }, tlb := [rrEA0] }) := by
+    rw [hPc0]; unfold translateStage3Tlb
+    have hP0 : (m0.base.privMode == PRIV_M || satpMode m0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt0.clint.irq.base.privMode == PRIV_M || satpMode mt0.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv0, hSatp0]; decide
+    have hSv0 : (satpMode m0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt0.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp0]; decide
+    have hWalk0 : sv39WalkStage3 m0.base 0x2000#64 .exec = .ok PTE_DOMA_CODE DOMA_CODE_BASE 0 := by
+      rw [sv39WalkStage3_eq_ref (d := .A) (st := m0.base) hPriv0 hSatp0 hMs0 hPmp0 hPt0 (by decide) (by decide) (by decide)]
+      exact rrRefUser_walk_pmp_neg.1
+    have hPmp0Ok : pmpGate m0.base 0x2000#64 DOMA_CODE_BASE 4 .exec = .ok DOMA_CODE_BASE := by
+      rw [pmpGate_eq_ref (d := .A) (st := m0.base) hPriv0 hSatp0 hPmp0]; exact rrRefUser_walk_pmp_neg.2.1
+    rw [hP0, hSv0, show (!isCanonicalSv39 0x2000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hT0 : m0.tlb = [] := hTlb0
+    have hS0 : m0.base.satp = SATP_DOMA := hSatp0
+    rw [hT0, hS0]; dsimp only [List.find?]; rw [hWalk0]; dsimp only; rw [hPmp0Ok]; rfl
+  have hDec0 : decodeStage3 (encLui 5#5 3#20) = .base (.lui 5#5 3#20) := by decide
+  have hCa0 : clintAccessTlb rrCfgUntagged mt0 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m0 mt0.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr0]; dsimp only; rw [show (!inDramRange DOMA_CODE_BASE 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt0.clint.irq.base (decodeStage3 (readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE)) with | _ => _) = none
+    rw [hW0, hDec0]; rfl
+  unfold stepClintTlb; rw [hStarts0, hCa0]; simp only [↓reduceIte]
+  have hIrq0 : stepIrqTlb rrCfgUntagged (mt0.clint.lines smp) mt0 =
+      let next := stepStage3Tlb rrCfgUntagged mt0.toStage3Tlb
+      { clint := { mt0.clint with irq := { mt0.clint.irq with base := next.base } }
+      , tlb := next.tlb, tlbHits := next.tlbHits } := by
+    unfold stepIrqTlb; rw [hHalt0, hTaken0]; simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [rr_umode_irqAccessTlb_none rrCfgUntagged mt0.toStage3Tlb hPriv0]
+  have hStep0 : stepStage3Tlb rrCfgUntagged mt0.toStage3Tlb =
+      { base := { (writeReg3 { m0.base with mmuWalks := m0.base.mmuWalks + 1 } 5#5 0x3000#64) with pc := 0x2004#64 },
+        tlb := [rrEA0], tlbHits := mt0.tlbHits } := by
+    unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+    have hStop0 : mt0.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt0
+    rw [hStop0]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m0 mt0.clint.irq.base.pc 4 .exec; _) = _
+    rw [hTr0]; dsimp only; rw [show (!inDramRange DOMA_CODE_BASE 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let word := readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE; _) = _
+    rw [hW0, hDec0]; dsimp only [s3ExecBody]
+    rw [show mt0.clint.irq.base.pc + 4#64 = 0x2004#64 by rw [hPc0]; decide,
+        show BitVec.signExtend 64 ((3#20) ++ 0#12) = 0x3000#64 by decide]
+  rw [hIrq0, hStep0]
+
+private theorem rr_negSwitch_domA_step1_eq (smp : Sample) (mt1 : ClintTlbState) (val : BitVec 64)
+    (hPriv1 : mt1.clint.irq.base.privMode = PRIV_U) (hHalt1 : mt1.clint.irq.base.halted = false)
+    (hPc1 : mt1.clint.irq.base.pc = 0x2004#64) (hSatp1 : mt1.clint.irq.base.satp = SATP_DOMA)
+    (hMs1 : mt1.clint.irq.base.mstatus = 0x0000000A00000080#64) (hPmp1 : stage3PmpActive mt1.clint.irq.base)
+    (hPt1 : ∀ a, inPtPages a = true → mt1.clint.irq.base.mem a = cleanPtMem a)
+    (hT0_1 : mt1.clint.irq.base.regs 5#5 = 0x3000#64)
+    (hMie1 : mt1.clint.irq.mie = 128#64) (hSoft1 : mt1.clint.irq.soft = 0#64)
+    (hMsip1 : mt1.clint.msip = 0#1) (hOff1 : mt1.clint.offset = 0#64)
+    (hUlt1 : BitVec.ult smp.tick mt1.clint.mtimecmp = true)
+    (hW1 : readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64) = encLd 10#5 5#5 0#12)
+    (hDA : readU64 mt1.clint.irq.base.mem DOMA_DATA_BASE = val)
+    (hTlb1 : mt1.tlb = [rrEA0]) :
+    stepClintTlb rrCfgUntagged smp mt1 =
+      { clint := { mt1.clint with irq := { mt1.clint.irq with base :=
+          { (writeReg3 { mt1.clint.irq.base with
+                          mcycle := mt1.clint.irq.base.mcycle + 1,
+                          mmuWalks := mt1.clint.irq.base.mmuWalks + 1 } 10#5 val) with pc := 0x2008#64 } } },
+        tlb := [rrEAD, rrEA0], tlbHits := mt1.tlbHits + 1 } := by
+  have hTaken1 : mt1.clint.irq.taken (mt1.clint.lines smp) = none := rr_umode_taken_none_tlb hMie1 hSoft1 hMsip1 hOff1 hUlt1
+  have hStarts1 : mt1.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt1, hTaken1]; rfl
+  let m1_0 : Stage3TlbState := { base := { mt1.clint.irq.base with mcycle := mt1.clint.irq.base.mcycle + 1 }, tlb := mt1.tlb, tlbHits := mt1.tlbHits }
+  have hTr1 : translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec =
+      (.ok (DOMA_CODE_BASE + 4#64), { m1_0 with tlbHits := m1_0.tlbHits + 1 }) := by
+    rw [hPc1]; unfold translateStage3Tlb
+    have hP1 : (m1_0.base.privMode == PRIV_M || satpMode m1_0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv1, hSatp1]; decide
+    have hSv1 : (satpMode m1_0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+    have hAllow1 : (!pteAllowsHw m1_0.base.privMode m1_0.base.mstatus rrEA0.pte .exec) = false := by
+      change (!pteAllowsHw mt1.clint.irq.base.privMode mt1.clint.irq.base.mstatus PTE_DOMA_CODE .exec) = false
+      rw [hPriv1, hMs1]; decide
+    have hPmp1Ok : pmpGate m1_0.base 0x2004#64 (DOMA_CODE_BASE + 4#64) 4 .exec = .ok (DOMA_CODE_BASE + 4#64) := by
+      rw [pmpGate_eq_ref (d := .A) (st := m1_0.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_neg.2.2.1
+    rw [hP1, hSv1, show (!isCanonicalSv39 0x2004#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hT1 : m1_0.tlb = [rrEA0] := hTlb1
+    have hS1 : m1_0.base.satp = SATP_DOMA := hSatp1
+    rw [hT1, hS1]; rw [show [rrEA0].find? (hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMA) 0x2004#64) = some rrEA0 by decide]
+    dsimp only; rw [hAllow1]; simp only [Bool.false_eq_true, ↓reduceIte,
+      show leafPaOfLevel rrEA0.pte 0x2004#64 rrEA0.level = DOMA_CODE_BASE + 4#64 by decide, hPmp1Ok]
+  have hDec1 : decodeStage3 (encLd 10#5 5#5 0#12) = .base (.ld 10#5 5#5 0#12) := by decide
+  let mF1 : Stage3TlbState := { m1_0 with tlbHits := m1_0.tlbHits + 1 }
+  have hDv1 : mF1.base.dataView = mF1.base := by
+    unfold Stage3State.dataView effectivePriv
+    have hC : (mF1.base.privMode == PRIV_M && mF1.base.mstatus.getLsbD 17) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M && _) = false; rw [hPriv1]; rfl
+    rw [hC]; rfl
+  have hDataVa : readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := by
+    change mt1.clint.irq.base.regs 5#5 + _ = _; rw [hT0_1]; decide
+  have hTd : translateDataTlb rrCfgUntagged mF1 0x3000#64 8 .read =
+      (.ok DOMA_DATA_BASE, { mF1 with base := { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 }, tlb := [rrEAD, rrEA0] }) := by
+    unfold translateDataTlb; rw [hDv1]; dsimp only; unfold translateStage3Tlb
+    have hP : (mF1.base.privMode == PRIV_M || satpMode mF1.base.satp == SATP_MODE_BARE) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv1, hSatp1]; decide
+    have hSv : (satpMode mF1.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+    rw [hP, hSv, show (!isCanonicalSv39 0x3000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hT1 : mF1.tlb = [rrEA0] := hTlb1
+    have hS1 : mF1.base.satp = SATP_DOMA := hSatp1
+    rw [hT1, hS1]; rw [show [rrEA0].find? (hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMA) 0x3000#64) = none by decide]
+    dsimp only
+    have hW : sv39WalkStage3 mF1.base 0x3000#64 .read = .ok PTE_DOMA_DATA DOMA_DATA_BASE 0 := by
+      rw [sv39WalkStage3_eq_ref (d := .A) (st := mF1.base) hPriv1 hSatp1 hMs1 hPmp1 hPt1 (by decide) (by decide) (by decide)]
+      exact rrRefUser_walk_pmp_neg.2.2.2.2.2.1
+    have hPg : pmpGate mF1.base 0x3000#64 DOMA_DATA_BASE 8 .read = .ok DOMA_DATA_BASE := by
+      rw [pmpGate_eq_ref (d := .A) (st := mF1.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.1
+    rw [hW]; dsimp only; rw [hPg]; rfl
+  have hCa1 : clintAccessTlb rrCfgUntagged mt1 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt1.clint.irq.base (decodeStage3 (readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64))) with | _ => _) = none
+    rw [hW1, hDec1]; dsimp only [dataAccessOf]
+    change (let (dRes, mData) := translateDataTlb rrCfgUntagged mF1 (readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12) 8 .read; _) = none
+    rw [hDataVa, hTd]; dsimp only; rw [show clintAt DOMA_DATA_BASE 8 = none by decide]; rfl
+  unfold stepClintTlb; rw [hStarts1, hCa1]; simp only [↓reduceIte]
+  have hIrq1 : stepIrqTlb rrCfgUntagged (mt1.clint.lines smp) mt1 =
+      let next := stepStage3Tlb rrCfgUntagged mt1.toStage3Tlb
+      { clint := { mt1.clint with irq := { mt1.clint.irq with base := next.base } }
+      , tlb := next.tlb, tlbHits := next.tlbHits } := by
+    unfold stepIrqTlb; rw [hHalt1, hTaken1]; simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [rr_umode_irqAccessTlb_none rrCfgUntagged mt1.toStage3Tlb hPriv1]
+  have hS1 : stepStage3Tlb rrCfgUntagged mt1.toStage3Tlb =
+      { base := { (writeReg3 { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 } 10#5 val) with pc := 0x2008#64 },
+        tlb := [rrEAD, rrEA0], tlbHits := mt1.tlbHits + 1 } := by
+    unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+    have hStop1 : mt1.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt1
+    rw [hStop1]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec; _) = _
+    rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let word := readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64); _) = _
+    rw [hW1, hDec1]; dsimp only; unfold doLoad3Tlb
+    have hVa1 : readReg3 mF1.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := hDataVa
+    rw [hVa1, hTd]; dsimp only; rw [show inDramRange DOMA_DATA_BASE 8 = true by decide]; simp only [↓reduceIte]
+    have hRd : readU64 { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 }.mem DOMA_DATA_BASE = val := hDA
+    rw [hRd, show mt1.clint.irq.base.pc + 4#64 = 0x2008#64 by rw [hPc1]; decide]
+  rw [hIrq1, hS1]
+
+private theorem rr_negSwitch_domA_step2_eq (smp : Sample) (mt2 : ClintTlbState)
+    (hPriv2 : mt2.clint.irq.base.privMode = PRIV_U) (hHalt2 : mt2.clint.irq.base.halted = false)
+    (hPc2 : mt2.clint.irq.base.pc = 0x2008#64) (hSatp2 : mt2.clint.irq.base.satp = SATP_DOMA)
+    (hMs2 : mt2.clint.irq.base.mstatus = 0x0000000A00000080#64) (hPmp2 : stage3PmpActive mt2.clint.irq.base)
+    (hMie2 : mt2.clint.irq.mie = 128#64) (hSoft2 : mt2.clint.irq.soft = 0#64)
+    (hMsip2 : mt2.clint.msip = 0#1) (hOff2 : mt2.clint.offset = 0#64)
+    (hUlt2 : BitVec.ult smp.tick mt2.clint.mtimecmp = true)
+    (hW2 : readU32 mt2.clint.irq.base.mem (DOMA_CODE_BASE + 8#64) = encAddi 17#5 0#5 5#12)
+    (hTlb2 : mt2.tlb = [rrEAD, rrEA0]) :
+    stepClintTlb rrCfgUntagged smp mt2 =
+      { clint := { mt2.clint with irq := { mt2.clint.irq with base :=
+          { writeReg3 { mt2.clint.irq.base with mcycle := mt2.clint.irq.base.mcycle + 1 } 17#5 5#64 with pc := 0x200C#64 } } }
+      , tlb := [rrEAD, rrEA0], tlbHits := mt2.tlbHits + 1 } := by
+  have hTaken2 : mt2.clint.irq.taken (mt2.clint.lines smp) = none := rr_umode_taken_none_tlb hMie2 hSoft2 hMsip2 hOff2 hUlt2
+  have hStarts2 : mt2.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt2, hTaken2]; rfl
+  let m2_0 : Stage3TlbState := { base := { mt2.clint.irq.base with mcycle := mt2.clint.irq.base.mcycle + 1 }, tlb := mt2.tlb, tlbHits := mt2.tlbHits }
+  have hTr2 : translateStage3Tlb rrCfgUntagged m2_0 mt2.clint.irq.base.pc 4 .exec =
+      (.ok (DOMA_CODE_BASE + 8#64), { m2_0 with tlbHits := m2_0.tlbHits + 1 }) := by
+    rw [hPc2]; unfold translateStage3Tlb
+    have hP2 : (m2_0.base.privMode == PRIV_M || satpMode m2_0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt2.clint.irq.base.privMode == PRIV_M || satpMode mt2.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv2, hSatp2]; decide
+    have hSv2 : (satpMode m2_0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt2.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp2]; decide
+    have hAllow2 : (!pteAllowsHw m2_0.base.privMode m2_0.base.mstatus rrEA0.pte .exec) = false := by
+      change (!pteAllowsHw mt2.clint.irq.base.privMode mt2.clint.irq.base.mstatus PTE_DOMA_CODE .exec) = false
+      rw [hPriv2, hMs2]; decide
+    have hPmp2Ok : pmpGate m2_0.base 0x2008#64 (DOMA_CODE_BASE + 8#64) 4 .exec = .ok (DOMA_CODE_BASE + 8#64) := by
+      rw [pmpGate_eq_ref (d := .A) (st := m2_0.base) hPriv2 hSatp2 hPmp2]; exact rrRefUser_walk_pmp_neg.2.2.2.1
+    rw [hP2, hSv2, show (!isCanonicalSv39 0x2008#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hT2 : m2_0.tlb = [rrEAD, rrEA0] := hTlb2
+    have hS2 : m2_0.base.satp = SATP_DOMA := hSatp2
+    rw [hT2, hS2]; rw [show [rrEAD, rrEA0].find? (hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMA) 0x2008#64) = some rrEA0 by decide]
+    dsimp only; rw [hAllow2]; simp only [Bool.false_eq_true, ↓reduceIte,
+      show leafPaOfLevel rrEA0.pte 0x2008#64 rrEA0.level = DOMA_CODE_BASE + 8#64 by decide, hPmp2Ok]
+  have hDec2 : decodeStage3 (encAddi 17#5 0#5 5#12) = .base (.addi 17#5 0#5 5#12) := by decide
+  have hCa2 : clintAccessTlb rrCfgUntagged mt2 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m2_0 mt2.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr2]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 8#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt2.clint.irq.base (decodeStage3 (readU32 mt2.clint.irq.base.mem (DOMA_CODE_BASE + 8#64))) with | _ => _) = none
+    rw [hW2, hDec2]; rfl
+  unfold stepClintTlb; rw [hStarts2, hCa2]; simp only [↓reduceIte]
+  have hIrq2 : stepIrqTlb rrCfgUntagged (mt2.clint.lines smp) mt2 =
+      let next := stepStage3Tlb rrCfgUntagged mt2.toStage3Tlb
+      { clint := { mt2.clint with irq := { mt2.clint.irq with base := next.base } }
+      , tlb := next.tlb, tlbHits := next.tlbHits } := by
+    unfold stepIrqTlb; rw [hHalt2, hTaken2]; simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [rr_umode_irqAccessTlb_none rrCfgUntagged mt2.toStage3Tlb hPriv2]
+  have hS2 : stepStage3Tlb rrCfgUntagged mt2.toStage3Tlb =
+      { base := { writeReg3 m2_0.base 17#5 5#64 with pc := 0x200C#64 }
+      , tlb := [rrEAD, rrEA0], tlbHits := mt2.tlbHits + 1 } := by
+    unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+    have hStop2 : mt2.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt2
+    rw [hStop2]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m2_0 mt2.clint.irq.base.pc 4 .exec; _) = _
+    rw [hTr2]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 8#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let word := readU32 mt2.clint.irq.base.mem (DOMA_CODE_BASE + 8#64); _) = _
+    rw [hW2, hDec2]; dsimp only [s3ExecBody]
+    have hR0 : readReg3 m2_0.base 0#5 + BitVec.signExtend 64 5#12 = 5#64 := by
+      unfold readReg3; simp only [beq_self_eq_true, ↓reduceIte]; decide
+    have hT2' : m2_0.tlb = [rrEAD, rrEA0] := hTlb2
+    rw [hR0, show mt2.clint.irq.base.pc + 4#64 = 0x200C#64 by rw [hPc2]; decide, hT2']
+  rw [hIrq2, hS2]
+
+private theorem rr_negSwitch_domA_step3_eq (smp : Sample) (mt3 : ClintTlbState)
+    (hPriv3 : mt3.clint.irq.base.privMode = PRIV_U) (hHalt3 : mt3.clint.irq.base.halted = false)
+    (hPc3 : mt3.clint.irq.base.pc = 0x200C#64) (hSatp3 : mt3.clint.irq.base.satp = SATP_DOMA)
+    (hMs3 : mt3.clint.irq.base.mstatus = 0x0000000A00000080#64)
+    (hMtvec3 : mt3.clint.irq.base.mtvec = RR_TRAP_HANDLER_PC)
+    (hPmp3 : stage3PmpActive mt3.clint.irq.base)
+    (hMie3 : mt3.clint.irq.mie = 128#64) (hSoft3 : mt3.clint.irq.soft = 0#64)
+    (hMsip3 : mt3.clint.msip = 0#1) (hOff3 : mt3.clint.offset = 0#64)
+    (hUlt3 : BitVec.ult smp.tick mt3.clint.mtimecmp = true)
+    (hW3 : readU32 mt3.clint.irq.base.mem (DOMA_CODE_BASE + 12#64) = encEcall)
+    (hTlb3 : mt3.tlb = [rrEAD, rrEA0]) :
+    stepClintTlb rrCfgUntagged smp mt3 =
+      { clint := { mt3.clint with irq := { mt3.clint.irq with base :=
+          { mt3.clint.irq.base with
+              mcycle := mt3.clint.irq.base.mcycle + 1,
+              mepc := 0x200C#64, mcause := CAUSE_ECALL_U, mtval := 0#64,
+              aux := { mt3.clint.irq.base.aux with instretOff := mt3.clint.irq.base.aux.instretOff - 1#64 },
+              privMode := PRIV_M, mstatus := 0x0000000A00000000#64, pc := RR_TRAP_HANDLER_PC } } }
+      , tlb := [rrEAD, rrEA0], tlbHits := mt3.tlbHits + 1 } := by
+  have hTaken3 : mt3.clint.irq.taken (mt3.clint.lines smp) = none := rr_umode_taken_none_tlb hMie3 hSoft3 hMsip3 hOff3 hUlt3
+  have hStarts3 : mt3.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt3, hTaken3]; rfl
+  let m3_0 : Stage3TlbState := { base := { mt3.clint.irq.base with mcycle := mt3.clint.irq.base.mcycle + 1 }, tlb := mt3.tlb, tlbHits := mt3.tlbHits }
+  have hTr3 : translateStage3Tlb rrCfgUntagged m3_0 mt3.clint.irq.base.pc 4 .exec =
+      (.ok (DOMA_CODE_BASE + 12#64), { m3_0 with tlbHits := m3_0.tlbHits + 1 }) := by
+    rw [hPc3]; unfold translateStage3Tlb
+    have hP3 : (m3_0.base.privMode == PRIV_M || satpMode m3_0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt3.clint.irq.base.privMode == PRIV_M || satpMode mt3.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv3, hSatp3]; decide
+    have hSv3 : (satpMode m3_0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt3.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp3]; decide
+    have hAllow3 : (!pteAllowsHw m3_0.base.privMode m3_0.base.mstatus rrEA0.pte .exec) = false := by
+      change (!pteAllowsHw mt3.clint.irq.base.privMode mt3.clint.irq.base.mstatus PTE_DOMA_CODE .exec) = false
+      rw [hPriv3, hMs3]; decide
+    have hPmp3Ok : pmpGate m3_0.base 0x200C#64 (DOMA_CODE_BASE + 12#64) 4 .exec = .ok (DOMA_CODE_BASE + 12#64) := by
+      rw [pmpGate_eq_ref (d := .A) (st := m3_0.base) hPriv3 hSatp3 hPmp3]; exact rrRefUser_walk_pmp_neg.2.2.2.2.1
+    rw [hP3, hSv3, show (!isCanonicalSv39 0x200C#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hT3 : m3_0.tlb = [rrEAD, rrEA0] := hTlb3
+    have hS3 : m3_0.base.satp = SATP_DOMA := hSatp3
+    rw [hT3, hS3]; rw [show [rrEAD, rrEA0].find? (hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMA) 0x200C#64) = some rrEA0 by decide]
+    dsimp only; rw [hAllow3]; simp only [Bool.false_eq_true, ↓reduceIte,
+      show leafPaOfLevel rrEA0.pte 0x200C#64 rrEA0.level = DOMA_CODE_BASE + 12#64 by decide, hPmp3Ok]
+  have hDec3 : decodeStage3 encEcall = .base .ecall := by decide
+  have hCa3 : clintAccessTlb rrCfgUntagged mt3 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m3_0 mt3.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr3]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 12#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt3.clint.irq.base (decodeStage3 (readU32 mt3.clint.irq.base.mem (DOMA_CODE_BASE + 12#64))) with | _ => _) = none
+    rw [hW3, hDec3]; rfl
+  unfold stepClintTlb; rw [hStarts3, hCa3]; simp only [↓reduceIte]
+  have hIrq3 : stepIrqTlb rrCfgUntagged (mt3.clint.lines smp) mt3 =
+      let next := stepStage3Tlb rrCfgUntagged mt3.toStage3Tlb
+      { clint := { mt3.clint with irq := { mt3.clint.irq with base := next.base } }
+      , tlb := next.tlb, tlbHits := next.tlbHits } := by
+    unfold stepIrqTlb; rw [hHalt3, hTaken3]; simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [rr_umode_irqAccessTlb_none rrCfgUntagged mt3.toStage3Tlb hPriv3]
+  have hS3 : stepStage3Tlb rrCfgUntagged mt3.toStage3Tlb =
+      { base := { mt3.clint.irq.base with
+          mcycle := mt3.clint.irq.base.mcycle + 1,
+          mepc := 0x200C#64, mcause := CAUSE_ECALL_U, mtval := 0#64,
+          aux := { mt3.clint.irq.base.aux with instretOff := mt3.clint.irq.base.aux.instretOff - 1#64 },
+          privMode := PRIV_M, mstatus := 0x0000000A00000000#64, pc := RR_TRAP_HANDLER_PC }
+      , tlb := [rrEAD, rrEA0], tlbHits := mt3.tlbHits + 1 } := by
+    unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+    have hStop3 : mt3.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt3
+    rw [hStop3]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m3_0 mt3.clint.irq.base.pc 4 .exec; _) = _
+    rw [hTr3]; dsimp only; rw [show (!inDramRange (DOMA_CODE_BASE + 12#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let word := readU32 mt3.clint.irq.base.mem (DOMA_CODE_BASE + 12#64); _) = _
+    rw [hW3, hDec3]; dsimp only [s3ExecBody]; unfold trap3
+    have hCause : (if m3_0.base.privMode == PRIV_U then CAUSE_ECALL_U else if m3_0.base.privMode == PRIV_S then CAUSE_ECALL_S else CAUSE_ECALL_M) = CAUSE_ECALL_U := by
+      change (if mt3.clint.irq.base.privMode == PRIV_U then _ else if mt3.clint.irq.base.privMode == PRIV_S then _ else _) = _
+      rw [hPriv3]; decide
+    have hMsT : mstatusTrap m3_0.base.mstatus m3_0.base.privMode = 0x0000000A00000000#64 := by
+      change mstatusTrap mt3.clint.irq.base.mstatus mt3.clint.irq.base.privMode = _
+      rw [hMs3, hPriv3]; decide
+    have hPcT : m3_0.base.mtvec &&& ~~~3#64 = RR_TRAP_HANDLER_PC := by
+      change mt3.clint.irq.base.mtvec &&& ~~~3#64 = _; rw [hMtvec3]; decide
+    have hTvNe : (m3_0.base.mtvec != 0#64) = true := by
+      change (mt3.clint.irq.base.mtvec != 0#64) = true; rw [hMtvec3]; decide
+    have hEpcT : m3_0.base.pc = 0x200C#64 := hPc3
+    have hT3' : m3_0.tlb = [rrEAD, rrEA0] := hTlb3
+    rw [hCause, hMsT, hPcT, hTvNe, hEpcT, hT3']; simp only [↓reduceIte]; rfl
+  rw [hIrq3, hS3]
+
+private def negSwitchDomARegs (val : BitVec 64) (r : BitVec 5) : BitVec 64 :=
+  if r == 17#5 then 5#64 else if r == 10#5 then val else if r == 5#5 then 0x3000#64 else 0#64
+
+private theorem rr_negSwitch_domA_4steps (smps : Nat → Sample) (mt0 : ClintTlbState) (m0 : ClintState) (val : BitVec 64)
+    (hArch0 : ClintArchEqModWalks mt0.clint m0) (hTlb0 : mt0.tlb = [])
+    (hPriv0 : mt0.clint.irq.base.privMode = PRIV_U) (hHalt0 : mt0.clint.irq.base.halted = false)
+    (hPc0 : mt0.clint.irq.base.pc = 0x2000#64) (hRegs0 : ∀ r, mt0.clint.irq.base.regs r = 0#64)
+    (hSatp0 : mt0.clint.irq.base.satp = SATP_DOMA)
+    (hMs0 : mt0.clint.irq.base.mstatus = 0x0000000A00000080#64)
+    (hMtvec0 : mt0.clint.irq.base.mtvec = RR_TRAP_HANDLER_PC)
+    (hPmp0 : stage3PmpActive mt0.clint.irq.base)
+    (hPt0 : ∀ a, inPtPages a = true → mt0.clint.irq.base.mem a = cleanPtMem a)
+    (hMie0 : mt0.clint.irq.mie = 128#64) (hSoft0 : mt0.clint.irq.soft = 0#64)
+    (hMsip0 : mt0.clint.msip = 0#1) (hOff0 : mt0.clint.offset = 0#64)
+    (hUlt0 : BitVec.ult (smps 0).tick mt0.clint.mtimecmp = true)
+    (hUlt1 : BitVec.ult (smps 1).tick mt0.clint.mtimecmp = true)
+    (hUlt2 : BitVec.ult (smps 2).tick mt0.clint.mtimecmp = true)
+    (hUlt3 : BitVec.ult (smps 3).tick mt0.clint.mtimecmp = true)
+    (hW0 : readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE = encLui 5#5 3#20)
+    (hW1 : readU32 mt0.clint.irq.base.mem (DOMA_CODE_BASE + 4#64) = encLd 10#5 5#5 0#12)
+    (hW2 : readU32 mt0.clint.irq.base.mem (DOMA_CODE_BASE + 8#64) = encAddi 17#5 0#5 5#12)
+    (hW3 : readU32 mt0.clint.irq.base.mem (DOMA_CODE_BASE + 12#64) = encEcall)
+    (hDA : readU64 mt0.clint.irq.base.mem DOMA_DATA_BASE = val) :
+    let mt4 := runClintTlb rrCfgUntagged 4 smps mt0
+    mt4 = { clint := { mt0.clint with irq := { mt0.clint.irq with base :=
+        { mt0.clint.irq.base with
+            pc := RR_TRAP_HANDLER_PC, regs := negSwitchDomARegs val,
+            mcycle := mt0.clint.irq.base.mcycle + 4,
+            mmuWalks := mt0.clint.irq.base.mmuWalks + 2,
+            mepc := 0x200C#64, mcause := CAUSE_ECALL_U, mtval := 0#64,
+            aux := { mt0.clint.irq.base.aux with instretOff := mt0.clint.irq.base.aux.instretOff - 1#64 },
+            privMode := PRIV_M, mstatus := 0x0000000A00000000#64 } } },
+            tlb := [rrEAD, rrEA0], tlbHits := mt0.tlbHits + 3 } ∧
+    ClintArchEqModWalks mt4.clint (runClint 4 smps m0) ∧
+    (runClint 1 smps m0).irq.base.privMode = PRIV_U ∧
+    (runClint 2 smps m0).irq.base.privMode = PRIV_U ∧
+    (runClint 3 smps m0).irq.base.privMode = PRIV_U := by
+  dsimp only
+  have hCoh0 : tlbCoherent3 rrCfgUntagged mt0.clint.irq.base mt0.tlb := by rw [hTlb0]; intro _ _ he; cases he
+  obtain ⟨mt1, hmt1⟩ : ∃ x, x = stepClintTlb rrCfgUntagged (smps 0) mt0 := ⟨_, rfl⟩
+  have hS0 := rr_negSwitch_domA_step0_eq (smps 0) mt0 hPriv0 hHalt0 hPc0 hSatp0 hMs0 hPmp0 hPt0 hMie0 hSoft0 hMsip0 hOff0 hUlt0 hW0 hTlb0
+  have hWr0 := writeReg3_fields { mt0.clint.irq.base with mcycle := mt0.clint.irq.base.mcycle + 1, mmuWalks := mt0.clint.irq.base.mmuWalks + 1 } 5#5 0x3000#64
+  have hPmp1 : stage3PmpActive mt1.clint.irq.base := by
+    rw [hmt1, hS0]; exact ⟨hWr0.2.2.2.2.1.trans hPmp0.1, hWr0.2.2.2.2.2.1.trans hPmp0.2.1, hWr0.2.2.2.2.2.2.1.trans hPmp0.2.2.1,
+      hWr0.2.2.2.2.2.2.2.1.trans hPmp0.2.2.2.1, hWr0.2.2.2.2.2.2.2.2.1.trans hPmp0.2.2.2.2.1,
+      hWr0.2.2.2.2.2.2.2.2.2.1.trans hPmp0.2.2.2.2.2.1, hWr0.2.2.2.2.2.2.2.2.2.2.1.trans hPmp0.2.2.2.2.2.2.1,
+      hWr0.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp0.2.2.2.2.2.2.2.1, hWr0.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp0.2.2.2.2.2.2.2.2⟩
+  obtain ⟨hArch1, hCoh1⟩ := rr_stepClintTlb_coherence_lift rrCfgUntagged .A (smps 0) hCoh0 hArch0 hSatp0 hPmp0 hPt0
+    (by rw [hS0]; exact hWr0.2.2.2.2.2.2.2.2.2.2.2.2.2.2) (by rw [hS0]; exact hWr0.2.2.2.1.trans hSatp0) (by rw [← hmt1]; exact hPmp1)
+  rw [← hmt1] at hArch1 hCoh1
+  have hPriv1 : mt1.clint.irq.base.privMode = PRIV_U := by rw [hmt1, hS0]; exact hWr0.1.trans hPriv0
+  have hHalt1 : mt1.clint.irq.base.halted = false := by rw [hmt1, hS0]; exact hWr0.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hHalt0
+  have hSatp1 : mt1.clint.irq.base.satp = SATP_DOMA := by rw [hmt1, hS0]; exact hWr0.2.2.2.1.trans hSatp0
+  have hMs1 : mt1.clint.irq.base.mstatus = 0x0000000A00000080#64 := by rw [hmt1, hS0]; exact hWr0.2.1.trans hMs0
+  have hMem1 : mt1.clint.irq.base.mem = mt0.clint.irq.base.mem := by rw [hmt1, hS0]; exact hWr0.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have hT0_1 : mt1.clint.irq.base.regs 5#5 = 0x3000#64 := by
+    rw [hmt1, hS0]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+  obtain ⟨mt2, hmt2⟩ : ∃ x, x = stepClintTlb rrCfgUntagged (smps 1) mt1 := ⟨_, rfl⟩
+  have hS1 := rr_negSwitch_domA_step1_eq (smps 1) mt1 val hPriv1 hHalt1 (by rw [hmt1, hS0]) hSatp1 hMs1 hPmp1
+    (fun a ha => by rw [hMem1]; exact hPt0 a ha) hT0_1
+    (by rw [hmt1, hS0]; exact hMie0) (by rw [hmt1, hS0]; exact hSoft0) (by rw [hmt1, hS0]; exact hMsip0)
+    (by rw [hmt1, hS0]; exact hOff0) (by rw [hmt1, hS0]; exact hUlt1)
+    (by rw [hMem1]; exact hW1) (by rw [hMem1]; exact hDA) (by rw [hmt1, hS0])
+  have hWr1 := writeReg3_fields { mt1.clint.irq.base with mcycle := mt1.clint.irq.base.mcycle + 1, mmuWalks := mt1.clint.irq.base.mmuWalks + 1 } 10#5 val
+  have hPmp2 : stage3PmpActive mt2.clint.irq.base := by
+    rw [hmt2, hS1]; exact ⟨hWr1.2.2.2.2.1.trans hPmp1.1, hWr1.2.2.2.2.2.1.trans hPmp1.2.1, hWr1.2.2.2.2.2.2.1.trans hPmp1.2.2.1,
+      hWr1.2.2.2.2.2.2.2.1.trans hPmp1.2.2.2.1, hWr1.2.2.2.2.2.2.2.2.1.trans hPmp1.2.2.2.2.1,
+      hWr1.2.2.2.2.2.2.2.2.2.1.trans hPmp1.2.2.2.2.2.1, hWr1.2.2.2.2.2.2.2.2.2.2.1.trans hPmp1.2.2.2.2.2.2.1,
+      hWr1.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp1.2.2.2.2.2.2.2.1, hWr1.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp1.2.2.2.2.2.2.2.2⟩
+  obtain ⟨hArch2, hCoh2⟩ := rr_stepClintTlb_coherence_lift rrCfgUntagged .A (smps 1) hCoh1 hArch1 hSatp1 hPmp1
+    (fun a ha => by rw [hMem1]; exact hPt0 a ha)
+    (by rw [hS1]; exact hWr1.2.2.2.2.2.2.2.2.2.2.2.2.2.2) (by rw [hS1]; exact hWr1.2.2.2.1.trans hSatp1) (by rw [← hmt2]; exact hPmp2)
+  rw [← hmt2] at hArch2 hCoh2
+  have hPriv2 : mt2.clint.irq.base.privMode = PRIV_U := by rw [hmt2, hS1]; exact hWr1.1.trans hPriv1
+  have hHalt2 : mt2.clint.irq.base.halted = false := by rw [hmt2, hS1]; exact hWr1.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hHalt1
+  have hSatp2 : mt2.clint.irq.base.satp = SATP_DOMA := by rw [hmt2, hS1]; exact hWr1.2.2.2.1.trans hSatp1
+  have hMs2 : mt2.clint.irq.base.mstatus = 0x0000000A00000080#64 := by rw [hmt2, hS1]; exact hWr1.2.1.trans hMs1
+  have hMem2 : mt2.clint.irq.base.mem = mt0.clint.irq.base.mem := by rw [hmt2, hS1]; exact hWr1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.trans hMem1
+  obtain ⟨mt3, hmt3⟩ : ∃ x, x = stepClintTlb rrCfgUntagged (smps 2) mt2 := ⟨_, rfl⟩
+  have hS2 := rr_negSwitch_domA_step2_eq (smps 2) mt2 hPriv2 hHalt2 (by rw [hmt2, hS1]) hSatp2 hMs2 hPmp2
+    (by rw [hmt2, hS1, hmt1, hS0]; exact hMie0) (by rw [hmt2, hS1, hmt1, hS0]; exact hSoft0)
+    (by rw [hmt2, hS1, hmt1, hS0]; exact hMsip0) (by rw [hmt2, hS1, hmt1, hS0]; exact hOff0)
+    (by rw [hmt2, hS1, hmt1, hS0]; exact hUlt2) (by rw [hMem2]; exact hW2) (by rw [hmt2, hS1])
+  have hWr2 := writeReg3_fields { mt2.clint.irq.base with mcycle := mt2.clint.irq.base.mcycle + 1 } 17#5 5#64
+  have hPmp3 : stage3PmpActive mt3.clint.irq.base := by
+    rw [hmt3, hS2]; exact ⟨hWr2.2.2.2.2.1.trans hPmp2.1, hWr2.2.2.2.2.2.1.trans hPmp2.2.1, hWr2.2.2.2.2.2.2.1.trans hPmp2.2.2.1,
+      hWr2.2.2.2.2.2.2.2.1.trans hPmp2.2.2.2.1, hWr2.2.2.2.2.2.2.2.2.1.trans hPmp2.2.2.2.2.1,
+      hWr2.2.2.2.2.2.2.2.2.2.1.trans hPmp2.2.2.2.2.2.1, hWr2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp2.2.2.2.2.2.2.1,
+      hWr2.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp2.2.2.2.2.2.2.2.1, hWr2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp2.2.2.2.2.2.2.2.2⟩
+  obtain ⟨hArch3, hCoh3⟩ := rr_stepClintTlb_coherence_lift rrCfgUntagged .A (smps 2) hCoh2 hArch2 hSatp2 hPmp2
+    (fun a ha => by rw [hMem2]; exact hPt0 a ha)
+    (by rw [hS2]; exact hWr2.2.2.2.2.2.2.2.2.2.2.2.2.2.2) (by rw [hS2]; exact hWr2.2.2.2.1.trans hSatp2) (by rw [← hmt3]; exact hPmp3)
+  rw [← hmt3] at hArch3 hCoh3
+  have hPriv3 : mt3.clint.irq.base.privMode = PRIV_U := by rw [hmt3, hS2]; exact hWr2.1.trans hPriv2
+  have hHalt3 : mt3.clint.irq.base.halted = false := by rw [hmt3, hS2]; exact hWr2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hHalt2
+  have hSatp3 : mt3.clint.irq.base.satp = SATP_DOMA := by rw [hmt3, hS2]; exact hWr2.2.2.2.1.trans hSatp2
+  have hMs3 : mt3.clint.irq.base.mstatus = 0x0000000A00000080#64 := by rw [hmt3, hS2]; exact hWr2.2.1.trans hMs2
+  have hMtvec3 : mt3.clint.irq.base.mtvec = RR_TRAP_HANDLER_PC := by
+    rw [hmt3, hS2]; exact hWr2.2.2.1.trans (by rw [hmt2, hS1]; exact hWr1.2.2.1.trans (by rw [hmt1, hS0]; exact hWr0.2.2.1.trans hMtvec0))
+  have hMem3 : mt3.clint.irq.base.mem = mt0.clint.irq.base.mem := by rw [hmt3, hS2]; exact hWr2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.trans hMem2
+  have hS3 := rr_negSwitch_domA_step3_eq (smps 3) mt3 hPriv3 hHalt3 (by rw [hmt3, hS2]) hSatp3 hMs3 hMtvec3 hPmp3
+    (by rw [hmt3, hS2, hmt2, hS1, hmt1, hS0]; exact hMie0) (by rw [hmt3, hS2, hmt2, hS1, hmt1, hS0]; exact hSoft0)
+    (by rw [hmt3, hS2, hmt2, hS1, hmt1, hS0]; exact hMsip0) (by rw [hmt3, hS2, hmt2, hS1, hmt1, hS0]; exact hOff0)
+    (by rw [hmt3, hS2, hmt2, hS1, hmt1, hS0]; exact hUlt3) (by rw [hMem3]; exact hW3) (by rw [hmt3, hS2])
+  have hArch4 : ClintArchEqModWalks (stepClintTlb rrCfgUntagged (smps 3) mt3).clint
+      (stepClint (smps 3) (stepClint (smps 2) (stepClint (smps 1) (stepClint (smps 0) m0)))) :=
+    clintArchEq_trans (stepClintTlb_refines_stepClint_of_coherent rrCfgUntagged (smps 3) mt3 hCoh3)
+      (stepClint_archEqModWalks (smps 3) hArch3)
+  have hRun4T : runClintTlb rrCfgUntagged 4 smps mt0 = stepClintTlb rrCfgUntagged (smps 3) mt3 := by
+    change stepClintTlb rrCfgUntagged (smps 3) (stepClintTlb rrCfgUntagged (smps 2)
+      (stepClintTlb rrCfgUntagged (smps 1) (stepClintTlb rrCfgUntagged (smps 0) mt0))) = _
+    rw [← hmt1, ← hmt2, ← hmt3]
+  have hRun4M : runClint 4 smps m0 = stepClint (smps 3) (stepClint (smps 2) (stepClint (smps 1) (stepClint (smps 0) m0))) := rfl
+  have hEq4 : runClintTlb rrCfgUntagged 4 smps mt0 =
+      { clint := { mt0.clint with irq := { mt0.clint.irq with base :=
+          { mt0.clint.irq.base with
+              pc := RR_TRAP_HANDLER_PC, regs := negSwitchDomARegs val,
+              mcycle := mt0.clint.irq.base.mcycle + 4,
+              mmuWalks := mt0.clint.irq.base.mmuWalks + 2,
+              mepc := 0x200C#64, mcause := CAUSE_ECALL_U, mtval := 0#64,
+              aux := { mt0.clint.irq.base.aux with instretOff := mt0.clint.irq.base.aux.instretOff - 1#64 },
+              privMode := PRIV_M, mstatus := 0x0000000A00000000#64 } } },
+            tlb := [rrEAD, rrEA0], tlbHits := mt0.tlbHits + 3 } := by
+    rw [hRun4T, hS3, hmt3, hS2, hmt2, hS1, hmt1, hS0]
+    unfold writeReg3
+    simp only [show (17#5 == 0#5) = false by decide, show (10#5 == 0#5) = false by decide,
+      show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte]
+    congr 1; congr 1; congr 1; congr 1
+    <;> first
+      | omega
+      | (funext r; unfold negSwitchDomARegs
+         by_cases h17 : (r == 17#5) = true
+         · simp only [h17, ↓reduceIte]
+         · by_cases h10 : (r == 10#5) = true
+           · simp only [h17, h10, ↓reduceIte]
+           · by_cases h5 : (r == 5#5) = true
+             · simp only [h17, h10, h5, ↓reduceIte]
+             · simp only [h17, h10, h5]; exact hRegs0 r)
+  refine ⟨hEq4, by rw [hRun4T, hRun4M]; exact hArch4,
+    by change (stepClint (smps 0) m0).irq.base.privMode = PRIV_U; rw [← clintArchEq_priv hArch1]; exact hPriv1,
+    by change (stepClint (smps 1) (stepClint (smps 0) m0)).irq.base.privMode = PRIV_U; rw [← clintArchEq_priv hArch2]; exact hPriv2,
+    by change (stepClint (smps 2) (stepClint (smps 1) (stepClint (smps 0) m0))).irq.base.privMode = PRIV_U; rw [← clintArchEq_priv hArch3]; exact hPriv3⟩
+
+private def inA0S3DomASlots (a : BitVec 64) : Bool :=
+  (0x80001150#64 <= a && a < 0x80001158#64) ||
+  (0x80001198#64 <= a && a < 0x800011A0#64) ||
+  (0x80001250#64 <= a && a < 0x80001258#64) ||
+  (0x80001298#64 <= a && a < 0x800012A0#64) ||
+  (0x80003000#64 <= a && a < 0x80003008#64)
+
+private def SameExceptA0S3DomA (m1 m2 : ClintState) : Prop :=
+  (∀ r, r ≠ 10#5 → r ≠ 19#5 → m1.irq.base.regs r = m2.irq.base.regs r) ∧
+  (∀ a, inA0S3DomASlots a = false → m1.irq.base.mem a = m2.irq.base.mem a) ∧
+  m1.irq.base.aux.mscratch = m2.irq.base.aux.mscratch ∧
+  m1 = { m2 with irq := { m2.irq with base := { m2.irq.base with
+    regs := m1.irq.base.regs, mem := m1.irq.base.mem,
+    mcycle := m1.irq.base.mcycle, mmuWalks := m1.irq.base.mmuWalks, aux := m1.irq.base.aux } } }
+
+private def inNoSatpSet (idx : Nat) : Bool :=
+  (155 <= idx && idx <= 205) || (261 <= idx && idx <= 294) || (306 <= idx && idx <= 321)
+
+private def rrNextTargetsOk (idx : Nat) : Bool :=
+  let noSatp := inNoSatpSet idx
+  let inHalt := 295 <= idx && idx <= 305
+  let inPost := 252 <= idx && idx <= 293
+  let targetOk (j : Nat) : Bool :=
+    (!noSatp || inNoSatpSet j) && (!inHalt || (295 <= j && j <= 305)) && (!inPost || j == idx + 1)
+  match decodeStage3 (rrRomWord idx) with
+  | .base .mret => idx == 294
+  | .base .wfi => idx == 304
+  | .base (.csrrw _ _ csr) => decide (csr = CSR_SATP → idx = 251) && targetOk (idx + 1)
+  | .base (.beq _ _ off) | .base (.bne _ _ off) | .base (.blt _ _ off) | .base (.bltu _ _ off) =>
+    match rrTargetIdx idx (BitVec.signExtend 64 off) with
+    | some j => targetOk (idx + 1) && targetOk j
+    | none => false
+  | .base (.jal _ off) =>
+    match rrTargetIdx idx (BitVec.signExtend 64 off) with
+    | some j => targetOk j
+    | none => false
+  | .base (.jalr _ _ _) => idx == 321 && targetOk 171 && targetOk 185
+  | _ => targetOk (idx + 1)
+
+private theorem rrNextTargets_ok : ∀ k : Fin 220, rrNextTargetsOk (102 + k.val) = true := by
+  decide +kernel
+
+private theorem rrHandlerEdgeOk_lt {idx j : Nat} {rd : BitVec 5} (h : rrHandlerEdgeOk idx j rd = true) : j < 322 := by
+  unfold rrHandlerEdgeOk at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.2
+
+private theorem jumpMisaligned_rrPcOf : ∀ j : Fin 322, jumpMisaligned (rrPcOf j.val) = false := by
+  decide +kernel
+
+private theorem rr_handler_step_pc_satp {cfg : TlbConfig} {s0 : BitVec 64} {tlb0 : List HwTlbEntry}
+    {idx idx' : Nat} {m : ClintState} {mt : ClintTlbState} (i : Sample)
+    (h : RRHandlerInv cfg s0 tlb0 idx m mt) (hNe294 : idx ≠ 294) (hNe304 : idx ≠ 304)
+    (h' : RRHandlerInv cfg s0 tlb0 idx' (stepClint i m) (stepClintTlb cfg i mt)) :
+    (idx ≠ 251 → (stepClint i m).irq.base.satp = m.irq.base.satp) ∧
+    (inNoSatpSet idx = true → inNoSatpSet idx' = true) ∧
+    ((295 ≤ idx ∧ idx ≤ 305) → 295 ≤ idx' ∧ idx' ≤ 305) ∧
+    ((252 ≤ idx ∧ idx ≤ 293) → idx' = idx + 1) := by
+  have hT := rrNextTargets_ok ⟨idx - 102, by have := h.idxLo; have := h.idxHi; omega⟩
+  rw [show 102 + (idx - 102) = idx by have := h.idxLo; omega] at hT
+  have hMprv : m.irq.base.mstatus.getLsbD 17 = false := by rw [h.mstatus]; decide
+  have hMie : m.irq.base.mstatus.getLsbD 3 = false := by rw [h.mstatus]; decide
+  have hTaken := rr_taken_none_of_mie0 m h.priv hMie (m.lines i)
+  have hStarts : m.starts i = true := by unfold ClintState.starts; rw [h.halted, hTaken]; rfl
+  have hBw : bumpWalk { m.irq.base with mcycle := m.irq.base.mcycle + 1 } = { m.irq.base with mcycle := m.irq.base.mcycle + 1 } := by
+    unfold bumpWalk; rw [h.priv]; rfl
+  have hBd : bumpDataWalk { m.irq.base with mcycle := m.irq.base.mcycle + 1 } = { m.irq.base with mcycle := m.irq.base.mcycle + 1 } := by
+    unfold bumpDataWalk effectivePriv; rw [h.priv, hMprv]; rfl
+  have hGate := pmpGate_rrPcOf_of_active { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv h.pmp idx h.idxHi
+  have hTrM : translateStage3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } m.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+    rw [h.pc]; unfold translateStage3
+    have hC : ({ m.irq.base with mcycle := m.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+        satpMode { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+      change (m.irq.base.privMode == PRIV_M || _) = true; rw [h.priv]; rfl
+    rw [hC]; exact hGate
+  have hDram := inDramRange_rrPcOf idx h.idxHi
+  have hWord := h.rom idx h.idxHi
+  have hSucc := rrPcOf_succ idx
+  have hFw : PhysProofISA.Stage3Irq.fetchWord m.irq.base = some (rrRomWord idx) := by
+    unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw, hTrM]; dsimp only; rw [hDram]; simp [hWord]
+  have hInst := rrHandlerInstr_ok ⟨idx - 102, by have := h.idxLo; have := h.idxHi; omega⟩
+  rw [show 102 + (idx - 102) = idx by have := h.idxLo; omega] at hInst
+  unfold rrHandlerInstrOk at hInst; unfold rrNextTargetsOk at hT
+  have hPcInj : ∀ j, j < 322 → (stepClint i m).irq.base.pc = rrPcOf j → idx' = j := fun j hj hEq => by
+    have hN := congrArg BitVec.toNat (h'.pc.symm.trans hEq)
+    unfold rrPcOf at hN; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hN; have := h'.idxHi; omega
+  have hTargetOf : ∀ j,
+      ((!inNoSatpSet idx || inNoSatpSet j) && (!(295 <= idx && idx <= 305) || (295 <= j && j <= 305)) &&
+       (!(252 <= idx && idx <= 293) || j == idx + 1)) = true → idx' = j →
+      (inNoSatpSet idx = true → inNoSatpSet idx' = true) ∧
+      ((295 ≤ idx ∧ idx ≤ 305) → 295 ≤ idx' ∧ idx' ≤ 305) ∧
+      ((252 ≤ idx ∧ idx ≤ 293) → idx' = idx + 1) := by
+    intro j hj hEq; subst hEq
+    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_false_iff,
+      decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq] at hj
+    refine ⟨fun h1 => hj.1.1.elim (fun hF => absurd h1 (by rw [hF]; decide)) id,
+      fun h1 => hj.1.2.elim (fun hF => by omega) id,
+      fun h1 => hj.2.elim (fun hF => by omega) id⟩
+  have hNotSatpCsr : ∀ st c v, c ≠ CSR_SATP → (writeCsr3 st c v).satp = st.satp := by
+    intro st c v hc; unfold writeCsr3; dsimp only
+    cases (c == CSR_MSTATUS) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MTVEC) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MEPC) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MCAUSE) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_MTVAL) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPCFG0) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR0) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨0, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR1) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨1, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR2) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨2, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR3) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨3, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR4) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨4, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR5) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨5, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR6) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨6, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_PMPADDR7) with | true => simp only [↓reduceIte]; (cases pmpAddrLocked8 st.pmpcfg0 ⟨7, by decide⟩ with | true => simp only [↓reduceIte] | false => simp only [Bool.false_eq_true, ↓reduceIte]) | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [show (c == CSR_SATP) = false from beq_false_of_ne hc]; simp only [Bool.false_eq_true, ↓reduceIte]
+    cases (c == CSR_SSTATUS) with | true => simp only [↓reduceIte] | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+  have hStepUnfold : ∀ (hCa : clintAccess m.irq.base = none) (hIa : irqAccess m.irq.base = none),
+      stepClint i m = { m with irq := { m.irq with base :=
+        (s3ExecBody m.irq.base { m.irq.base with mcycle := m.irq.base.mcycle + 1 } (rrRomWord idx) (decodeStage3 (rrRomWord idx))) } } := by
+    intro hCa hIa; unfold stepClint; rw [hStarts, hCa]; simp only [↓reduceIte]
+    have hIrq : stepIrq (m.lines i) m.irq = { m.irq with base := stepStage3 m.irq.base } := by
+      unfold stepIrq; rw [h.halted, hTaken, hIa]; rfl
+    rw [hIrq, stepStage3_eq_execBody m.irq.base _ (rrPcOf idx) (rrRomWord idx) h.halted hBw hTrM hDram hWord]
+  cases hCa : clintAccess m.irq.base with
+  | some x =>
+    rcases x with ⟨a, r, p⟩
+    have hStep : stepClint i m = m.access i a r p := by unfold stepClint; rw [hStarts, hCa]; rfl
+    have hSatpEq : (stepClint i m).irq.base.satp = m.irq.base.satp := by
+      rw [hStep]; unfold ClintState.access; dsimp only
+      split
+      · cases r <;> (dsimp only [PhysProofISA.Stage3Clint.running]; rw [hBw, hBd])
+      · dsimp only [PhysProofISA.Stage3Clint.running]; rw [hBw, hBd]; unfold writeReg3; split <;> rfl
+    have hPcEq : (stepClint i m).irq.base.pc = rrPcOf (idx + 1) := by
+      rw [hStep]; unfold ClintState.access; dsimp only
+      split
+      · cases r <;> (dsimp only [PhysProofISA.Stage3Clint.running]; rw [hBw, hBd, h.pc, hSucc])
+      · dsimp only [PhysProofISA.Stage3Clint.running]; rw [hBw, hBd, h.pc, hSucc]
+    have hBoth : idx + 1 < 322 ∧
+        ((!inNoSatpSet idx || inNoSatpSet (idx + 1)) && (!(295 <= idx && idx <= 305) || (295 <= idx + 1 && idx + 1 <= 305)) &&
+         (!(252 <= idx && idx <= 293) || (idx + 1) == idx + 1)) = true := by
+      unfold clintAccess at hCa; rw [hFw] at hCa; dsimp only at hCa
+      cases hD : decodeStage3 (rrRomWord idx) with
+      | base b =>
+        rw [hD] at hInst hCa hT
+        cases b with
+        | ld _ _ _ | sd _ _ _ =>
+          simp only [Bool.and_eq_true] at hInst
+          exact ⟨rrHandlerEdgeOk_lt hInst.1, hT⟩
+        | sb _ _ _ => cases hCa
+        | _ => first | cases hCa | cases hInst
+      | _ => rw [hD] at hCa; cases hCa
+    exact ⟨fun _ => hSatpEq, hTargetOf (idx + 1) hBoth.2 (hPcInj (idx + 1) hBoth.1 hPcEq)⟩
+  | none =>
+    cases hIa : irqAccess m.irq.base with
+    | some a =>
+      have hStep : stepClint i m = { m with irq := m.irq.access (m.lines i) a } := by
+        unfold stepClint; rw [hStarts, hCa]; simp only [↓reduceIte]
+        unfold stepIrq; rw [h.halted, hTaken, hIa]; rfl
+      have hSatpEq : (stepClint i m).irq.base.satp = m.irq.base.satp := by
+        rw [hStep]; unfold IrqState.access; dsimp only; unfold writeReg3; split <;> rfl
+      have hPcEq : (stepClint i m).irq.base.pc = rrPcOf (idx + 1) := by
+        rw [hStep]; unfold IrqState.access; dsimp only; rw [h.pc, hSucc]
+      have hD2 : ∃ rd rs1, decodeStage3 (rrRomWord idx) = .base (.csrrw rd rs1 CSR_MIE) ∧ idx + 1 < 322 := by
+        unfold irqAccess at hIa; rw [hFw] at hIa; dsimp only at hIa
+        cases hD : decodeStage3 (rrRomWord idx) with
+        | base b =>
+          rw [hD] at hIa hInst
+          cases b with
+          | csrrw rd rs1 csr =>
+            simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hInst
+            have hLt : idx + 1 < 322 := rrHandlerEdgeOk_lt hInst.1
+            rcases hInst.2 with (((((rfl | rfl) | rfl) | rfl) | ⟨⟨rfl, _⟩, _⟩) | ⟨⟨rfl, _⟩, _⟩)
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_MSCRATCH == CSR_MIE) = false by decide, show (CSR_MSCRATCH == CSR_MIP) = false by decide] at hIa; simp at hIa
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_MCAUSE == CSR_MIE) = false by decide, show (CSR_MCAUSE == CSR_MIP) = false by decide] at hIa; simp at hIa
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_MTVAL == CSR_MIE) = false by decide, show (CSR_MTVAL == CSR_MIP) = false by decide] at hIa; simp at hIa
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_MEPC == CSR_MIE) = false by decide, show (CSR_MEPC == CSR_MIP) = false by decide] at hIa; simp at hIa
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_SATP == CSR_MIE) = false by decide, show (CSR_SATP == CSR_MIP) = false by decide] at hIa; simp at hIa
+            · exact ⟨rd, rs1, rfl, hLt⟩
+          | csrrs _ _ csr =>
+            simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hInst
+            rcases hInst.2 with (rfl | rfl) | rfl
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_SATP == CSR_MIE) = false by decide, show (CSR_SATP == CSR_MIP) = false by decide] at hIa; simp at hIa
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_MEPC == CSR_MIE) = false by decide, show (CSR_MEPC == CSR_MIP) = false by decide] at hIa; simp at hIa
+            · dsimp only [csrAccessOf] at hIa; rw [show (CSR_MCAUSE == CSR_MIE) = false by decide, show (CSR_MCAUSE == CSR_MIP) = false by decide] at hIa; simp at hIa
+          | _ => first | cases hIa | cases hInst
+        | _ => rw [hD] at hIa; cases hIa
+      rcases hD2 with ⟨rd, rs1, hD, hLt⟩
+      rw [hD] at hT; dsimp only at hT
+      have hT2 := (Bool.and_eq_true _ _).mp hT |>.2
+      exact ⟨fun _ => hSatpEq, hTargetOf (idx + 1) hT2 (hPcInj (idx + 1) hLt hPcEq)⟩
+    | none =>
+      have hStep := hStepUnfold hCa hIa
+      cases hD : decodeStage3 (rrRomWord idx) with
+      | sfenceVma rs1 rs2 =>
+        rw [hD] at hStep hInst hT; dsimp only at hT; simp only [Bool.and_eq_true, beq_iff_eq] at hInst
+        unfold s3ExecBody sfenceIllegal at hStep; dsimp only at hStep
+        rw [h.priv, show (PRIV_M == PRIV_U) = false by decide, show (PRIV_M == PRIV_S) = false by decide] at hStep
+        simp only [Bool.false_and, Bool.false_or, Bool.false_eq_true, ↓reduceIte, h.pc, hSucc] at hStep
+        exact ⟨fun _ => by rw [hStep], hTargetOf (idx + 1) hT (hPcInj (idx + 1) (rrHandlerEdgeOk_lt hInst.2) (by rw [hStep]))⟩
+      | mul rd _ _ | mulhu rd _ _ =>
+        rw [hD] at hStep hInst hT; dsimp only at hT; simp only [Bool.and_eq_true] at hInst
+        unfold s3ExecBody at hStep; rw [h.pc, hSucc] at hStep
+        exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl,
+          hTargetOf (idx + 1) hT (hPcInj (idx + 1) (rrHandlerEdgeOk_lt hInst.1) (by rw [hStep]))⟩
+      | base b =>
+        rw [hD] at hStep hInst hT; dsimp only at hT
+        cases b with
+        | lui rd _ | auipc rd _ | addi rd _ _ | ori rd _ _ | andi rd _ _ | slli rd _ _ | srli rd _ _
+        | add rd _ _ | sub rd _ _ | xor rd _ _ | or rd _ _ | and rd _ _ =>
+          unfold s3ExecBody at hStep; rw [h.pc, hSucc] at hStep
+          exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl,
+            hTargetOf (idx + 1) hT (hPcInj (idx + 1) (rrHandlerEdgeOk_lt hInst) (by rw [hStep]))⟩
+        | beq rs1 rs2 off | bne rs1 rs2 off | blt rs1 rs2 off | bltu rs1 rs2 off =>
+          dsimp only at hT hInst
+          cases hTg : rrTargetIdx idx (BitVec.signExtend 64 off) with
+          | none => rw [hTg] at hT; cases hT
+          | some j =>
+            rw [hTg] at hT hInst; simp only [Bool.and_eq_true] at hInst
+            have hTp := (Bool.and_eq_true _ _).mp hT
+            have hTgtPc := rrTargetIdx_eq hTg
+            have hJm := jumpMisaligned_rrPcOf ⟨j, hTgtPc.1⟩
+            unfold s3ExecBody at hStep; dsimp only at hStep
+            rw [h.pc, hSucc, hTgtPc.2.1, hJm, Bool.and_false] at hStep
+            simp only [Bool.false_eq_true, ↓reduceIte] at hStep
+            refine ⟨fun _ => by rw [hStep], ?_⟩
+            by_cases hBr : (stepClint i m).irq.base.pc = rrPcOf j
+            · exact hTargetOf j hTp.2 (hPcInj j hTgtPc.1 hBr)
+            · have hFt : (stepClint i m).irq.base.pc = rrPcOf (idx + 1) := by
+                rw [hStep] at hBr ⊢; dsimp only at hBr ⊢
+                split
+                · rename_i hc; rw [hc] at hBr; simp only [↓reduceIte] at hBr; exact absurd trivial hBr
+                · rfl
+              exact hTargetOf (idx + 1) hTp.1 (hPcInj (idx + 1) (rrHandlerEdgeOk_lt hInst.1) hFt)
+        | jal rd off =>
+          dsimp only at hT
+          cases hTg : rrTargetIdx idx (BitVec.signExtend 64 off) with
+          | none => rw [hTg] at hT; cases hT
+          | some j =>
+            rw [hTg] at hT
+            have hTgtPc := rrTargetIdx_eq hTg
+            have hJm := jumpMisaligned_rrPcOf ⟨j, hTgtPc.1⟩
+            unfold s3ExecBody at hStep; dsimp only at hStep
+            rw [h.pc, hTgtPc.2.1, hJm] at hStep
+            simp only [Bool.false_eq_true, ↓reduceIte] at hStep
+            exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl,
+              hTargetOf j hT (hPcInj j hTgtPc.1 (by rw [hStep]))⟩
+        | jalr rd rs1 imm =>
+          dsimp only at hT
+          simp only [Bool.and_eq_true, beq_iff_eq] at hInst
+          rcases hInst with ⟨⟨⟨⟨⟨h321, rfl⟩, rfl⟩, rfl⟩, _⟩, _⟩; subst h321
+          have hT1 := (Bool.and_eq_true _ _).mp hT
+          have hT0 := (Bool.and_eq_true _ _).mp hT1.1
+          have hRa : m.irq.base.regs 1#5 = rrPcOf 171 ∨ m.irq.base.regs 1#5 = rrPcOf 185 := h.regs.2.2.2.2.2.2.2.1 ⟨by omega, by omega⟩
+          unfold s3ExecBody at hStep; dsimp only at hStep
+          rcases hRa with hRa | hRa
+          · have hTgt : (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 1#5 + BitVec.signExtend 64 0#12) &&& ~~~1#64 = rrPcOf 171 := by
+              unfold readReg3; simp only [show (1#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, hRa]; decide
+            rw [hTgt, show jumpMisaligned (rrPcOf 171) = false by decide] at hStep
+            simp only [Bool.false_eq_true, ↓reduceIte] at hStep
+            exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl,
+              hTargetOf 171 hT0.2 (hPcInj 171 (by decide) (by rw [hStep]))⟩
+          · have hTgt : (readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 1#5 + BitVec.signExtend 64 0#12) &&& ~~~1#64 = rrPcOf 185 := by
+              unfold readReg3; simp only [show (1#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, hRa]; decide
+            rw [hTgt, show jumpMisaligned (rrPcOf 185) = false by decide] at hStep
+            simp only [Bool.false_eq_true, ↓reduceIte] at hStep
+            exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl,
+              hTargetOf 185 hT1.2 (hPcInj 185 (by decide) (by rw [hStep]))⟩
+        | ld rd rs1 imm =>
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+          have hLt : idx + 1 < 322 := rrHandlerEdgeOk_lt hInst.1
+          unfold s3ExecBody doLoad3 at hStep; dsimp only at hStep; rw [hBd] at hStep
+          rcases hInst.2 with (((⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨rfl, h1⟩, rfl⟩)
+          · exfalso
+            have hT1 : m.irq.base.regs 6#5 = 0x0200C000#64 := h.regs.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (.inr rfl)
+            have hPg := pmpGate_mmode_clint_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp
+            have hVa : readReg3 m.irq.base 6#5 + BitVec.signExtend 64 (-8#12) = MTIME_ADDR := by
+              change m.irq.base.regs 6#5 + _ = _; rw [hT1]; decide
+            unfold clintAccess at hCa; rw [hFw] at hCa; dsimp only at hCa; rw [hD] at hCa
+            dsimp only [dataAccessOf] at hCa; unfold PhysProofISA.Stage3Clint.running at hCa
+            rw [hBw, hBd, hVa, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hCa
+            dsimp only at hCa; rw [hPg.2.2.1] at hCa; cases hCa
+          · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inl ⟨rfl, hLo, hHi, hOff⟩)
+            have hPg := pmpGate_mmode_dram8_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .read
+            rw [hk, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hStep
+            dsimp only at hStep; rw [hPg.2.1] at hStep; simp only [↓reduceIte, h.pc, hSucc] at hStep
+            exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl, hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+          · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inl ⟨rfl, hLo, hHi, hOff⟩))
+            have hPg := pmpGate_mmode_dram8_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .read
+            rw [hk, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hStep
+            dsimp only at hStep; rw [hPg.2.1] at hStep; simp only [↓reduceIte, h.pc, hSucc] at hStep
+            exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl, hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+          · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inr ⟨rfl, h1.elim Or.inl (Or.inr ∘ Or.inr), rfl⟩))
+            have hPg := pmpGate_mmode_dram8_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .read
+            rw [hk, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hStep
+            dsimp only at hStep; rw [hPg.2.1] at hStep; simp only [↓reduceIte, h.pc, hSucc] at hStep
+            exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl, hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+        | sd rs1 rs2 imm =>
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+          have hLt : idx + 1 < 322 := rrHandlerEdgeOk_lt hInst.1
+          unfold s3ExecBody doStore3 at hStep; dsimp only at hStep; rw [hBd] at hStep
+          rcases hInst.2 with (((⟨⟨rfl, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨rfl, hIdx225⟩, rfl⟩)
+          · exfalso
+            have hT0 : m.irq.base.regs 5#5 = 0x02004000#64 := h.regs.2.2.2.2.2.2.2.2.2.1 ⟨by omega, by omega⟩
+            have hPg := pmpGate_mmode_clint_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp
+            have hVa : readReg3 m.irq.base 5#5 + BitVec.signExtend 64 0#12 = MTIMECMP_ADDR := by
+              change m.irq.base.regs 5#5 + _ = _; rw [hT0]; decide
+            unfold clintAccess at hCa; rw [hFw] at hCa; dsimp only at hCa; rw [hD] at hCa
+            dsimp only [dataAccessOf] at hCa; unfold PhysProofISA.Stage3Clint.running at hCa
+            rw [hBw, hBd, hVa, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.2.1] at hCa
+            dsimp only at hCa; rw [hPg.2.2.2] at hCa; cases hCa
+          · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inl ⟨rfl, hLo, hHi, hOff⟩)
+            have hPg := pmpGate_mmode_dram8_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .write
+            rw [hk, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hStep
+            dsimp only at hStep; rw [hPg.2.1] at hStep; simp only [↓reduceIte, h.pc, hSucc] at hStep
+            exact ⟨fun _ => by rw [hStep], hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+          · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inl ⟨rfl, by omega, hHi, hOff⟩))
+            have hPg := pmpGate_mmode_dram8_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .write
+            rw [hk, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hStep
+            dsimp only at hStep; rw [hPg.2.1] at hStep; simp only [↓reduceIte, h.pc, hSucc] at hStep
+            exact ⟨fun _ => by rw [hStep], hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+          · obtain ⟨k, hk⟩ := rr_dram8_of_addr h.regs (.inr (.inr ⟨rfl, .inr (.inl hIdx225), rfl⟩))
+            have hPg := pmpGate_mmode_dram8_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+              (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp k .write
+            rw [hk, translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hStep
+            dsimp only at hStep; rw [hPg.2.1] at hStep; simp only [↓reduceIte, h.pc, hSucc] at hStep
+            exact ⟨fun _ => by rw [hStep], hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+        | sb rs1 rs2 imm =>
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hInst
+          have hLt : idx + 1 < 322 := rrHandlerEdgeOk_lt hInst.1.1.1
+          rcases hInst with ⟨⟨⟨_, rfl⟩, hRng⟩, rfl⟩
+          have hT1 : m.irq.base.regs 6#5 = UART0_BASE := h.regs.2.2.2.2.2.2.2.2.2.2.1 hRng
+          have hVa : readReg3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } 6#5 + BitVec.signExtend 64 0#12 = UART0_BASE := by
+            change m.irq.base.regs 6#5 + _ = _; rw [hT1]; decide
+          have hPg := pmpGate_mmode_uart_ok { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.dataView
+            (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv]; rfl) h.pmp
+          unfold s3ExecBody doStore3 at hStep; dsimp only at hStep; rw [hBd, hVa,
+            translateStage3_mmode_dataView { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv hMprv, hPg.1] at hStep
+          dsimp only at hStep; unfold storeBytePhys3 at hStep
+          simp only [show (UART0_BASE == UART0_BASE) = true by decide, ↓reduceIte, h.pc, hSucc] at hStep
+          exact ⟨fun _ => by rw [hStep], hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+        | csrrw rd rs1 csr =>
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hInst
+          have hTcs := (Bool.and_eq_true _ _).mp hT
+          have hTcs1 : csr = CSR_SATP → idx = 251 := of_decide_eq_true hTcs.1
+          have hLt : idx + 1 < 322 := rrHandlerEdgeOk_lt hInst.1
+          unfold s3ExecBody at hStep; dsimp only at hStep
+          have hLeg : ∀ c, csrReadOnly c = false → csrExists c = true →
+              (m.irq.base.privMode < csrPriv m.irq.base.mstatus c || csrReadOnly c || !csrExists c) = false := fun c hro hex => by
+            rw [h.priv, privM_lt_false, hro, hex]; decide
+          have hC : csrReadOnly csr = false ∧ csrExists csr = true := by
+            rcases hInst.2 with (((((rfl | rfl) | rfl) | rfl) | ⟨⟨rfl, _⟩, _⟩) | ⟨⟨rfl, _⟩, _⟩) <;> decide
+          rw [hLeg csr hC.1 hC.2] at hStep; simp only [Bool.false_eq_true, ↓reduceIte, h.pc, hSucc] at hStep
+          exact ⟨fun hNe251 => by
+            have hCsrNe : csr ≠ CSR_SATP := fun e => hNe251 (hTcs1 e)
+            rw [hStep]; dsimp only; rw [hNotSatpCsr _ csr _ hCsrNe]; unfold writeReg3; split <;> rfl,
+            hTargetOf (idx + 1) hTcs.2 (hPcInj (idx + 1) hLt (by rw [hStep]))⟩
+        | csrrs rd rs1 csr =>
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hInst
+          have hLt : idx + 1 < 322 := rrHandlerEdgeOk_lt hInst.1.1
+          have hRs1 : rs1 = 0#5 := hInst.1.2; subst hRs1
+          unfold s3ExecBody at hStep; dsimp only at hStep
+          rcases hInst.2 with (rfl | rfl) | rfl <;>
+            (rw [show (m.irq.base.privMode < csrPriv m.irq.base.mstatus _ || (0#5 != 0#5 && csrReadOnly _) || !csrExists _) = false by
+              rw [h.priv, privM_lt_false]; decide] at hStep;
+             simp only [Bool.false_eq_true, ↓reduceIte, show (0#5 != 0#5) = false by decide, h.pc, hSucc] at hStep;
+             exact ⟨fun _ => by rw [hStep]; dsimp only; unfold writeReg3; split <;> rfl,
+               hTargetOf (idx + 1) hT (hPcInj (idx + 1) hLt (by rw [hStep]))⟩)
+        | mret => simp only [beq_iff_eq] at hT; exact absurd hT hNe294
+        | wfi => simp only [beq_iff_eq] at hT; exact absurd hT hNe304
+        | _ => cases hInst
+      | _ => rw [hD] at hInst; cases hInst
+
+private theorem rr_noSatpSet_stays {cfg : TlbConfig} {s0 : BitVec 64} {tlb0 : List HwTlbEntry}
+    (n : Nat) (smps : Nat → Sample) {idx : Nat} {m : ClintState} {mt : ClintTlbState}
+    (h : RRHandlerInv cfg s0 tlb0 idx m mt) (hIn : inNoSatpSet idx = true)
+    (hSatp : m.irq.base.satp = SATP_DOMA)
+    (hMode : ∀ k, k < n → (runClint k smps m).irq.base.privMode = PRIV_M ∧ (runClint k smps m).irq.base.halted = false) :
+    (runClint n smps m).irq.base.satp = SATP_DOMA := by
+  induction n generalizing smps idx m mt with
+  | zero => exact hSatp
+  | succ n ih =>
+    obtain ⟨_, hMret, _, hStay⟩ := rr_handler_step cfg (smps 0) h
+    have hNe304 : idx ≠ 304 := fun e => by subst e; cases hIn
+    have hNe251 : idx ≠ 251 := fun e => by subst e; cases hIn
+    by_cases h294 : idx = 294
+    · obtain ⟨hU, _, _⟩ := hMret h294
+      cases n with
+      | zero =>
+        have hSatp1 : (stepClint (smps 0) m).irq.base.satp = m.irq.base.satp := by
+          have hMprv : m.irq.base.mstatus.getLsbD 17 = false := by rw [h.mstatus]; decide
+          have hMie : m.irq.base.mstatus.getLsbD 3 = false := by rw [h.mstatus]; decide
+          have hTaken := rr_taken_none_of_mie0 m h.priv hMie (m.lines (smps 0))
+          have hStarts : m.starts (smps 0) = true := by unfold ClintState.starts; rw [h.halted, hTaken]; rfl
+          have hBw : bumpWalk { m.irq.base with mcycle := m.irq.base.mcycle + 1 } = { m.irq.base with mcycle := m.irq.base.mcycle + 1 } := by
+            unfold bumpWalk; rw [h.priv]; rfl
+          have hGate := pmpGate_rrPcOf_of_active { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv h.pmp 294 (by decide)
+          have hTrM : translateStage3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } m.irq.base.pc 4 .exec = .ok (rrPcOf 294) := by
+            rw [h.pc, h294]; unfold translateStage3
+            have hC : ({ m.irq.base with mcycle := m.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+                satpMode { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+              change (m.irq.base.privMode == PRIV_M || _) = true; rw [h.priv]; rfl
+            rw [hC]; exact hGate
+          have hFw : PhysProofISA.Stage3Irq.fetchWord m.irq.base = some (rrRomWord 294) := by
+            unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw, hTrM]; dsimp only
+            rw [inDramRange_rrPcOf 294 (by decide)]; simp [h.rom 294 (by decide)]
+          have hD294 : decodeStage3 (rrRomWord 294) = .base .mret := by decide +kernel
+          have hCa : clintAccess m.irq.base = none := by unfold clintAccess; rw [hFw]; dsimp only; rw [hD294]; rfl
+          have hIa : irqAccess m.irq.base = none := by unfold irqAccess; rw [hFw]; dsimp only; rw [hD294]; rfl
+          unfold stepClint; rw [hStarts, hCa]; simp only [↓reduceIte]
+          have hIrq : stepIrq (m.lines (smps 0)) m.irq = { m.irq with base := stepStage3 m.irq.base } := by
+            unfold stepIrq; rw [h.halted, hTaken, hIa]; rfl
+          rw [hIrq, stepStage3_eq_execBody m.irq.base _ (rrPcOf 294) (rrRomWord 294) h.halted hBw hTrM
+            (inDramRange_rrPcOf 294 (by decide)) (h.rom 294 (by decide)), hD294]
+          unfold s3ExecBody; rw [h.priv]; simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+        exact hSatp1.trans hSatp
+      | succ n =>
+        have hM := (hMode 1 (by omega)).1; change (stepClint (smps 0) m).irq.base.privMode = PRIV_M at hM
+        rw [hU] at hM; cases hM
+    · obtain ⟨idx', hInv'⟩ := hStay h294 hNe304
+      obtain ⟨hSatp1, hIn', _, _⟩ := rr_handler_step_pc_satp (smps 0) h h294 hNe304 hInv'
+      exact ih (fun k => smps (k + 1)) hInv' (hIn' hIn) ((hSatp1 hNe251).trans hSatp)
+        (fun k hk => hMode (k + 1) (Nat.succ_lt_succ hk))
+
+private theorem rr_haltSet_stays {cfg : TlbConfig} {s0 : BitVec 64} {tlb0 : List HwTlbEntry}
+    (n : Nat) (smps : Nat → Sample) {idx : Nat} {m : ClintState} {mt : ClintTlbState}
+    (h : RRHandlerInv cfg s0 tlb0 idx m mt) (hIn : 295 ≤ idx ∧ idx ≤ 305)
+    (hMode : ∀ k, k < n → (runClint k smps m).irq.base.privMode = PRIV_M ∧ (runClint k smps m).irq.base.halted = false) :
+    (runClint n smps m).irq.base.privMode = PRIV_M := by
+  induction n generalizing smps idx m mt with
+  | zero => exact h.priv
+  | succ n ih =>
+    obtain ⟨_, _, hWfi, hStay⟩ := rr_handler_step cfg (smps 0) h
+    have hNe294 : idx ≠ 294 := by omega
+    by_cases h304 : idx = 304
+    · have hH := hWfi h304
+      cases n with
+      | zero =>
+        have hMie : m.irq.base.mstatus.getLsbD 3 = false := by rw [h.mstatus]; decide
+        have hTaken := rr_taken_none_of_mie0 m h.priv hMie (m.lines (smps 0))
+        have hStarts : m.starts (smps 0) = true := by unfold ClintState.starts; rw [h.halted, hTaken]; rfl
+        have hBw : bumpWalk { m.irq.base with mcycle := m.irq.base.mcycle + 1 } = { m.irq.base with mcycle := m.irq.base.mcycle + 1 } := by
+          unfold bumpWalk; rw [h.priv]; rfl
+        have hGate := pmpGate_rrPcOf_of_active { m.irq.base with mcycle := m.irq.base.mcycle + 1 } h.priv h.pmp 304 (by decide)
+        have hTrM : translateStage3 { m.irq.base with mcycle := m.irq.base.mcycle + 1 } m.irq.base.pc 4 .exec = .ok (rrPcOf 304) := by
+          rw [h.pc, h304]; unfold translateStage3
+          have hC : ({ m.irq.base with mcycle := m.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+              satpMode { m.irq.base with mcycle := m.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+            change (m.irq.base.privMode == PRIV_M || _) = true; rw [h.priv]; rfl
+          rw [hC]; exact hGate
+        have hFw : PhysProofISA.Stage3Irq.fetchWord m.irq.base = some (rrRomWord 304) := by
+          unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw, hTrM]; dsimp only
+          rw [inDramRange_rrPcOf 304 (by decide)]; simp [h.rom 304 (by decide)]
+        have hD304 : decodeStage3 (rrRomWord 304) = .base .wfi := by decide +kernel
+        have hCa : clintAccess m.irq.base = none := by unfold clintAccess; rw [hFw]; dsimp only; rw [hD304]; rfl
+        have hIa : irqAccess m.irq.base = none := by unfold irqAccess; rw [hFw]; dsimp only; rw [hD304]; rfl
+        change (stepClint (smps 0) m).irq.base.privMode = PRIV_M
+        unfold stepClint; rw [hStarts, hCa]; simp only [↓reduceIte]
+        have hIrq : stepIrq (m.lines (smps 0)) m.irq = { m.irq with base := stepStage3 m.irq.base } := by
+          unfold stepIrq; rw [h.halted, hTaken, hIa]; rfl
+        rw [hIrq, stepStage3_eq_execBody m.irq.base _ (rrPcOf 304) (rrRomWord 304) h.halted hBw hTrM
+          (inDramRange_rrPcOf 304 (by decide)) (h.rom 304 (by decide)), hD304]
+        unfold s3ExecBody
+        have hWfiOk : wfiIllegal m.irq.base.privMode m.irq.base.mstatus = false := by
+          unfold wfiIllegal; rw [h.priv, show (PRIV_M == PRIV_U) = false by decide, show (PRIV_M == PRIV_S) = false by decide]; rfl
+        rw [hWfiOk]; simp only [Bool.false_eq_true, ↓reduceIte]; exact h.priv
+      | succ n =>
+        have hM := (hMode 1 (by omega)).2; change (stepClint (smps 0) m).irq.base.halted = false at hM
+        rw [hH] at hM; cases hM
+    · obtain ⟨idx', hInv'⟩ := hStay hNe294 h304
+      obtain ⟨_, _, hH', _⟩ := rr_handler_step_pc_satp (smps 0) h hNe294 h304 hInv'
+      exact ih (fun k => smps (k + 1)) hInv' (hH' hIn) (fun k hk => hMode (k + 1) (Nat.succ_lt_succ hk))
+
+private def rrCleanHandlerWordOk (idx : Nat) : Bool :=
+  if !((102 <= idx && idx <= 154) || (206 <= idx && idx <= 294)) then true
+  else
+    let noAS (r : BitVec 5) : Bool := r != 10#5 && r != 19#5
+    match decodeStage3 (rrRomWord idx) with
+    | .sfenceVma _ _ => true
+    | .base (.lui _ _) | .base (.auipc _ _) | .base (.jal _ _) | .base .mret => true
+    | .base (.addi _ rs1 _) | .base (.ori _ rs1 _) | .base (.andi _ rs1 _) | .base (.slli _ rs1 _)
+    | .base (.csrrw _ rs1 _) | .base (.csrrs _ rs1 _) => noAS rs1
+    | .base (.add _ rs1 rs2) | .base (.sub _ rs1 rs2) | .base (.or _ rs1 rs2)
+    | .base (.beq rs1 rs2 _) | .base (.bne rs1 rs2 _) | .base (.blt rs1 rs2 _) => noAS rs1 && noAS rs2
+    | .base (.ld rd rs1 imm) =>
+      noAS rs1 &&
+      (rd == 10#5 || rd == 19#5 ||
+       (idx == 256 && rs1 == 6#5 && imm == (-8#12)) ||
+       (rs1 == 31#5 && 111 <= idx && idx <= 293 && rrDram8OffOk imm && imm != 0x050#12 && imm != 0x098#12) ||
+       (rs1 == 8#5 && 146 <= idx && idx <= 252 && rrS0OffOk imm) ||
+       (rs1 == 6#5 && (idx == 212 || idx == 231) && imm == 0x088#12))
+    | .base (.sd rs1 rs2 imm) =>
+      noAS rs1 &&
+      ((rs2 == 10#5 && idx == 120 && rs1 == 31#5 && imm == 0x050#12) ||
+       (rs2 == 19#5 && idx == 129 && rs1 == 31#5 && imm == 0x098#12) ||
+       noAS rs2)
+    | _ => false
+
+private theorem rrCleanHandlerWord_ok : ∀ k : Fin 220, rrCleanHandlerWordOk (102 + k.val) = true := by
+  decide +kernel
+
+private theorem pmpGate_eq_of_mmode_pmp {st1 st2 : Stage3State}
+    (hp1 : st1.privMode = PRIV_M) (hp2 : st2.privMode = PRIV_M)
+    (h1 : stage3PmpActive st1) (h2 : stage3PmpActive st2)
+    (va pa : BitVec 64) (w : Nat) (acc : MemAccess) :
+    pmpGate st1 va pa w acc = pmpGate st2 va pa w acc := by
+  have hAllow : ∀ a m, pmpAllow8 st1 PRIV_M a m = pmpAllow8 st2 PRIV_M a m := fun a m => by
+    unfold pmpAllow8
+    rw [h1.1, h1.2.1, h1.2.2.1, h1.2.2.2.1, h1.2.2.2.2.1, h1.2.2.2.2.2.1, h1.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.2,
+        h2.1, h2.2.1, h2.2.2.1, h2.2.2.2.1, h2.2.2.2.2.1, h2.2.2.2.2.2.1, h2.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.2]
+  have hSplit : ∀ b, pmpSplitsDword8 st1 b = pmpSplitsDword8 st2 b := fun b => by
+    unfold pmpSplitsDword8
+    rw [h1.1, h1.2.1, h1.2.2.1, h1.2.2.2.1, h1.2.2.2.2.1, h1.2.2.2.2.2.1, h1.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.2,
+        h2.1, h2.2.1, h2.2.2.1, h2.2.2.2.1, h2.2.2.2.2.1, h2.2.2.2.2.2.1, h2.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.2]
+  have hRange : pmpAllow8Range st1 PRIV_M pa w (accessToPmpMask acc) =
+      pmpAllow8Range st2 PRIV_M pa w (accessToPmpMask acc) := by
+    unfold pmpAllow8Range; split <;> simp only [hAllow, hSplit]
+  unfold pmpGate crossesPageSv39; rw [hp1, hp2]
+  simp only [bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hRange]
+
+private theorem accessFaultAddr3_eq_of_mmode_pmp {st1 st2 : Stage3State}
+    (hp1 : st1.privMode = PRIV_M) (hp2 : st2.privMode = PRIV_M)
+    (h1 : stage3PmpActive st1) (h2 : stage3PmpActive st2)
+    (va : BitVec 64) (w : Nat) (acc : MemAccess) :
+    accessFaultAddr3 st1 va w acc = accessFaultAddr3 st2 va w acc := by
+  have hTr1 : translateStage3 st1 va 1 acc = translateStage3 st2 va 1 acc := by
+    unfold translateStage3; rw [hp1, hp2]; simp only [beq_self_eq_true, Bool.true_or, ↓reduceIte]
+    exact pmpGate_eq_of_mmode_pmp hp1 hp2 h1 h2 va va 1 acc
+  have hAllow : (fun a => pmpAllow8 st1 st1.privMode a (accessToPmpMask acc)) =
+      (fun a => pmpAllow8 st2 st2.privMode a (accessToPmpMask acc)) := by
+    funext a; unfold pmpAllow8; rw [hp1, hp2,
+      h1.1, h1.2.1, h1.2.2.1, h1.2.2.2.1, h1.2.2.2.2.1, h1.2.2.2.2.2.1, h1.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.1, h1.2.2.2.2.2.2.2.2,
+      h2.1, h2.2.1, h2.2.2.1, h2.2.2.2.1, h2.2.2.2.2.1, h2.2.2.2.2.2.1, h2.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.2]
+  unfold accessFaultAddr3; rw [hTr1, hAllow]
+
+private theorem rr_writeByte_congr_pt {m1 m2 : BitVec 64 → BitVec 8} {a : BitVec 64}
+    (h : m1 a = m2 a) (base : BitVec 64) (v : BitVec 8) : writeByte m1 base v a = writeByte m2 base v a := by
+  unfold writeByte
+  split
+  · rfl
+  · exact h
+
+private theorem rr_writeU64_congr_pt {m1 m2 : BitVec 64 → BitVec 8} {a : BitVec 64}
+    (h : m1 a = m2 a) (base v : BitVec 64) : writeU64 m1 base v a = writeU64 m2 base v a := by
+  unfold writeU64
+  exact rr_writeByte_congr_pt (rr_writeByte_congr_pt (rr_writeByte_congr_pt (rr_writeByte_congr_pt
+    (rr_writeByte_congr_pt (rr_writeByte_congr_pt (rr_writeByte_congr_pt (rr_writeByte_congr_pt h _ _) _ _) _ _) _ _) _ _) _ _) _ _) _ _
+
+private theorem rr_bootInitMem_congr_pt {m1 m2 : BitVec 64 → BitVec 8} {a : BitVec 64}
+    (h : m1 a = m2 a) : rrBootInitMem m1 a = rrBootInitMem m2 a := by
+  unfold rrBootInitMem PhysProofOS.PreemptStrict.bootVaultMem PhysProofOS.PreemptStrict.bootPtBMem
+    PhysProofOS.PreemptStrict.bootPtAMem rrZeroPtAndCtx
+  apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt
+  apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt
+  apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt
+  apply rr_writeU64_congr_pt; apply rr_writeByte_congr_pt
+  apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt
+  apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt
+  apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt; apply rr_writeU64_congr_pt
+  apply rr_writeU64_congr_pt
+  split
+  · rfl
+  · exact h
+
+private theorem readCsr3_mscratch (st : Stage3State) : readCsr3 st CSR_MSCRATCH = st.aux.mscratch := rfl
+private theorem writeCsr3_mscratch (st : Stage3State) (v : BitVec 64) :
+    writeCsr3 st CSR_MSCRATCH v = { st with aux := { st.aux with mscratch := v } } := rfl
+private theorem writeCsr3_mcause (st : Stage3State) (v : BitVec 64) :
+    writeCsr3 st CSR_MCAUSE v = { st with mcause := v } := rfl
+private theorem writeCsr3_mtval (st : Stage3State) (v : BitVec 64) :
+    writeCsr3 st CSR_MTVAL v = { st with mtval := v } := rfl
+private theorem writeCsr3_mepc (st : Stage3State) (v : BitVec 64) :
+    writeCsr3 st CSR_MEPC v = { st with mepc := legalEpc v } := rfl
+private theorem writeCsr3_satp (st : Stage3State) (v : BitVec 64) :
+    writeCsr3 st CSR_SATP v = { st with satp := legalSatp st.satp v } := rfl
+
+private theorem rr_same_trap3 {m1 m2 : ClintState} (hSame : SameExceptA0S3DomA m1 m2)
+    (c : BitVec 64) {t1 t2 : BitVec 64} (ht : t1 = t2) :
+    SameExceptA0S3DomA
+      { m1 with irq := { m1.irq with base := trap3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } c t1 } }
+      { m2 with irq := { m2.irq with base := trap3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } c t2 } } := by
+  subst ht
+  obtain ⟨hRegs, hMem, hMsc, hStruct⟩ := hSame
+  have hMtvec : m1.irq.base.mtvec = m2.irq.base.mtvec := by rw [hStruct]
+  unfold trap3; dsimp only; rw [hMtvec]
+  cases (m2.irq.base.mtvec != 0#64) with
+  | true =>
+    simp only [↓reduceIte]
+    exact ⟨hRegs, hMem, hMsc, by rw [hStruct]⟩
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    exact ⟨hRegs, hMem, hMsc, by rw [hStruct]⟩
+
+private theorem rr_same_wreg {m1 m2 : ClintState} (hSame : SameExceptA0S3DomA m1 m2)
+    (rd : BitVec 5) {v1 v2 pc1 pc2 : BitVec 64} (hv : v1 = v2) (hpc : pc1 = pc2) :
+    SameExceptA0S3DomA
+      { m1 with irq := { m1.irq with base := { writeReg3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } rd v1 with pc := pc1 } } }
+      { m2 with irq := { m2.irq with base := { writeReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rd v2 with pc := pc2 } } } := by
+  subst hv; subst hpc
+  obtain ⟨hRegs, hMem, hMsc, hStruct⟩ := hSame
+  refine ⟨fun r h10 h19 => ?_, by dsimp only; unfold writeReg3; split <;> exact hMem,
+    by dsimp only; unfold writeReg3; split <;> exact hMsc, ?_⟩
+  · dsimp only; unfold writeReg3; split
+    · exact hRegs r h10 h19
+    · dsimp only; split
+      · rfl
+      · exact hRegs r h10 h19
+  · rw [hStruct]; unfold writeReg3; split <;> rfl
+
+private theorem rr_sysExit_step_same {cfg : TlbConfig} {s0 : BitVec 64} {tlb0 : List HwTlbEntry}
+    {idx : Nat} {m1 m2 : ClintState} {mt1 : ClintTlbState} (i : Sample)
+    (h : RRHandlerInv cfg s0 tlb0 idx m1 mt1)
+    (hClean : (102 ≤ idx ∧ idx ≤ 154) ∨ (206 ≤ idx ∧ idx ≤ 294))
+    (hSame : SameExceptA0S3DomA m1 m2) :
+    SameExceptA0S3DomA (stepClint i m1) (stepClint i m2) := by
+  have hCw := rrCleanHandlerWord_ok ⟨idx - 102, by have := h.idxLo; have := h.idxHi; omega⟩
+  rw [show 102 + (idx - 102) = idx by have := h.idxLo; omega] at hCw
+  unfold rrCleanHandlerWordOk at hCw
+  have hInC : ((102 <= idx && idx <= 154) || (206 <= idx && idx <= 294)) = true := by
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]; exact hClean
+  rw [hInC] at hCw; simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hCw
+  obtain ⟨hRegs, hMem, hMsc, hStruct⟩ := hSame
+  have hMprv1 : m1.irq.base.mstatus.getLsbD 17 = false := by rw [h.mstatus]; decide
+  have hMie1 : m1.irq.base.mstatus.getLsbD 3 = false := by rw [h.mstatus]; decide
+  have hPriv2 : m2.irq.base.privMode = PRIV_M := by have := h.priv; rw [hStruct] at this; exact this
+  have hHalt2 : m2.irq.base.halted = false := by have := h.halted; rw [hStruct] at this; exact this
+  have hMs2 : m2.irq.base.mstatus = 0x0000000A00000000#64 := by have := h.mstatus; rw [hStruct] at this; exact this
+  have hMprv2 : m2.irq.base.mstatus.getLsbD 17 = false := by rw [hMs2]; decide
+  have hMie2 : m2.irq.base.mstatus.getLsbD 3 = false := by rw [hMs2]; decide
+  have hPc2 : m2.irq.base.pc = rrPcOf idx := by have := h.pc; rw [hStruct] at this; exact this
+  have hPmp2 : stage3PmpActive m2.irq.base := by have := h.pmp; rw [hStruct] at this; exact this
+  have hRom2 : RRRomLoaded m2.irq.base.mem := fun j hj => by
+    refine (readU32_congr_rr (n := m1.irq.base.mem) fun b hb => (hMem _ ?_).symm).trans (h.rom j hj)
+    unfold inA0S3DomASlots rrPcOf; simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not,
+      BitVec.le_def, BitVec.lt_def, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hTaken1 := rr_taken_none_of_mie0 m1 h.priv hMie1 (m1.lines i)
+  have hTaken2 := rr_taken_none_of_mie0 m2 hPriv2 hMie2 (m2.lines i)
+  have hStarts1 : m1.starts i = true := by unfold ClintState.starts; rw [h.halted, hTaken1]; rfl
+  have hStarts2 : m2.starts i = true := by unfold ClintState.starts; rw [hHalt2, hTaken2]; rfl
+  have hBw1 : bumpWalk { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } = { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } := by
+    unfold bumpWalk; rw [h.priv]; rfl
+  have hBw2 : bumpWalk { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } = { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } := by
+    unfold bumpWalk; rw [hPriv2]; rfl
+  have hBd1 : bumpDataWalk { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } = { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } := by
+    unfold bumpDataWalk effectivePriv; rw [h.priv, hMprv1]; rfl
+  have hBd2 : bumpDataWalk { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } = { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } := by
+    unfold bumpDataWalk effectivePriv; rw [hPriv2, hMprv2]; rfl
+  have hTr1 : translateStage3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } m1.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+    rw [h.pc]; unfold translateStage3
+    have hC : ({ m1.irq.base with mcycle := m1.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+        satpMode { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+      change (m1.irq.base.privMode == PRIV_M || _) = true; rw [h.priv]; rfl
+    rw [hC]; exact pmpGate_rrPcOf_of_active { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv h.pmp idx h.idxHi
+  have hTr2 : translateStage3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } m2.irq.base.pc 4 .exec = .ok (rrPcOf idx) := by
+    rw [hPc2]; unfold translateStage3
+    have hC : ({ m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.privMode == PRIV_M ||
+        satpMode { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+      change (m2.irq.base.privMode == PRIV_M || _) = true; rw [hPriv2]; rfl
+    rw [hC]; exact pmpGate_rrPcOf_of_active { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } hPriv2 hPmp2 idx h.idxHi
+  have hDram := inDramRange_rrPcOf idx h.idxHi
+  have hFw1 : PhysProofISA.Stage3Irq.fetchWord m1.irq.base = some (rrRomWord idx) := by
+    unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw1, hTr1]; dsimp only; rw [hDram]; simp [h.rom idx h.idxHi]
+  have hFw2 : PhysProofISA.Stage3Irq.fetchWord m2.irq.base = some (rrRomWord idx) := by
+    unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw2, hTr2]; dsimp only; rw [hDram]; simp [hRom2 idx h.idxHi]
+  have hReadRegEq : ∀ r, r ≠ 10#5 → r ≠ 19#5 →
+      readReg3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } r =
+      readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } r := fun r h10 h19 => by
+    unfold readReg3; dsimp only
+    split
+    · rfl
+    · exact hRegs r h10 h19
+  have hReadRegEq' : ∀ r, r ≠ 10#5 → r ≠ 19#5 → readReg3 m1.irq.base r = readReg3 m2.irq.base r := fun r h10 h19 => by
+    unfold readReg3
+    split
+    · rfl
+    · exact hRegs r h10 h19
+  have hWRegSame : ∀ (st1 st2 : Stage3State) rd v,
+      (∀ r, r ≠ 10#5 → r ≠ 19#5 → st1.regs r = st2.regs r) →
+      (∀ r, r ≠ 10#5 → r ≠ 19#5 → (writeReg3 st1 rd v).regs r = (writeReg3 st2 rd v).regs r) := fun st1 st2 rd v hr r h10 h19 => by
+    unfold writeReg3
+    split
+    · exact hr r h10 h19
+    · dsimp only
+      split
+      · rfl
+      · exact hr r h10 h19
+  have hDvPriv1 : { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 }.dataView.privMode = PRIV_M := by
+    unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv1]; rfl
+  have hDvPriv2 : { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.dataView.privMode = PRIV_M := by
+    unfold Stage3State.dataView effectivePriv; rw [hPriv2, hMprv2]; rfl
+  have hDvPmp1 : stage3PmpActive { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 }.dataView := h.pmp
+  have hDvPmp2 : stage3PmpActive { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.dataView := hPmp2
+  have hCaEq : clintAccess m1.irq.base = clintAccess m2.irq.base := by
+    unfold clintAccess; rw [hFw1, hFw2]; dsimp only
+    cases hD : decodeStage3 (rrRomWord idx) with
+    | base b =>
+      rw [hD] at hCw
+      cases b with
+      | ld rd rs1 imm =>
+        simp only [Bool.and_eq_true, bne_iff_ne] at hCw
+        dsimp only [dataAccessOf]; unfold PhysProofISA.Stage3Clint.running
+        rw [hBw1, hBw2, hBd1, hBd2, hReadRegEq' rs1 hCw.1.1 hCw.1.2,
+          translateStage3_mmode_dataView { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv hMprv1,
+          translateStage3_mmode_dataView { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } hPriv2 hMprv2,
+          pmpGate_eq_of_mmode_pmp hDvPriv1 hDvPriv2 hDvPmp1 hDvPmp2]
+      | sd rs1 rs2 imm =>
+        simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, beq_iff_eq] at hCw
+        dsimp only [dataAccessOf]; unfold PhysProofISA.Stage3Clint.running
+        rw [hBw1, hBw2, hBd1, hBd2, hReadRegEq' rs1 hCw.1.1 hCw.1.2,
+          translateStage3_mmode_dataView { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv hMprv1,
+          translateStage3_mmode_dataView { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } hPriv2 hMprv2]
+        rcases hCw.2 with (⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩) | ⟨h10, h19⟩
+        · have hT6 : m1.irq.base.regs 31#5 = RR_CTX_A_BASE ∨ m1.irq.base.regs 31#5 = RR_CTX_B_BASE :=
+            h.regs.2.2.2.1 (.inl ⟨by omega, by omega⟩)
+          have hVa : readReg3 m2.irq.base 31#5 + BitVec.signExtend 64 0x050#12 = 0x80001150#64 ∨
+              readReg3 m2.irq.base 31#5 + BitVec.signExtend 64 0x050#12 = 0x80001250#64 := by
+            rw [← hReadRegEq' 31#5 (by decide) (by decide)]
+            unfold readReg3; simp only [show (31#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte]
+            rcases hT6 with hT6 | hT6
+            · left; rw [hT6]; decide
+            · right; rw [hT6]; decide
+          rcases hVa with hVa | hVa
+          · have hP1 := pmpGate_mmode_dram8_ok _ hDvPriv1 hDvPmp1 ⟨42, by decide⟩ .write
+            have hP2 := pmpGate_mmode_dram8_ok _ hDvPriv2 hDvPmp2 ⟨42, by decide⟩ .write
+            dsimp only at hP1 hP2; rw [show (0x80001000#64 + BitVec.ofNat 64 (8 * 42)) = 0x80001150#64 by decide] at hP1 hP2
+            rw [hVa, hP1.1, hP2.1]; dsimp only; rw [hP1.2.2]; rfl
+          · have hP1 := pmpGate_mmode_dram8_ok _ hDvPriv1 hDvPmp1 ⟨74, by decide⟩ .write
+            have hP2 := pmpGate_mmode_dram8_ok _ hDvPriv2 hDvPmp2 ⟨74, by decide⟩ .write
+            dsimp only at hP1 hP2; rw [show (0x80001000#64 + BitVec.ofNat 64 (8 * 74)) = 0x80001250#64 by decide] at hP1 hP2
+            rw [hVa, hP1.1, hP2.1]; dsimp only; rw [hP1.2.2]; rfl
+        · have hT6 : m1.irq.base.regs 31#5 = RR_CTX_A_BASE ∨ m1.irq.base.regs 31#5 = RR_CTX_B_BASE :=
+            h.regs.2.2.2.1 (.inl ⟨by omega, by omega⟩)
+          have hVa : readReg3 m2.irq.base 31#5 + BitVec.signExtend 64 0x098#12 = 0x80001198#64 ∨
+              readReg3 m2.irq.base 31#5 + BitVec.signExtend 64 0x098#12 = 0x80001298#64 := by
+            rw [← hReadRegEq' 31#5 (by decide) (by decide)]
+            unfold readReg3; simp only [show (31#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte]
+            rcases hT6 with hT6 | hT6
+            · left; rw [hT6]; decide
+            · right; rw [hT6]; decide
+          rcases hVa with hVa | hVa
+          · have hP1 := pmpGate_mmode_dram8_ok _ hDvPriv1 hDvPmp1 ⟨51, by decide⟩ .write
+            have hP2 := pmpGate_mmode_dram8_ok _ hDvPriv2 hDvPmp2 ⟨51, by decide⟩ .write
+            dsimp only at hP1 hP2; rw [show (0x80001000#64 + BitVec.ofNat 64 (8 * 51)) = 0x80001198#64 by decide] at hP1 hP2
+            rw [hVa, hP1.1, hP2.1]; dsimp only; rw [hP1.2.2]; rfl
+          · have hP1 := pmpGate_mmode_dram8_ok _ hDvPriv1 hDvPmp1 ⟨83, by decide⟩ .write
+            have hP2 := pmpGate_mmode_dram8_ok _ hDvPriv2 hDvPmp2 ⟨83, by decide⟩ .write
+            dsimp only at hP1 hP2; rw [show (0x80001000#64 + BitVec.ofNat 64 (8 * 83)) = 0x80001298#64 by decide] at hP1 hP2
+            rw [hVa, hP1.1, hP2.1]; dsimp only; rw [hP1.2.2]; rfl
+        · rw [hReadRegEq' rs2 h10 h19, pmpGate_eq_of_mmode_pmp hDvPriv1 hDvPriv2 hDvPmp1 hDvPmp2]
+      | _ => first | (dsimp only at hCw; exact absurd hCw (by decide)) | dsimp only [dataAccessOf]
+    | _ => first | (dsimp only at hCw; exact absurd hCw (by decide)) | dsimp only [dataAccessOf]
+  have hIaEq : irqAccess m1.irq.base = irqAccess m2.irq.base := by
+    unfold irqAccess; rw [hFw1, hFw2]; dsimp only
+    cases hD : decodeStage3 (rrRomWord idx) with
+    | base b =>
+      rw [hD] at hCw
+      cases b with
+      | csrrw _ rs1 _ | csrrs _ rs1 _ =>
+        simp only [Bool.and_eq_true, bne_iff_ne] at hCw
+        dsimp only [csrAccessOf]; rw [hReadRegEq' rs1 hCw.1 hCw.2, h.priv, hPriv2]
+      | _ => first | (dsimp only at hCw; exact absurd hCw (by decide)) | dsimp only [csrAccessOf]
+    | _ => first | (dsimp only at hCw; exact absurd hCw (by decide)) | dsimp only [csrAccessOf]
+  unfold stepClint; rw [hStarts1, hStarts2, hCaEq]; simp only [↓reduceIte]
+  cases hCa : clintAccess m2.irq.base with
+  | some x =>
+    rcases x with ⟨a, r, p⟩; dsimp only; unfold ClintState.access; dsimp only
+    have hRead : m1.read i r = m2.read i r := by rw [hStruct]; rfl
+    rw [hRead]; dsimp only [PhysProofISA.Stage3Clint.running]; rw [hBw1, hBw2, hBd1, hBd2]
+    split
+    · cases r <;> exact ⟨hRegs, hMem, hMsc, by rw [hStruct]; rfl⟩
+    · exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ a.rd rfl (by rw [h.pc, hPc2])
+  | none =>
+    dsimp only
+    have hIrq1 : stepIrq (m1.lines i) m1.irq = match irqAccess m1.irq.base with
+        | some a => m1.irq.access (m1.lines i) a
+        | none => { m1.irq with base := stepStage3 m1.irq.base } := by unfold stepIrq; rw [h.halted, hTaken1]; rfl
+    have hIrq2 : stepIrq (m2.lines i) m2.irq = match irqAccess m2.irq.base with
+        | some a => m2.irq.access (m2.lines i) a
+        | none => { m2.irq with base := stepStage3 m2.irq.base } := by unfold stepIrq; rw [hHalt2, hTaken2]; rfl
+    rw [hIrq1, hIrq2, hIaEq]
+    cases hIa : irqAccess m2.irq.base with
+    | some a =>
+      dsimp only; unfold IrqState.access; dsimp only
+      have hLines : m1.lines i = m2.lines i := by rw [hStruct]; rfl
+      have hRead : m1.irq.read (m2.lines i) a = m2.irq.read (m2.lines i) a := by rw [hStruct]; rfl
+      rw [hLines, hRead]
+      refine ⟨hWRegSame _ _ a.rd _ hRegs, by dsimp only; unfold writeReg3; split <;> exact hMem,
+        by dsimp only; unfold writeReg3; split <;> exact hMsc, ?_⟩
+      rw [hStruct]; unfold writeReg3; split <;> rfl
+    | none =>
+      dsimp only
+      rw [stepStage3_eq_execBody m1.irq.base _ (rrPcOf idx) (rrRomWord idx) h.halted hBw1 hTr1 hDram (h.rom idx h.idxHi),
+          stepStage3_eq_execBody m2.irq.base _ (rrPcOf idx) (rrRomWord idx) hHalt2 hBw2 hTr2 hDram (hRom2 idx h.idxHi)]
+      cases hD : decodeStage3 (rrRomWord idx) with
+      | sfenceVma _ _ =>
+        unfold s3ExecBody sfenceIllegal; dsimp only
+        rw [h.priv, hPriv2, show (PRIV_M == PRIV_U) = false by decide, show (PRIV_M == PRIV_S) = false by decide]
+        simp only [Bool.false_and, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+        exact ⟨hRegs, hMem, hMsc, by rw [hStruct]⟩
+      | base b =>
+        rw [hD] at hCw
+        cases b with
+        | lui rd _ =>
+          unfold s3ExecBody; dsimp only
+          exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd rfl (by rw [h.pc, hPc2])
+        | auipc rd _ =>
+          unfold s3ExecBody; dsimp only
+          exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd (by rw [h.pc, hPc2]) (by rw [h.pc, hPc2])
+        | jal rd off =>
+          unfold s3ExecBody; dsimp only
+          have hTgt : m1.irq.base.pc + off.signExtend 64 = m2.irq.base.pc + off.signExtend 64 := by rw [h.pc, hPc2]
+          have hJmEq : jumpMisaligned (m1.irq.base.pc + off.signExtend 64) = jumpMisaligned (m2.irq.base.pc + off.signExtend 64) := by rw [hTgt]
+          rw [hJmEq]
+          split
+          · exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ hTgt
+          · exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd (by rw [h.pc, hPc2]) hTgt
+        | addi rd rs1 _ | ori rd rs1 _ | andi rd rs1 _ | slli rd rs1 _ =>
+          simp only [Bool.and_eq_true, bne_iff_ne] at hCw
+          unfold s3ExecBody; dsimp only; rw [hReadRegEq rs1 hCw.1 hCw.2]
+          exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd rfl (by rw [h.pc, hPc2])
+        | add rd rs1 rs2 | sub rd rs1 rs2 | or rd rs1 rs2 =>
+          simp only [Bool.and_eq_true, bne_iff_ne] at hCw
+          unfold s3ExecBody; dsimp only; rw [hReadRegEq rs1 hCw.1.1 hCw.1.2, hReadRegEq rs2 hCw.2.1 hCw.2.2]
+          exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd rfl (by rw [h.pc, hPc2])
+        | beq rs1 rs2 off | bne rs1 rs2 off | blt rs1 rs2 off =>
+          simp only [Bool.and_eq_true, bne_iff_ne] at hCw
+          unfold s3ExecBody; dsimp only; rw [hReadRegEq rs1 hCw.1.1 hCw.1.2, hReadRegEq rs2 hCw.2.1 hCw.2.2]
+          have hTgt : m1.irq.base.pc + off.signExtend 64 = m2.irq.base.pc + off.signExtend 64 := by rw [h.pc, hPc2]
+          have hJmEq : jumpMisaligned (m1.irq.base.pc + off.signExtend 64) = jumpMisaligned (m2.irq.base.pc + off.signExtend 64) := by rw [hTgt]
+          rw [hJmEq]
+          split
+          · exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ hTgt
+          · exact ⟨hRegs, hMem, hMsc, by rw [hStruct]⟩
+        | mret =>
+          unfold s3ExecBody; dsimp only; rw [h.priv, hPriv2]
+          simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+          exact ⟨hRegs, hMem, hMsc, by rw [hStruct]⟩
+        | csrrw rd rs1 csr =>
+          simp only [Bool.and_eq_true, bne_iff_ne] at hCw
+          unfold s3ExecBody; dsimp only; rw [hReadRegEq rs1 hCw.1 hCw.2]
+          have hInst := rrHandlerInstr_ok ⟨idx - 102, by have := h.idxLo; have := h.idxHi; omega⟩
+          rw [show 102 + (idx - 102) = idx by have := h.idxLo; omega] at hInst
+          unfold rrHandlerInstrOk at hInst; rw [hD] at hInst
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hInst
+          have hNotMie : csr ≠ CSR_MIE := fun e => by
+            subst e; rw [← hIaEq] at hIa; unfold irqAccess at hIa; rw [hFw1] at hIa; dsimp only at hIa
+            rw [hD] at hIa; dsimp only [csrAccessOf] at hIa; rw [h.priv] at hIa
+            simp only [show (PRIV_M == PRIV_M && (CSR_MIE == CSR_MIE || CSR_MIE == CSR_MIP)) = true by decide, ↓reduceIte] at hIa
+            cases hIa
+          have hLeg2 : (m2.irq.base.privMode < csrPriv m2.irq.base.mstatus csr || csrReadOnly csr || !csrExists csr) = false := by
+            rcases hInst.2 with (((((rfl | rfl) | rfl) | rfl) | ⟨⟨rfl, _⟩, _⟩) | ⟨⟨rfl, _⟩, _⟩) <;> (rw [hPriv2, privM_lt_false]; decide)
+          have hLeg1 : (m1.irq.base.privMode < csrPriv m1.irq.base.mstatus csr || csrReadOnly csr || !csrExists csr) = false := by
+            rw [hStruct]; exact hLeg2
+          rw [hLeg1, hLeg2]; simp only [Bool.false_eq_true, ↓reduceIte]
+          have hCsrR : readCsr3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } csr =
+              readCsr3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } csr := by
+            rcases hInst.2 with (((((rfl | rfl) | rfl) | rfl) | ⟨⟨rfl, _⟩, _⟩) | ⟨⟨rfl, _⟩, _⟩)
+            · rw [readCsr3_mscratch, readCsr3_mscratch]; exact hMsc
+            · unfold readCsr3; rw [hStruct]; rfl
+            · unfold readCsr3; rw [hStruct]; rfl
+            · unfold readCsr3; rw [hStruct]; rfl
+            · unfold readCsr3; rw [hStruct]; rfl
+            · exact absurd rfl hNotMie
+          rw [hCsrR]
+          rcases hInst.2 with (((((rfl | rfl) | rfl) | rfl) | ⟨⟨rfl, _⟩, _⟩) | ⟨⟨rfl, _⟩, _⟩)
+          · rw [writeCsr3_mscratch, writeCsr3_mscratch]
+            exact ⟨hWRegSame _ _ rd _ hRegs, by dsimp only; unfold writeReg3; split <;> exact hMem,
+              by dsimp only, by rw [hStruct]; unfold writeReg3; split <;> rfl⟩
+          · rw [writeCsr3_mcause, writeCsr3_mcause]
+            exact ⟨hWRegSame _ _ rd _ hRegs, by dsimp only; unfold writeReg3; split <;> exact hMem,
+              by dsimp only; unfold writeReg3; split <;> exact hMsc, by rw [hStruct]; unfold writeReg3; split <;> rfl⟩
+          · rw [writeCsr3_mtval, writeCsr3_mtval]
+            exact ⟨hWRegSame _ _ rd _ hRegs, by dsimp only; unfold writeReg3; split <;> exact hMem,
+              by dsimp only; unfold writeReg3; split <;> exact hMsc, by rw [hStruct]; unfold writeReg3; split <;> rfl⟩
+          · rw [writeCsr3_mepc, writeCsr3_mepc]
+            exact ⟨hWRegSame _ _ rd _ hRegs, by dsimp only; unfold writeReg3; split <;> exact hMem,
+              by dsimp only; unfold writeReg3; split <;> exact hMsc, by rw [hStruct]; unfold writeReg3; split <;> rfl⟩
+          · rw [writeCsr3_satp, writeCsr3_satp]
+            exact ⟨hWRegSame _ _ rd _ hRegs, by dsimp only; unfold writeReg3; split <;> exact hMem,
+              by dsimp only; unfold writeReg3; split <;> exact hMsc, by rw [hStruct]; unfold writeReg3; split <;> rfl⟩
+          · exact absurd rfl hNotMie
+        | csrrs rd rs1 csr =>
+          simp only [Bool.and_eq_true, bne_iff_ne] at hCw
+          unfold s3ExecBody; dsimp only; rw [hReadRegEq rs1 hCw.1 hCw.2]
+          have hInst := rrHandlerInstr_ok ⟨idx - 102, by have := h.idxLo; have := h.idxHi; omega⟩
+          rw [show 102 + (idx - 102) = idx by have := h.idxLo; omega] at hInst
+          unfold rrHandlerInstrOk at hInst; rw [hD] at hInst
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hInst
+          have hRs1 : rs1 = 0#5 := hInst.1.2
+          subst hRs1
+          have hLeg : (m2.irq.base.privMode < csrPriv m2.irq.base.mstatus csr || (0#5 != 0#5 && csrReadOnly csr) || !csrExists csr) = false := by
+            rcases hInst.2 with (rfl | rfl) | rfl <;> (rw [hPriv2, privM_lt_false]; decide)
+          have hLeg1 : (m1.irq.base.privMode < csrPriv m1.irq.base.mstatus csr || (0#5 != 0#5 && csrReadOnly csr) || !csrExists csr) = false := by
+            rw [hStruct]; exact hLeg
+          rw [hLeg, hLeg1]; simp only [Bool.false_eq_true, ↓reduceIte, show (0#5 != 0#5) = false by decide]
+          have hCsrR : readCsr3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } csr =
+              readCsr3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } csr := by
+            rcases hInst.2 with (rfl | rfl) | rfl <;> (unfold readCsr3; rw [hStruct]; rfl)
+          rw [hCsrR]
+          exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd rfl (by rw [h.pc, hPc2])
+        | ld rd rs1 imm =>
+          simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at hCw
+          unfold s3ExecBody doLoad3; dsimp only; rw [hBd1, hBd2, hReadRegEq rs1 hCw.1.1 hCw.1.2]
+          have hTrEq : translateStage3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 }.dataView
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read =
+              translateStage3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.dataView
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read := by
+            rw [translateStage3_mmode_dataView { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv hMprv1,
+                translateStage3_mmode_dataView { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } hPriv2 hMprv2]
+            exact pmpGate_eq_of_mmode_pmp hDvPriv1 hDvPriv2 hDvPmp1 hDvPmp2 _ _ 8 .read
+          rw [hTrEq]
+          cases hTr : translateStage3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.dataView
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read with
+          | pageFault | misaligned => exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ rfl
+          | accessFault =>
+            dsimp only
+            have hAfa := accessFaultAddr3_eq_of_mmode_pmp hDvPriv1 hDvPriv2 hDvPmp1 hDvPmp2
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .read
+            exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ hAfa
+          | ok pa =>
+            dsimp only
+            change SameExceptA0S3DomA
+              { m1 with irq := { m1.irq with base :=
+                  (if inDramRange pa 8 then
+                    { writeReg3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } rd (readU64 m1.irq.base.mem pa) with pc := m1.irq.base.pc + 4#64 }
+                  else trap3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } CAUSE_LOAD_FAULT (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+              { m2 with irq := { m2.irq with base :=
+                  (if inDramRange pa 8 then
+                    { writeReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rd (readU64 m2.irq.base.mem pa) with pc := m2.irq.base.pc + 4#64 }
+                  else trap3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } CAUSE_LOAD_FAULT (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+            cases inDramRange pa 8 with
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ rfl
+            | true =>
+              simp only [↓reduceIte]
+              have hPaEq : pa = readReg3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } rs1 + imm.signExtend 64 := by
+                rw [← hTrEq, ← hReadRegEq rs1 hCw.1.1 hCw.1.2,
+                  translateStage3_mmode_dataView { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv hMprv1] at hTr
+                exact (pmpGate_eq_ok_implies _ _ _ _ _ _ hTr).1
+              rcases hCw.2 with (((((rfl | rfl) | ⟨⟨rfl, rfl⟩, rfl⟩) | ⟨⟨⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩, hNe50⟩, hNe98⟩) | ⟨⟨⟨rfl, hLo⟩, hHi⟩, hOff⟩) | ⟨⟨rfl, hIdx⟩, rfl⟩)
+              · refine ⟨fun r h10 h19 => by
+                  dsimp only; unfold writeReg3; simp only [show (10#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte,
+                    beq_false_of_ne h10]; exact hRegs r h10 h19,
+                  by dsimp only; unfold writeReg3; split <;> exact hMem,
+                  by dsimp only; unfold writeReg3; split <;> exact hMsc, by rw [hStruct]; unfold writeReg3; split <;> rfl⟩
+              · refine ⟨fun r h10 h19 => by
+                  dsimp only; unfold writeReg3; simp only [show (19#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte,
+                    beq_false_of_ne h19]; exact hRegs r h10 h19,
+                  by dsimp only; unfold writeReg3; split <;> exact hMem,
+                  by dsimp only; unfold writeReg3; split <;> exact hMsc, by rw [hStruct]; unfold writeReg3; split <;> rfl⟩
+              · exfalso
+                have hT1 : m1.irq.base.regs 6#5 = 0x0200C000#64 := h.regs.2.2.2.2.2.2.2.2.2.2.2.2.2.1 (.inr rfl)
+                have hPg := pmpGate_mmode_clint_ok { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 }.dataView
+                  (by unfold Stage3State.dataView effectivePriv; rw [h.priv, hMprv1]; rfl) h.pmp
+                have hVa : readReg3 m1.irq.base 6#5 + BitVec.signExtend 64 (-8#12) = MTIME_ADDR := by
+                  unfold readReg3; simp only [show (6#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, hT1]; decide
+                rw [← hCaEq] at hCa; unfold clintAccess at hCa; rw [hFw1] at hCa; dsimp only at hCa; rw [hD] at hCa
+                dsimp only [dataAccessOf] at hCa; unfold PhysProofISA.Stage3Clint.running at hCa
+                rw [hBw1, hBd1, hVa, translateStage3_mmode_dataView { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv hMprv1, hPg.1] at hCa
+                dsimp only at hCa; rw [hPg.2.2.1] at hCa; cases hCa
+              · have hValEq : readU64 m1.irq.base.mem pa = readU64 m2.irq.base.mem pa := by
+                  refine readU64_congr_rr fun j hj => hMem _ ?_
+                  have hT6 : m1.irq.base.regs 31#5 = RR_CTX_A_BASE ∨ m1.irq.base.regs 31#5 = RR_CTX_B_BASE :=
+                    h.regs.2.2.2.1 (.inl ⟨hLo, hHi⟩)
+                  unfold rrDram8OffOk at hOff; simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hOff
+                  have hSign : BitVec.signExtend 64 imm = BitVec.ofNat 64 imm.toNat := by
+                    rw [BitVec.signExtend_eq_setWidth_of_msb_false (by rw [BitVec.msb_eq_decide]; simp only [decide_eq_false_iff_not]; omega)]
+                    apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat]
+                  have hNe50N : imm.toNat ≠ 0x50 := fun e => hNe50 (BitVec.eq_of_toNat_eq e)
+                  have hNe98N : imm.toNat ≠ 0x98 := fun e => hNe98 (BitVec.eq_of_toNat_eq e)
+                  have hPaNat : (pa + BitVec.ofNat 64 j).toNat = (m1.irq.base.regs 31#5).toNat + imm.toNat + j := by
+                    rw [hPaEq]; unfold readReg3
+                    simp only [show (31#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, hSign]
+                    rcases hT6 with hT6 | hT6
+                    · rw [hT6]; unfold RR_CTX_A_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+                    · rw [hT6]; unfold RR_CTX_B_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+                  unfold inA0S3DomASlots; simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.lt_def, BitVec.toNat_ofNat]
+                  rcases hT6 with hT6 | hT6
+                  · rw [hT6] at hPaNat; unfold RR_CTX_A_BASE at hPaNat; simp only [BitVec.toNat_ofNat] at hPaNat; omega
+                  · rw [hT6] at hPaNat; unfold RR_CTX_B_BASE at hPaNat; simp only [BitVec.toNat_ofNat] at hPaNat; omega
+                exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd hValEq (by rw [h.pc, hPc2])
+              · have hValEq : readU64 m1.irq.base.mem pa = readU64 m2.irq.base.mem pa := by
+                  refine readU64_congr_rr fun j hj => hMem _ ?_
+                  have hS0 : m1.irq.base.regs 8#5 = 0x80001000#64 := h.regs.2.2.2.2.1 (.inl ⟨hLo, hHi⟩)
+                  have hImmLt : imm.toNat ≤ 0x98 ∧ BitVec.signExtend 64 imm = BitVec.ofNat 64 imm.toNat := by
+                    unfold rrS0OffOk at hOff; simp only [Bool.or_eq_true, beq_iff_eq] at hOff
+                    rcases hOff with ((((rfl | rfl) | rfl) | rfl) | rfl) | rfl <;> exact ⟨by decide, by decide⟩
+                  have hPaNat : (pa + BitVec.ofNat 64 j).toNat = 0x80001000 + imm.toNat + j := by
+                    rw [hPaEq]; unfold readReg3
+                    simp only [show (8#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, hS0, hImmLt.2, BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+                  unfold inA0S3DomASlots; simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.lt_def, BitVec.toNat_ofNat]; omega
+                exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd hValEq (by rw [h.pc, hPc2])
+              · have hValEq : readU64 m1.irq.base.mem pa = readU64 m2.irq.base.mem pa := by
+                  refine readU64_congr_rr fun j hj => hMem _ ?_
+                  have hT1 : m1.irq.base.regs 6#5 = 0x80001000#64 ∨ m1.irq.base.regs 6#5 = 0x80001008#64 :=
+                    h.regs.2.2.2.2.2.2.2.2.2.2.2.2.1 (hIdx.elim Or.inl (Or.inr ∘ Or.inr ∘ Or.inr))
+                  have hPaNat : (pa + BitVec.ofNat 64 j).toNat = 0x80001088 + j ∨ (pa + BitVec.ofNat 64 j).toNat = 0x80001090 + j := by
+                    rw [hPaEq]; unfold readReg3
+                    simp only [show (6#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte]
+                    rcases hT1 with hT1 | hT1
+                    · left; rw [hT1, show BitVec.signExtend 64 0x088#12 = 0x88#64 by decide]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+                    · right; rw [hT1, show BitVec.signExtend 64 0x088#12 = 0x88#64 by decide]; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+                  unfold inA0S3DomASlots; simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.lt_def, BitVec.toNat_ofNat]
+                  rcases hPaNat with hP | hP <;> omega
+                exact rr_same_wreg ⟨hRegs, hMem, hMsc, hStruct⟩ rd hValEq (by rw [h.pc, hPc2])
+        | sd rs1 rs2 imm =>
+          simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, beq_iff_eq] at hCw
+          unfold s3ExecBody doStore3; dsimp only; rw [hBd1, hBd2, hReadRegEq rs1 hCw.1.1 hCw.1.2]
+          have hTrEq : translateStage3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 }.dataView
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write =
+              translateStage3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.dataView
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write := by
+            rw [translateStage3_mmode_dataView { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv hMprv1,
+                translateStage3_mmode_dataView { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } hPriv2 hMprv2]
+            exact pmpGate_eq_of_mmode_pmp hDvPriv1 hDvPriv2 hDvPmp1 hDvPmp2 _ _ 8 .write
+          rw [hTrEq]
+          cases hTr : translateStage3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 }.dataView
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write with
+          | pageFault | misaligned => exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ rfl
+          | accessFault =>
+            dsimp only
+            have hAfa := accessFaultAddr3_eq_of_mmode_pmp hDvPriv1 hDvPriv2 hDvPmp1 hDvPmp2
+              (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64) 8 .write
+            exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ hAfa
+          | ok pa =>
+            dsimp only
+            change SameExceptA0S3DomA
+              { m1 with irq := { m1.irq with base :=
+                  (if inDramRange pa 8 then
+                    { m1.irq.base with mcycle := m1.irq.base.mcycle + 1, mem := writeU64 m1.irq.base.mem pa (readReg3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } rs2), pc := m1.irq.base.pc + 4#64 }
+                  else trap3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } CAUSE_STORE_FAULT (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+              { m2 with irq := { m2.irq with base :=
+                  (if inDramRange pa 8 then
+                    { m2.irq.base with mcycle := m2.irq.base.mcycle + 1, mem := writeU64 m2.irq.base.mem pa (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs2), pc := m2.irq.base.pc + 4#64 }
+                  else trap3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } CAUSE_STORE_FAULT (readReg3 { m2.irq.base with mcycle := m2.irq.base.mcycle + 1 } rs1 + imm.signExtend 64)) } }
+            cases inDramRange pa 8 with
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              exact rr_same_trap3 ⟨hRegs, hMem, hMsc, hStruct⟩ _ rfl
+            | true =>
+              simp only [↓reduceIte]
+              have hPaEq : pa = readReg3 { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } rs1 + imm.signExtend 64 := by
+                rw [← hTrEq, ← hReadRegEq rs1 hCw.1.1 hCw.1.2,
+                  translateStage3_mmode_dataView { m1.irq.base with mcycle := m1.irq.base.mcycle + 1 } h.priv hMprv1] at hTr
+                exact (pmpGate_eq_ok_implies _ _ _ _ _ _ hTr).1
+              rcases hCw.2 with (⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ | ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩) | ⟨h10, h19⟩
+              · have hT6 : m1.irq.base.regs 31#5 = RR_CTX_A_BASE ∨ m1.irq.base.regs 31#5 = RR_CTX_B_BASE :=
+                  h.regs.2.2.2.1 (.inl ⟨by omega, by omega⟩)
+                have hPaIn : pa = 0x80001150#64 ∨ pa = 0x80001250#64 := by
+                  rw [hPaEq]; unfold readReg3; simp only [show (31#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte]
+                  rcases hT6 with hT6 | hT6
+                  · left; rw [hT6]; decide
+                  · right; rw [hT6]; decide
+                refine ⟨hRegs, fun a ha => ?_, hMsc, by rw [hStruct]⟩
+                have hDisj : a.toNat < pa.toNat ∨ pa.toNat + 8 ≤ a.toNat := by
+                  unfold inA0S3DomASlots at ha
+                  simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.lt_def, BitVec.toNat_ofNat] at ha
+                  rcases hPaIn with rfl | rfl <;> (simp only [BitVec.toNat_ofNat]; omega)
+                have hW : pa.toNat + 8 < 2 ^ 64 := by rcases hPaIn with rfl | rfl <;> decide
+                dsimp only; rw [rr_writeU64_disj hDisj hW, rr_writeU64_disj hDisj hW]; exact hMem a ha
+              · have hT6 : m1.irq.base.regs 31#5 = RR_CTX_A_BASE ∨ m1.irq.base.regs 31#5 = RR_CTX_B_BASE :=
+                  h.regs.2.2.2.1 (.inl ⟨by omega, by omega⟩)
+                have hPaIn : pa = 0x80001198#64 ∨ pa = 0x80001298#64 := by
+                  rw [hPaEq]; unfold readReg3; simp only [show (31#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte]
+                  rcases hT6 with hT6 | hT6
+                  · left; rw [hT6]; decide
+                  · right; rw [hT6]; decide
+                refine ⟨hRegs, fun a ha => ?_, hMsc, by rw [hStruct]⟩
+                have hDisj : a.toNat < pa.toNat ∨ pa.toNat + 8 ≤ a.toNat := by
+                  unfold inA0S3DomASlots at ha
+                  simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.lt_def, BitVec.toNat_ofNat] at ha
+                  rcases hPaIn with rfl | rfl <;> (simp only [BitVec.toNat_ofNat]; omega)
+                have hW : pa.toNat + 8 < 2 ^ 64 := by rcases hPaIn with rfl | rfl <;> decide
+                dsimp only; rw [rr_writeU64_disj hDisj hW, rr_writeU64_disj hDisj hW]; exact hMem a ha
+              · rw [hReadRegEq rs2 h10 h19]
+                exact ⟨hRegs, fun a ha => rr_writeU64_congr_pt (hMem a ha) pa _, hMsc, by rw [hStruct]⟩
+        | _ => dsimp only at hCw; cases hCw
+      | _ => rw [hD] at hCw; dsimp only at hCw; cases hCw
+
+private theorem rr_sysExit_same_steps (smps : Nat → Sample) {m1 m2 : ClintState} {n1 n2 : Nat}
+    (ht1 : RRTrapState .A m1)
+    (ho1 : RROutcome .A m1 n1 smps (.switchOther true))
+    (ho2 : RROutcome .A m2 n2 smps (.switchOther true))
+    (hSame0 : SameExceptA0S3DomA m1 m2) :
+    n2 = n1 := by
+  have hInv0 : RRHandlerInv rrCfgUntagged SATP_DOMA [] 102 m1 (mkClintTlbState m1 []) :=
+    { idxLo := by decide, idxHi := by decide, priv := ht1.priv, halted := ht1.running.1,
+      mstatus := ht1.mstatus, pmp := ht1.pmp, rom := ht1.rom, pc := ht1.pc,
+      regs := ⟨by omega, by omega, by omega, by omega, by omega, by omega,
+        fun _ => .inl ht1.curDom, by omega, by omega, by omega, by omega, by omega,
+        by omega, by omega, by omega, by omega⟩,
+      archEq := rfl, tlbOk := .inl (.inl rfl) }
+  have hInvStep : ∀ i, i ≤ n1 →
+      SameExceptA0S3DomA (runClint i smps m1) (runClint i smps m2) ∧
+      (i < n1 → ∃ idx, RRHandlerInv rrCfgUntagged SATP_DOMA [] idx (runClint i smps m1)
+        (runClintTlb rrCfgUntagged i smps (mkClintTlbState m1 [])) ∧
+        ((102 ≤ idx ∧ idx ≤ 154) ∨ (206 ≤ idx ∧ idx ≤ 294)) ∧
+        (idx ≤ 251 → (runClint i smps m1).irq.base.satp = SATP_DOMA)) := by
+    intro i hi
+    induction i with
+    | zero => exact ⟨hSame0, fun _ => ⟨102, hInv0, .inl ⟨by omega, by omega⟩, fun _ => ht1.satp⟩⟩
+    | succ i ih =>
+      obtain ⟨hSi, hEx⟩ := ih (Nat.le_of_lt hi)
+      obtain ⟨idx, hInvi, hCleani, hSatpi⟩ := hEx hi
+      have hStepM1 : runClint (i + 1) smps m1 = stepClint (smps i) (runClint i smps m1) := by rw [runClint_add]; rfl
+      have hStepM2 : runClint (i + 1) smps m2 = stepClint (smps i) (runClint i smps m2) := by rw [runClint_add]; rfl
+      have hStepT1 : runClintTlb rrCfgUntagged (i + 1) smps (mkClintTlbState m1 []) =
+          stepClintTlb rrCfgUntagged (smps i) (runClintTlb rrCfgUntagged i smps (mkClintTlbState m1 [])) := by
+        rw [runClintTlb_add]; rfl
+      have hSi1 : SameExceptA0S3DomA (runClint (i + 1) smps m1) (runClint (i + 1) smps m2) := by
+        rw [hStepM1, hStepM2]; exact rr_sysExit_step_same (smps i) hInvi hCleani hSi
+      refine ⟨hSi1, fun hLt1 => ?_⟩
+      obtain ⟨_, hMret, hWfi, hStay⟩ := rr_handler_step rrCfgUntagged (smps i) hInvi
+      have hNe294 : idx ≠ 294 := fun e => by
+        have hU := (hMret e).1; have hM := (ho1.mode (i + 1) hLt1).1
+        rw [hStepM1, hU] at hM; cases hM
+      have hNe304 : idx ≠ 304 := by omega
+      obtain ⟨idx', hInv'⟩ := hStay hNe294 hNe304
+      rw [← hStepM1, ← hStepT1] at hInv'
+      obtain ⟨hSatp1, _, _, hPost⟩ := rr_handler_step_pc_satp (smps i) hInvi hNe294 hNe304 (by rw [← hStepM1, ← hStepT1]; exact hInv')
+      have hIdx251Step : idx = 251 → idx' = 252 := fun e => by
+        subst e
+        have hMie := (by rw [hInvi.mstatus]; decide : (runClint i smps m1).irq.base.mstatus.getLsbD 3 = false)
+        have hTk := rr_taken_none_of_mie0 _ hInvi.priv hMie ((runClint i smps m1).lines (smps i))
+        have hSt : (runClint i smps m1).starts (smps i) = true := by unfold ClintState.starts; rw [hInvi.halted, hTk]; rfl
+        have hBw : bumpWalk { (runClint i smps m1).irq.base with mcycle := (runClint i smps m1).irq.base.mcycle + 1 } =
+            { (runClint i smps m1).irq.base with mcycle := (runClint i smps m1).irq.base.mcycle + 1 } := by
+          unfold bumpWalk; rw [hInvi.priv]; rfl
+        have hTr : translateStage3 { (runClint i smps m1).irq.base with mcycle := (runClint i smps m1).irq.base.mcycle + 1 }
+            (runClint i smps m1).irq.base.pc 4 .exec = .ok (rrPcOf 251) := by
+          rw [hInvi.pc]; unfold translateStage3
+          have hC : ({ (runClint i smps m1).irq.base with mcycle := (runClint i smps m1).irq.base.mcycle + 1 }.privMode == PRIV_M ||
+              satpMode { (runClint i smps m1).irq.base with mcycle := (runClint i smps m1).irq.base.mcycle + 1 }.satp == SATP_MODE_BARE) = true := by
+            change ((runClint i smps m1).irq.base.privMode == PRIV_M || _) = true; rw [hInvi.priv]; rfl
+          rw [hC]; exact pmpGate_rrPcOf_of_active _ hInvi.priv hInvi.pmp 251 (by decide)
+        have hFw : PhysProofISA.Stage3Irq.fetchWord (runClint i smps m1).irq.base = some (rrRomWord 251) := by
+          unfold PhysProofISA.Stage3Irq.fetchWord; rw [hBw, hTr]; dsimp only
+          rw [inDramRange_rrPcOf 251 (by decide)]; simp [hInvi.rom 251 (by decide)]
+        have hD251 : decodeStage3 (rrRomWord 251) = .base (.csrrw 0#5 5#5 CSR_SATP) := by decide +kernel
+        have hCa : clintAccess (runClint i smps m1).irq.base = none := by unfold clintAccess; rw [hFw]; dsimp only; rw [hD251]; rfl
+        have hIa : irqAccess (runClint i smps m1).irq.base = none := by
+          unfold irqAccess; rw [hFw]; dsimp only; rw [hD251]; dsimp only [csrAccessOf]
+          rw [show (CSR_SATP == CSR_MIE) = false by decide, show (CSR_SATP == CSR_MIP) = false by decide]; simp
+        have hN : (stepClint (smps i) (runClint i smps m1)).irq.base.pc = rrPcOf 252 := by
+          unfold stepClint; rw [hSt, hCa]; simp only [↓reduceIte]
+          have hIrq : stepIrq ((runClint i smps m1).lines (smps i)) (runClint i smps m1).irq =
+              { (runClint i smps m1).irq with base := stepStage3 (runClint i smps m1).irq.base } := by
+            unfold stepIrq; rw [hInvi.halted, hTk, hIa]; rfl
+          rw [hIrq, stepStage3_eq_execBody _ _ (rrPcOf 251) (rrRomWord 251) hInvi.halted hBw hTr
+            (inDramRange_rrPcOf 251 (by decide)) (hInvi.rom 251 (by decide)), hD251]
+          unfold s3ExecBody; dsimp only
+          rw [show ((runClint i smps m1).irq.base.privMode < csrPriv (runClint i smps m1).irq.base.mstatus CSR_SATP ||
+              csrReadOnly CSR_SATP || !csrExists CSR_SATP) = false by rw [hInvi.priv, privM_lt_false]; decide]
+          simp only [Bool.false_eq_true, ↓reduceIte, hInvi.pc, rrPcOf_succ]
+        have hN' : (runClint (i + 1) smps m1).irq.base.pc = rrPcOf 252 := by rw [hStepM1]; exact hN
+        have hEq := congrArg BitVec.toNat (hInv'.pc.symm.trans hN')
+        unfold rrPcOf at hEq; simp only [BitVec.toNat_add, BitVec.toNat_ofNat] at hEq; have := hInv'.idxHi; omega
+      have hSatp' : idx' ≤ 251 → (runClint (i + 1) smps m1).irq.base.satp = SATP_DOMA := by
+        intro hLe251
+        by_cases h252 : 252 ≤ idx ∧ idx ≤ 293
+        · have := hPost h252; omega
+        · have hIdxLe251 : idx ≤ 251 := by omega
+          have hNe251 : idx ≠ 251 := fun e => by have := hIdx251Step e; omega
+          rw [hStepM1]; exact (hSatp1 hNe251).trans (hSatpi hIdxLe251)
+      have hClean' : (102 ≤ idx' ∧ idx' ≤ 154) ∨ (206 ≤ idx' ∧ idx' ≤ 294) := by
+        have hLo' := hInv'.idxLo; have hHi' := hInv'.idxHi
+        have hModeRem : ∀ k, k < n1 - (i + 1) →
+            (runClint k (fun j => smps (i + 1 + j)) (runClint (i + 1) smps m1)).irq.base.privMode = PRIV_M ∧
+            (runClint k (fun j => smps (i + 1 + j)) (runClint (i + 1) smps m1)).irq.base.halted = false := fun k hk => by
+          rw [← runClint_add]; exact ho1.mode (i + 1 + k) (by omega)
+        have hEndEq : runClint (n1 - (i + 1)) (fun j => smps (i + 1 + j)) (runClint (i + 1) smps m1) = runClint n1 smps m1 := by
+          rw [← runClint_add, Nat.add_sub_of_le (Nat.le_of_lt hLt1)]
+        by_cases hInH : 295 ≤ idx' ∧ idx' ≤ 305
+        · exfalso
+          have hP := rr_haltSet_stays (n1 - (i + 1)) (fun j => smps (i + 1 + j)) hInv' hInH hModeRem
+          rw [hEndEq, ho1.post.1] at hP; cases hP
+        · by_cases hInI : (155 ≤ idx' ∧ idx' ≤ 205) ∨ (306 ≤ idx' ∧ idx' ≤ 321)
+          · exfalso
+            have hInNs : inNoSatpSet idx' = true := by
+              unfold inNoSatpSet; simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+              exact hInI.elim (fun h1 => .inl (.inl h1)) Or.inr
+            have hS1' : (runClint (i + 1) smps m1).irq.base.satp = SATP_DOMA := by
+              by_cases hLe : idx' ≤ 251
+              · exact hSatp' hLe
+              · by_cases h252 : 252 ≤ idx ∧ idx ≤ 293
+                · have := hPost h252; omega
+                · have hNe251 : idx ≠ 251 := fun e => by have := hIdx251Step e; omega
+                  rw [hStepM1]; exact (hSatp1 hNe251).trans (hSatpi (by omega))
+            have hS := rr_noSatpSet_stays (n1 - (i + 1)) (fun j => smps (i + 1 + j)) hInv' hInNs hS1' hModeRem
+            rw [hEndEq, ho1.post.2.2.1] at hS; exact absurd hS (by decide)
+          · omega
+      exact ⟨idx', hInv', hClean', hSatp'⟩
+  have hLe : n2 ≤ n1 := by
+    apply Classical.byContradiction; intro hGt
+    have hM2 := (ho2.mode n1 (by omega)).1
+    have hS := (hInvStep n1 (Nat.le_refl _)).1.2.2.2
+    have hU1 : (runClint n1 smps m1).irq.base.privMode = PRIV_U := ho1.post.1
+    rw [hS] at hU1; rw [hM2] at hU1; cases hU1
+  have hGe : n1 ≤ n2 := by
+    apply Classical.byContradiction; intro hLt
+    have hM1 := (ho1.mode n2 (by omega)).1
+    have hS := (hInvStep n2 (Nat.le_of_lt (by omega))).1.2.2.2
+    have hU2 : (runClint n2 smps m2).irq.base.privMode = PRIV_U := ho2.post.1
+    rw [hS] at hM1; rw [hU2] at hM1; cases hM1
+  omega
+
+private theorem rr_negSwitch_domB_step0_eq (smp : Sample) (mt0 : ClintTlbState) (isMut : Bool)
+    (hPriv0 : mt0.clint.irq.base.privMode = PRIV_U) (hHalt0 : mt0.clint.irq.base.halted = false)
+    (hPc0 : mt0.clint.irq.base.pc = 0x4000#64) (hSatp0 : mt0.clint.irq.base.satp = SATP_DOMB)
+    (hMs0 : mt0.clint.irq.base.mstatus = 0x0000000A00000080#64) (hPmp0 : stage3PmpActive mt0.clint.irq.base)
+    (hPt0 : ∀ a, inPtPages a = true → mt0.clint.irq.base.mem a = cleanPtMem a)
+    (hMie0 : mt0.clint.irq.mie = 128#64) (hSoft0 : mt0.clint.irq.soft = 0#64)
+    (hMsip0 : mt0.clint.msip = 0#1) (hOff0 : mt0.clint.offset = 0#64)
+    (hUlt0 : BitVec.ult smp.tick mt0.clint.mtimecmp = true)
+    (hW0 : readU32 mt0.clint.irq.base.mem DOMB_CODE_BASE = encLui 5#5 3#20)
+    (hTlb0 : mt0.tlb = if isMut then [rrEAD, rrEA0] else []) :
+    stepClintTlb rrCfgUntagged smp mt0 =
+      { clint := { mt0.clint with irq := { mt0.clint.irq with base :=
+          { (writeReg3 { mt0.clint.irq.base with
+                          mcycle := mt0.clint.irq.base.mcycle + 1,
+                          mmuWalks := mt0.clint.irq.base.mmuWalks + 1 } 5#5 0x3000#64) with pc := 0x4004#64 } } },
+        tlb := rrEB0 :: (if isMut then [rrEAD, rrEA0] else []), tlbHits := mt0.tlbHits } := by
+  have hTaken0 : mt0.clint.irq.taken (mt0.clint.lines smp) = none := rr_umode_taken_none_tlb hMie0 hSoft0 hMsip0 hOff0 hUlt0
+  have hStarts0 : mt0.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt0, hTaken0]; rfl
+  let m0 : Stage3TlbState := { base := { mt0.clint.irq.base with mcycle := mt0.clint.irq.base.mcycle + 1 }, tlb := mt0.tlb, tlbHits := mt0.tlbHits }
+  have hFind : (if isMut then [rrEAD, rrEA0] else []).find? (hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMB) 0x4000#64) = none := by
+    cases isMut <;> decide
+  have hTr0 : translateStage3Tlb rrCfgUntagged m0 mt0.clint.irq.base.pc 4 .exec =
+      (.ok DOMB_CODE_BASE, { m0 with base := { m0.base with mmuWalks := m0.base.mmuWalks + 1 }, tlb := rrEB0 :: (if isMut then [rrEAD, rrEA0] else []) }) := by
+    rw [hPc0]; unfold translateStage3Tlb
+    have hP0 : (m0.base.privMode == PRIV_M || satpMode m0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt0.clint.irq.base.privMode == PRIV_M || satpMode mt0.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv0, hSatp0]; decide
+    have hSv0 : (satpMode m0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt0.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp0]; decide
+    have hWalk0 : sv39WalkStage3 m0.base 0x4000#64 .exec = .ok PTE_DOMB_CODE DOMB_CODE_BASE 0 := by
+      rw [sv39WalkStage3_eq_ref (d := .B) (st := m0.base) hPriv0 hSatp0 hMs0 hPmp0 hPt0 (by decide) (by decide) (by decide)]
+      exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.2.2.1
+    have hPmp0Ok : pmpGate m0.base 0x4000#64 DOMB_CODE_BASE 4 .exec = .ok DOMB_CODE_BASE := by
+      rw [pmpGate_eq_ref (d := .B) (st := m0.base) hPriv0 hSatp0 hPmp0]; exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.2.2.2.1
+    rw [hP0, hSv0, show (!isCanonicalSv39 0x4000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hT0 : m0.tlb = if isMut then [rrEAD, rrEA0] else [] := hTlb0
+    have hS0 : m0.base.satp = SATP_DOMB := hSatp0
+    rw [hT0, hS0, hFind]; dsimp only; rw [hWalk0]; dsimp only; rw [hPmp0Ok]; rfl
+  have hDec0 : decodeStage3 (encLui 5#5 3#20) = .base (.lui 5#5 3#20) := by decide
+  have hCa0 : clintAccessTlb rrCfgUntagged mt0 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m0 mt0.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr0]; dsimp only; rw [show (!inDramRange DOMB_CODE_BASE 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt0.clint.irq.base (decodeStage3 (readU32 mt0.clint.irq.base.mem DOMB_CODE_BASE)) with | _ => _) = none
+    rw [hW0, hDec0]; rfl
+  unfold stepClintTlb; rw [hStarts0, hCa0]; simp only [↓reduceIte]
+  have hIrq0 : stepIrqTlb rrCfgUntagged (mt0.clint.lines smp) mt0 =
+      let next := stepStage3Tlb rrCfgUntagged mt0.toStage3Tlb
+      { clint := { mt0.clint with irq := { mt0.clint.irq with base := next.base } }
+      , tlb := next.tlb, tlbHits := next.tlbHits } := by
+    unfold stepIrqTlb; rw [hHalt0, hTaken0]; simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [rr_umode_irqAccessTlb_none rrCfgUntagged mt0.toStage3Tlb hPriv0]
+  have hStep0 : stepStage3Tlb rrCfgUntagged mt0.toStage3Tlb =
+      { base := { (writeReg3 { m0.base with mmuWalks := m0.base.mmuWalks + 1 } 5#5 0x3000#64) with pc := 0x4004#64 },
+        tlb := rrEB0 :: (if isMut then [rrEAD, rrEA0] else []), tlbHits := mt0.tlbHits } := by
+    unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+    have hStop0 : mt0.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt0
+    rw [hStop0]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m0 mt0.clint.irq.base.pc 4 .exec; _) = _
+    rw [hTr0]; dsimp only; rw [show (!inDramRange DOMB_CODE_BASE 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let word := readU32 mt0.clint.irq.base.mem DOMB_CODE_BASE; _) = _
+    rw [hW0, hDec0]; dsimp only [s3ExecBody]
+    rw [show mt0.clint.irq.base.pc + 4#64 = 0x4004#64 by rw [hPc0]; decide,
+        show BitVec.signExtend 64 ((3#20) ++ 0#12) = 0x3000#64 by decide]
+  rw [hIrq0, hStep0]
+
+private theorem rr_negSwitch_domB_step1_res (smp : Sample) (mt1 : ClintTlbState) (isMut : Bool) (val : BitVec 64)
+    (hPriv1 : mt1.clint.irq.base.privMode = PRIV_U) (hHalt1 : mt1.clint.irq.base.halted = false)
+    (hPc1 : mt1.clint.irq.base.pc = 0x4004#64) (hSatp1 : mt1.clint.irq.base.satp = SATP_DOMB)
+    (hMs1 : mt1.clint.irq.base.mstatus = 0x0000000A00000080#64) (hPmp1 : stage3PmpActive mt1.clint.irq.base)
+    (hPt1 : ∀ a, inPtPages a = true → mt1.clint.irq.base.mem a = cleanPtMem a)
+    (hT0_1 : mt1.clint.irq.base.regs 5#5 = 0x3000#64) (hA1_1 : mt1.clint.irq.base.regs 11#5 = 0#64)
+    (hMie1 : mt1.clint.irq.mie = 128#64) (hSoft1 : mt1.clint.irq.soft = 0#64)
+    (hMsip1 : mt1.clint.msip = 0#1) (hOff1 : mt1.clint.offset = 0#64)
+    (hUlt1 : BitVec.ult smp.tick mt1.clint.mtimecmp = true)
+    (hW1 : readU32 mt1.clint.irq.base.mem (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12)
+    (hDA : readU64 mt1.clint.irq.base.mem DOMA_DATA_BASE = val)
+    (hTlb1 : mt1.tlb = rrEB0 :: (if isMut then [rrEAD, rrEA0] else [])) :
+    let mt2 := stepClintTlb rrCfgUntagged smp mt1
+    (isMut = true → RRRunningTlb .B mt2 ∧ mt2.tlbHits > 0 ∧
+      mt2.clint.irq.base.mem = mt1.clint.irq.base.mem ∧ mt2.clint.irq.base.regs 11#5 = val) ∧
+    (isMut = false → mt2.clint.irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+      mt2.clint.irq.base.mtval = 0x3000#64 ∧ mt2.clint.irq.base.regs 11#5 = 0#64) := by
+  dsimp only
+  have hTaken1 : mt1.clint.irq.taken (mt1.clint.lines smp) = none := rr_umode_taken_none_tlb hMie1 hSoft1 hMsip1 hOff1 hUlt1
+  have hStarts1 : mt1.clint.starts smp = true := by unfold ClintState.starts; rw [hHalt1, hTaken1]; rfl
+  let m1_0 : Stage3TlbState := { base := { mt1.clint.irq.base with mcycle := mt1.clint.irq.base.mcycle + 1 }, tlb := mt1.tlb, tlbHits := mt1.tlbHits }
+  have hTr1 : translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec =
+      (.ok (DOMB_CODE_BASE + 4#64), { m1_0 with tlbHits := m1_0.tlbHits + 1 }) := by
+    rw [hPc1]; unfold translateStage3Tlb
+    have hP1 : (m1_0.base.privMode == PRIV_M || satpMode m1_0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv1, hSatp1]; decide
+    have hSv1 : (satpMode m1_0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+    have hAllow1 : (!pteAllowsHw m1_0.base.privMode m1_0.base.mstatus rrEB0.pte .exec) = false := by
+      change (!pteAllowsHw mt1.clint.irq.base.privMode mt1.clint.irq.base.mstatus PTE_DOMB_CODE .exec) = false
+      rw [hPriv1, hMs1]; decide
+    have hPmp1Ok : pmpGate m1_0.base 0x4004#64 (DOMB_CODE_BASE + 4#64) 4 .exec = .ok (DOMB_CODE_BASE + 4#64) := by
+      rw [pmpGate_eq_ref (d := .B) (st := m1_0.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.2.2.2.2.1
+    rw [hP1, hSv1, show (!isCanonicalSv39 0x4004#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hT1 : m1_0.tlb = rrEB0 :: (if isMut then [rrEAD, rrEA0] else []) := hTlb1
+    have hS1 : m1_0.base.satp = SATP_DOMB := hSatp1
+    rw [hT1, hS1]; dsimp only [List.find?]
+    rw [show hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMB) 0x4004#64 rrEB0 = true by decide]; dsimp only
+    rw [hAllow1]; simp only [Bool.false_eq_true, ↓reduceIte,
+      show leafPaOfLevel rrEB0.pte 0x4004#64 rrEB0.level = DOMB_CODE_BASE + 4#64 by decide, hPmp1Ok]
+  have hDec1 : decodeStage3 (encLd 11#5 5#5 0#12) = .base (.ld 11#5 5#5 0#12) := by decide
+  let mF1 : Stage3TlbState := { m1_0 with tlbHits := m1_0.tlbHits + 1 }
+  have hDv1 : mF1.base.dataView = mF1.base := by
+    unfold Stage3State.dataView effectivePriv
+    have hC : (mF1.base.privMode == PRIV_M && mF1.base.mstatus.getLsbD 17) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M && _) = false; rw [hPriv1]; rfl
+    rw [hC]; rfl
+  have hDataVa : readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := by
+    change mt1.clint.irq.base.regs 5#5 + _ = _; rw [hT0_1]; decide
+  cases isMut with
+  | true =>
+    have hTd : translateDataTlb rrCfgUntagged mF1 0x3000#64 8 .read =
+        (.ok DOMA_DATA_BASE, { mF1 with tlbHits := mF1.tlbHits + 1 }) := by
+      unfold translateDataTlb; rw [hDv1]; dsimp only; unfold translateStage3Tlb
+      have hP : (mF1.base.privMode == PRIV_M || satpMode mF1.base.satp == SATP_MODE_BARE) = false := by
+        change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+        rw [hPriv1, hSatp1]; decide
+      have hSv : (satpMode mF1.base.satp != SATP_MODE_SV39) = false := by
+        change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+      rw [hP, hSv, show (!isCanonicalSv39 0x3000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      have hTlbF : mF1.tlb = [rrEB0, rrEAD, rrEA0] := hTlb1
+      have hSatpF : mF1.base.satp = SATP_DOMB := hSatp1
+      rw [hTlbF, hSatpF]
+      rw [show [rrEB0, rrEAD, rrEA0].find? (hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMB) 0x3000#64) = some rrEAD by decide]
+      dsimp only
+      have hAl : (!pteAllowsHw mF1.base.privMode mF1.base.mstatus rrEAD.pte .read) = false := by
+        change (!pteAllowsHw mt1.clint.irq.base.privMode mt1.clint.irq.base.mstatus PTE_DOMA_DATA .read) = false
+        rw [hPriv1, hMs1]; decide
+      have hPg : pmpGate mF1.base 0x3000#64 DOMA_DATA_BASE 8 .read = .ok DOMA_DATA_BASE := by
+        rw [pmpGate_eq_ref (d := .B) (st := mF1.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.2.2.2.2.2.2
+      rw [hAl]; simp only [Bool.false_eq_true, ↓reduceIte,
+        show leafPaOfLevel rrEAD.pte 0x3000#64 rrEAD.level = DOMA_DATA_BASE by decide, hPg]
+    have hCa1 : clintAccessTlb rrCfgUntagged mt1 = none := by
+      unfold clintAccessTlb; dsimp only
+      change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec; _) = none
+      rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMB_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (match dataAccessOf mt1.clint.irq.base (decodeStage3 (readU32 mt1.clint.irq.base.mem (DOMB_CODE_BASE + 4#64))) with | _ => _) = none
+      rw [hW1, hDec1]; dsimp only [dataAccessOf]
+      change (let (dRes, mData) := translateDataTlb rrCfgUntagged mF1 (readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12) 8 .read; _) = none
+      rw [hDataVa, hTd]; dsimp only; rw [show clintAt DOMA_DATA_BASE 8 = none by decide]; rfl
+    have hStep1 : stepClintTlb rrCfgUntagged smp mt1 =
+        { clint := { mt1.clint with irq := { mt1.clint.irq with base :=
+            { writeReg3 mF1.base 11#5 val with pc := 0x4008#64 } } }
+        , tlb := mF1.tlb, tlbHits := mF1.tlbHits + 1 } := by
+      unfold stepClintTlb; rw [hStarts1, hCa1]; simp only [↓reduceIte]
+      have hIrq1 : stepIrqTlb rrCfgUntagged (mt1.clint.lines smp) mt1 =
+          let next := stepStage3Tlb rrCfgUntagged mt1.toStage3Tlb
+          { clint := { mt1.clint with irq := { mt1.clint.irq with base := next.base } }
+          , tlb := next.tlb, tlbHits := next.tlbHits } := by
+        unfold stepIrqTlb; rw [hHalt1, hTaken1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [rr_umode_irqAccessTlb_none rrCfgUntagged mt1.toStage3Tlb hPriv1]
+      have hS1 : stepStage3Tlb rrCfgUntagged mt1.toStage3Tlb =
+          { base := { writeReg3 mF1.base 11#5 val with pc := 0x4008#64 }, tlb := mF1.tlb, tlbHits := mF1.tlbHits + 1 } := by
+        unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+        have hStop1 : mt1.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt1
+        rw [hStop1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec; _) = _
+        rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMB_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let word := readU32 mt1.clint.irq.base.mem (DOMB_CODE_BASE + 4#64); _) = _
+        rw [hW1, hDec1]; dsimp only; unfold doLoad3Tlb
+        have hVa1 : readReg3 mF1.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := hDataVa
+        rw [hVa1, hTd]; dsimp only; rw [show inDramRange DOMA_DATA_BASE 8 = true by decide]; simp only [↓reduceIte]
+        have hRd : readU64 mF1.base.mem DOMA_DATA_BASE = val := hDA
+        rw [hRd, show mt1.clint.irq.base.pc + 4#64 = 0x4008#64 by rw [hPc1]; decide]
+      rw [hIrq1, hS1]
+    rw [hStep1]
+    have hWf := writeReg3_fields mF1.base 11#5 val
+    exact ⟨fun _ => ⟨⟨hWf.1.trans hPriv1, hWf.2.2.2.1.trans hSatp1⟩, Nat.succ_pos _,
+        hWf.2.2.2.2.2.2.2.2.2.2.2.2.2.2,
+        by simp only [writeReg3, show (11#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]⟩,
+      fun h => by cases h⟩
+  | false =>
+    have hTd : translateDataTlb rrCfgUntagged mF1 0x3000#64 8 .read =
+        (.pageFault, { mF1 with base := { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 } }) := by
+      unfold translateDataTlb; rw [hDv1]; dsimp only; unfold translateStage3Tlb
+      have hP : (mF1.base.privMode == PRIV_M || satpMode mF1.base.satp == SATP_MODE_BARE) = false := by
+        change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+        rw [hPriv1, hSatp1]; decide
+      have hSv : (satpMode mF1.base.satp != SATP_MODE_SV39) = false := by
+        change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+      rw [hP, hSv, show (!isCanonicalSv39 0x3000#64) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      have hTlbF : mF1.tlb = [rrEB0] := hTlb1
+      have hSatpF : mF1.base.satp = SATP_DOMB := hSatp1
+      rw [hTlbF, hSatpF]
+      rw [show [rrEB0].find? (hwTlbMatches rrCfgUntagged (satpAsid SATP_DOMB) 0x3000#64) = none by decide]
+      dsimp only
+      have hW : sv39WalkStage3 mF1.base 0x3000#64 .read = .pageFault := by
+        rw [sv39WalkStage3_eq_ref (d := .B) (st := mF1.base) hPriv1 hSatp1 hMs1 hPmp1 hPt1 (by decide) (by decide) (by decide)]
+        exact rrRefUser_walk_pmp_neg.2.2.2.2.2.2.2.2.2.2.2.1
+      rw [hW]
+    have hCa1 : clintAccessTlb rrCfgUntagged mt1 = none := by
+      unfold clintAccessTlb; dsimp only
+      change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec; _) = none
+      rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMB_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (match dataAccessOf mt1.clint.irq.base (decodeStage3 (readU32 mt1.clint.irq.base.mem (DOMB_CODE_BASE + 4#64))) with | _ => _) = none
+      rw [hW1, hDec1]; dsimp only [dataAccessOf]
+      change (let (dRes, mData) := translateDataTlb rrCfgUntagged mF1 (readReg3 mt1.clint.irq.base 5#5 + BitVec.signExtend 64 0#12) 8 .read; _) = none
+      rw [hDataVa, hTd]
+    have hStep1 : stepClintTlb rrCfgUntagged smp mt1 =
+        { clint := { mt1.clint with irq := { mt1.clint.irq with base :=
+            (trap3 { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 } CAUSE_LOAD_PAGE_FAULT 0x3000#64) } },
+          tlb := mF1.tlb, tlbHits := mF1.tlbHits } := by
+      unfold stepClintTlb; rw [hStarts1, hCa1]; simp only [↓reduceIte]
+      have hIrq1 : stepIrqTlb rrCfgUntagged (mt1.clint.lines smp) mt1 =
+          let next := stepStage3Tlb rrCfgUntagged mt1.toStage3Tlb
+          { clint := { mt1.clint with irq := { mt1.clint.irq with base := next.base } },
+            tlb := next.tlb, tlbHits := next.tlbHits } := by
+        unfold stepIrqTlb; rw [hHalt1, hTaken1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [rr_umode_irqAccessTlb_none rrCfgUntagged mt1.toStage3Tlb hPriv1]
+      have hS1 : stepStage3Tlb rrCfgUntagged mt1.toStage3Tlb =
+          { base := (trap3 { mF1.base with mmuWalks := mF1.base.mmuWalks + 1 } CAUSE_LOAD_PAGE_FAULT 0x3000#64),
+            tlb := mF1.tlb, tlbHits := mF1.tlbHits } := by
+        unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+        have hStop1 : mt1.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt1
+        rw [hStop1]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let (fRes, mFetch) := translateStage3Tlb rrCfgUntagged m1_0 mt1.clint.irq.base.pc 4 .exec; _) = _
+        rw [hTr1]; dsimp only; rw [show (!inDramRange (DOMB_CODE_BASE + 4#64) 4) = false by decide]; simp only [Bool.false_eq_true, ↓reduceIte]
+        change (let word := readU32 mt1.clint.irq.base.mem (DOMB_CODE_BASE + 4#64); _) = _
+        rw [hW1, hDec1]; dsimp only; unfold doLoad3Tlb
+        have hVa1 : readReg3 mF1.base 5#5 + BitVec.signExtend 64 0#12 = 0x3000#64 := hDataVa
+        rw [hVa1, hTd]
+      rw [hIrq1, hS1]
+    rw [hStep1]
+    exact ⟨fun h => absurd h (by decide), fun _ => by
+      dsimp only; unfold trap3; split <;> exact ⟨rfl, rfl, hA1_1⟩⟩
+
+private theorem rr_negSwitch_run_one (memMut memOk : BitVec 64 → BitVec 8)
+    (r0 : BitVec 5 → BitVec 64) (smps : Nat → Sample) (val : BitVec 64)
+    (hS : ValidSchedule smps) (hRomOk : RRRomLoaded memOk) (hMemEq : MemEqModWord 252 memMut memOk)
+    (hA0 : readU32 memOk DOMA_CODE_BASE = encLui 5#5 3#20)
+    (hA1 : readU32 memOk (DOMA_CODE_BASE + 4#64) = encLd 10#5 5#5 0#12)
+    (hA2 : readU32 memOk (DOMA_CODE_BASE + 8#64) = encAddi 17#5 0#5 5#12)
+    (hA3 : readU32 memOk (DOMA_CODE_BASE + 12#64) = encEcall)
+    (hB0 : readU32 memOk DOMB_CODE_BASE = encLui 5#5 3#20)
+    (hB1 : readU32 memOk (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12)
+    (hDA : readU64 memOk DOMA_DATA_BASE = val)
+    (k0 : Nat) (hk0Eq : k0 = RR_BOOT_STEPS) :
+    let mOkTrap := afterClint (k0 + 4) memOk r0 smps
+    RRTrapState .A mOkTrap ∧
+    (∃ n, 0 < n ∧ n ≤ 132 ∧ RROutcome .A mOkTrap n (fun i => smps (k0 + 4 + i)) (.switchOther true) ∧
+      (let kObs := k0 + 4 + n + 2
+       let sMut := afterClintTlb rrCfgUntagged kObs memMut r0 smps []
+       RRRunningTlb .B sMut ∧ sMut.tlbHits > 0 ∧
+       readU64 sMut.clint.irq.base.mem STAGE3_IPC_TAG_ADDR = SENTINEL_TAG ∧
+       sMut.clint.irq.base.regs 11#5 = val ∧
+       (afterClint kObs memMut r0 smps).irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+       (afterClint kObs memMut r0 smps).irq.base.mtval = 0x3000#64 ∧
+       (afterClint kObs memMut r0 smps).irq.base.regs 11#5 = 0#64 ∧
+       (afterClintTlb rrCfgUntagged kObs memOk r0 smps []).clint.irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+       (afterClintTlb rrCfgUntagged kObs memOk r0 smps []).clint.irq.base.mtval = 0x3000#64 ∧
+       (afterClintTlb rrCfgUntagged kObs memOk r0 smps []).clint.irq.base.regs 11#5 = 0#64)) ∧
+    (mOkTrap = { (afterClint k0 memOk r0 smps) with irq := { (afterClint k0 memOk r0 smps).irq with base :=
+        { (afterClint k0 memOk r0 smps).irq.base with
+            pc := RR_TRAP_HANDLER_PC, regs := negSwitchDomARegs val,
+            mcycle := (afterClint k0 memOk r0 smps).irq.base.mcycle + 4,
+            mmuWalks := mOkTrap.irq.base.mmuWalks,
+            mepc := 0x200C#64, mcause := CAUSE_ECALL_U, mtval := 0#64,
+            aux := { (afterClint k0 memOk r0 smps).irq.base.aux with instretOff := (afterClint k0 memOk r0 smps).irq.base.aux.instretOff - 1#64 },
+            privMode := PRIV_M, mstatus := 0x0000000A00000000#64 } } }) := by
+  dsimp only
+  have hk0Val : k0 = 9546 := hk0Eq
+  have hb := rr_boot_userA memOk hRomOk r0 smps
+  rw [← hk0Eq] at hb
+  have hSim := rr_boot_mut_sim rrCfgUntagged (wIdx := 252) (.inr rfl) hMemEq hRomOk r0 smps []
+  have hBootOk := roundRobinTlb_boot_refines rrCfgUntagged memOk hRomOk r0 smps []
+  rw [← hk0Eq] at hSim hBootOk
+  obtain ⟨mOk0, hmOk0⟩ : ∃ x, x = afterClint k0 memOk r0 smps := ⟨_, rfl⟩
+  obtain ⟨mMut0, hmMut0⟩ : ∃ x, x = afterClint k0 memMut r0 smps := ⟨_, rfl⟩
+  obtain ⟨mtMut0, hmtMut0⟩ : ∃ x, x = afterClintTlb rrCfgUntagged k0 memMut r0 smps [] := ⟨_, rfl⟩
+  obtain ⟨mtOk0, hmtOk0⟩ : ∃ x, x = afterClintTlb rrCfgUntagged k0 memOk r0 smps [] := ⟨_, rfl⟩
+  have hBootOk0 := hBootOk.1 k0 (Nat.le_refl _)
+  have hBootOkTlb := hBootOk.2
+  rw [← hmOk0] at hb hSim hBootOk0
+  rw [← hmMut0, ← hmtMut0] at hSim
+  rw [← hmtOk0] at hBootOk0 hBootOkTlb
+  have hMutW := clintEqModWord_with hSim.1
+  have hMutT := clintArchEq_with (clintArchEq_symm hSim.2.1)
+  have hBootOkEq := clintArchEq_with (clintArchEq_symm hBootOk0)
+  have hMutTlb0 : mtMut0.tlb = [] := hSim.2.2.2 rfl
+  have hUltA : ∀ j, j < 4 → BitVec.ult (smps (k0 + j)).tick ((smps RR_BOOT_ARM_STEP).tick + RR_QUANTUM) = true := fun j hj =>
+    rr_validSchedule_fresh hS (by unfold RR_BOOT_ARM_STEP; omega) (by unfold RR_BOOT_ARM_STEP; omega) (by omega)
+  have hMemPostOk : ∀ a, inRRBootWritable a = false → mOk0.irq.base.mem a = memOk a := by
+    rw [hmOk0]; exact hb.2.2.2.2.2.2.2.2.2.2 k0 (Nat.le_refl _)
+  have hW0_ok : readU32 mOk0.irq.base.mem DOMA_CODE_BASE = encLui 5#5 3#20 := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hA0
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hW1_ok : readU32 mOk0.irq.base.mem (DOMA_CODE_BASE + 4#64) = encLd 10#5 5#5 0#12 := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hA1
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + 4#64 + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hW2_ok : readU32 mOk0.irq.base.mem (DOMA_CODE_BASE + 8#64) = encAddi 17#5 0#5 5#12 := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hA2
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + 8#64 + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hW3_ok : readU32 mOk0.irq.base.mem (DOMA_CODE_BASE + 12#64) = encEcall := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hA3
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + 12#64 + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hB0_ok : readU32 mOk0.irq.base.mem DOMB_CODE_BASE = encLui 5#5 3#20 := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hB0
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMB_CODE_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hB1_ok : readU32 mOk0.irq.base.mem (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 := by
+    refine (readU32_congr_rr fun j hj => hMemPostOk _ ?_).trans hB1
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMB_CODE_BASE + 4#64 + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hDA_ok : readU64 mOk0.irq.base.mem DOMA_DATA_BASE = val := by
+    refine (readU64_congr_rr fun j hj => hMemPostOk _ ?_).trans hDA
+    have hK : ∀ jj : Fin 8, inRRBootWritable (DOMA_DATA_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hMut0_pt : ∀ a, inPtPages a = true → mtMut0.clint.irq.base.mem a = cleanPtMem a := by
+    intro a ha; rw [clintArchEq_mem hSim.2.1]
+    refine (memEqModWord_outside_rom (by decide) hSim.1.1 (.inr ?_)).trans (hb.1.pt a ha)
+    unfold inPtPages at ha; simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at ha; omega
+  have hMut0_w : ∀ addr, 0x80001000 ≤ addr.toNat → addr.toNat + 4 < 2 ^ 64 →
+      readU32 mtMut0.clint.irq.base.mem addr = readU32 mOk0.irq.base.mem addr := fun addr h1 h2 => by
+    rw [clintArchEq_mem hSim.2.1]
+    refine readU32_congr_rr fun j hj => memEqModWord_outside_rom (by decide) hSim.1.1 (.inr ?_)
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hMut0_da : readU64 mtMut0.clint.irq.base.mem DOMA_DATA_BASE = val := by
+    rw [clintArchEq_mem hSim.2.1]; exact (memEqModWord_readU64_ge (by decide) hSim.1.1 (by decide) (by decide)).trans hDA_ok
+  -- Domain A 4 steps on intact (`mtOk0`, `mOk0`) and mutant (`mtMut0`, `mMut0`)
+  obtain ⟨hOk4Eq, hOk4Arch, hOkP1, hOkP2, hOkP3⟩ := rr_negSwitch_domA_4steps (fun j => smps (k0 + j)) mtOk0 mOk0 val
+    hBootOk0 hBootOkTlb (by rw [hBootOkEq]; exact hb.1.priv) (by rw [hBootOkEq]; exact hb.1.running.1)
+    (by rw [hBootOkEq]; exact hb.2.1) (by intro r; rw [hBootOkEq]; exact hb.2.2.1 r)
+    (by rw [hBootOkEq]; exact hb.1.satp) (by rw [hBootOkEq]; exact hb.1.mstatus)
+    (by rw [hBootOkEq]; exact hb.1.mtvec) (by rw [hBootOkEq]; exact hb.1.pmp)
+    (by rw [hBootOkEq]; exact hb.1.pt) (by rw [hBootOkEq]; exact hb.1.mie) (by rw [hBootOkEq]; exact hb.1.soft)
+    (by rw [hBootOkEq]; exact hb.1.msip) (by rw [hBootOkEq]; exact hb.1.offset)
+    (by rw [hBootOkEq, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 0 (by decide))
+    (by rw [hBootOkEq, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 1 (by decide))
+    (by rw [hBootOkEq, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 2 (by decide))
+    (by rw [hBootOkEq, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 3 (by decide))
+    (by rw [hBootOkEq]; exact hW0_ok) (by rw [hBootOkEq]; exact hW1_ok)
+    (by rw [hBootOkEq]; exact hW2_ok) (by rw [hBootOkEq]; exact hW3_ok) (by rw [hBootOkEq]; exact hDA_ok)
+  obtain ⟨hMut4Eq, hMut4Arch, _, _, _⟩ := rr_negSwitch_domA_4steps (fun j => smps (k0 + j)) mtMut0 mMut0 val
+    hSim.2.1 hMutTlb0 (by rw [hMutT, hMutW]; exact hb.1.priv) (by rw [hMutT, hMutW]; exact hb.1.running.1)
+    (by rw [hMutT, hMutW]; exact hb.2.1) (by intro r; rw [hMutT, hMutW]; exact hb.2.2.1 r)
+    (by rw [hMutT, hMutW]; exact hb.1.satp) (by rw [hMutT, hMutW]; exact hb.1.mstatus)
+    (by rw [hMutT, hMutW]; exact hb.1.mtvec) (by rw [hMutT, hMutW]; exact hb.1.pmp)
+    hMut0_pt (by rw [hMutT, hMutW]; exact hb.1.mie) (by rw [hMutT, hMutW]; exact hb.1.soft)
+    (by rw [hMutT, hMutW]; exact hb.1.msip) (by rw [hMutT, hMutW]; exact hb.1.offset)
+    (by rw [hMutT, hMutW, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 0 (by decide))
+    (by rw [hMutT, hMutW, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 1 (by decide))
+    (by rw [hMutT, hMutW, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 2 (by decide))
+    (by rw [hMutT, hMutW, hb.2.2.2.2.2.2.2.2.1]; exact hUltA 3 (by decide))
+    ((hMut0_w _ (by decide) (by decide)).trans hW0_ok) ((hMut0_w _ (by decide) (by decide)).trans hW1_ok)
+    ((hMut0_w _ (by decide) (by decide)).trans hW2_ok) ((hMut0_w _ (by decide) (by decide)).trans hW3_ok) hMut0_da
+  obtain ⟨mOkTrap, hmOkTrap⟩ : ∃ x, x = afterClint (k0 + 4) memOk r0 smps := ⟨_, rfl⟩
+  obtain ⟨mMutTrap, hmMutTrap⟩ : ∃ x, x = afterClint (k0 + 4) memMut r0 smps := ⟨_, rfl⟩
+  obtain ⟨mtMutTrap, hmtMutTrap⟩ : ∃ x, x = afterClintTlb rrCfgUntagged (k0 + 4) memMut r0 smps [] := ⟨_, rfl⟩
+  have hRun4Ok : runClint 4 (fun j => smps (k0 + j)) mOk0 = mOkTrap := by
+    rw [hmOk0, hmOkTrap]; unfold afterClint; rw [← runClint_add]
+  have hRun4Mut : runClint 4 (fun j => smps (k0 + j)) mMut0 = mMutTrap := by
+    rw [hmMut0, hmMutTrap]; unfold afterClint; rw [← runClint_add]
+  have hRun4MutT : runClintTlb rrCfgUntagged 4 (fun j => smps (k0 + j)) mtMut0 = mtMutTrap := by
+    rw [hmtMut0, hmtMutTrap]; rw [← afterClintTlb_add]
+  rw [hRun4Ok] at hOk4Arch; rw [hRun4Mut, hRun4MutT] at hMut4Arch; rw [hRun4MutT] at hMut4Eq
+  have hOkTrapForm : mOkTrap = { mOk0 with irq := { mOk0.irq with base :=
+      { mOk0.irq.base with
+          pc := RR_TRAP_HANDLER_PC, regs := negSwitchDomARegs val,
+          mcycle := mOk0.irq.base.mcycle + 4, mmuWalks := mOkTrap.irq.base.mmuWalks,
+          mepc := 0x200C#64, mcause := CAUSE_ECALL_U, mtval := 0#64,
+          aux := { mOk0.irq.base.aux with instretOff := mOk0.irq.base.aux.instretOff - 1#64 },
+          privMode := PRIV_M, mstatus := 0x0000000A00000000#64 } } } := by
+    have hW := clintArchEq_with hOk4Arch; rw [hOk4Eq, hBootOkEq] at hW; exact hW
+  have hMutTrapForm : mMutTrap = { mMut0 with irq := { mMut0.irq with base :=
+      { mMut0.irq.base with
+          pc := RR_TRAP_HANDLER_PC, regs := negSwitchDomARegs val,
+          mcycle := mMut0.irq.base.mcycle + 4, mmuWalks := mMutTrap.irq.base.mmuWalks,
+          mepc := 0x200C#64, mcause := CAUSE_ECALL_U, mtval := 0#64,
+          aux := { mMut0.irq.base.aux with instretOff := mMut0.irq.base.aux.instretOff - 1#64 },
+          privMode := PRIV_M, mstatus := 0x0000000A00000000#64 } } } := by
+    have hW := clintArchEq_with hMut4Arch; rw [hMut4Eq, hMutT] at hW; exact hW
+  have hEqMTrap : ClintEqModWord 252 mMutTrap mOkTrap :=
+    ⟨by rw [hMutTrapForm, hOkTrapForm]; exact hSim.1.1,
+     by rw [hMutTrapForm, hOkTrapForm, hMutW]; rfl⟩
+  -- Wait: let's check `RRTrapState .A mOkTrap`
+  have hU1 : RRUserState .A (runClint 1 (fun j => smps (k0 + j)) mOk0) := by
+    rcases (rr_stepUser hb.1 (smps k0)).1 with h | h
+    · exact h
+    · have hp := h.priv; change (runClint 1 (fun j => smps (k0 + j)) mOk0).irq.base.privMode = PRIV_M at hp
+      rw [hOkP1] at hp; cases hp
+  have hU2 : RRUserState .A (runClint 2 (fun j => smps (k0 + j)) mOk0) := by
+    rcases (rr_stepUser hU1 (smps (k0 + 1))).1 with h | h
+    · exact h
+    · have hp := h.priv; change (runClint 2 (fun j => smps (k0 + j)) mOk0).irq.base.privMode = PRIV_M at hp
+      rw [hOkP2] at hp; cases hp
+  have hU3 : RRUserState .A (runClint 3 (fun j => smps (k0 + j)) mOk0) := by
+    rcases (rr_stepUser hU2 (smps (k0 + 2))).1 with h | h
+    · exact h
+    · have hp := h.priv; change (runClint 3 (fun j => smps (k0 + j)) mOk0).irq.base.privMode = PRIV_M at hp
+      rw [hOkP3] at hp; cases hp
+  have htOk : RRTrapState .A mOkTrap := by
+    rcases (rr_stepUser hU3 (smps (k0 + 3))).1 with h | h
+    · have hp := h.priv; change (runClint 4 (fun j => smps (k0 + j)) mOk0).irq.base.privMode = PRIV_U at hp
+      rw [hRun4Ok, hOkTrapForm] at hp; cases hp
+    · rw [← hRun4Ok]; exact h
+  -- Stage 3: `SYS_EXIT` handler on `mOkTrap`
+  obtain ⟨n, kind, ho, hPost, _, hExit, _, _, _, _⟩ := rr_trap_handles htOk (fun i => smps (k0 + 4 + i))
+  have hBootVault := rrBootInitMem_vault_sched_ctx memOk
+  have hExB0 : readU64 mOkTrap.irq.base.mem (exitedAddr Dom.A.other) = 0#64 := by
+    rw [hOkTrapForm, hb.2.2.2.1]; exact hBootVault.2.2.2.2.2.2.2.1
+  have hTag0 : readU64 mOkTrap.irq.base.mem STAGE3_IPC_TAG_ADDR = SENTINEL_TAG := by
+    rw [hOkTrapForm, hb.2.2.2.1]; exact hBootVault.2.2.2.2.1
+  have hKind : kind = .switchOther true := by
+    have hE := hExit (by rw [hOkTrapForm]) (by rw [hOkTrapForm]; unfold negSwitchDomARegs; simp only [beq_self_eq_true, ↓reduceIte]; rfl)
+    rw [hExB0] at hE; simp only [↓reduceIte] at hE; exact hE
+  subst hKind
+  -- Mutant handler lift (`wIdx = 252`)
+  have hInv102 : RRHandlerInv rrCfgUntagged SATP_DOMA [] 102 mOkTrap (mkClintTlbState mOkTrap []) :=
+    { idxLo := by decide, idxHi := by decide, priv := htOk.priv, halted := htOk.running.1,
+      mstatus := htOk.mstatus, pmp := htOk.pmp, rom := htOk.rom, pc := htOk.pc,
+      regs := ⟨by omega, by omega, by omega, by omega, by omega, by omega,
+        fun _ => .inl htOk.curDom, by omega, by omega, by omega, by omega, by omega,
+        by omega, by omega, by omega, by omega⟩,
+      archEq := rfl, tlbOk := .inl (.inl rfl) }
+  obtain ⟨hEqMB, hEqTB, hTlbB⟩ := rr_handler_mut_refines rrCfgUntagged n (fun i => smps (k0 + 4 + i)) (wIdx := 252)
+    (.inr rfl) hInv102 (fun h => by cases h) ho.mode hEqMTrap hMut4Arch
+  obtain ⟨mOkB, hmOkB⟩ : ∃ x, x = afterClint (k0 + 4 + n) memOk r0 smps := ⟨_, rfl⟩
+  obtain ⟨mMutB, hmMutB⟩ : ∃ x, x = afterClint (k0 + 4 + n) memMut r0 smps := ⟨_, rfl⟩
+  obtain ⟨mtMutB, hmtMutB⟩ : ∃ x, x = afterClintTlb rrCfgUntagged (k0 + 4 + n) memMut r0 smps [] := ⟨_, rfl⟩
+  have hRunOkB : runClint n (fun i => smps (k0 + 4 + i)) mOkTrap = mOkB := by
+    rw [hmOkTrap, hmOkB]; unfold afterClint; rw [← runClint_add]
+  have hRunMutB : runClint n (fun i => smps (k0 + 4 + i)) mMutTrap = mMutB := by
+    rw [hmMutTrap, hmMutB]; unfold afterClint; rw [← runClint_add]
+  have hRunMutTB : runClintTlb rrCfgUntagged n (fun i => smps (k0 + 4 + i)) mtMutTrap = mtMutB := by
+    rw [hmtMutTrap, hmtMutB, ← afterClintTlb_add]
+  rw [hRunOkB, hRunMutB] at hEqMB; rw [hRunMutTB, hRunMutB] at hEqTB; rw [hRunMutTB] at hTlbB
+  have hTlbMutB : mtMutB.tlb = [rrEAD, rrEA0] := by rw [hTlbB, hMut4Eq]
+  have hPostB := ho.post; dsimp only at hPostB; rw [hRunOkB] at hPostB hPost
+  have hUb : RRUserState .B mOkB := hPost.1
+  have hPcB : mOkB.irq.base.pc = 0x4000#64 := by
+    rw [hPostB.2.2.2.2.2.1, hOkTrapForm, hb.2.2.2.1]
+    change legalEpc (ctxPc (rrBootInitMem memOk) .B) = 0x4000#64
+    rw [hBootVault.2.2.2.2.2.2.2.2.2.2.1]; decide
+  have hA1B : mOkB.irq.base.regs 11#5 = 0#64 := by
+    rw [hPostB.2.2.2.2.2.2.1, hOkTrapForm, hb.2.2.2.1, hBootVault.2.2.2.2.2.2.2.2.2.2.2]
+  have hCmpB : mOkB.mtimecmp = (smps (k0 + 4 + (n - 39))).tick + RR_QUANTUM := by
+    rw [hPostB.2.2.2.2.2.2.2.2.2.2.2, htOk.offset]; simp only [BitVec.add_zero]
+  have hUltB0 : BitVec.ult (smps (k0 + 4 + n)).tick mOkB.mtimecmp = true := by
+    rw [hCmpB]; have hBnd := ho.bound
+    exact rr_validSchedule_fresh hS (by omega) (by omega) (by omega)
+  have hUltB1 : BitVec.ult (smps (k0 + 4 + n + 1)).tick mOkB.mtimecmp = true := by
+    rw [hCmpB]; have hBnd := ho.bound
+    exact rr_validSchedule_fresh hS (by omega) (by omega) (by omega)
+  have hOutB : ∀ a, inRRRunWritable .A a = false → mOkB.irq.base.mem a = mOk0.irq.base.mem a := fun a ha => by
+    rw [← hRunOkB]; refine (ho.outMem n (Nat.le_refl _) a ha).trans ?_; rw [hOkTrapForm]
+  have hB0_B : readU32 mOkB.irq.base.mem DOMB_CODE_BASE = encLui 5#5 3#20 := by
+    refine (readU32_congr_rr fun j hj => hOutB _ ?_).trans hB0_ok
+    have hK : ∀ jj : Fin 4, inRRRunWritable .A (DOMB_CODE_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hB1_B : readU32 mOkB.irq.base.mem (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 := by
+    refine (readU32_congr_rr fun j hj => hOutB _ ?_).trans hB1_ok
+    have hK : ∀ jj : Fin 4, inRRRunWritable .A (DOMB_CODE_BASE + 4#64 + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hDA_B : readU64 mOkB.irq.base.mem DOMA_DATA_BASE = val := by
+    refine (readU64_congr_rr fun j hj => hOutB _ ?_).trans hDA_ok
+    have hK : ∀ jj : Fin 8, inRRRunWritable .A (DOMA_DATA_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hTagB : readU64 mOkB.irq.base.mem STAGE3_IPC_TAG_ADDR = SENTINEL_TAG := by
+    rw [hPostB.2.2.2.2.1]
+    refine (readU64_congr_rr fun j hj => ?_).trans hTag0
+    have hD1 : (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j).toNat < RR_SWITCH_COUNT_ADDR.toNat ∨
+        RR_SWITCH_COUNT_ADDR.toNat + 8 ≤ (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j).toNat := by
+      unfold STAGE3_IPC_TAG_ADDR RR_SWITCH_COUNT_ADDR; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    have hD2 : (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j).toNat < RR_CUR_DOM_ADDR.toNat ∨
+        RR_CUR_DOM_ADDR.toNat + 8 ≤ (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j).toNat := by
+      unfold STAGE3_IPC_TAG_ADDR RR_CUR_DOM_ADDR; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    have hD3 : (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j).toNat < RR_EXITED_A_ADDR.toNat ∨
+        RR_EXITED_A_ADDR.toNat + 8 ≤ (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j).toNat := by
+      unfold STAGE3_IPC_TAG_ADDR RR_EXITED_A_ADDR; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    have hCtx : inCtx .A (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j) = false := by
+      have hK : ∀ jj : Fin 8, inCtx .A (STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+      exact hK ⟨j, hj⟩
+    rw [rr_writeU64_disj hD1 (by decide), rr_writeU64_disj hD2 (by decide)]
+    simp only [↓reduceIte]
+    rw [rr_writeU64_disj hD3 (by decide), writeCtx_outside _ .A _ _ hCtx]
+  -- Stage 4: Domain B 2 steps (`kB -> kB + 2`)
+  -- (a) Mutant + TLB (`mtMutB` with `tlb = [rrEAD, rrEA0]`)
+  have hMutBW := clintEqModWord_with hEqMB
+  have hMutBT := clintArchEq_with (clintArchEq_symm hEqTB)
+  have hMutB_pt : ∀ a, inPtPages a = true → mtMutB.clint.irq.base.mem a = cleanPtMem a := fun a ha => by
+    rw [clintArchEq_mem hEqTB]
+    refine (memEqModWord_outside_rom (by decide) hEqMB.1 (.inr ?_)).trans (hUb.pt a ha)
+    unfold inPtPages at ha; simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at ha; omega
+  have hMutB_b0 : readU32 mtMutB.clint.irq.base.mem DOMB_CODE_BASE = encLui 5#5 3#20 := by
+    rw [clintArchEq_mem hEqTB]
+    refine (readU32_congr_rr fun j hj => memEqModWord_outside_rom (by decide) hEqMB.1 (.inr ?_)).trans hB0_B
+    unfold DOMB_CODE_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hMutB_b1 : readU32 mtMutB.clint.irq.base.mem (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 := by
+    rw [clintArchEq_mem hEqTB]
+    refine (readU32_congr_rr fun j hj => memEqModWord_outside_rom (by decide) hEqMB.1 (.inr ?_)).trans hB1_B
+    unfold DOMB_CODE_BASE; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+  have hMutB_da : readU64 mtMutB.clint.irq.base.mem DOMA_DATA_BASE = val := by
+    rw [clintArchEq_mem hEqTB]; exact (memEqModWord_readU64_ge (by decide) hEqMB.1 (by decide) (by decide)).trans hDA_B
+  have hMutB_tag : readU64 mtMutB.clint.irq.base.mem STAGE3_IPC_TAG_ADDR = SENTINEL_TAG := by
+    rw [clintArchEq_mem hEqTB]; exact (memEqModWord_readU64_ge (by decide) hEqMB.1 (by decide) (by decide)).trans hTagB
+  obtain ⟨mtMutB1, hmtMutB1⟩ : ∃ x, x = stepClintTlb rrCfgUntagged (smps (k0 + 4 + n)) mtMutB := ⟨_, rfl⟩
+  have hMutBS0 := rr_negSwitch_domB_step0_eq (smps (k0 + 4 + n)) mtMutB true
+    (by rw [hMutBT, hMutBW]; exact hUb.priv) (by rw [hMutBT, hMutBW]; exact hUb.running.1)
+    (by rw [hMutBT, hMutBW]; exact hPcB) (by rw [hMutBT, hMutBW]; exact hUb.satp)
+    (by rw [hMutBT, hMutBW]; exact hUb.mstatus) (by rw [hMutBT, hMutBW]; exact hUb.pmp)
+    hMutB_pt (by rw [hMutBT, hMutBW]; exact hUb.mie) (by rw [hMutBT, hMutBW]; exact hUb.soft)
+    (by rw [hMutBT, hMutBW]; exact hUb.msip) (by rw [hMutBT, hMutBW]; exact hUb.offset)
+    (by rw [hMutBT, hMutBW]; exact hUltB0) hMutB_b0 hTlbMutB
+  have hWrB := writeReg3_fields { mtMutB.clint.irq.base with mcycle := mtMutB.clint.irq.base.mcycle + 1, mmuWalks := mtMutB.clint.irq.base.mmuWalks + 1 } 5#5 0x3000#64
+  have hMutBS1 := rr_negSwitch_domB_step1_res (smps (k0 + 4 + n + 1)) mtMutB1 true val
+    (by rw [hmtMutB1, hMutBS0]; exact hWrB.1.trans (by rw [hMutBT, hMutBW]; exact hUb.priv))
+    (by rw [hmtMutB1, hMutBS0]; exact hWrB.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans (by rw [hMutBT, hMutBW]; exact hUb.running.1))
+    (by rw [hmtMutB1, hMutBS0])
+    (by rw [hmtMutB1, hMutBS0]; exact hWrB.2.2.2.1.trans (by rw [hMutBT, hMutBW]; exact hUb.satp))
+    (by rw [hmtMutB1, hMutBS0]; exact hWrB.2.1.trans (by rw [hMutBT, hMutBW]; exact hUb.mstatus))
+    (by rw [hmtMutB1, hMutBS0]; have hP := (by rw [hMutBT, hMutBW]; exact hUb.pmp : stage3PmpActive mtMutB.clint.irq.base)
+        exact ⟨hWrB.2.2.2.2.1.trans hP.1, hWrB.2.2.2.2.2.1.trans hP.2.1, hWrB.2.2.2.2.2.2.1.trans hP.2.2.1,
+          hWrB.2.2.2.2.2.2.2.1.trans hP.2.2.2.1, hWrB.2.2.2.2.2.2.2.2.1.trans hP.2.2.2.2.1,
+          hWrB.2.2.2.2.2.2.2.2.2.1.trans hP.2.2.2.2.2.1, hWrB.2.2.2.2.2.2.2.2.2.2.1.trans hP.2.2.2.2.2.2.1,
+          hWrB.2.2.2.2.2.2.2.2.2.2.2.1.trans hP.2.2.2.2.2.2.2.1, hWrB.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hP.2.2.2.2.2.2.2.2⟩)
+    (fun a ha => by rw [hmtMutB1, hMutBS0, hWrB.2.2.2.2.2.2.2.2.2.2.2.2.2.2]; exact hMutB_pt a ha)
+    (by rw [hmtMutB1, hMutBS0]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true])
+    (by rw [hmtMutB1, hMutBS0, writeReg3_other_rr _ 5#5 11#5 _ (by decide), hMutBT, hMutBW]; exact hA1B)
+    (by rw [hmtMutB1, hMutBS0, hMutBT, hMutBW]; exact hUb.mie)
+    (by rw [hmtMutB1, hMutBS0, hMutBT, hMutBW]; exact hUb.soft)
+    (by rw [hmtMutB1, hMutBS0, hMutBT, hMutBW]; exact hUb.msip)
+    (by rw [hmtMutB1, hMutBS0, hMutBT, hMutBW]; exact hUb.offset)
+    (by rw [hmtMutB1, hMutBS0, hMutBT, hMutBW]; exact hUltB1)
+    (by rw [hmtMutB1, hMutBS0, hWrB.2.2.2.2.2.2.2.2.2.2.2.2.2.2]; exact hMutB_b1)
+    (by rw [hmtMutB1, hMutBS0, hWrB.2.2.2.2.2.2.2.2.2.2.2.2.2.2]; exact hMutB_da)
+    (by rw [hmtMutB1, hMutBS0])
+  -- (b) Helper for empty-TLB Domain B 2 steps -> faults cleanly on `stepClint` (covers BOTH `mMutB` and `mOkB`!)
+  have hFault2 : ∀ (mB : ClintState),
+      mB.irq.base.privMode = PRIV_U → mB.irq.base.halted = false → mB.irq.base.pc = 0x4000#64 →
+      mB.irq.base.satp = SATP_DOMB → mB.irq.base.mstatus = 0x0000000A00000080#64 →
+      stage3PmpActive mB.irq.base → (∀ a, inPtPages a = true → mB.irq.base.mem a = cleanPtMem a) →
+      mB.irq.base.regs 11#5 = 0#64 → mB.irq.mie = 128#64 → mB.irq.soft = 0#64 →
+      mB.msip = 0#1 → mB.offset = 0#64 →
+      BitVec.ult (smps (k0 + 4 + n)).tick mB.mtimecmp = true →
+      BitVec.ult (smps (k0 + 4 + n + 1)).tick mB.mtimecmp = true →
+      readU32 mB.irq.base.mem DOMB_CODE_BASE = encLui 5#5 3#20 →
+      readU32 mB.irq.base.mem (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12 →
+      readU64 mB.irq.base.mem DOMA_DATA_BASE = val →
+      (runClint 2 (fun j => smps (k0 + 4 + n + j)) mB).irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+      (runClint 2 (fun j => smps (k0 + 4 + n + j)) mB).irq.base.mtval = 0x3000#64 ∧
+      (runClint 2 (fun j => smps (k0 + 4 + n + j)) mB).irq.base.regs 11#5 = 0#64 := by
+    intro mB hP hH hPc hSatp hMs hPmp hPt hA1' hMie hSoft hMsip hOff hU0 hU1 hW0' hW1' hDA'
+    let mt0 := mkClintTlbState mB []
+    have hCoh0 : tlbCoherent3 rrCfgUntagged mt0.clint.irq.base mt0.tlb := fun _ _ he => by cases he
+    obtain ⟨mt1, hmt1⟩ : ∃ x, x = stepClintTlb rrCfgUntagged (smps (k0 + 4 + n)) mt0 := ⟨_, rfl⟩
+    have hS0 := rr_negSwitch_domB_step0_eq (smps (k0 + 4 + n)) mt0 false hP hH hPc hSatp hMs hPmp hPt hMie hSoft hMsip hOff hU0 hW0' rfl
+    have hWr := writeReg3_fields { mt0.clint.irq.base with mcycle := mt0.clint.irq.base.mcycle + 1, mmuWalks := mt0.clint.irq.base.mmuWalks + 1 } 5#5 0x3000#64
+    have hPmp1 : stage3PmpActive mt1.clint.irq.base := by
+      rw [hmt1, hS0]; exact ⟨hWr.2.2.2.2.1.trans hPmp.1, hWr.2.2.2.2.2.1.trans hPmp.2.1, hWr.2.2.2.2.2.2.1.trans hPmp.2.2.1,
+        hWr.2.2.2.2.2.2.2.1.trans hPmp.2.2.2.1, hWr.2.2.2.2.2.2.2.2.1.trans hPmp.2.2.2.2.1,
+        hWr.2.2.2.2.2.2.2.2.2.1.trans hPmp.2.2.2.2.2.1, hWr.2.2.2.2.2.2.2.2.2.2.1.trans hPmp.2.2.2.2.2.2.1,
+        hWr.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp.2.2.2.2.2.2.2.1, hWr.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hPmp.2.2.2.2.2.2.2.2⟩
+    obtain ⟨hArch1, hCoh1⟩ := rr_stepClintTlb_coherence_lift rrCfgUntagged .B (smps (k0 + 4 + n)) hCoh0 (clintArchEq_refl mB)
+      hSatp hPmp hPt (by rw [hS0]; exact hWr.2.2.2.2.2.2.2.2.2.2.2.2.2.2) (by rw [hS0]; exact hWr.2.2.2.1.trans hSatp) (by rw [← hmt1]; exact hPmp1)
+    rw [← hmt1] at hArch1 hCoh1
+    have hS1 := (rr_negSwitch_domB_step1_res (smps (k0 + 4 + n + 1)) mt1 false val
+      (by rw [hmt1, hS0]; exact hWr.1.trans hP) (by rw [hmt1, hS0]; exact hWr.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans hH)
+      (by rw [hmt1, hS0]) (by rw [hmt1, hS0]; exact hWr.2.2.2.1.trans hSatp) (by rw [hmt1, hS0]; exact hWr.2.1.trans hMs)
+      hPmp1 (fun a ha => by rw [hmt1, hS0, hWr.2.2.2.2.2.2.2.2.2.2.2.2.2.2]; exact hPt a ha)
+      (by rw [hmt1, hS0]; unfold writeReg3; simp only [show (5#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true])
+      (by rw [hmt1, hS0, writeReg3_other_rr _ 5#5 11#5 _ (by decide)]; exact hA1')
+      (by rw [hmt1, hS0]; exact hMie) (by rw [hmt1, hS0]; exact hSoft) (by rw [hmt1, hS0]; exact hMsip)
+      (by rw [hmt1, hS0]; exact hOff) (by rw [hmt1, hS0]; exact hU1)
+      (by rw [hmt1, hS0, hWr.2.2.2.2.2.2.2.2.2.2.2.2.2.2]; exact hW1')
+      (by rw [hmt1, hS0, hWr.2.2.2.2.2.2.2.2.2.2.2.2.2.2]; exact hDA') (by rw [hmt1, hS0])).2 rfl
+    have hArch2 : ClintArchEqModWalks (stepClintTlb rrCfgUntagged (smps (k0 + 4 + n + 1)) mt1).clint
+        (runClint 2 (fun j => smps (k0 + 4 + n + j)) mB) :=
+      clintArchEq_trans (stepClintTlb_refines_stepClint_of_coherent rrCfgUntagged (smps (k0 + 4 + n + 1)) mt1 hCoh1)
+        (stepClint_archEqModWalks (smps (k0 + 4 + n + 1)) hArch1)
+    exact ⟨by rw [← clintArchEq_mcause hArch2]; exact hS1.1,
+      by rw [← clintArchEq_mtval hArch2]; exact hS1.2.1,
+      by rw [← clintArchEq_regs hArch2]; exact hS1.2.2⟩
+  have hFaultMut := hFault2 mMutB (by rw [hMutBW]; exact hUb.priv) (by rw [hMutBW]; exact hUb.running.1)
+    (by rw [hMutBW]; exact hPcB) (by rw [hMutBW]; exact hUb.satp) (by rw [hMutBW]; exact hUb.mstatus)
+    (by rw [hMutBW]; exact hUb.pmp) (fun a ha => by rw [← clintArchEq_mem hEqTB]; exact hMutB_pt a ha)
+    (by rw [hMutBW]; exact hA1B) (by rw [hMutBW]; exact hUb.mie) (by rw [hMutBW]; exact hUb.soft)
+    (by rw [hMutBW]; exact hUb.msip) (by rw [hMutBW]; exact hUb.offset)
+    (by rw [hMutBW]; exact hUltB0) (by rw [hMutBW]; exact hUltB1)
+    (by rw [← clintArchEq_mem hEqTB]; exact hMutB_b0) (by rw [← clintArchEq_mem hEqTB]; exact hMutB_b1)
+    (by rw [← clintArchEq_mem hEqTB]; exact hMutB_da)
+  have hFaultOk := hFault2 mOkB hUb.priv hUb.running.1 hPcB hUb.satp hUb.mstatus hUb.pmp hUb.pt
+    hA1B hUb.mie hUb.soft hUb.msip hUb.offset hUltB0 hUltB1 hB0_B hB1_B hDA_B
+  have hRefOkObs := (roundRobinTlb_refines_clint rrCfgUntagged memOk hRomOk r0 smps [] (k0 + 4 + n + 2)).1
+  have hAtObsMutT : afterClintTlb rrCfgUntagged (k0 + 4 + n + 2) memMut r0 smps [] =
+      stepClintTlb rrCfgUntagged (smps (k0 + 4 + n + 1)) mtMutB1 := by
+    rw [hmtMutB1, hmtMutB, afterClintTlb_add]; rfl
+  have hAtObsMutM : afterClint (k0 + 4 + n + 2) memMut r0 smps =
+      runClint 2 (fun j => smps (k0 + 4 + n + j)) mMutB := by
+    rw [hmMutB]; unfold afterClint; rw [runClint_add]
+  have hAtObsOkM : afterClint (k0 + 4 + n + 2) memOk r0 smps =
+      runClint 2 (fun j => smps (k0 + 4 + n + j)) mOkB := by
+    rw [hmOkB]; unfold afterClint; rw [runClint_add]
+  obtain ⟨hMB_run, hMB_hits, hMB_mem, hMB_a1⟩ := hMutBS1.1 rfl
+  refine ⟨by rw [← hmOkTrap]; exact htOk, ⟨n, ho.pos, ho.bound, by rw [← hmOkTrap]; exact ho, ?_⟩,
+    by rw [← hmOk0, ← hmOkTrap]; exact hOkTrapForm⟩
+  refine ⟨by rw [hAtObsMutT]; exact hMB_run, by rw [hAtObsMutT]; exact hMB_hits,
+    by rw [hAtObsMutT, hMB_mem, hmtMutB1, hMutBS0, hWrB.2.2.2.2.2.2.2.2.2.2.2.2.2.2]; exact hMutB_tag,
+    by rw [hAtObsMutT]; exact hMB_a1,
+    by rw [hAtObsMutM]; exact hFaultMut.1, by rw [hAtObsMutM]; exact hFaultMut.2.1, by rw [hAtObsMutM]; exact hFaultMut.2.2,
+    by rw [clintArchEq_mcause hRefOkObs, hAtObsOkM]; exact hFaultOk.1,
+    by rw [clintArchEq_mtval hRefOkObs, hAtObsOkM]; exact hFaultOk.2.1,
+    by rw [clintArchEq_regs hRefOkObs, hAtObsOkM]; exact hFaultOk.2.2⟩
+
+private theorem rr_negSwitch_core (memMut1 memMut2 memOk1 memOk2 : BitVec 64 → BitVec 8)
+    (r0 : BitVec 5 → BitVec 64) (smps : Nat → Sample) (k0 : Nat) (hk0Eq : k0 = RR_BOOT_STEPS)
+    (hS : ValidSchedule smps)
+    (hRom1 : RRRomLoaded memOk1) (hEq1 : MemEqModWord 252 memMut1 memOk1)
+    (hA0_1 : readU32 memOk1 DOMA_CODE_BASE = encLui 5#5 3#20)
+    (hA1_1 : readU32 memOk1 (DOMA_CODE_BASE + 4#64) = encLd 10#5 5#5 0#12)
+    (hA2_1 : readU32 memOk1 (DOMA_CODE_BASE + 8#64) = encAddi 17#5 0#5 5#12)
+    (hA3_1 : readU32 memOk1 (DOMA_CODE_BASE + 12#64) = encEcall)
+    (hB0_1 : readU32 memOk1 DOMB_CODE_BASE = encLui 5#5 3#20)
+    (hB1_1 : readU32 memOk1 (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12)
+    (hDA_1 : readU64 memOk1 DOMA_DATA_BASE = 0x1111222233334444#64)
+    (hRom2 : RRRomLoaded memOk2) (hEq2 : MemEqModWord 252 memMut2 memOk2)
+    (hA0_2 : readU32 memOk2 DOMA_CODE_BASE = encLui 5#5 3#20)
+    (hA1_2 : readU32 memOk2 (DOMA_CODE_BASE + 4#64) = encLd 10#5 5#5 0#12)
+    (hA2_2 : readU32 memOk2 (DOMA_CODE_BASE + 8#64) = encAddi 17#5 0#5 5#12)
+    (hA3_2 : readU32 memOk2 (DOMA_CODE_BASE + 12#64) = encEcall)
+    (hB0_2 : readU32 memOk2 DOMB_CODE_BASE = encLui 5#5 3#20)
+    (hB1_2 : readU32 memOk2 (DOMB_CODE_BASE + 4#64) = encLd 11#5 5#5 0#12)
+    (hDA_2 : readU64 memOk2 DOMA_DATA_BASE = 0x5555666677778888#64)
+    (hAgreeOk : ∀ a, inA0S3DomASlots a = false → memOk1 a = memOk2 a) :
+    ∃ kObs, k0 < kObs ∧
+      (let s1 := afterClintTlb rrCfgUntagged kObs memMut1 r0 smps []
+       let s2 := afterClintTlb rrCfgUntagged kObs memMut2 r0 smps []
+       RRRunningTlb .B s1 ∧ RRRunningTlb .B s2 ∧
+       s1.tlbHits > 0 ∧ s2.tlbHits > 0 ∧
+       readU64 s1.clint.irq.base.mem STAGE3_IPC_TAG_ADDR = SENTINEL_TAG ∧
+       readU64 s2.clint.irq.base.mem STAGE3_IPC_TAG_ADDR = SENTINEL_TAG ∧
+       s1.clint.irq.base.regs 11#5 = 0x1111222233334444#64 ∧
+       s2.clint.irq.base.regs 11#5 = 0x5555666677778888#64 ∧
+       s1.clint.irq.base.regs 11#5 ≠ s2.clint.irq.base.regs 11#5) ∧
+      ((afterClint kObs memMut1 r0 smps).irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+       (afterClint kObs memMut1 r0 smps).irq.base.mtval = 0x3000#64 ∧
+       (afterClint kObs memMut1 r0 smps).irq.base.regs 11#5 = 0#64 ∧
+       (afterClint kObs memMut2 r0 smps).irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+       (afterClint kObs memMut2 r0 smps).irq.base.mtval = 0x3000#64 ∧
+       (afterClint kObs memMut2 r0 smps).irq.base.regs 11#5 = 0#64) ∧
+      ((afterClintTlb rrCfgUntagged kObs memOk1 r0 smps []).clint.irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+       (afterClintTlb rrCfgUntagged kObs memOk1 r0 smps []).clint.irq.base.mtval = 0x3000#64 ∧
+       (afterClintTlb rrCfgUntagged kObs memOk1 r0 smps []).clint.irq.base.regs 11#5 = 0#64 ∧
+       (afterClintTlb rrCfgUntagged kObs memOk2 r0 smps []).clint.irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
+       (afterClintTlb rrCfgUntagged kObs memOk2 r0 smps []).clint.irq.base.mtval = 0x3000#64 ∧
+       (afterClintTlb rrCfgUntagged kObs memOk2 r0 smps []).clint.irq.base.regs 11#5 = 0#64) := by
+  dsimp only
+  obtain ⟨ht1, ⟨n1, _, _, ho1, hRes1⟩, hForm1⟩ := rr_negSwitch_run_one memMut1 memOk1 r0 smps 0x1111222233334444#64
+    hS hRom1 hEq1 hA0_1 hA1_1 hA2_1 hA3_1 hB0_1 hB1_1 hDA_1 k0 hk0Eq
+  obtain ⟨ht2, ⟨n2, _, _, ho2, hRes2⟩, hForm2⟩ := rr_negSwitch_run_one memMut2 memOk2 r0 smps 0x5555666677778888#64
+    hS hRom2 hEq2 hA0_2 hA1_2 hA2_2 hA3_2 hB0_2 hB1_2 hDA_2 k0 hk0Eq
+  have hBoot1 := rr_boot_userA memOk1 hRom1 r0 smps
+  have hBoot2 := rr_boot_userA memOk2 hRom2 r0 smps
+  rw [← hk0Eq] at hBoot1 hBoot2
+  obtain ⟨m1_0, hm1_0⟩ : ∃ x, x = afterClint k0 memOk1 r0 smps := ⟨_, rfl⟩
+  obtain ⟨m2_0, hm2_0⟩ : ∃ x, x = afterClint k0 memOk2 r0 smps := ⟨_, rfl⟩
+  rw [← hm1_0] at hBoot1 hForm1
+  rw [← hm2_0] at hBoot2 hForm2
+  have hSame0 : SameExceptA0S3DomA (afterClint (k0 + 4) memOk1 r0 smps) (afterClint (k0 + 4) memOk2 r0 smps) := by
+    have hMemBootEq : ∀ a, inA0S3DomASlots a = false →
+        m1_0.irq.base.mem a = m2_0.irq.base.mem a := fun a ha => by
+      rw [hBoot1.2.2.2.1, hBoot2.2.2.2.1]
+      exact rr_bootInitMem_congr_pt (hAgreeOk a ha)
+    have hBootEqStruct :
+        m1_0 =
+        { m2_0 with
+          irq := { m2_0.irq with
+            base := { m2_0.irq.base with
+              mem := m1_0.irq.base.mem,
+              mcycle := m1_0.irq.base.mcycle,
+              mmuWalks := m1_0.irq.base.mmuWalks,
+              aux := m1_0.irq.base.aux } } } := by
+      cases m1_0 with
+      | mk i1 ms1 mc1 o1 =>
+      cases m2_0 with
+      | mk i2 ms2 mc2 o2 =>
+      cases i1 with | mk b1 mie1 s1 =>
+      cases i2 with | mk b2 mie2 s2 =>
+      cases b1; cases b2
+      dsimp only at hBoot1 hBoot2 ⊢
+      have hPcE : _ = _ := hBoot1.2.1.trans hBoot2.2.1.symm
+      have hRgE : _ = _ := funext fun r => (hBoot1.2.2.1 r).trans (hBoot2.2.2.1 r).symm
+      have hP0 := hBoot1.1.pmp; have hP2 := hBoot2.1.pmp
+      have hCfgE := hP0.1.trans hP2.1.symm
+      have hA0E := hP0.2.1.trans hP2.2.1.symm
+      have hA1E := hP0.2.2.1.trans hP2.2.2.1.symm
+      have hA2E := hP0.2.2.2.1.trans hP2.2.2.2.1.symm
+      have hA3E := hP0.2.2.2.2.1.trans hP2.2.2.2.2.1.symm
+      have hA4E := hP0.2.2.2.2.2.1.trans hP2.2.2.2.2.2.1.symm
+      have hA5E := hP0.2.2.2.2.2.2.1.trans hP2.2.2.2.2.2.2.1.symm
+      have hA6E := hP0.2.2.2.2.2.2.2.1.trans hP2.2.2.2.2.2.2.2.1.symm
+      have hA7E := hP0.2.2.2.2.2.2.2.2.trans hP2.2.2.2.2.2.2.2.2.symm
+      have hMsE := hBoot1.1.mstatus.trans hBoot2.1.mstatus.symm
+      have hTvE := hBoot1.1.mtvec.trans hBoot2.1.mtvec.symm
+      have hEpE := hBoot1.2.2.2.2.2.1.trans hBoot2.2.2.2.2.2.1.symm
+      have hCaE := hBoot1.2.2.2.2.2.2.1.trans hBoot2.2.2.2.2.2.2.1.symm
+      have hVaE := hBoot1.2.2.2.2.2.2.2.1.trans hBoot2.2.2.2.2.2.2.2.1.symm
+      have hSaE := hBoot1.1.satp.trans hBoot2.1.satp.symm
+      have hPrE := hBoot1.1.priv.trans hBoot2.1.priv.symm
+      have hUaE := hBoot1.2.2.2.2.1.trans hBoot2.2.2.2.2.1.symm
+      have hHaE := hBoot1.1.running.1.trans hBoot2.1.running.1.symm
+      have hTrE := hBoot1.1.running.2.trans hBoot2.1.running.2.symm
+      have hMieE := hBoot1.1.mie.trans hBoot2.1.mie.symm
+      have hSoE := hBoot1.1.soft.trans hBoot2.1.soft.symm
+      have hMpE := hBoot1.1.msip.trans hBoot2.1.msip.symm
+      have hCmE := hBoot1.2.2.2.2.2.2.2.2.1.trans hBoot2.2.2.2.2.2.2.2.2.1.symm
+      have hOfE := hBoot1.1.offset.trans hBoot2.1.offset.symm
+      subst hPcE hRgE hCfgE hA0E hA1E hA2E hA3E hA4E hA5E hA6E hA7E hMsE hTvE hEpE hCaE hVaE hSaE hPrE hUaE hHaE hTrE hMieE hSoE hMpE hCmE hOfE
+      rfl
+    rw [hForm1, hForm2]
+    refine ⟨fun r h10 _ => by
+        dsimp only; unfold negSwitchDomARegs
+        simp only [beq_false_of_ne h10, Bool.false_eq_true, ↓reduceIte],
+      hMemBootEq, by dsimp only; exact hBoot1.1.mscratch.trans hBoot2.1.mscratch.symm, ?_⟩
+    rw [hBootEqStruct]
+  have hN : n2 = n1 := rr_sysExit_same_steps (fun i => smps (k0 + 4 + i)) ht1 ho1 ho2 hSame0
+  rw [hN] at hRes2
+  refine ⟨k0 + 4 + n1 + 2, by omega,
+    ⟨hRes1.1, hRes2.1, hRes1.2.1, hRes2.2.1, hRes1.2.2.1, hRes2.2.2.1, hRes1.2.2.2.1, hRes2.2.2.2.1,
+     by rw [hRes1.2.2.2.1, hRes2.2.2.2.1]; decide⟩,
+    ⟨hRes1.2.2.2.2.1, hRes1.2.2.2.2.2.1, hRes1.2.2.2.2.2.2.1,
+     hRes2.2.2.2.2.1, hRes2.2.2.2.2.2.1, hRes2.2.2.2.2.2.2.1⟩,
+    ⟨hRes1.2.2.2.2.2.2.2.1, hRes1.2.2.2.2.2.2.2.2.1, hRes1.2.2.2.2.2.2.2.2.2,
+     hRes2.2.2.2.2.2.2.2.1, hRes2.2.2.2.2.2.2.2.2.1, hRes2.2.2.2.2.2.2.2.2.2⟩⟩
 
 /-- **Negative Control 1 — Omitting Context-Switch `sfence.vma` (Word `252`) Breaks Domain B
     Confidentiality From an Empty Initial TLB (`roundRobinTlb_no_switch_sfence_breaks_secrecy`):**
@@ -4812,7 +9808,30 @@ theorem roundRobinTlb_no_switch_sfence_breaks_secrecy (r0 : BitVec 5 → BitVec 
        (afterClintTlb rrCfgUntagged kObs memOk2 r0 smps []).clint.irq.base.mcause = CAUSE_LOAD_PAGE_FAULT ∧
        (afterClintTlb rrCfgUntagged kObs memOk2 r0 smps []).clint.irq.base.mtval = 0x3000#64 ∧
        (afterClintTlb rrCfgUntagged kObs memOk2 r0 smps []).clint.irq.base.regs 11#5 = 0#64) := by
-  sorry
+  dsimp only
+  have hAgreeB : ∀ a, Dom.B.own a = true →
+      writeU64 (rrOverlayCustomRom bootStage3RoundRobinNoSwitchSfenceRom negSwitchDomA negSwitchDomB (fun _ => 0#8)) DOMA_DATA_BASE 0x1111222233334444#64 a =
+      writeU64 (rrOverlayCustomRom bootStage3RoundRobinNoSwitchSfenceRom negSwitchDomA negSwitchDomB (fun _ => 0#8)) DOMA_DATA_BASE 0x5555666677778888#64 a := by
+    intro a ha
+    have hDisj : a.toNat < DOMA_DATA_BASE.toNat ∨ DOMA_DATA_BASE.toNat + 8 ≤ a.toNat := by
+      unfold Dom.own Dom.code Dom.data inDomBCode inDomBData at ha; unfold DOMA_DATA_BASE
+      simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at ha ⊢
+      omega
+    rw [rr_writeU64_disj hDisj (by decide), rr_writeU64_disj hDisj (by decide)]
+  have hAgreeOk : ∀ a, inA0S3DomASlots a = false →
+      writeU64 (rrOverlayPrograms negSwitchDomA negSwitchDomB (fun _ => 0#8)) DOMA_DATA_BASE 0x1111222233334444#64 a =
+      writeU64 (rrOverlayPrograms negSwitchDomA negSwitchDomB (fun _ => 0#8)) DOMA_DATA_BASE 0x5555666677778888#64 a := by
+    intro a ha
+    have hDisj : a.toNat < DOMA_DATA_BASE.toNat ∨ DOMA_DATA_BASE.toNat + 8 ≤ a.toNat := by
+      unfold inA0S3DomASlots at ha; unfold DOMA_DATA_BASE
+      simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not, BitVec.le_def, BitVec.lt_def, BitVec.toNat_ofNat] at ha ⊢
+      omega
+    rw [rr_writeU64_disj hDisj (by decide), rr_writeU64_disj hDisj (by decide)]
+  obtain ⟨hRom1, hEq1, hA0_1, hA1_1, hA2_1, hA3_1, hB0_1, hB1_1, hDA_1⟩ := rr_negSwitch_mem 0x1111222233334444#64
+  obtain ⟨hRom2, hEq2, hA0_2, hA1_2, hA2_2, hA3_2, hB0_2, hB1_2, hDA_2⟩ := rr_negSwitch_mem 0x5555666677778888#64
+  exact ⟨hAgreeB, rr_negSwitch_core _ _ _ _ r0 (rrWitnessSchedule ext) RR_BOOT_STEPS rfl (rrWitnessSchedule_valid ext)
+    hRom1 hEq1 hA0_1 hA1_1 hA2_1 hA3_1 hB0_1 hB1_1 hDA_1
+    hRom2 hEq2 hA0_2 hA1_2 hA2_2 hA3_2 hB0_2 hB1_2 hDA_2 hAgreeOk⟩
 
 /-- **Negative Control 2 — Omitting Boot `sfence.vma` (Word `98`) Breaks Domain A Confidentiality
     Even Under Spec-Compliant `ASIDLEN = 16` (`roundRobinTlb_no_boot_sfence_breaks_secrecy_asid16`):**
@@ -4851,6 +9870,18 @@ theorem roundRobinTlb_no_boot_sfence_breaks_secrecy_asid16 (r0 : BitVec 5 → Bi
      RRRunningTlb .A ok1 ∧ RRRunningTlb .A ok2 ∧
      ok1.clint.irq.base.regs 11#5 = 0#64 ∧
      ok2.clint.irq.base.regs 11#5 = 0#64) := by
-  sorry
+  dsimp only
+  have hAgreeA : ∀ a, Dom.A.own a = true →
+      writeU64 (rrOverlayCustomRom bootStage3RoundRobinNoBootSfenceRom negBootDomA [] (fun _ => 0#8)) DOMB_DATA_BASE 0xAAAABBBBCCCCDDDD#64 a =
+      writeU64 (rrOverlayCustomRom bootStage3RoundRobinNoBootSfenceRom negBootDomA [] (fun _ => 0#8)) DOMB_DATA_BASE 0x123456789ABCDEF0#64 a := by
+    intro a ha
+    have hDisj : a.toNat < DOMB_DATA_BASE.toNat ∨ DOMB_DATA_BASE.toNat + 8 ≤ a.toNat := by
+      unfold Dom.own Dom.code Dom.data inDomACode inDomAData at ha; unfold DOMB_DATA_BASE
+      simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at ha ⊢
+      omega
+    rw [rr_writeU64_disj hDisj (by decide), rr_writeU64_disj hDisj (by decide)]
+  obtain ⟨hR1, hH1, hV1, hOkR1, hOkV1⟩ := rr_negBoot_run r0 ext 0xAAAABBBBCCCCDDDD#64
+  obtain ⟨hR2, hH2, hV2, hOkR2, hOkV2⟩ := rr_negBoot_run r0 ext 0x123456789ABCDEF0#64
+  exact ⟨hAgreeA, ⟨hR1, hR2, hH1, hH2, hV1, hV2, by rw [hV1, hV2]; decide⟩, ⟨hOkR1, hOkR2, hOkV1, hOkV2⟩⟩
 
 end PhysProofOS.RoundRobinTlb
