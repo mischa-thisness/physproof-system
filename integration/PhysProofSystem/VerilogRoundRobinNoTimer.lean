@@ -6,7 +6,7 @@ import PhysProofSystem.CoreRoundRobinNoTimer
 
 Composes `PhysProofSoC.Core64PrinterSound.core64Clint_verilog_sound` with the timer-assumption-free
 multi-switch round-robin secrecy and equal-progress theorems of `PhysProofSystem.CoreRoundRobinNoTimer`
-(and bidirectional A → B starvation defense of `PhysProofSystem.CoreRoundRobinIsolation`) so that
+(and A → B starvation defense of `PhysProofSystem.CoreRoundRobinIsolation`) so that
 every isolation theorem holds directly on the parsed emitted Verilog-2005 text `Core64Clint.verilog`
 under `PhysProofSoC.Verilog` (`parseVerilogModule`, `resetVModule`, `runVModule`, `outputVModule`),
 with zero `Hdl.State` or ISA model in the public theorem statements:
@@ -39,16 +39,17 @@ with zero `Hdl.State` or ISA model in the public theorem statements:
   `75 * (17964 + 8723 * N) + 8192 < 2 ^ 64` plus prior-instruction mailbox equality for Domain B),
   with explicit linear step bound `s2 N ≤ base + 8723 * N`.
 * **Starvation defense A → B on parsed `Core64Clint.verilog` (`verilog_roundRobin_a_loops_b_still_runs`):**
-  for every well-typed `VRRRomLoaded` pre-reset Verilog state (even if Domain A loops forever) and
-  every external `irq_ext` stream `portExt`, Domain B starts executing in U-mode within `jB ≤ 17,964`
-  boundaries (`t jB ≤ 1,347,300` cycles).
+  for every well-typed `VRRRomLoaded` pre-reset Verilog state (even if Domain A loops forever), after
+  one synchronous reset (for any reset input `e_rst`), and for every external `irq_ext` stream
+  `portExt`, Domain B starts executing in U-mode within `jB ≤ 17,964` boundaries (`t jB ≤ 1,347,300`
+  cycles).
 * **Multi-switch authenticated-IPC pair witness on parsed `Core64Clint.verilog`
   (`verilog_roundRobin_no_timer_ipc_pair_witness`):** witnesses `parseVerilogModule Core64Clint.verilog`
   and instantiates BOTH Domain A and Domain B secrecy theorems across real `A → B → A` and `B → A → B`
   switches on pairs of pre-reset Verilog states differing in one private byte of the unobserved domain
   (`0x11 ≠ 0x22` in Domain B; `0x33 ≠ 0x44` in Domain A), with strict-MAC IPC verified directly on
-  the Verilog UART output ports (`vSent = some "IPC_MAC_"`) and DRAM banks (`msg = 42`, `tag = tagOf 42`,
-  `regs[10] = 1`).
+  the Verilog UART output ports (`vSent = some "IPC_MAC_"`) and DRAM banks (`msg = 42`, `tag = tagOf 42`
+  on both pairs, plus `regs[10] = 1` on the Domain B pair).
 
 **What this does not say:**
 * **Verilog semantics & committed `.v` files:** all theorems are about the emitted Lean string

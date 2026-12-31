@@ -13,7 +13,8 @@ to circuit-level theorems in `PhysProofSystem`:
   a definite bitvector of its declared width, forbids stray register bindings outside `vm.regs`, and
   requires every declared memory array in `vm.mems` to hold a definite bitvector of its declared width
   at every in-bounds index. Proved equivalent to `∃ st, StateMatchesClean N st vst` via `vStateToHdl`.
-* **Direct `VState` observables (zero `.getD` hiding in propositions):** `vRamBank`, `vRamRow`,
+* **Direct `VState` observables (zero `.getD` hiding in conclusions; total helpers `vRamByte`/`vGpr`
+  are used only under `VStateWf`):** `vRamBank`, `vRamRow`,
   `vRamByte?`, `vReadU32?`, `vReadU64?`, `vGpr?`, `vReg?`, plus `vTx` and `vSent` computed directly
   from the Verilog output ports `"uart_valid"` and `"uart_byte"` via `outputVModule`.
 * **Pure-Verilog instruction-boundary schedule (`VAtBoundary`, `VBoundarySchedule`):** characterizes
@@ -21,12 +22,13 @@ to circuit-level theorems in `PhysProofSystem`:
   (no ISA model or `Hdl.State` in its definition), uniquely determines the cycle schedule `t : Nat → Nat`,
   and bridges it to `ClintSchedule` on `Core64Clint.coreClint` (under the 1-cycle post-reset latch
   `latchedExt portExt`).
-* **From-reset Verilog lifting hooks (`core64_verilog_from_reset_lift`,
-  `core64_verilog_halted_output_from_reset`, `core64Clint_verilog_from_reset_lift`,
-  `core64Clint_verilog_halted_output_from_reset`):** lift arbitrary post-reset `Core64.core` and
-  `Core64Clint.coreClint` circuit theorems (such as halted controller output or OS boot theorems)
-  directly onto parsed `Core64.verilog` and `Core64Clint.verilog` without exposing `Hdl.State` in
-  the final Verilog conclusions.
+* **From-reset Verilog lifting hooks:** two Hdl-bridge lift theorems
+  (`core64_verilog_from_reset_lift`, `core64Clint_verilog_reset_run_sent`) relate parsed Verilog
+  simulation (`runVModule`, `vSent`) to post-reset `Core64.core` / `Core64Clint.coreClint` states,
+  and two pure-Verilog conclusion wrappers (`core64_verilog_halted_output_from_reset`,
+  `core64Clint_verilog_halted_output_from_reset`) lift halted-output theorems (such as controller or
+  OS boot theorems) directly onto parsed `Core64.verilog` and `Core64Clint.verilog` without exposing
+  `Hdl.State` in the final Verilog conclusions.
 
 **Scope boundary (what is NOT proved here):**
 * Every theorem is about the emitted Lean strings `Core64.verilog` and `Core64Clint.verilog` executed
