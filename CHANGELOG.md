@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (The serial port in the isolation theorems, 30 December 2026)
+- **What matches (`os/PhysProofOS/RoundRobinUart.lean`, with circuit and Verilog versions `CoreRoundRobinUart.lean` and `VerilogRoundRobinUart.lean` in `integration/PhysProofSystem/`):** two user programs take turns, A may send B a message through a shared mailbox. If two runs agree on B's own memory and on the mailbox bytes at each of B's instructions, all serial bytes agree too, as long as B runs. If two runs agree on A's own memory, the records of sent messages agree; all serial bytes agree if B never asks the kernel to check a message.
+- **Two proved limits:** a program B that asks for a check only if its private byte is not zero shows that byte's state on the serial port. A program A can do the same through the text that is printed when the system halts, even if the mailbox stays empty. In both examples the program itself acts on its secret; the kernel does not prevent it, and it has not been changed.
+- **Not covered:** the clock cycles at which bytes appear. The keys of the mailbox are fixed and public. The Verilog versions are about our own parser and two-state semantics of the text that Lean prints. Nothing has been manufactured.
+
 ### Added (CartPole controller on the core and on its Verilog text, in the closed loop of an idealised model, 30 December 2026)
 - **On the instruction-set model and the core (`CartPoleStage3.lean`, `CartPoleCore64.lean` in `integration/PhysProofSystem/`):** from a reset, a boot program of 55 instructions sets up virtual memory and memory protection, then the committed 242-instruction controller runs in user mode. It halts after 297 to 22,275 cycles with exactly the network's force, for every input between `-2^39` and `2^39`, and whatever the external interrupt line does.
 - **In the closed loop (`CartPoleStack.lean`, `CartPoleClosedLoop.lean`):** in an idealised model, the energy of the cart stays below its limit for all time and falls to about 1% of it. The processor is reset before every step, with the program and the sensor values loaded into memory again. `CartPoleClosedLoop.lean` is copied from `physproof-forge`.
