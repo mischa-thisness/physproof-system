@@ -2,3 +2,5 @@ import PhysProofSystem.BootVerification
 import PhysProofSystem.Custom0Lowering
 import PhysProofSystem.CoreBoot
 import PhysProofSystem.CoreRoundRobinNoTimer
+import PhysProofSystem.VerilogBridge
+import PhysProofSystem.VerilogRoundRobinNoTimer
