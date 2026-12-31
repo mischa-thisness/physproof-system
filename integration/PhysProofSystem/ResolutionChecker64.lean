@@ -215,6 +215,234 @@ def tautologySelfSteps : List ResStep64 :=
 
 /-! ### Part 4: Headline Soundness Theorem & Bundled Controls -/
 
+private theorem eq_empty_of_isEmpty (c : Clause64) (h : c.isEmpty = true) :
+    c.pos = 0#64 ∧ c.neg = 0#64 := by
+  unfold Clause64.isEmpty at h
+  cases hp : (c.pos == 0#64)
+  · rw [hp] at h; exact Bool.noConfusion h
+  · cases hn : (c.neg == 0#64)
+    · rw [hp, hn] at h; exact Bool.noConfusion h
+    · exact ⟨eq_of_beq hp, eq_of_beq hn⟩
+
+private theorem exists_bit_true_or_all_false (x : BitVec 64) :
+    ∀ k : Nat, k ≤ 64 →
+      (∃ v : Fin 64, v.val < k ∧ x.getLsbD v.val = true) ∨
+      (∀ j : Nat, j < k → x.getLsbD j = false)
+  | 0, _ => Or.inr (fun _ hj => False.elim (Nat.not_lt_zero _ hj))
+  | k + 1, hk =>
+    match exists_bit_true_or_all_false x k (Nat.le_of_succ_le hk) with
+    | Or.inl ⟨v, hvk, hv⟩ => Or.inl ⟨v, Nat.lt_succ_of_lt hvk, hv⟩
+    | Or.inr hall =>
+      match hb : x.getLsbD k with
+      | true => Or.inl ⟨⟨k, hk⟩, Nat.lt_succ_self k, hb⟩
+      | false =>
+        Or.inr fun j hj =>
+          match Nat.eq_or_lt_of_le (Nat.le_of_lt_succ hj) with
+          | Or.inl heq => heq ▸ hb
+          | Or.inr hlt => hall j hlt
+
+private theorem bne_zero_iff_exists_getLsbD (x : BitVec 64) :
+    (x != 0#64) = true ↔ ∃ v : Fin 64, x.getLsbD v.val = true := by
+  constructor
+  · intro h
+    match exists_bit_true_or_all_false x 64 (Nat.le_refl 64) with
+    | Or.inl ⟨v, _, hv⟩ => exact ⟨v, hv⟩
+    | Or.inr hall =>
+      have hx : x = 0#64 := by
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        rw [hall i hi, BitVec.getLsbD_zero]
+      rw [hx] at h
+      exact Bool.noConfusion h
+  · intro ⟨v, hv⟩
+    change (!(x == 0#64)) = true
+    cases heq : (x == 0#64)
+    · rfl
+    · have hx : x = 0#64 := eq_of_beq heq
+      rw [hx, BitVec.getLsbD_zero] at hv
+      exact Bool.noConfusion hv
+
+private theorem clauseSat_iff_bitwise (α : BitVec 64) (c : Clause64) :
+    ClauseSat α c ↔ clauseSatBitwise α c = true := by
+  unfold ClauseSat clauseSatBitwise
+  constructor
+  · intro ⟨v, hv⟩
+    cases hv with
+    | inl hpos =>
+      have h1 : ((c.pos &&& α) != 0#64) = true :=
+        (bne_zero_iff_exists_getLsbD (c.pos &&& α)).mpr ⟨v, by
+          rw [BitVec.getLsbD_and, hpos.1, hpos.2]; rfl⟩
+      rw [h1]; rfl
+    | inr hneg =>
+      have h2 : ((c.neg &&& ~~~α) != 0#64) = true :=
+        (bne_zero_iff_exists_getLsbD (c.neg &&& ~~~α)).mpr ⟨v, by
+          rw [BitVec.getLsbD_and, BitVec.getLsbD_not, hneg.1, hneg.2, decide_eq_true v.isLt]; rfl⟩
+      rw [h2]; cases ((c.pos &&& α) != 0#64) <;> rfl
+  · intro h
+    cases h1 : ((c.pos &&& α) != 0#64)
+    · rw [h1] at h
+      have h2 : ((c.neg &&& ~~~α) != 0#64) = true := h
+      have ⟨v, hv⟩ := (bne_zero_iff_exists_getLsbD (c.neg &&& ~~~α)).mp h2
+      rw [BitVec.getLsbD_and, BitVec.getLsbD_not] at hv
+      have hv_lt : decide (v.val < 64) = true := decide_eq_true v.isLt
+      rw [hv_lt] at hv
+      cases hn : c.neg.getLsbD v.val
+      · rw [hn] at hv; exact Bool.noConfusion hv
+      · cases ha : α.getLsbD v.val
+        · exact ⟨v, Or.inr ⟨hn, ha⟩⟩
+        · rw [hn, ha] at hv; exact Bool.noConfusion hv
+    · have ⟨v, hv⟩ := (bne_zero_iff_exists_getLsbD (c.pos &&& α)).mp h1
+      rw [BitVec.getLsbD_and] at hv
+      cases hp : c.pos.getLsbD v.val
+      · rw [hp] at hv; exact Bool.noConfusion hv
+      · cases ha : α.getLsbD v.val
+        · rw [hp, ha] at hv; exact Bool.noConfusion hv
+        · exact ⟨v, Or.inl ⟨hp, ha⟩⟩
+
+private theorem varMask_getLsbD_ne (v k : Nat) (hk : k < 64) (hne : k ≠ v) :
+    (varMask v).getLsbD k = false := by
+  unfold varMask
+  rw [BitVec.getLsbD_shiftLeft]
+  cases hlt : decide (k < v)
+  · have hnotlt : ¬ k < v := of_decide_eq_false hlt
+    have hpos : 0 < k - v :=
+      Nat.sub_pos_of_lt (Nat.lt_of_le_of_ne (Nat.le_of_not_lt hnotlt) (Ne.symm hne))
+    have h1 : (1#64).getLsbD (k - v) = false := by
+      rw [BitVec.getLsbD_ofNat]
+      cases hm : (k - v) with
+      | zero => exact False.elim (Nat.ne_of_gt hpos hm)
+      | succ d =>
+        have ht : Nat.testBit 1 (d + 1) = false := by
+          rw [Nat.testBit_succ]
+          exact Nat.zero_testBit d
+        rw [ht]
+        cases decide (d + 1 < 64) <;> rfl
+    rw [h1]
+    cases decide (k < 64) <;> rfl
+  · rw [decide_eq_true hk]
+    rfl
+
+private theorem not_varMask_getLsbD_ne (v k : Nat) (hk : k < 64) (hne : k ≠ v) :
+    (~~~varMask v).getLsbD k = true := by
+  rw [BitVec.getLsbD_not, varMask_getLsbD_ne v k hk hne]
+  rw [decide_eq_true hk]
+  rfl
+
+private theorem resolveClause64_sound (α : BitVec 64) (c1 c2 : Clause64) (v : Nat)
+    (h1 : ClauseSat α c1) (h2 : ClauseSat α c2) :
+    ClauseSat α (resolveClause64 c1 c2 v) := by
+  cases hα : α.getLsbD v
+  · have ⟨w, hw⟩ := h1
+    refine ⟨w, ?_⟩
+    cases hw with
+    | inl hpos =>
+      left
+      refine ⟨?_, hpos.2⟩
+      have hne : w.val ≠ v := fun heq => by
+        rw [heq, hα] at hpos
+        exact Bool.noConfusion hpos.2
+      dsimp only [resolveClause64]
+      rw [BitVec.getLsbD_or, BitVec.getLsbD_and, hpos.1, not_varMask_getLsbD_ne v w.val w.isLt hne]
+      rfl
+    | inr hneg =>
+      right
+      refine ⟨?_, hneg.2⟩
+      dsimp only [resolveClause64]
+      rw [BitVec.getLsbD_or, hneg.1]
+      rfl
+  · have ⟨w, hw⟩ := h2
+    refine ⟨w, ?_⟩
+    cases hw with
+    | inl hpos =>
+      left
+      refine ⟨?_, hpos.2⟩
+      dsimp only [resolveClause64]
+      rw [BitVec.getLsbD_or, hpos.1]
+      cases ((c1.pos &&& ~~~varMask v).getLsbD w.val) <;> rfl
+    | inr hneg =>
+      right
+      refine ⟨?_, hneg.2⟩
+      have hne : w.val ≠ v := fun heq => by
+        rw [heq, hα] at hneg
+        exact Bool.noConfusion hneg.2
+      dsimp only [resolveClause64]
+      rw [BitVec.getLsbD_or, BitVec.getLsbD_and, hneg.1, not_varMask_getLsbD_ne v w.val w.isLt hne]
+      cases (c1.neg.getLsbD w.val) <;> rfl
+
+private theorem stepResolution64_preserves (α : BitVec 64) (table table' : Array Clause64)
+    (s : ResStep64) (hSat : ∀ c ∈ table, ClauseSat α c)
+    (hStep : stepResolution64 table s = some table') :
+    ∀ c ∈ table', ClauseSat α c := by
+  unfold stepResolution64 at hStep
+  split at hStep
+  · split at hStep
+    · rename_i hi
+      split at hStep
+      · rename_i hj
+        dsimp only at hStep
+        split at hStep
+        · injection hStep with hEq
+          intro c hc
+          rw [← hEq] at hc
+          cases Array.mem_push.mp hc with
+          | inl hmem => exact hSat c hmem
+          | inr hnew =>
+            rw [hnew]
+            exact resolveClause64_sound α table[s.i] table[s.j] s.v
+              (hSat _ (Array.getElem_mem hi))
+              (hSat _ (Array.getElem_mem hj))
+        · cases hStep
+      · cases hStep
+    · cases hStep
+  · cases hStep
+
+private theorem runResolution64_preserves (α : BitVec 64) :
+    ∀ (steps : List ResStep64) (table table' : Array Clause64),
+      (∀ c ∈ table, ClauseSat α c) →
+      runResolution64 table steps = some table' →
+      ∀ c ∈ table', ClauseSat α c
+  | [], table, table', hSat, hRun => by
+    injection hRun with hEq
+    exact hEq ▸ hSat
+  | s :: rest, table, table', hSat, hRun => by
+    dsimp only [runResolution64] at hRun
+    cases hStep : stepResolution64 table s with
+    | none => rw [hStep] at hRun; cases hRun
+    | some mid =>
+      rw [hStep] at hRun
+      exact runResolution64_preserves α rest mid table'
+        (stepResolution64_preserves α table mid s hSat hStep) hRun
+
+private theorem not_clauseSat_of_isEmpty (α : BitVec 64) (c : Clause64)
+    (h : c.isEmpty = true) : ¬ ClauseSat α c := by
+  have ⟨hpos, hneg⟩ := eq_empty_of_isEmpty c h
+  intro ⟨v, hv⟩
+  cases hv with
+  | inl hp =>
+    rw [hpos, BitVec.getLsbD_zero] at hp
+    exact Bool.noConfusion hp.1
+  | inr hn =>
+    rw [hneg, BitVec.getLsbD_zero] at hn
+    exact Bool.noConfusion hn.1
+
+private theorem list_sat_or_falsified (α : BitVec 64) :
+    ∀ l : List Clause64,
+      (∃ c ∈ l, ¬ ClauseSat α c) ∨ (∀ c ∈ l, ClauseSat α c)
+  | [] => Or.inr (fun _ h => nomatch h)
+  | c :: cs =>
+    match hb : clauseSatBitwise α c with
+    | false =>
+      Or.inl ⟨c, List.mem_cons_self, fun hsat =>
+        Bool.noConfusion (hb.symm.trans ((clauseSat_iff_bitwise α c).mp hsat))⟩
+    | true =>
+      match list_sat_or_falsified α cs with
+      | Or.inl ⟨c', hc', hnsat⟩ => Or.inl ⟨c', List.mem_cons_of_mem c hc', hnsat⟩
+      | Or.inr hall =>
+        Or.inr fun x hx =>
+          match List.mem_cons.mp hx with
+          | Or.inl heq => heq ▸ (clauseSat_iff_bitwise α c).mpr hb
+          | Or.inr hmem => hall x hmem
+
 /-- **Main Theorem 1 (`checkResolution64_sound`):**
     For EVERY 64-variable CNF `formula` and EVERY step list `steps` (including arbitrary
     out-of-bounds, malformed, or self-referencing steps), if `checkResolution64 formula steps = true`,
@@ -223,7 +451,53 @@ def tautologySelfSteps : List ResStep64 :=
 theorem checkResolution64_sound (formula : Array Clause64) (steps : List ResStep64)
     (hOk : checkResolution64 formula steps = true) :
     ¬ FormulaSat formula ∧ ∀ α : BitVec 64, ∃ c ∈ formula, ¬ ClauseSat α c := by
-  sorry
+  unfold checkResolution64 at hOk
+  cases hRun : runResolution64 formula steps with
+  | none =>
+    rw [hRun] at hOk
+    exact Bool.noConfusion hOk
+  | some table =>
+    rw [hRun] at hOk
+    dsimp only at hOk
+    split at hOk
+    · rename_i hPos
+      have hUnsat : ¬ FormulaSat formula := fun ⟨α, hα⟩ =>
+        not_clauseSat_of_isEmpty α (table[table.size - 1]'(Nat.sub_lt hPos Nat.zero_lt_one)) hOk
+          (runResolution64_preserves α steps formula table hα hRun _
+            (Array.getElem_mem (Nat.sub_lt hPos Nat.zero_lt_one)))
+      refine ⟨hUnsat, fun α => ?_⟩
+      match list_sat_or_falsified α formula.toList with
+      | Or.inl ⟨c, hc, hnsat⟩ => exact ⟨c, Array.mem_def.mpr hc, hnsat⟩
+      | Or.inr hall => exact False.elim (hUnsat ⟨α, fun c hc => hall c (Array.mem_def.mp hc)⟩)
+    · exact Bool.noConfusion hOk
+
+private theorem checkResolution64_eq_false_of_sat (formula : Array Clause64)
+    (hSat : FormulaSat formula) (steps : List ResStep64) :
+    checkResolution64 formula steps = false := by
+  cases h : checkResolution64 formula steps with
+  | false => rfl
+  | true => exact False.elim ((checkResolution64_sound formula steps h).1 hSat)
+
+private theorem satFormula2_sat : FormulaSat satFormula2 := by
+  refine ⟨1#64, fun c hc => ?_⟩
+  have hmem : c ∈ satFormula2.toList := Array.mem_def.mp hc
+  cases List.mem_cons.mp hmem with
+  | inl heq =>
+    rw [heq]
+    exact ⟨⟨0, by decide⟩, Or.inl ⟨by decide, by decide⟩⟩
+  | inr hnil => exact False.elim (nomatch hnil)
+
+private theorem emptyFormula_sat : FormulaSat #[] :=
+  ⟨0#64, fun _ hc => nomatch (Array.mem_def.mp hc)⟩
+
+private theorem tautologyFormula_sat : FormulaSat tautologyFormula := by
+  refine ⟨1#64, fun c hc => ?_⟩
+  have hmem : c ∈ tautologyFormula.toList := Array.mem_def.mp hc
+  cases List.mem_cons.mp hmem with
+  | inl heq =>
+    rw [heq]
+    exact ⟨⟨0, by decide⟩, Or.inl ⟨by decide, by decide⟩⟩
+  | inr hnil => exact False.elim (nomatch hnil)
 
 /-- **Main Theorem 2 (`resolutionChecker64_controls`):**
     Bundled semantic equivalence, positive UNSAT witnesses, SAT non-refutability guards, and
@@ -264,6 +538,22 @@ theorem resolutionChecker64_controls :
     (runResolution64 unsatFormula3 missingPosPivotSteps3 = none ∧
       checkResolution64 unsatFormula3 missingPosPivotSteps3 = false) ∧
     checkResolution64 unsatFormula3 truncatedSteps3 = false := by
-  sorry
+  have hUnsat3 : checkResolution64 unsatFormula3 unsatSteps3 = true := by decide
+  have hUnsat63 : checkResolution64 unsatFormulaBit63 unsatStepsBit63 = true := by decide
+  refine ⟨clauseSat_iff_bitwise,
+    ⟨hUnsat3, (checkResolution64_sound unsatFormula3 unsatSteps3 hUnsat3).1⟩,
+    ⟨hUnsat63, (checkResolution64_sound unsatFormulaBit63 unsatStepsBit63 hUnsat63).1⟩,
+    ⟨satFormula2_sat, checkResolution64_eq_false_of_sat satFormula2 satFormula2_sat⟩,
+    ⟨emptyFormula_sat, checkResolution64_eq_false_of_sat #[] emptyFormula_sat⟩,
+    ⟨tautologyFormula_sat, by decide,
+      checkResolution64_eq_false_of_sat tautologyFormula tautologyFormula_sat⟩,
+    ⟨by decide, by decide⟩,
+    ⟨by decide, by decide⟩,
+    ⟨by decide, by decide⟩,
+    ⟨by decide, by decide⟩,
+    ⟨by decide, by decide⟩,
+    ⟨by decide, by decide⟩,
+    ⟨by decide, by decide⟩,
+    by decide⟩
 
 end PhysProofSystem.ResolutionChecker64
