@@ -12,6 +12,8 @@ defaultTargets = [
   "PhysProofSystem.CoreRoundRobinNoTimer",
   "PhysProofSystem.VerilogBridge",
   "PhysProofSystem.VerilogRoundRobinNoTimer",
+  "PhysProofSystem.CartPoleStage3",
+  "PhysProofSystem.CartPoleCore64",
   "emit_soc"
 ]
 
@@ -40,7 +42,9 @@ roots = [
   "PhysProofSystem.CoreRoundRobinIsolation",
   "PhysProofSystem.CoreRoundRobinNoTimer",
   "PhysProofSystem.VerilogBridge",
-  "PhysProofSystem.VerilogRoundRobinNoTimer"
+  "PhysProofSystem.VerilogRoundRobinNoTimer",
+  "PhysProofSystem.CartPoleStage3",
+  "PhysProofSystem.CartPoleCore64"
 ]
 
 [[lean_exe]]

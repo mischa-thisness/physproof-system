@@ -4,3 +4,5 @@ import PhysProofSystem.CoreBoot
 import PhysProofSystem.CoreRoundRobinNoTimer
 import PhysProofSystem.VerilogBridge
 import PhysProofSystem.VerilogRoundRobinNoTimer
+import PhysProofSystem.CartPoleStage3
+import PhysProofSystem.CartPoleCore64
