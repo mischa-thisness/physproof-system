@@ -12,6 +12,8 @@ defaultTargets = [
   "PhysProofSystem.CoreRoundRobinNoTimer",
   "PhysProofSystem.CartPoleStage3",
   "PhysProofSystem.CartPoleCore64",
+  "PhysProofSystem.CartPoleClosedLoop",
+  "PhysProofSystem.CartPoleStack",
   "emit_soc"
 ]
 
@@ -40,7 +42,9 @@ roots = [
   "PhysProofSystem.CoreRoundRobinIsolation",
   "PhysProofSystem.CoreRoundRobinNoTimer",
   "PhysProofSystem.CartPoleStage3",
-  "PhysProofSystem.CartPoleCore64"
+  "PhysProofSystem.CartPoleCore64",
+  "PhysProofSystem.CartPoleClosedLoop",
+  "PhysProofSystem.CartPoleStack"
 ]
 
 [[lean_exe]]

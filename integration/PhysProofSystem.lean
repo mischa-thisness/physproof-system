@@ -4,3 +4,5 @@ import PhysProofSystem.CoreBoot
 import PhysProofSystem.CoreRoundRobinNoTimer
 import PhysProofSystem.CartPoleStage3
 import PhysProofSystem.CartPoleCore64
+import PhysProofSystem.CartPoleClosedLoop
+import PhysProofSystem.CartPoleStack
