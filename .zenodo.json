@@ -1,0 +1,42 @@
+{
+  "upload_type": "software",
+  "title": "PhysProof System: Zero-Mathlib Lean 4 Models of a RISC-V Instruction Set, a Microkernel and a Chip Design, with Bare-Metal Rust",
+  "creators": [
+    {
+      "name": "Mischa"
+    }
+  ],
+  "description": "<p>Lean 4 models of a RISC-V instruction set, a small kernel and a chip design, with proofs about them, together with bare-metal Rust and Verilog. The core packages use neither Mathlib nor axioms beyond the three standard ones of Lean.</p><p><strong>What is proved.</strong> The proofs are about Lean models, about the exact machine words of small boot images, and about the machine code of some Rust functions. The table “What Is Proved, and About What” in <code>README.md</code> says for each part what the proofs cover and what they do not.</p><p><strong>What is not claimed.</strong> No chip has been made, and no proof here is about physical hardware. The SKY130 layout is a demo tile, and Lean proves nothing about it. The model of the instruction set was written by hand and compared with the official Sail model by tests, not by a proof. The Rust programs in <code>metal/</code> are tested, not proved.</p><p><strong>Who made it.</strong> The author directs the work and decides what is accepted. The AI models Gemini (through Google Antigravity) and Claude (through Claude Code) drafted much of the code, proofs and documentation. There has been no human peer review.</p><p><strong>Licence.</strong> MIT. <code>NOTICE.md</code> lists the software of others that this repository builds with.</p>",
+  "access_right": "open",
+  "license": "mit",
+  "language": "eng",
+  "keywords": [
+    "Lean 4",
+    "formal verification",
+    "RISC-V",
+    "microkernel",
+    "memory protection",
+    "information flow",
+    "Verilog",
+    "SKY130",
+    "Rust",
+    "PhysProof"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/mischa-thisness/PhysProof",
+      "relation": "isRequiredBy",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "10.5281/zenodo.25628749",
+      "relation": "isSupplementedBy",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://github.com/mischa-thisness/physproof-forge",
+      "relation": "references",
+      "resource_type": "software"
+    }
+  ]
+}

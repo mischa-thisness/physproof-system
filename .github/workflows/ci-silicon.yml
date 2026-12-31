@@ -81,6 +81,7 @@ jobs:
           python3 silicon/scripts/test_soc_loop.py
           python3 silicon/scripts/test_burst_s10_soc_loop.py
           python3 silicon/scripts/test_rtl_mutants.py
+          python3 silicon/scripts/test_verify_sat_fault_witnesses.py
           python3 silicon/scripts/test_extract_sky130_ppls.py
           python3 silicon/scripts/test_burst_s10_sky130_inputs.py
           python3 silicon/scripts/test_sky130_needed.py

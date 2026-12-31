@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "PhysProof System: Zero-Mathlib Lean 4 RISC-V ISA, Stage-3 Microkernel, Pure-CIC0 CMOS & Proof-to-Transistor Silicon, and Bare-Metal Enclave Stack"
+title: "PhysProof System: Zero-Mathlib Lean 4 Models of a RISC-V Instruction Set, a Microkernel and a Chip Design, with Bare-Metal Rust"
 message: "If you use or reference PhysProof System (Layers 1-4 ISA, microkernel, silicon RTL, pure-CIC_0 CMOS/LRAT spines, or consolidated metal/ bare-metal TCB), please cite it using the metadata below and record the verified Git commit SHA."
 type: software
 authors:
