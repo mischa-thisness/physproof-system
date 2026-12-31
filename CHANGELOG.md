@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Isolation of two user programs on the printed Verilog text, 30 December 2026, Roadmap §2 & §7.6)
+- **Bridge from the core to its Verilog text (`integration/PhysProofSystem/VerilogBridge.lean`):** definitions and theorems that carry statements about `Core64.core` and `Core64Clint.coreClint` over to the strings `Core64.verilog` and `Core64Clint.verilog`, read by our own parser and run by our own two-state Verilog semantics. Registers, memory, serial output and instruction boundaries are read from the Verilog state and its ports. No `sorry`; axioms within `[propext, Classical.choice, Quot.sound]`.
+- **The round-robin isolation theorems on that text (`integration/PhysProofSystem/VerilogRoundRobinNoTimer.lean`):** apart from the shared mailbox, neither user program learns anything about the other one, without an assumption about the timer. Both runs get equally far within a stated bound, program B runs even if A loops forever, and a pair of runs that differ in one private byte shows that the assumptions can be met.
+- **Not covered:** states are compared at the boundaries of carried-out instructions, not in clock cycles, so timing is left open. The serial output is not compared. The keys of the mailbox are fixed and public. That the committed `.v` files equal these strings, and what Verilator, Icarus or Yosys make of them, is checked by scripts and not proved. Nothing has been manufactured.
+
+### Changed (30 December 2026)
+- `docs/ROADMAP.md`, sections 5, 6 and "Compute", now say what is proved about the Stage-0 gate and the CartPole program, and what is still open.
+
 ### Added (Equal-progress theorems, multi-switch authenticated-IPC pair witnesses, and doc nuances for timer-free round-robin secrecy — Roadmap §2 & §7.6)
 - **Equal-progress theorems ("both runs get equally far") on `stepClint` and `Core64Clint.coreClint` (`os/PhysProofOS/RoundRobinNoTimer.lean`, `integration/PhysProofSystem/CoreRoundRobinNoTimer.lean`, 2026-12-29):**
   - Proves `Instructions.unique`/`CoreInstructions.unique` and equal-progress theorems `A_gets_equally_far`, `A_gets_equally_far_and_learns_nothing`, `B_gets_equally_far`, `B_gets_equally_far_and_learns_only_the_mailbox` on `stepClint` and their circuit lifts `core_roundRobin_A_gets_equally_far`, `core_roundRobin_A_gets_equally_far_and_learns_nothing`, `core_roundRobin_B_gets_equally_far`, `core_roundRobin_B_gets_equally_far_and_learns_only_the_mailbox` on `Core64Clint.coreClint` (0 `sorry`, zero Mathlib, axioms strictly `[propext, Classical.choice, Quot.sound]`; zero changes to `silicon/rtl/` or to any existing theorem statement).
