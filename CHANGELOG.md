@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (permanent archive, 31 December 2026)
+- **Metadata for the Permanent Archive (`.zenodo.json`):** what Zenodo shows for a GitHub release of this repository: title, author, licence, and in plain words what is proved, what is not claimed and what AI models did. No chip has been made, and the text says so.
+- **Rule for Releases (`AGENTS.md`):** every published GitHub release becomes a permanent public record, so files alone never get a release of their own.
+- **Title of `physproof-system` in `CITATION.cff`:** it now says “models of” an instruction set, a microkernel and a chip design. “Proof-to-Transistor Silicon” could be read as a claim about a real chip.
+
 ### Added (CartPole controller on the core and on its Verilog text, in the closed loop of an idealised model, 30 December 2026)
 - **On the instruction-set model and the core (`CartPoleStage3.lean`, `CartPoleCore64.lean` in `integration/PhysProofSystem/`):** from a reset, a boot program of 55 instructions sets up virtual memory and memory protection, then the committed 242-instruction controller runs in user mode. It halts after 297 to 22,275 cycles with exactly the network's force, for every input between `-2^39` and `2^39`, and whatever the external interrupt line does.
 - **In the closed loop (`CartPoleStack.lean`, `CartPoleClosedLoop.lean`):** in an idealised model, the energy of the cart stays below its limit for all time and falls to about 1% of it. The processor is reset before every step, with the program and the sensor values loaded into memory again. `CartPoleClosedLoop.lean` is copied from `physproof-forge`.
