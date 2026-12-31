@@ -198,11 +198,11 @@ theorem B_gets_equally_far_and_learns_only_the_mailbox_and_uart {mem1 mem2 : Bit
 
 /-- **Non-vacuity witness for the positive UART secrecy theorems (`roundRobin_uart_positive_pair_witness`):**
     for arbitrary initial GPRs `r0, r0'` and arbitrary `ValidSchedule`s `smps1, smps2`:
-    1. Constructs a Domain A quiet-B pair (`mem1 0x80005000 ≠ mem2 0x80005000`, `0x11` vs `0x22`,
+    1. Constructs a Domain A quiet-B pair (`mem1 0x80005000 ≠ mem2 0x80005000`, distinct bytes,
        real `A → B → A` switch before `N ≥ 1`, `DomBNoVerifyBefore` in both runs) where Domain A
        sends `msg = 42` and both runs emit identical non-empty `uartTx = textIpc` (`"IPC_"`),
        directly instantiating `A_learns_nothing_uart_if_B_no_verify_no_timer`;
-    2. Constructs a Domain B pair (`mem1 0x80003000 ≠ mem2 0x80003000`, `0x33` vs `0x44`, real
+    2. Constructs a Domain B pair (`mem1 0x80003000 ≠ mem2 0x80003000`, distinct bytes, real
        `B → A → B` switch before `M ≥ 1`, matching mailbox at `0..M`) where both runs emit identical
        `uartTx = textIpc ++ textMac` (`"IPC_MAC_"`), directly instantiating
        `B_learns_only_the_mailbox_and_uart_no_timer`. -/

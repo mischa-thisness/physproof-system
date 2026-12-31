@@ -165,15 +165,17 @@ theorem core_roundRobin_B_gets_equally_far_and_learns_only_the_mailbox_and_uart 
   sorry
 
 /-- **Non-vacuity pair witness on `coreClint` (`core_roundRobin_uart_positive_pair_witness`):**
+    for ANY initial register files `r0, r0'` and ANY external interrupt streams `ext1, ext2`,
     instantiates BOTH `core_roundRobin_A_learns_nothing_uart_if_B_no_verify_no_timer` (real
-    `A → B → A` switch, `0x11 ≠ 0x22` at `0x80005000`, `CoreDomBNoVerifyBefore`, `sent = textIpc`)
+    `A → B → A` switch, distinct bytes at `0x80005000`, `CoreDomBNoVerifyBefore`, `sent = textIpc`)
     AND `core_roundRobin_B_learns_only_the_mailbox_and_uart_no_timer` (real `B → A → B` switch,
-    `0x33 ≠ 0x44` at `0x80003000`, matching mailbox `0..M`, `sent = textIpc ++ textMac`). -/
+    distinct bytes at `0x80003000`, matching mailbox `0..M`, `sent = textIpc ++ textMac`). -/
 theorem core_roundRobin_uart_positive_pair_witness (r0 r0' : BitVec 5 → BitVec 64)
     (ext1 ext2 : Nat → BitVec 1) :
     (∃ c1 c2 t1 t2 s1 s2 N jB1 jB2,
       RRResetCleanCore c1 ∧ RRResetCleanCore c2 ∧
       ClintSchedule c1 ext1 t1 ∧ ClintSchedule c2 ext2 t2 ∧
+      (∀ r, (base c1).mem .regs r = r0 r ∧ (base c2).mem .regs r = r0' r) ∧
       (∀ a, Dom.A.own a = true → ramByte (base c1) a = ramByte (base c2) a) ∧
       ramByte (base c1) 0x80005000#64 ≠ ramByte (base c2) 0x80005000#64 ∧
       1 ≤ N ∧ CoreInstructions .A c1 ext1 t1 s1 N ∧ CoreInstructions .A c2 ext2 t2 s2 N ∧
@@ -186,6 +188,7 @@ theorem core_roundRobin_uart_positive_pair_witness (r0 r0' : BitVec 5 → BitVec
     (∃ c1 c2 t1 t2 s1 s2 M jA1 jA2,
       RRResetCleanCore c1 ∧ RRResetCleanCore c2 ∧
       ClintSchedule c1 ext1 t1 ∧ ClintSchedule c2 ext2 t2 ∧
+      (∀ r, (base c1).mem .regs r = r0 r ∧ (base c2).mem .regs r = r0' r) ∧
       (∀ a, Dom.B.own a = true → ramByte (base c1) a = ramByte (base c2) a) ∧
       ramByte (base c1) 0x80003000#64 ≠ ramByte (base c2) 0x80003000#64 ∧
       1 ≤ M ∧ CoreInstructions .B c1 ext1 t1 s1 M ∧ CoreInstructions .B c2 ext2 t2 s2 M ∧
