@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Not covered:** states are compared at the boundaries of carried-out instructions, not in clock cycles, so timing is left open. The serial output is not compared. The keys of the mailbox are fixed and public. That the committed `.v` files equal these strings, and what Verilator, Icarus or Yosys make of them, is checked by scripts and not proved. Nothing has been manufactured.
 
 ### Changed (30 December 2026)
+- `.github/workflows/ci-metal.yml`: the last two pinned GitHub Actions of an older version, `upload-artifact` 4.6.2 and `download-artifact` 4.3.0, are now 7.0.2 and 8.0.2, the same commits as in `ci-proofs.yml` and `ci-silicon.yml`.
 - `docs/ROADMAP.md`, sections 5, 6 and "Compute", now say what is proved about the Stage-0 gate and the CartPole program, and what is still open.
 
 ### Added (Equal-progress theorems, multi-switch authenticated-IPC pair witnesses, and doc nuances for timer-free round-robin secrecy — Roadmap §2 & §7.6)
