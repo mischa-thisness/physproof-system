@@ -2,7 +2,12 @@ import PhysProofSystem.CartPoleClosedLoop
 import PhysProofSystem.CartPoleCore64
 
 /-!
-# PhysProofSystem.CartPoleStack — end-to-end zero-Mathlib closed-loop CartPole safety on `Core64` and `Core64Clint`
+# PhysProofSystem.CartPoleStack — end-to-end zero-Mathlib closed-loop CartPole safety on `Core64` and `Core64Clint` in an idealised model (processor reset before every step)
+
+In an idealised discrete-time model, resetting the `Core64` or `Core64Clint` processor circuit
+before every step — reloading the boot ROM, the 242 committed RV64IM controller words, and the
+sensed input into DRAM each time — keeps the cart-pole state below its energy limit and drives it
+down to a ~1% floor for all time.
 
 Joins the committed RV64IM processor proofs (`PhysProofSystem.CartPoleStage3` and
 `PhysProofSystem.CartPoleCore64`) directly with the zero-Mathlib rational closed-loop safety
@@ -10,11 +15,12 @@ certificate (`PhysProofSystem.CartPoleClosedLoop`, copied verbatim from `physpro
 `forge/cic0/lean/CartPoleClosedLoop.lean` at `e220d4b`), discharging
 `CartPoleCore64.Forge2SafetyContract` concretely with zero remaining abstract network hypothesis:
 
-*If at every discrete time step the proved `Core64` or `Core64Clint` circuit executes the 242
-committed RV64IM controller words from reset (under Sv39 virtual memory and locked W^X PMP) on the
-sensed state and drives the cart-pole model, then starting anywhere inside the certified Lyapunov
-ellipsoid `{V ≤ 107374}`, the cart-pole model stays inside `{V ≤ 107374}` and `InSafeBoxRat` for
-all time, decays at rate `31/32` toward `eps = 1073`, and keeps the actuator within `±4`.*
+*If before every discrete time step the proved `Core64` or `Core64Clint` circuit is reset with the
+boot ROM, the 242 committed RV64IM controller words, and the sensed state reloaded into DRAM,
+executes under Sv39 virtual memory and locked W^X PMP until halted, and drives the idealised
+cart-pole model, then starting anywhere inside the certified Lyapunov ellipsoid `{V ≤ 107374}`, the
+idealised model stays inside `{V ≤ 107374}` and `InSafeBoxRat` for all time, is driven down at rate
+`31/32` toward the `eps = 1073` (~1%) floor, and keeps the actuator within `±4`.*
 
 Every physical and modelling hypothesis remains explicit and visible in the statements:
 1. **Idealised discrete-time plant (`cartpoleStepRat`):** semi-implicit Euler ZOH (`h = 1/32 s`)
@@ -22,18 +28,20 @@ Every physical and modelling hypothesis remains explicit and visible in the stat
    denominator, and linear viscous damping; no inter-sample motion, delays, dry/unmodelled
    friction, rail stops, parameter drift, or unmodelled external forces.
 2. **Ideal Q20 quantized sensors (`SensorQuantizedRat` + `reset_k`):** `|X_j · 2^-20 - s_j| ≤ 2^-20`
-   at every step `k`, loaded into DRAM arena `0x8000_3000..0x8000_301F` alongside `cartpoleBootRom`
-   and the 242 `cartpoleWords`.
+   at every step `k`, reloaded into DRAM arena `0x8000_3000..0x8000_301F` alongside
+   `cartpoleBootRom` and the 242 `cartpoleWords` before every step.
 3. **Ideal motor (`act` + `motor_k`):** the force `(U k : Rat) / 2^20` applied to `cartpoleStepRat`
    comes directly from register `a0` or arena output `ram[0x8000_3020]` of the halted circuit.
-4. **Exact discrete time steps (`halted_k` + `plant_k`):** at every step `k`, the circuit starts
-   from reset with `mie = 0` (interrupts masked), is clocked until `Phase.halted` before the next
-   tick (achievable in `297 ≤ cycles k ≤ 22275`), and advances the plant synchronously.
+4. **Per-step reset & exact discrete time steps (`reset_k` + `halted_k` + `plant_k`):** before
+   every step `k`, the circuit is reset with `mie = 0` (interrupts masked) and program/input
+   reloaded in memory, clocked until `Phase.halted` before the next tick (achievable in
+   `297 ≤ cycles k ≤ 22275`), and advances the idealised plant synchronously.
 
 What this does not say:
-* Real physical cart-pole hardware, continuous inter-sample motion, or physical silicon chips
-  (equivalence to the emitted Verilog string is composed in `PhysProofSystem.CartPoleVerilog`).
-* On this nominal certified region, the 8-ReLU controller does not outperform the best linear law.
+* Real physical cart-pole hardware, continuous inter-sample motion, external EDA simulation, or
+  physical silicon chips (Lean 2-state printed-Verilog equivalence is proved separately in
+  `PhysProofSystem.CartPoleVerilog` and `PhysProofSystem.CartPoleVerilogStack`; external EDA tools
+  and physical hardware are only tested, not proved).
 -/
 
 namespace PhysProofSystem.CartPoleStack

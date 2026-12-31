@@ -2,22 +2,30 @@ import PhysProofSystem.CartPoleStack
 import PhysProofSystem.CartPoleVerilog
 
 /-!
-# PhysProofSystem.CartPoleVerilogStack — end-to-end zero-Mathlib closed-loop CartPole safety on parsed `Core64.verilog` and `Core64Clint.verilog`
+# PhysProofSystem.CartPoleVerilogStack — end-to-end zero-Mathlib closed-loop CartPole safety on parsed `Core64.verilog` and `Core64Clint.verilog` in an idealised model (processor reset before every step)
 
-Completes the full zero-Mathlib STACK chain — from the discrete-time rational cart-pole equations
-of motion (`cartpoleStepRat`) and Lyapunov certificate (`CartPoleClosedLoop.cartpole_closed_loop_safe_rat`,
-copied verbatim from `physproof-forge` `forge/cic0/lean/CartPoleClosedLoop.lean` at `e220d4b`),
-through the 242 committed RV64IM controller words (`CartPoleBytecode.cartpoleWords`) and Sv39 +
-locked W^X PMP execution (`CartPoleStage3`, `CartPoleCore64`, `CartPoleStack`), all the way to the
-parsed emitted Verilog-2005 strings `Core64.verilog` and `Core64Clint.verilog` (`VerilogBridge`,
+In an idealised discrete-time model, resetting the parsed `Core64.verilog` or `Core64Clint.verilog`
+processor before every step — reloading the boot ROM, the 242 committed RV64IM controller words,
+and the sensed input into memory each time — keeps the cart-pole state below its energy limit and
+drives it down to a ~1% floor for all time under Lean's 2-state Verilog simulation.
+
+Completes the full zero-Mathlib STACK chain in an idealised model — from the discrete-time rational
+cart-pole equations of motion (`cartpoleStepRat`) and Lyapunov certificate
+(`CartPoleClosedLoop.cartpole_closed_loop_safe_rat`, copied verbatim from `physproof-forge`
+`forge/cic0/lean/CartPoleClosedLoop.lean` at `e220d4b`), through the 242 committed RV64IM
+controller words (`CartPoleBytecode.cartpoleWords`) and Sv39 + locked W^X PMP execution
+(`CartPoleStage3`, `CartPoleCore64`, `CartPoleStack`), all the way to the parsed emitted
+Verilog-2005 strings `Core64.verilog` and `Core64Clint.verilog` (`VerilogBridge`,
 `CartPoleVerilog`), with zero remaining abstract network contract and zero `Hdl.State` in the
 public theorem statements:
 
-* **Concrete all-time closed-loop safety on parsed Verilog (`cartpole_verilog_stack_core64_safe`,
-  `cartpole_verilog_stack_core64Clint_safe`):** starting from any rational state `traj 0` with
-  `cartpoleEnergyRat (traj 0) ≤ 107374`, under any `VCore64ClosedLoopRun cartpoleRatModel` (or
-  `VCore64ClintClosedLoopRun cartpoleRatModel` for arbitrary per-step reset inputs `eRst k` and
-  external `irq_ext` port streams `portExt k`), for ALL `k : Nat`:
+* **Concrete all-time closed-loop safety on parsed Verilog in an idealised model
+  (`cartpole_verilog_stack_core64_safe`, `cartpole_verilog_stack_core64Clint_safe`):** starting
+  from any rational state `traj 0` with `cartpoleEnergyRat (traj 0) ≤ 107374`, under any
+  `VCore64ClosedLoopRun cartpoleRatModel` (or `VCore64ClintClosedLoopRun cartpoleRatModel` for
+  arbitrary per-step reset inputs `eRst k` and external `irq_ext` port streams `portExt k`, where
+  the processor is reset before every step with the program and input reloaded into memory), for
+  ALL `k : Nat`:
   1. `cartpoleEnergyRat (traj k) ≤ 107374` (Lyapunov invariance);
   2. `cartpoleEnergyRat (traj k) ≤ 1073 + (31/32)^k · (cartpoleEnergyRat (traj 0) - 1073)`;
   3. `InSafeBoxRat (traj k)` (`|x| ≤ 851/4096`, `|xd| ≤ 1817/2048`, `|th| ≤ 211/1024`, `|thd| ≤ 2691/2048`);
@@ -34,20 +42,20 @@ public theorem statements:
   on both parsed Verilog modules, and pairs passive `u = 0` escape on `tiltStateRat` with 1-byte
   `mutantCodeWords` refutation (`some 101051 ≠ some 101132`) directly on parsed `Core64.verilog`.
 
-**Scope boundary (what is NOT proved here):**
-* **Verilog semantics & external EDA/silicon:** theorems govern the emitted Lean strings
-  `Core64.verilog` and `Core64Clint.verilog` under our own 2-state Lean IEEE 1364-2005 subset
-  (`PhysProofSoC.Verilog`: definite initial bitvectors, unsigned RHS evaluation, separate reset
-  step `resetVModule`, `rst = false` during `runVModule`, permissive parser); byte-equality with
-  committed `silicon/rtl/pp_rv64im*.v` and Verilator/Icarus/Yosys/physical silicon behavior are
-  checked externally.
+**Scope boundary (what is proved vs. only tested / outside Lean):**
+* **Proved vs. tested for the printed Verilog:** Lean proves that the emitted strings
+  `Core64.verilog` and `Core64Clint.verilog` parse under `parseVerilogModule` and satisfy the
+  above theorems under our own 2-state Lean IEEE 1364-2005 subset (`PhysProofSoC.Verilog`:
+  definite initial bitvectors, unsigned RHS evaluation, separate reset step `resetVModule`,
+  `rst = false` during `runVModule`, permissive parser). Byte-equality with committed
+  `silicon/rtl/pp_rv64im*.v` and Verilator/Icarus/Yosys simulation, synthesis, gate-level timing,
+  and physical silicon behavior are only tested or external, not proved here.
 * **Physical & modelling hypotheses (all explicit in the theorem statements):** idealised ZOH
   discrete-time plant `cartpoleStepRat` (`h = 1/32 s`, cubic `sin θ`, quadratic `cos θ`, constant
   upright inertia denominator, linear viscous damping), ideal Q20 quantized sensors
-  (`SensorQuantizedRat`), per-step synchronous `resetVModule` with masked interrupts (`mie = 0`),
-  completion before each tick (`phase = halted`), ideal motor reading halted `a0` or
-  `ram[0x8000_3020]`, and TLB-free core. On this nominal region, the 8-ReLU controller does not
-  outperform the best linear law.
+  (`SensorQuantizedRat`), per-step synchronous `resetVModule` with program and input reloaded into
+  memory and masked interrupts (`mie = 0`), completion before each tick (`phase = halted`), ideal
+  motor reading halted `a0` or `ram[0x8000_3020]`, and TLB-free core.
 -/
 
 namespace PhysProofSystem.CartPoleVerilogStack

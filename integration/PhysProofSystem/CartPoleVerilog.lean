@@ -2,15 +2,19 @@ import PhysProofSystem.VerilogBridge
 import PhysProofSystem.CartPoleCore64
 
 /-!
-# PhysProofSystem.CartPoleVerilog — the committed CartPole controller on parsed `Core64.verilog` and `Core64Clint.verilog`
+# PhysProofSystem.CartPoleVerilog — the committed CartPole controller on parsed `Core64.verilog` and `Core64Clint.verilog` (in an idealised closed-loop model, processor reset before every step)
 
-Composes `PhysProofSystem.VerilogBridge` (`core64_verilog_sound` and `core64Clint_verilog_sound`)
-with `PhysProofSystem.CartPoleCore64` so that from-reset execution, halted readout, 1-byte mutant
-refutation, direct Verilog-port UART silence (`vSent = some []`), and closed-loop safety against
-FORGE-2's `Forge2SafetyContract` hold directly on the parsed emitted Verilog-2005 strings
-`Core64.verilog` and `Core64Clint.verilog` under `PhysProofSoC.Verilog` (`parseVerilogModule`,
-`resetVModule`, `runVModule`, `outputVModule`), with zero `Hdl.State` and zero `.getD` hiding in
-the public theorem statements:
+Composes `PhysProofSoC.Core64PrinterSound` (`core64_verilog_sound` and `core64Clint_verilog_sound`)
+and `PhysProofSystem.VerilogBridge` (`core64_verilog_from_reset_lift` and
+`core64Clint_verilog_reset_run_sent`) with `PhysProofSystem.CartPoleCore64` so that from-reset
+execution (with the processor reset and the program and input reloaded into memory before every
+step in closed-loop runs), halted readout, 1-byte mutant refutation, direct Verilog-port UART
+silence (`vSent = some []`), and closed-loop safety against FORGE-2's `Forge2SafetyContract` in an
+idealised model hold directly on the parsed emitted Verilog-2005 strings `Core64.verilog` and
+`Core64Clint.verilog` under `PhysProofSoC.Verilog` (`parseVerilogModule`, `resetVModule`,
+`runVModule`, `outputVModule`), with zero `Hdl.State` and zero `.getD` hiding in the public theorem
+statements (external EDA tools, committed `.v` byte-equality, and physical silicon are only tested,
+not proved here):
 
 * **Pure-Verilog DRAM & halted-output observables (`VWordsLoaded`, `VArenaInputs`,
   `VCartPoleResetMem`, `vCore64ForceA0?`, `vCore64ForceRam?`, `VCore64CartPoleDone`,
