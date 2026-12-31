@@ -41,7 +41,7 @@ What this does not say:
 * Real physical cart-pole hardware, continuous inter-sample motion, external EDA simulation, or
   physical silicon chips (Lean 2-state printed-Verilog equivalence is proved separately in
   `PhysProofSystem.CartPoleVerilog` and `PhysProofSystem.CartPoleVerilogStack`; external EDA tools
-  and physical hardware are only tested, not proved).
+  are only tested, not proved, and no chip has been made).
 -/
 
 namespace PhysProofSystem.CartPoleStack

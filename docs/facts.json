@@ -1,9 +1,9 @@
 {
   "note": "Written by physproof-live/scripts/docs_gate.py. Do not edit.",
-  "measured_on_top_of": "85f7502fa681b64c1c178ae1e935e2fb3317b0cd",
+  "measured_on_top_of": "894ef9cd21143c340a87148a47862345bfa8aec3",
   "facts": {
     "lean_files": {
-      "value": "141",
+      "value": "147",
       "command": "git ls-files '*.lean' | wc -l"
     },
     "council_records": {

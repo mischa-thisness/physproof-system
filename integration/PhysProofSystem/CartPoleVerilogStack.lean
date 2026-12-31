@@ -48,8 +48,8 @@ public theorem statements:
   above theorems under our own 2-state Lean IEEE 1364-2005 subset (`PhysProofSoC.Verilog`:
   definite initial bitvectors, unsigned RHS evaluation, separate reset step `resetVModule`,
   `rst = false` during `runVModule`, permissive parser). Byte-equality with committed
-  `silicon/rtl/pp_rv64im*.v` and Verilator/Icarus/Yosys simulation, synthesis, gate-level timing,
-  and physical silicon behavior are only tested or external, not proved here.
+  `silicon/rtl/pp_rv64im*.v` and Verilator/Icarus/Yosys simulation, synthesis and gate-level timing
+  are only tested or external, not proved here. No chip has been made.
 * **Physical & modelling hypotheses (all explicit in the theorem statements):** idealised ZOH
   discrete-time plant `cartpoleStepRat` (`h = 1/32 s`, cubic `sin θ`, quadratic `cos θ`, constant
   upright inertia denominator, linear viscous damping), ideal Q20 quantized sensors

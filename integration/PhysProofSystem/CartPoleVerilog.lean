@@ -13,8 +13,8 @@ silence (`vSent = some []`), and closed-loop safety against FORGE-2's `Forge2Saf
 idealised model hold directly on the parsed emitted Verilog-2005 strings `Core64.verilog` and
 `Core64Clint.verilog` under `PhysProofSoC.Verilog` (`parseVerilogModule`, `resetVModule`,
 `runVModule`, `outputVModule`), with zero `Hdl.State` and zero `.getD` hiding in the public theorem
-statements (external EDA tools, committed `.v` byte-equality, and physical silicon are only tested,
-not proved here):
+statements (external EDA tools and committed `.v` byte-equality are only tested, not proved here;
+no chip has been made):
 
 * **Pure-Verilog DRAM & halted-output observables (`VWordsLoaded`, `VArenaInputs`,
   `VCartPoleResetMem`, `vCore64ForceA0?`, `vCore64ForceRam?`, `VCore64CartPoleDone`,
@@ -55,8 +55,8 @@ not proved here):
   `Core64.verilog` and `Core64Clint.verilog` under our own 2-state Lean IEEE 1364-2005 subset
   (`PhysProofSoC.Verilog`: definite initial bitvectors, unsigned RHS evaluation, separate reset
   step `resetVModule`, `rst = false` during `runVModule`, permissive parser); byte-equality with
-  committed `silicon/rtl/pp_rv64im*.v` and Verilator/Icarus/Yosys/physical silicon behavior are
-  checked externally.
+  committed `silicon/rtl/pp_rv64im*.v` and what Verilator/Icarus/Yosys make of it are
+  checked by scripts. No chip has been made.
 * **Physical & cross-repo modelling assumptions:** ideal Q20 quantized sensors, ideal motor, exact
   discrete time steps with completion before each tick, masked interrupts (`mie = 0`), TLB-free
   core, and `Forge2SafetyContract` (a parameter here; concrete instantiation against FORGE-2's
