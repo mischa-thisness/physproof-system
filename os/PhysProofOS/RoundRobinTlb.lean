@@ -4111,6 +4111,367 @@ theorem roundRobinTlb_B_gets_equally_far_and_learns_only_the_mailbox (cfg1 cfg2 
 
 /-! ### Section 5: Concrete Multi-Switch Non-Vacuity Witness with Live TLB Hits -/
 
+private def rrRefUser (d : Dom) : Stage3State :=
+  { mem := cleanPtMem, satp := d.satp, privMode := PRIV_U, mstatus := 0x0000000A00000080#64
+  , pmpcfg0 := STAGE3_PMPCFG0, pmpaddr0 := STAGE3_PMPADDR0, pmpaddr1 := STAGE3_PMPADDR1
+  , pmpaddr2 := STAGE3_PMPADDR2, pmpaddr3 := STAGE3_PMPADDR3, pmpaddr4 := STAGE3_PMPADDR4
+  , pmpaddr5 := STAGE3_PMPADDR5, pmpaddr6 := STAGE3_PMPADDR6, pmpaddr7 := STAGE3_PMPADDR7 }
+
+private theorem pmpGate_eq_ref {d : Dom} {st : Stage3State}
+    (hPriv : st.privMode = PRIV_U) (hSatp : st.satp = d.satp) (hPmp : stage3PmpActive st)
+    (va pa : BitVec 64) (w : Nat) (acc : MemAccess) :
+    pmpGate st va pa w acc = pmpGate (rrRefUser d) va pa w acc := by
+  have hPmpRef : stage3PmpActive (rrRefUser d) := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hAllow : pmpAllow8 st PRIV_U pa (accessToPmpMask acc) = pmpAllow8 (rrRefUser d) PRIV_U pa (accessToPmpMask acc) := by
+    unfold pmpAllow8
+    rcases hPmp with ⟨c1, a01, a11, a21, a31, a41, a51, a61, a71⟩
+    rw [c1, a01, a11, a21, a31, a41, a51, a61, a71]; rfl
+  have hCross : crossesPageSv39 st va w = crossesPageSv39 (rrRefUser d) va w := by
+    unfold crossesPageSv39; rw [hPriv, hSatp]; rfl
+  unfold pmpGate
+  rw [hCross, hPriv, hAllow, pmpAllow8Range_eq_of_stage3Pmp hPmp hPmpRef]
+  rfl
+
+private theorem sv39WalkStage3_eq_ref {d : Dom} {st : Stage3State}
+    (hPriv : st.privMode = PRIV_U) (hSatp : st.satp = d.satp)
+    (hMs : st.mstatus = 0x0000000A00000080#64) (hPmp : stage3PmpActive st)
+    (hPt : ∀ a, inPtPages a = true → st.mem a = cleanPtMem a)
+    {va : BitVec 64} (hCan : isCanonicalSv39 va = true)
+    (hV2 : va.extractLsb' 30 9 = 0#9) (hV1 : va.extractLsb' 21 9 = 0#9) (acc : MemAccess) :
+    sv39WalkStage3 st va acc = sv39WalkStage3 (rrRefUser d) va acc := by
+  have hPmpRef : stage3PmpActive (rrRefUser d) := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hPmpEq : (fun a => pmpAllow8Range st PRIV_S a 8 PMP_R && inDramRange a 8) =
+      (fun a => pmpAllow8Range (rrRefUser d) PRIV_S a 8 PMP_R && inDramRange a 8) :=
+    funext fun a => by rw [pmpAllow8Range_eq_of_stage3Pmp hPmp hPmpRef]
+  obtain ⟨r8, r9, rB, rC⟩ := readU64_cleanPtMem_ptes
+  unfold sv39WalkStage3
+  rw [hPriv, hSatp, hMs, hPmpEq]
+  unfold sv39WalkCore
+  dsimp only [rrRefUser]
+  rw [hCan]
+  change (if satpMode d.satp != SATP_MODE_SV39 then _ else _) =
+         (if satpMode d.satp != SATP_MODE_SV39 then _ else _)
+  cases d with
+  | A =>
+    have h1 : (satpMode Dom.A.satp != SATP_MODE_SV39) = false := by decide
+    have h2 : (satpPpn Dom.A.satp).zeroExtend 64 <<< 12 + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3) = 0x80008000#64 := by rw [hV2]; decide
+    have h3 : (ptePpn PTE_DOMA_L2).zeroExtend 64 <<< 12 + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3) = 0x80009000#64 := by rw [hV1]; decide
+    have hb0 : (ptePpn PTE_DOMA_L1).zeroExtend 64 <<< 12 = 0x8000A000#64 := by decide
+    have h0nat := ptSlot_toNat_rr 0x8000A000#64 (va.extractLsb' 12 9) (by decide)
+    have h0lt := (va.extractLsb' 12 9).isLt
+    have hr8' : readU64 st.mem 0x80008000#64 = PTE_DOMA_L2 :=
+      (readU64_cleanPt_eq hPt (by decide) (by decide)).trans r8
+    have hr9' : readU64 st.mem 0x80009000#64 = PTE_DOMA_L1 :=
+      (readU64_cleanPt_eq hPt (by decide) (by decide)).trans r9
+    have hr0' : readU64 st.mem (0x8000A000#64 + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3)) =
+        readU64 cleanPtMem (0x8000A000#64 + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3)) :=
+      readU64_cleanPt_eq hPt (by rw [h0nat]; simp only [BitVec.toNat_ofNat]; omega)
+        (by rw [h0nat]; simp only [BitVec.toNat_ofNat]; omega)
+    simp only [h1, Bool.false_eq_true, ↓reduceIte, h2, hr8', r8,
+      show (!pteValid PTE_DOMA_L2 || pteReserved PTE_DOMA_L2) = false by decide,
+      show pteIsLeaf PTE_DOMA_L2 = false by decide, h3, hr9', r9,
+      show (!pteValid PTE_DOMA_L1 || pteReserved PTE_DOMA_L1) = false by decide,
+      show pteIsLeaf PTE_DOMA_L1 = false by decide, hb0, hr0']
+  | B =>
+    have h1 : (satpMode Dom.B.satp != SATP_MODE_SV39) = false := by decide
+    have h2 : (satpPpn Dom.B.satp).zeroExtend 64 <<< 12 + ((va.extractLsb' 30 9).zeroExtend 64 <<< 3) = 0x8000B000#64 := by rw [hV2]; decide
+    have h3 : (ptePpn PTE_DOMB_L2).zeroExtend 64 <<< 12 + ((va.extractLsb' 21 9).zeroExtend 64 <<< 3) = 0x8000C000#64 := by rw [hV1]; decide
+    have hb0 : (ptePpn PTE_DOMB_L1).zeroExtend 64 <<< 12 = 0x8000D000#64 := by decide
+    have h0nat := ptSlot_toNat_rr 0x8000D000#64 (va.extractLsb' 12 9) (by decide)
+    have h0lt := (va.extractLsb' 12 9).isLt
+    have hrB' : readU64 st.mem 0x8000B000#64 = PTE_DOMB_L2 :=
+      (readU64_cleanPt_eq hPt (by decide) (by decide)).trans rB
+    have hrC' : readU64 st.mem 0x8000C000#64 = PTE_DOMB_L1 :=
+      (readU64_cleanPt_eq hPt (by decide) (by decide)).trans rC
+    have hr0' : readU64 st.mem (0x8000D000#64 + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3)) =
+        readU64 cleanPtMem (0x8000D000#64 + ((va.extractLsb' 12 9).zeroExtend 64 <<< 3)) :=
+      readU64_cleanPt_eq hPt (by rw [h0nat]; simp only [BitVec.toNat_ofNat]; omega)
+        (by rw [h0nat]; simp only [BitVec.toNat_ofNat]; omega)
+    simp only [h1, Bool.false_eq_true, ↓reduceIte, h2, hrB', rB,
+      show (!pteValid PTE_DOMB_L2 || pteReserved PTE_DOMB_L2) = false by decide,
+      show pteIsLeaf PTE_DOMB_L2 = false by decide, h3, hrC', rC,
+      show (!pteValid PTE_DOMB_L1 || pteReserved PTE_DOMB_L1) = false by decide,
+      show pteIsLeaf PTE_DOMB_L1 = false by decide, hb0, hr0']
+
+private theorem rrRefUser_walk_pmp_domA_code :
+    sv39WalkStage3 (rrRefUser .A) 0x2000#64 .exec = .ok PTE_DOMA_CODE DOMA_CODE_BASE 0 ∧
+    pmpGate (rrRefUser .A) 0x2000#64 DOMA_CODE_BASE 4 .exec = .ok DOMA_CODE_BASE ∧
+    pmpGate (rrRefUser .A) 0x2004#64 (DOMA_CODE_BASE + 4#64) 4 .exec = .ok (DOMA_CODE_BASE + 4#64) := by
+  decide +kernel
+
+private theorem rr_umode_taken_none_tlb {m : ClintState}
+    (hMie : m.irq.mie = 128#64) (hSoft : m.irq.soft = 0#64) (hMsip : m.msip = 0#1)
+    (hOff : m.offset = 0#64) {i : Sample} (hUlt : BitVec.ult i.tick m.mtimecmp = true) :
+    m.irq.taken (m.lines i) = none := by
+  have hExt : i.ext = 0#1 ∨ i.ext = 1#1 := by
+    have hlt := i.ext.isLt
+    rcases (show i.ext.toNat = 0 ∨ i.ext.toNat = 1 by omega) with h0 | h1
+    · left; exact BitVec.eq_of_toNat_eq h0
+    · right; exact BitVec.eq_of_toNat_eq h1
+  have hLines : m.lines i = 0#3 ∨ m.lines i = 4#3 := by
+    unfold ClintState.lines ClintState.mtime
+    rw [hOff, BitVec.add_zero, hMsip, hUlt]
+    simp only [Bool.not_true]
+    rcases hExt with he | he <;> rw [he]
+    · left; decide
+    · right; decide
+  unfold IrqState.taken
+  cases irqOn m.irq.base
+  · rfl
+  · unfold IrqState.pending IrqState.mip; rw [hMie, hSoft]
+    rcases hLines with hl | hl <;> (rw [hl]; decide)
+
+private theorem rr_umode_irqAccessTlb_none (cfg : TlbConfig) (m : Stage3TlbState)
+    (hPriv : m.base.privMode = PRIV_U) : irqAccessTlb cfg m = none := by
+  unfold irqAccessTlb
+  cases fetchWordTlb cfg m with
+  | none => rfl
+  | some w =>
+    dsimp only
+    cases csrAccessOf m.base (decodeStage3 w) with
+    | none => rfl
+    | some a => dsimp only; rw [hPriv]; rfl
+
+private theorem rr_domA_two_fetches_tlbHit (cfg : TlbConfig) {mem : BitVec 64 → BitVec 8}
+    (hRom : RRRomLoaded mem)
+    (hA0 : readU32 mem DOMA_CODE_BASE = encAddi 10#5 0#5 42#12)
+    (hA1 : readU32 mem (DOMA_CODE_BASE + 4#64) = encAddi 17#5 0#5 3#12)
+    (r0 : BitVec 5 → BitVec 64) {smps : Nat → Sample} (hS : ValidSchedule smps)
+    (initTlb : List HwTlbEntry) (k : Nat) (hk : RR_BOOT_STEPS + 2 ≤ k) :
+    (afterClintTlb cfg k mem r0 smps initTlb).tlbHits > 0 := by
+  obtain ⟨k0, hk0Eq⟩ : ∃ k0, k0 = RR_BOOT_STEPS := ⟨_, rfl⟩
+  have hk0Val : k0 = 9546 := hk0Eq
+  have hBoot := roundRobinTlb_boot_refines cfg mem hRom r0 smps initTlb
+  have hEq0 : ClintArchEqModWalks (afterClintTlb cfg k0 mem r0 smps initTlb).clint (afterClint k0 mem r0 smps) := by
+    rw [hk0Eq]; exact hBoot.1 RR_BOOT_STEPS (Nat.le_refl _)
+  have hTlb0 : (afterClintTlb cfg k0 mem r0 smps initTlb).tlb = [] := by
+    rw [hk0Eq]; exact hBoot.2
+  have hb := rr_boot_userA mem hRom r0 smps
+  rw [← hk0Eq] at hb
+  let mt0 := afterClintTlb cfg k0 mem r0 smps initTlb
+  have hu0 : RRUserState .A mt0.clint := rrUserState_of_clintArchEq hEq0 hb.1
+  have hPc0 : mt0.clint.irq.base.pc = 0x2000#64 := (clintArchEq_pc hEq0).trans hb.2.1
+  have hCmp0 : mt0.clint.mtimecmp = (smps RR_BOOT_ARM_STEP).tick + RR_QUANTUM :=
+    (clintArchEq_mtimecmp hEq0).trans hb.2.2.2.2.2.2.2.2.1
+  have hWord0 : readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE = encAddi 10#5 0#5 42#12 := by
+    rw [clintArchEq_mem hEq0]
+    refine (readU32_congr_rr fun j hj => hb.2.2.2.2.2.2.2.2.2.2 k0 (Nat.le_refl _) _ ?_).trans hA0
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hWord1 : readU32 mt0.clint.irq.base.mem (DOMA_CODE_BASE + 4#64) = encAddi 17#5 0#5 3#12 := by
+    rw [clintArchEq_mem hEq0]
+    refine (readU32_congr_rr fun j hj => hb.2.2.2.2.2.2.2.2.2.2 k0 (Nat.le_refl _) _ ?_).trans hA1
+    have hK : ∀ jj : Fin 4, inRRBootWritable (DOMA_CODE_BASE + 4#64 + BitVec.ofNat 64 jj.val) = false := by decide +kernel
+    exact hK ⟨j, hj⟩
+  have hUlt0 : BitVec.ult (smps k0).tick mt0.clint.mtimecmp = true := by
+    rw [hCmp0]; exact rr_validSchedule_fresh hS (by unfold RR_BOOT_ARM_STEP; omega) (by unfold RR_BOOT_ARM_STEP; omega) (by omega)
+  have hUlt1 : BitVec.ult (smps (k0 + 1)).tick mt0.clint.mtimecmp = true := by
+    rw [hCmp0]; exact rr_validSchedule_fresh hS (by unfold RR_BOOT_ARM_STEP; omega) (by unfold RR_BOOT_ARM_STEP; omega) (by omega)
+  have hTaken0 : mt0.clint.irq.taken (mt0.clint.lines (smps k0)) = none :=
+    rr_umode_taken_none_tlb hu0.mie hu0.soft hu0.msip hu0.offset hUlt0
+  have hStarts0 : mt0.clint.starts (smps k0) = true := by
+    unfold ClintState.starts; rw [hu0.running.1, hTaken0]; rfl
+  let eA0 : HwTlbEntry := { asid := satpAsid SATP_DOMA, vpn := vaVpn 0x2000#64, level := 0, pte := PTE_DOMA_CODE }
+  let m0_0 : Stage3TlbState :=
+    { base := { mt0.clint.irq.base with mcycle := mt0.clint.irq.base.mcycle + 1 }
+    , tlb := mt0.tlb, tlbHits := mt0.tlbHits }
+  have hTr0 : translateStage3Tlb cfg m0_0 mt0.clint.irq.base.pc 4 .exec =
+      (.ok DOMA_CODE_BASE, { m0_0 with base := { m0_0.base with mmuWalks := m0_0.base.mmuWalks + 1 }, tlb := [eA0] }) := by
+    rw [hPc0]
+    unfold translateStage3Tlb
+    have hP0 : (m0_0.base.privMode == PRIV_M || satpMode m0_0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt0.clint.irq.base.privMode == PRIV_M || satpMode mt0.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hu0.priv, hu0.satp]; decide
+    have hSv0 : (satpMode m0_0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt0.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hu0.satp]; decide
+    have hCan0 : (!isCanonicalSv39 0x2000#64) = false := by decide
+    have hWalk0 : sv39WalkStage3 m0_0.base 0x2000#64 .exec = .ok PTE_DOMA_CODE DOMA_CODE_BASE 0 := by
+      rw [sv39WalkStage3_eq_ref (d := .A) (st := m0_0.base) hu0.priv hu0.satp hu0.mstatus hu0.pmp hu0.pt (by decide) (by decide) (by decide)]
+      exact rrRefUser_walk_pmp_domA_code.1
+    have hPmp0 : pmpGate m0_0.base 0x2000#64 DOMA_CODE_BASE 4 .exec = .ok DOMA_CODE_BASE := by
+      rw [pmpGate_eq_ref (d := .A) (st := m0_0.base) hu0.priv hu0.satp hu0.pmp]; exact rrRefUser_walk_pmp_domA_code.2.1
+    rw [hP0, hSv0, hCan0]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hTlb0' : m0_0.tlb = [] := hTlb0
+    have hSatp0' : m0_0.base.satp = SATP_DOMA := hu0.satp
+    rw [hTlb0', List.find?_nil]; dsimp only; rw [hWalk0]; dsimp only; rw [hPmp0, hSatp0']
+  have hDec0 : decodeStage3 (encAddi 10#5 0#5 42#12) = .base (.addi 10#5 0#5 42#12) := by decide
+  have hCa0 : clintAccessTlb cfg mt0 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb cfg m0_0 mt0.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr0]; dsimp only
+    have hDr : (!inDramRange DOMA_CODE_BASE 4) = false := by decide
+    rw [hDr]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt0.clint.irq.base (decodeStage3 (readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE)) with | _ => _) = none
+    rw [hWord0, hDec0]; rfl
+  let mt1 := stepClintTlb cfg (smps k0) mt0
+  have hMt1Eq : mt1 =
+      { clint := { mt0.clint with irq := { mt0.clint.irq with base :=
+          { writeReg3 { m0_0.base with mmuWalks := m0_0.base.mmuWalks + 1 } 10#5
+              (readReg3 { m0_0.base with mmuWalks := m0_0.base.mmuWalks + 1 } 0#5 + BitVec.signExtend 64 42#12)
+            with pc := 0x2004#64 } } }
+      , tlb := [eA0], tlbHits := mt0.tlbHits } := by
+    change stepClintTlb cfg (smps k0) mt0 = _
+    unfold stepClintTlb; rw [hStarts0, hCa0]; simp only [↓reduceIte]
+    have hIrq0 : stepIrqTlb cfg (mt0.clint.lines (smps k0)) mt0 =
+        let next := stepStage3Tlb cfg mt0.toStage3Tlb
+        { clint := { mt0.clint with irq := { mt0.clint.irq with base := next.base } }
+        , tlb := next.tlb, tlbHits := next.tlbHits } := by
+      unfold stepIrqTlb; rw [hu0.running.1, hTaken0]; simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [rr_umode_irqAccessTlb_none cfg mt0.toStage3Tlb hu0.priv]
+    have hStep0 : stepStage3Tlb cfg mt0.toStage3Tlb =
+        { base := { writeReg3 { m0_0.base with mmuWalks := m0_0.base.mmuWalks + 1 } 10#5
+            (readReg3 { m0_0.base with mmuWalks := m0_0.base.mmuWalks + 1 } 0#5 + BitVec.signExtend 64 42#12)
+          with pc := 0x2004#64 }, tlb := [eA0], tlbHits := mt0.tlbHits } := by
+      unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+      have hStop0 : mt0.clint.irq.base.stopped = false := by
+        unfold Stage3State.stopped; exact hu0.running.1
+      rw [hStop0]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (let (fRes, mFetch) := translateStage3Tlb cfg m0_0 mt0.clint.irq.base.pc 4 .exec; _) = _
+      rw [hTr0]; dsimp only
+      have hDr : (!inDramRange DOMA_CODE_BASE 4) = false := by decide
+      rw [hDr]; simp only [Bool.false_eq_true, ↓reduceIte]
+      change (let word := readU32 mt0.clint.irq.base.mem DOMA_CODE_BASE; _) = _
+      rw [hWord0, hDec0]; dsimp only [s3ExecBody]
+      have hNext0 : mt0.clint.irq.base.pc + 4#64 = 0x2004#64 := by rw [hPc0]; decide
+      rw [hNext0]
+    rw [hIrq0, hStep0]
+  -- Step `k0 + 1`: `pc = 0x2004#64` hits `eA0` in `mt1.tlb = [eA0]` for EVERY `cfg : TlbConfig`!
+  obtain ⟨hWpriv, hWms, _, hWsatp, hWcfg, hWa0, hWa1, hWa2, hWa3, hWa4, hWa5, hWa6, hWa7, hWhalt, hWmem⟩ :=
+    writeReg3_fields { m0_0.base with mmuWalks := m0_0.base.mmuWalks + 1 } 10#5
+      (readReg3 { m0_0.base with mmuWalks := m0_0.base.mmuWalks + 1 } 0#5 + BitVec.signExtend 64 42#12)
+  have hPriv1 : mt1.clint.irq.base.privMode = PRIV_U := by rw [hMt1Eq]; exact hWpriv.trans hu0.priv
+  have hSatp1 : mt1.clint.irq.base.satp = SATP_DOMA := by rw [hMt1Eq]; exact hWsatp.trans hu0.satp
+  have hMs1 : mt1.clint.irq.base.mstatus = 0x0000000A00000080#64 := by rw [hMt1Eq]; exact hWms.trans hu0.mstatus
+  have hHalt1 : mt1.clint.irq.base.halted = false := by rw [hMt1Eq]; exact hWhalt.trans hu0.running.1
+  have hTrap1 : mt1.clint.irq.base.trapped = false := by
+    rw [hMt1Eq]; dsimp only; unfold writeReg3; simp only [show (10#5 == 0#5) = false by decide, Bool.false_eq_true, ↓reduceIte]
+    exact hu0.running.2
+  have hMem1 : mt1.clint.irq.base.mem = mt0.clint.irq.base.mem := by rw [hMt1Eq]; exact hWmem
+  have hPmp1 : stage3PmpActive mt1.clint.irq.base := by
+    rw [hMt1Eq]
+    exact ⟨hWcfg.trans hu0.pmp.1, hWa0.trans hu0.pmp.2.1, hWa1.trans hu0.pmp.2.2.1,
+      hWa2.trans hu0.pmp.2.2.2.1, hWa3.trans hu0.pmp.2.2.2.2.1, hWa4.trans hu0.pmp.2.2.2.2.2.1,
+      hWa5.trans hu0.pmp.2.2.2.2.2.2.1, hWa6.trans hu0.pmp.2.2.2.2.2.2.2.1, hWa7.trans hu0.pmp.2.2.2.2.2.2.2.2⟩
+  have hPc1 : mt1.clint.irq.base.pc = 0x2004#64 := by rw [hMt1Eq]
+  have hTlb1 : mt1.tlb = [eA0] := by rw [hMt1Eq]
+  have hTaken1 : mt1.clint.irq.taken (mt1.clint.lines (smps (k0 + 1))) = none :=
+    rr_umode_taken_none_tlb (by rw [hMt1Eq]; exact hu0.mie) (by rw [hMt1Eq]; exact hu0.soft)
+      (by rw [hMt1Eq]; exact hu0.msip) (by rw [hMt1Eq]; exact hu0.offset) (by rw [hMt1Eq]; exact hUlt1)
+  have hStarts1 : mt1.clint.starts (smps (k0 + 1)) = true := by
+    unfold ClintState.starts; rw [hHalt1, hTaken1]; rfl
+  let m1_0 : Stage3TlbState :=
+    { base := { mt1.clint.irq.base with mcycle := mt1.clint.irq.base.mcycle + 1 }
+    , tlb := mt1.tlb, tlbHits := mt1.tlbHits }
+  have hMatch1 : hwTlbMatches cfg (satpAsid SATP_DOMA) 0x2004#64 eA0 = true := by
+    rcases cfg with ⟨atg⟩; cases atg <;> decide
+  have hTr1 : translateStage3Tlb cfg m1_0 mt1.clint.irq.base.pc 4 .exec =
+      (.ok (DOMA_CODE_BASE + 4#64), { m1_0 with tlbHits := m1_0.tlbHits + 1 }) := by
+    rw [hPc1]
+    unfold translateStage3Tlb
+    have hP1 : (m1_0.base.privMode == PRIV_M || satpMode m1_0.base.satp == SATP_MODE_BARE) = false := by
+      change (mt1.clint.irq.base.privMode == PRIV_M || satpMode mt1.clint.irq.base.satp == SATP_MODE_BARE) = false
+      rw [hPriv1, hSatp1]; decide
+    have hSv1 : (satpMode m1_0.base.satp != SATP_MODE_SV39) = false := by
+      change (satpMode mt1.clint.irq.base.satp != SATP_MODE_SV39) = false; rw [hSatp1]; decide
+    have hCan1 : (!isCanonicalSv39 0x2004#64) = false := by decide
+    have hAllow1 : (!pteAllowsHw m1_0.base.privMode m1_0.base.mstatus eA0.pte .exec) = false := by
+      change (!pteAllowsHw mt1.clint.irq.base.privMode mt1.clint.irq.base.mstatus PTE_DOMA_CODE .exec) = false
+      rw [hPriv1, hMs1]; decide
+    have hPa1 : leafPaOfLevel eA0.pte 0x2004#64 eA0.level = DOMA_CODE_BASE + 4#64 := by decide
+    have hPmp1Ok : pmpGate m1_0.base 0x2004#64 (DOMA_CODE_BASE + 4#64) 4 .exec = .ok (DOMA_CODE_BASE + 4#64) := by
+      rw [pmpGate_eq_ref (d := .A) (st := m1_0.base) hPriv1 hSatp1 hPmp1]; exact rrRefUser_walk_pmp_domA_code.2.2
+    rw [hP1, hSv1, hCan1]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hTlb1' : m1_0.tlb = [eA0] := hTlb1
+    have hSatp1' : m1_0.base.satp = SATP_DOMA := hSatp1
+    rw [hTlb1', hSatp1']; dsimp only [List.find?]; rw [hMatch1]; dsimp only
+    rw [hAllow1]; simp only [Bool.false_eq_true, ↓reduceIte, hPa1, hPmp1Ok]
+  have hDec1 : decodeStage3 (encAddi 17#5 0#5 3#12) = .base (.addi 17#5 0#5 3#12) := by decide
+  have hCa1 : clintAccessTlb cfg mt1 = none := by
+    unfold clintAccessTlb; dsimp only
+    change (let (fRes, mFetch) := translateStage3Tlb cfg m1_0 mt1.clint.irq.base.pc 4 .exec; _) = none
+    rw [hTr1]; dsimp only
+    have hDr : (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false := by decide
+    rw [hDr]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (match dataAccessOf mt1.clint.irq.base (decodeStage3 (readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64))) with | _ => _) = none
+    rw [hMem1, hWord1, hDec1]; rfl
+  have hHit2 : (stepClintTlb cfg (smps (k0 + 1)) mt1).tlbHits > 0 := by
+    unfold stepClintTlb; rw [hStarts1, hCa1]; simp only [↓reduceIte]
+    unfold stepIrqTlb; rw [hHalt1, hTaken1]; simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [rr_umode_irqAccessTlb_none cfg mt1.toStage3Tlb hPriv1]
+    dsimp only; unfold stepStage3Tlb ClintTlbState.toStage3Tlb
+    have hStop1 : mt1.clint.irq.base.stopped = false := by unfold Stage3State.stopped; exact hHalt1
+    change (let next : Stage3TlbState := if mt1.clint.irq.base.stopped then _ else _; next.tlbHits) > 0
+    rw [hStop1]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let next : Stage3TlbState := let (fRes, mFetch) := translateStage3Tlb cfg m1_0 mt1.clint.irq.base.pc 4 .exec; _; next.tlbHits) > 0
+    rw [hTr1]; dsimp only
+    have hDr : (!inDramRange (DOMA_CODE_BASE + 4#64) 4) = false := by decide
+    rw [hDr]; simp only [Bool.false_eq_true, ↓reduceIte]
+    change (let next : Stage3TlbState := let word := readU32 mt1.clint.irq.base.mem (DOMA_CODE_BASE + 4#64); _; next.tlbHits) > 0
+    rw [hMem1, hWord1, hDec1]; dsimp only; omega
+  have hAt2 : afterClintTlb cfg (k0 + 2) mem r0 smps initTlb = stepClintTlb cfg (smps (k0 + 1)) mt1 := by
+    rw [afterClintTlb_add]; rfl
+  rw [show k = (k0 + 2) + (k - (k0 + 2)) by omega, afterClintTlb_add, hAt2]
+  exact Nat.lt_of_lt_of_le hHit2 (runClintTlb_tlbHits_mono cfg _ _ _)
+
+private theorem rr_running_ge_boot_tlb {d : Dom} {mem : BitVec 64 → BitVec 8} (hRom : RRRomLoaded mem)
+    (r0 : BitVec 5 → BitVec 64) (smps : Nat → Sample) {k : Nat}
+    (hRun : RRRunning d (afterClint k mem r0 smps)) : RR_BOOT_STEPS ≤ k := by
+  apply Classical.byContradiction; intro hLt
+  have hM := ((rr_boot_userA mem hRom r0 smps).2.2.2.2.2.2.2.2.2.1 k (by omega)).1
+  exact absurd (hM.symm.trans hRun.1) (by decide)
+
+private theorem rr_byte_of_readU64_eq {m1 m2 : BitVec 64 → BitVec 8} {x : BitVec 64}
+    (hEq : readU64 m1 x = readU64 m2 x) :
+    ∀ j, j < 8 → m1 (x + BitVec.ofNat 64 j) = m2 (x + BitVec.ofNat 64 j) := by
+  have hSplit : ∀ {w : Nat} {u1 u2 : BitVec w} {b1 b2 : BitVec 8}, u1 ++ b1 = u2 ++ b2 → u1 = u2 ∧ b1 = b2 := by
+    intro w u1 u2 b1 b2 hApp
+    constructor
+    · apply BitVec.eq_of_getLsbD_eq; intro idx hidx
+      have h1 := congrArg (fun z => z.getLsbD (idx + 8)) hApp
+      simpa [BitVec.getLsbD_append, show ¬(idx + 8 < 8) by omega, show idx + 8 - 8 = idx by omega] using h1
+    · apply BitVec.eq_of_getLsbD_eq; intro idx hidx
+      have h1 := congrArg (fun z => z.getLsbD idx) hApp
+      simpa [BitVec.getLsbD_append, hidx] using h1
+  unfold readU64 at hEq
+  obtain ⟨hEq, h0⟩ := hSplit hEq
+  obtain ⟨hEq, h1⟩ := hSplit hEq
+  obtain ⟨hEq, h2⟩ := hSplit hEq
+  obtain ⟨hEq, h3⟩ := hSplit hEq
+  obtain ⟨hEq, h4⟩ := hSplit hEq
+  obtain ⟨hEq, h5⟩ := hSplit hEq
+  obtain ⟨h7, h6⟩ := hSplit hEq
+  intro j hj
+  match j, hj with
+  | 0, _ => simpa [BitVec.add_zero] using h0
+  | 1, _ => exact h1
+  | 2, _ => exact h2
+  | 3, _ => exact h3
+  | 4, _ => exact h4
+  | 5, _ => exact h5
+  | 6, _ => exact h6
+  | 7, _ => exact h7
+  | _ + 8, h => omega
+
+private theorem rr_msg_mailbox_bytes_eq {m1 m2 : BitVec 64 → BitVec 8}
+    (h1 : readU64 m1 STAGE3_IPC_MSG_ADDR = 42#64 ∧ readU64 m1 STAGE3_IPC_TAG_ADDR = tagOf 42#64)
+    (h2 : readU64 m2 STAGE3_IPC_MSG_ADDR = 42#64 ∧ readU64 m2 STAGE3_IPC_TAG_ADDR = tagOf 42#64) :
+    ∀ a, inMailbox a = true → m1 a = m2 a := by
+  intro a ha
+  have hMbA : 0x80001040 ≤ a.toNat ∧ a.toNat ≤ 0x8000104F := by
+    unfold inMailbox at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, BitVec.le_def, BitVec.toNat_ofNat] at ha
+    exact ha
+  by_cases hLo : a.toNat < 0x80001048
+  · obtain ⟨j, hjEq⟩ : ∃ j, j = a.toNat - 0x80001040 := ⟨_, rfl⟩
+    have he : a = STAGE3_IPC_MSG_ADDR + BitVec.ofNat 64 j := by
+      apply BitVec.eq_of_toNat_eq; unfold STAGE3_IPC_MSG_ADDR; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    rw [he]; exact rr_byte_of_readU64_eq (h1.1.trans h2.1.symm) j (by omega)
+  · obtain ⟨j, hjEq⟩ : ∃ j, j = a.toNat - 0x80001048 := ⟨_, rfl⟩
+    have he : a = STAGE3_IPC_TAG_ADDR + BitVec.ofNat 64 j := by
+      apply BitVec.eq_of_toNat_eq; unfold STAGE3_IPC_TAG_ADDR; simp only [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
+    rw [he]; exact rr_byte_of_readU64_eq (h1.2.trans h2.2.symm) j (by omega)
+
 /-- **Concrete Multi-Switch Authenticated-IPC Pair Witness with Live TLB Hits
     (`roundRobinTlb_multi_switch_ipc_pair_witness`):**
     for ANY initial GPRs `r0, r0'`, ANY `ValidSchedule`s `smps1, smps2`, and ANY TLB configs
@@ -4161,7 +4522,223 @@ theorem roundRobinTlb_multi_switch_ipc_pair_witness (cfg1 cfg2 : TlbConfig)
       RRDomViewEqTlb .B
         (afterClintTlb cfg1 (s1 M) mem1 r0 smps1 [])
         (afterClintTlb cfg2 (s2 M) mem2 r0' smps2 rrWarmResetStaleTlb)) := by
-  sorry
+  have hOvEq : ∀ (bg1 bg2 : BitVec 64 → BitVec 8) (a : BitVec 64),
+      bg1 a = bg2 a →
+      rrOverlayPrograms rrMsgDomA rrMsgDomB bg1 a = rrOverlayPrograms rrMsgDomA rrMsgDomB bg2 a := by
+    intro bg1 bg2 a hEq
+    unfold rrOverlayPrograms
+    cases loadWordListByte MROM_BASE bootStage3RoundRobinRom a with
+    | some _ => rfl
+    | none =>
+      cases loadWordListByte DOMA_CODE_BASE rrMsgDomA a with
+      | some _ => rfl
+      | none =>
+        cases loadWordListByte DOMB_CODE_BASE rrMsgDomB a with
+        | some _ => rfl
+        | none => exact hEq
+  have hOvKeep : ∀ (bg : BitVec 64 → BitVec 8) (a : BitVec 64),
+      a = 0x80003000#64 ∨ a = 0x80005000#64 →
+      rrOverlayPrograms rrMsgDomA rrMsgDomB bg a = bg a := by
+    intro bg a ha
+    have h1 : loadWordListByte MROM_BASE bootStage3RoundRobinRom a = none := by rcases ha with rfl | rfl <;> decide +kernel
+    have h2 : loadWordListByte DOMA_CODE_BASE rrMsgDomA a = none := by rcases ha with rfl | rfl <;> decide +kernel
+    have h3 : loadWordListByte DOMB_CODE_BASE rrMsgDomB a = none := by rcases ha with rfl | rfl <;> decide +kernel
+    unfold rrOverlayPrograms; rw [h1, h2, h3]
+  have hWords : ∀ (bg : BitVec 64 → BitVec 8),
+      let mem := rrOverlayPrograms rrMsgDomA rrMsgDomB bg
+      readU32 mem (DOMA_CODE_BASE + 0#64) = encAddi 10#5 0#5 42#12 ∧
+      readU32 mem (DOMA_CODE_BASE + 4#64) = encAddi 17#5 0#5 3#12 ∧
+      readU32 mem (DOMA_CODE_BASE + 8#64) = encEcall ∧
+      readU32 mem (DOMA_CODE_BASE + 12#64) = RR_JAL0_WORD ∧
+      readU32 mem (DOMB_CODE_BASE + 0#64) = encAddi 10#5 0#5 0#12 ∧
+      readU32 mem (DOMB_CODE_BASE + 4#64) = encAddi 17#5 0#5 4#12 ∧
+      readU32 mem (DOMB_CODE_BASE + 8#64) = encEcall ∧
+      readU32 mem (DOMB_CODE_BASE + 12#64) = RR_JAL0_WORD := fun bg =>
+    ⟨rrOverlayPrograms_domA_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 0) (by decide) (by decide),
+     rrOverlayPrograms_domA_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 1) (by decide) (by decide),
+     rrOverlayPrograms_domA_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 2) (by decide) (by decide),
+     rrOverlayPrograms_domA_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 3) (by decide) (by decide),
+     rrOverlayPrograms_domB_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 0) (by decide) (by decide) (by decide),
+     rrOverlayPrograms_domB_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 1) (by decide) (by decide) (by decide),
+     rrOverlayPrograms_domB_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 2) (by decide) (by decide) (by decide),
+     rrOverlayPrograms_domB_word (a := rrMsgDomA) (b := rrMsgDomB) (bg := bg) (i := 3) (by decide) (by decide) (by decide)⟩
+  constructor
+  · let bg1 : BitVec 64 → BitVec 8 := fun a => if a == 0x80005000#64 then 0x11#8 else 0#8
+    let bg2 : BitVec 64 → BitVec 8 := fun a => if a == 0x80005000#64 then 0x22#8 else 0#8
+    let mem1 := rrOverlayPrograms rrMsgDomA rrMsgDomB bg1
+    let mem2 := rrOverlayPrograms rrMsgDomA rrMsgDomB bg2
+    have hR1 : RRRomLoaded mem1 := rrOverlayPrograms_romLoaded rrMsgDomA rrMsgDomB bg1
+    have hR2 : RRRomLoaded mem2 := rrOverlayPrograms_romLoaded rrMsgDomA rrMsgDomB bg2
+    have hAgreeA : ∀ a, Dom.A.own a = true → mem1 a = mem2 a := by
+      intro a ha; apply hOvEq
+      have hNe : a ≠ 0x80005000#64 := fun e => by
+        subst e; unfold Dom.own Dom.code Dom.data at ha; exact absurd ha (by decide)
+      simp [bg1, bg2, hNe]
+    have hDiffB : mem1 0x80005000#64 ≠ mem2 0x80005000#64 := by
+      change rrOverlayPrograms rrMsgDomA rrMsgDomB bg1 0x80005000#64 ≠ rrOverlayPrograms rrMsgDomA rrMsgDomB bg2 0x80005000#64
+      rw [hOvKeep bg1 _ (.inr rfl), hOvKeep bg2 _ (.inr rfl)]; decide
+    have w1 := hWords bg1; have w2 := hWords bg2
+    have hA0_1 : readU32 mem1 DOMA_CODE_BASE = encAddi 10#5 0#5 42#12 := by simpa [BitVec.add_zero] using w1.1
+    have hA0_2 : readU32 mem2 DOMA_CODE_BASE = encAddi 10#5 0#5 42#12 := by simpa [BitVec.add_zero] using w2.1
+    obtain ⟨NA1, sA1, _, _, jB1, _, hNA1, hIA1, hS01, hLt1a, hLt1b, _, hLe1, hRunB1, _, _, _, _, _, _, _, hPost1, _⟩ :=
+      rr_msg_multi_switch_execs hR1 w1.1 w1.2.1 w1.2.2.1 w1.2.2.2.1 w1.2.2.2.2.1 w1.2.2.2.2.2.1 w1.2.2.2.2.2.2.1 w1.2.2.2.2.2.2.2 r0 hS1
+    obtain ⟨NA2, sA2, _, _, jB2, _, hNA2, hIA2, hS02, hLt2a, hLt2b, _, hLe2, hRunB2, _, _, _, _, _, _, _, hPost2, _⟩ :=
+      rr_msg_multi_switch_execs hR2 w2.1 w2.2.1 w2.2.2.1 w2.2.2.2.1 w2.2.2.2.2.1 w2.2.2.2.2.2.1 w2.2.2.2.2.2.2.1 w2.2.2.2.2.2.2.2 r0' hS2
+    have hNA1Le : NA1 ≤ 27000 := Nat.le_trans (hIA1.le_self NA1 (Nat.le_refl _)) hLe1
+    have hNA2Le : NA2 ≤ 27000 := Nat.le_trans (hIA2.le_self NA2 (Nat.le_refl _)) hLe2
+    by_cases hCmp : NA1 ≤ NA2
+    · obtain ⟨sA1', hIA1', _⟩ :=
+        A_gets_equally_far hR2 hR1 (fun a ha => (hAgreeA a ha).symm) r0' r0 hS1 sA2 NA2 hIA2 (by unfold RR_BOOT_STEPS; omega)
+      have hs0Eq : sA1' 0 = sA1 0 := (hIA1'.take hCmp).unique hIA1 0 (Nat.zero_le _)
+      have hsNA1Eq : sA1' NA1 = sA1 NA1 := (hIA1'.take hCmp).unique hIA1 NA1 (Nat.le_refl _)
+      have hMono : sA1 NA1 ≤ sA1' NA2 := by
+        rw [← hsNA1Eq]
+        rcases Nat.lt_or_eq_of_le hCmp with hlt | rfl
+        · exact Nat.le_of_lt (hIA1'.strictMono hlt (Nat.le_refl _))
+        · exact Nat.le_refl _
+      have hP1 := hPost1 (sA1' NA2) .A hMono (hIA1'.exec NA2 (Nat.le_refl _)).1
+      have hP2 := hPost2 (sA2 NA2) .A (Nat.le_refl _) (hIA2.exec NA2 (Nat.le_refl _)).1
+      have hEq1 := (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] (sA1' NA2)).1
+      have hEq2 := (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb (sA2 NA2)).1
+      have hIT1 := (instructionsTlb_iff cfg1 .A hR1 r0 smps1 [] sA1' NA2).mpr hIA1'
+      have hIT2 := (instructionsTlb_iff cfg2 .A hR2 r0' smps2 rrWarmResetStaleTlb sA2 NA2).mpr hIA2
+      exact ⟨mem1, mem2, sA1', sA2, NA2, jB1, jB2, hR1, hR2, hDiffB, hNA2, hIT1, hIT2,
+        by omega, by omega,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] jB1).1).mpr hRunB1,
+        hLt2a, hLt2b,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb jB2).1).mpr hRunB2,
+        rr_domA_two_fetches_tlbHit cfg1 hR1 hA0_1 w1.2.1 r0 hS1 [] (sA1' NA2) (by omega),
+        rr_domA_two_fetches_tlbHit cfg2 hR2 hA0_2 w2.2.1 r0' hS2 rrWarmResetStaleTlb (sA2 NA2) (by omega),
+        (clintArchEq_uartTx hEq1).trans hP1.1,
+        (clintArchEq_uartTx hEq2).trans hP2.1,
+        by rw [clintArchEq_mem hEq1]; exact hP1.2.1,
+        by rw [clintArchEq_mem hEq2]; exact hP2.2.1,
+        roundRobinTlb_A_learns_nothing_no_timer cfg1 cfg2 hR1 hR2 hAgreeA r0 r0' smps1 smps2 [] rrWarmResetStaleTlb sA1' sA2 NA2 hIT1 hIT2⟩
+    · have hCmp' : NA2 ≤ NA1 := by omega
+      obtain ⟨sA2', hIA2', _⟩ :=
+        A_gets_equally_far hR1 hR2 hAgreeA r0 r0' hS2 sA1 NA1 hIA1 (by unfold RR_BOOT_STEPS; omega)
+      have hs0Eq : sA2' 0 = sA2 0 := (hIA2'.take hCmp').unique hIA2 0 (Nat.zero_le _)
+      have hsNA2Eq : sA2' NA2 = sA2 NA2 := (hIA2'.take hCmp').unique hIA2 NA2 (Nat.le_refl _)
+      have hMono : sA2 NA2 ≤ sA2' NA1 := by
+        rw [← hsNA2Eq]
+        rcases Nat.lt_or_eq_of_le hCmp' with hlt | rfl
+        · exact Nat.le_of_lt (hIA2'.strictMono hlt (Nat.le_refl _))
+        · exact Nat.le_refl _
+      have hP1 := hPost1 (sA1 NA1) .A (Nat.le_refl _) (hIA1.exec NA1 (Nat.le_refl _)).1
+      have hP2 := hPost2 (sA2' NA1) .A hMono (hIA2'.exec NA1 (Nat.le_refl _)).1
+      have hEq1 := (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] (sA1 NA1)).1
+      have hEq2 := (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb (sA2' NA1)).1
+      have hIT1 := (instructionsTlb_iff cfg1 .A hR1 r0 smps1 [] sA1 NA1).mpr hIA1
+      have hIT2 := (instructionsTlb_iff cfg2 .A hR2 r0' smps2 rrWarmResetStaleTlb sA2' NA1).mpr hIA2'
+      exact ⟨mem1, mem2, sA1, sA2', NA1, jB1, jB2, hR1, hR2, hDiffB, hNA1, hIT1, hIT2,
+        hLt1a, hLt1b,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] jB1).1).mpr hRunB1,
+        by omega, by omega,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb jB2).1).mpr hRunB2,
+        rr_domA_two_fetches_tlbHit cfg1 hR1 hA0_1 w1.2.1 r0 hS1 [] (sA1 NA1) (by omega),
+        rr_domA_two_fetches_tlbHit cfg2 hR2 hA0_2 w2.2.1 r0' hS2 rrWarmResetStaleTlb (sA2' NA1) (by omega),
+        (clintArchEq_uartTx hEq1).trans hP1.1,
+        (clintArchEq_uartTx hEq2).trans hP2.1,
+        by rw [clintArchEq_mem hEq1]; exact hP1.2.1,
+        by rw [clintArchEq_mem hEq2]; exact hP2.2.1,
+        roundRobinTlb_A_learns_nothing_no_timer cfg1 cfg2 hR1 hR2 hAgreeA r0 r0' smps1 smps2 [] rrWarmResetStaleTlb sA1 sA2' NA1 hIT1 hIT2⟩
+  · let bg1 : BitVec 64 → BitVec 8 := fun a => if a == 0x80003000#64 then 0x33#8 else 0#8
+    let bg2 : BitVec 64 → BitVec 8 := fun a => if a == 0x80003000#64 then 0x44#8 else 0#8
+    let mem1 := rrOverlayPrograms rrMsgDomA rrMsgDomB bg1
+    let mem2 := rrOverlayPrograms rrMsgDomA rrMsgDomB bg2
+    have hR1 : RRRomLoaded mem1 := rrOverlayPrograms_romLoaded rrMsgDomA rrMsgDomB bg1
+    have hR2 : RRRomLoaded mem2 := rrOverlayPrograms_romLoaded rrMsgDomA rrMsgDomB bg2
+    have hAgreeB : ∀ a, Dom.B.own a = true → mem1 a = mem2 a := by
+      intro a ha; apply hOvEq
+      have hNe : a ≠ 0x80003000#64 := fun e => by
+        subst e; unfold Dom.own Dom.code Dom.data at ha; exact absurd ha (by decide)
+      simp [bg1, bg2, hNe]
+    have hDiffA : mem1 0x80003000#64 ≠ mem2 0x80003000#64 := by
+      change rrOverlayPrograms rrMsgDomA rrMsgDomB bg1 0x80003000#64 ≠ rrOverlayPrograms rrMsgDomA rrMsgDomB bg2 0x80003000#64
+      rw [hOvKeep bg1 _ (.inl rfl), hOvKeep bg2 _ (.inl rfl)]; decide
+    have w1 := hWords bg1; have w2 := hWords bg2
+    have hA0_1 : readU32 mem1 DOMA_CODE_BASE = encAddi 10#5 0#5 42#12 := by simpa [BitVec.add_zero] using w1.1
+    have hA0_2 : readU32 mem2 DOMA_CODE_BASE = encAddi 10#5 0#5 42#12 := by simpa [BitVec.add_zero] using w2.1
+    obtain ⟨NA1, sA1, NB1, sB1, jB1, jA1, _, _, _, _, _, hEqA1, _, _, hNB1, hIB1, hLeB1, hLtBA1, hLtB1, hLeBEnd1, hRunA1, hPost1, hAllB1⟩ :=
+      rr_msg_multi_switch_execs hR1 w1.1 w1.2.1 w1.2.2.1 w1.2.2.2.1 w1.2.2.2.2.1 w1.2.2.2.2.2.1 w1.2.2.2.2.2.2.1 w1.2.2.2.2.2.2.2 r0 hS1
+    obtain ⟨NA2, sA2, NB2, sB2, jB2, jA2, _, _, _, _, _, hEqA2, _, _, hNB2, hIB2, hLeB2, hLtBA2, hLtB2, hLeBEnd2, hRunA2, hPost2, hAllB2⟩ :=
+      rr_msg_multi_switch_execs hR2 w2.1 w2.2.1 w2.2.2.1 w2.2.2.2.1 w2.2.2.2.2.1 w2.2.2.2.2.2.1 w2.2.2.2.2.2.2.1 w2.2.2.2.2.2.2.2 r0' hS2
+    have hNB1Le : NB1 ≤ 36000 := Nat.le_trans (hIB1.le_self NB1 (Nat.le_refl _)) hLeBEnd1
+    have hNB2Le : NB2 ≤ 36000 := Nat.le_trans (hIB2.le_self NB2 (Nat.le_refl _)) hLeBEnd2
+    have hGeB1 : RR_BOOT_STEPS ≤ sB1 0 := rr_running_ge_boot_tlb hR1 r0 smps1 (hIB1.exec 0 (Nat.zero_le _)).1
+    have hGeB2 : RR_BOOT_STEPS ≤ sB2 0 := rr_running_ge_boot_tlb hR2 r0' smps2 (hIB2.exec 0 (Nat.zero_le _)).1
+    have hMbPair : ∀ k1 k2, RRRunning .B (afterClint k1 mem1 r0 smps1) → RRRunning .B (afterClint k2 mem2 r0' smps2) →
+        ∀ a, inMailbox a = true →
+          (afterClint k1 mem1 r0 smps1).irq.base.mem a = (afterClint k2 mem2 r0' smps2).irq.base.mem a :=
+      fun k1 k2 h1 h2 => rr_msg_mailbox_bytes_eq
+        (hAllB1 k1 (rr_running_ge_boot_tlb hR1 r0 smps1 h1) h1)
+        (hAllB2 k2 (rr_running_ge_boot_tlb hR2 r0' smps2 h2) h2)
+    by_cases hCmp : NB1 ≤ NB2
+    · obtain ⟨sB1', hIB1', _⟩ :=
+        B_gets_equally_far hR2 hR1 (fun a ha => (hAgreeB a ha).symm) r0' r0 hS1 sB2 NB2 hIB2 (by omega)
+          (fun i s1' hi hI1' a ha => (hMbPair (s1' i) (sB2 i) (hI1'.exec i (Nat.le_refl _)).1 (hIB2.exec i (by omega)).1 a ha).symm)
+      have hs0Eq : sB1' 0 = sB1 0 := (hIB1'.take hCmp).unique hIB1 0 (Nat.zero_le _)
+      have hsNB1Eq : sB1' NB1 = sB1 NB1 := (hIB1'.take hCmp).unique hIB1 NB1 (Nat.le_refl _)
+      have hMono : sB1 NB1 ≤ sB1' NB2 := by
+        rw [← hsNB1Eq]
+        rcases Nat.lt_or_eq_of_le hCmp with hlt | rfl
+        · exact Nat.le_of_lt (hIB1'.strictMono hlt (Nat.le_refl _))
+        · exact Nat.le_refl _
+      have hP1 := hPost1 (sB1' NB2) .B (by omega) (hIB1'.exec NB2 (Nat.le_refl _)).1
+      have hP2 := hPost2 (sB2 NB2) .B (by omega) (hIB2.exec NB2 (Nat.le_refl _)).1
+      have hEq1 := (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] (sB1' NB2)).1
+      have hEq2 := (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb (sB2 NB2)).1
+      have hIT1 := (instructionsTlb_iff cfg1 .B hR1 r0 smps1 [] sB1' NB2).mpr hIB1'
+      have hIT2 := (instructionsTlb_iff cfg2 .B hR2 r0' smps2 rrWarmResetStaleTlb sB2 NB2).mpr hIB2
+      exact ⟨mem1, mem2, sB1', sB2, NB2, jA1, jA2, hR1, hR2, hDiffA, hNB2, hIT1, hIT2,
+        by omega, by omega,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] jA1).1).mpr hRunA1,
+        by omega, hLtB2,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb jA2).1).mpr hRunA2,
+        rr_domA_two_fetches_tlbHit cfg1 hR1 hA0_1 w1.2.1 r0 hS1 [] (sB1' NB2) (by omega),
+        rr_domA_two_fetches_tlbHit cfg2 hR2 hA0_2 w2.2.1 r0' hS2 rrWarmResetStaleTlb (sB2 NB2) (by omega),
+        by rw [clintArchEq_regs hEq1]; exact hP1.2.2.2 rfl,
+        by rw [clintArchEq_regs hEq2]; exact hP2.2.2.2 rfl,
+        (clintArchEq_uartTx hEq1).trans hP1.1,
+        (clintArchEq_uartTx hEq2).trans hP2.1,
+        roundRobinTlb_B_learns_only_the_mailbox_no_timer cfg1 cfg2 hR1 hR2 hAgreeB r0 r0' smps1 smps2 [] rrWarmResetStaleTlb sB1' sB2 NB2 hIT1 hIT2
+          (fun i hi a ha => by
+            rw [clintArchEq_mem (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] (sB1' i)).1,
+                clintArchEq_mem (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb (sB2 i)).1]
+            exact hMbPair (sB1' i) (sB2 i) (hIB1'.exec i hi).1 (hIB2.exec i hi).1 a ha)⟩
+    · have hCmp' : NB2 ≤ NB1 := by omega
+      obtain ⟨sB2', hIB2', _⟩ :=
+        B_gets_equally_far hR1 hR2 hAgreeB r0 r0' hS2 sB1 NB1 hIB1 (by omega)
+          (fun i s2' hi hI2' a ha => hMbPair (sB1 i) (s2' i) (hIB1.exec i (by omega)).1 (hI2'.exec i (Nat.le_refl _)).1 a ha)
+      have hs0Eq : sB2' 0 = sB2 0 := (hIB2'.take hCmp').unique hIB2 0 (Nat.zero_le _)
+      have hsNB2Eq : sB2' NB2 = sB2 NB2 := (hIB2'.take hCmp').unique hIB2 NB2 (Nat.le_refl _)
+      have hMono : sB2 NB2 ≤ sB2' NB1 := by
+        rw [← hsNB2Eq]
+        rcases Nat.lt_or_eq_of_le hCmp' with hlt | rfl
+        · exact Nat.le_of_lt (hIB2'.strictMono hlt (Nat.le_refl _))
+        · exact Nat.le_refl _
+      have hP1 := hPost1 (sB1 NB1) .B (by omega) (hIB1.exec NB1 (Nat.le_refl _)).1
+      have hP2 := hPost2 (sB2' NB1) .B (by omega) (hIB2'.exec NB1 (Nat.le_refl _)).1
+      have hEq1 := (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] (sB1 NB1)).1
+      have hEq2 := (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb (sB2' NB1)).1
+      have hIT1 := (instructionsTlb_iff cfg1 .B hR1 r0 smps1 [] sB1 NB1).mpr hIB1
+      have hIT2 := (instructionsTlb_iff cfg2 .B hR2 r0' smps2 rrWarmResetStaleTlb sB2' NB1).mpr hIB2'
+      exact ⟨mem1, mem2, sB1, sB2', NB1, jA1, jA2, hR1, hR2, hDiffA, hNB1, hIT1, hIT2,
+        by omega, hLtB1,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] jA1).1).mpr hRunA1,
+        by omega, by omega,
+        (rrRunning_iff_of_clintArchEq (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb jA2).1).mpr hRunA2,
+        rr_domA_two_fetches_tlbHit cfg1 hR1 hA0_1 w1.2.1 r0 hS1 [] (sB1 NB1) (by omega),
+        rr_domA_two_fetches_tlbHit cfg2 hR2 hA0_2 w2.2.1 r0' hS2 rrWarmResetStaleTlb (sB2' NB1) (by omega),
+        by rw [clintArchEq_regs hEq1]; exact hP1.2.2.2 rfl,
+        by rw [clintArchEq_regs hEq2]; exact hP2.2.2.2 rfl,
+        (clintArchEq_uartTx hEq1).trans hP1.1,
+        (clintArchEq_uartTx hEq2).trans hP2.1,
+        roundRobinTlb_B_learns_only_the_mailbox_no_timer cfg1 cfg2 hR1 hR2 hAgreeB r0 r0' smps1 smps2 [] rrWarmResetStaleTlb sB1 sB2' NB1 hIT1 hIT2
+          (fun i hi a ha => by
+            rw [clintArchEq_mem (roundRobinTlb_refines_clint cfg1 mem1 hR1 r0 smps1 [] (sB1 i)).1,
+                clintArchEq_mem (roundRobinTlb_refines_clint cfg2 mem2 hR2 r0' smps2 rrWarmResetStaleTlb (sB2' i)).1]
+            exact hMbPair (sB1 i) (sB2' i) (hIB1.exec i hi).1 (hIB2'.exec i hi).1 a ha)⟩
 
 /-! ### Section 6: Sharpness / Negative Controls — Why Both `sfence.vma` Instructions Are Necessary -/
 
