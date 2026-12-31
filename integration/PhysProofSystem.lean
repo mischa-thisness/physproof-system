@@ -2,8 +2,10 @@ import PhysProofSystem.BootVerification
 import PhysProofSystem.Custom0Lowering
 import PhysProofSystem.CoreBoot
 import PhysProofSystem.CoreRoundRobinNoTimer
+import PhysProofSystem.CoreRoundRobinUart
 import PhysProofSystem.VerilogBridge
 import PhysProofSystem.VerilogRoundRobinNoTimer
+import PhysProofSystem.VerilogRoundRobinUart
 import PhysProofSystem.CartPoleStage3
 import PhysProofSystem.CartPoleCore64
 import PhysProofSystem.CartPoleClosedLoop
