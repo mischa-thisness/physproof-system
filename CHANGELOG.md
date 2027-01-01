@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (permanent archive, 31 December 2026)
+- **Author ORCID iD (`CITATION.cff`, `.zenodo.json`):** added ORCID iD `0009-0007-6862-8864` (`https://orcid.org/0009-0007-6862-8864`) for the permanent Zenodo archive metadata.
+
 ### Added (Memory isolation with an address cache, 31 December 2026)
 - **A machine with interrupts and an address cache (`isa/PhysProofISA/Stage3ClintTlb.lean`):** the model `Stage3Clint` with a TLB in front of the page tables. While the cache agrees with the page tables, each step does the same as without it, apart from the number of table walks. Code in machine mode doesn't use the cache at all, and memory protection guards the kernel's memory even if the cache is filled with false entries.
 - **Two kernels on it (`os/PhysProofOS/IsolationTlb.lean`, `os/PhysProofOS/RoundRobinTlb.lean`):** the isolation theorems of the shortened Stage-3 kernel and of the kernel that lets two programs take turns, for every content of the cache at the start and with or without ASIDs. Apart from the shared mailbox, neither program learns anything about the other one's memory. For the second kernel this needs no assumption about the timer. A pair of runs that differ in one private byte, with cache hits, shows that the assumptions can be met.
