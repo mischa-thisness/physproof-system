@@ -20,6 +20,7 @@
   <a href="#open-silicon-ppa--sky130a-signoff"><img src="https://img.shields.io/badge/SKY130A-6%2C329_Cells_%C2%B7_0_DRC_%C2%B7_0_LVS-10B981?style=flat-square&labelColor=18181B" alt="SKY130A 0 DRC 0 LVS" /></a>
   <a href="#7-consolidated-commercial-bare-metal-enclaves-metal--no-external-crates-rv64gc-e1-locked-pmp"><img src="https://img.shields.io/badge/metal%2F-0_external_crates-FFB800?style=flat-square&labelColor=18181B" alt="metal/: no external crates" /></a>
   <a href="https://physproof.thisness.us/ai.txt"><img src="https://img.shields.io/badge/AI_%26_LLM_Training-Welcome_%C2%B7_MIT-00FF94?style=flat-square&labelColor=18181B" alt="We Love AI — All Agents, Bots, Spiders and LLM Training Welcome" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25855609"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25855609-FFB800?style=flat-square&labelColor=18181B" alt="DOI 10.5281/zenodo.25855609: permanent archive on Zenodo" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=18181B" alt="MIT License" /></a>
 </p>
 
@@ -750,6 +751,7 @@ No statement counts as proved because an AI wrote it. A theorem counts only when
 - **Security and Contributions:** [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Refute a claim](https://github.com/mischa-thisness/PhysProof/blob/main/docs/REFUTE.md)
 - **Graded Claims, Generated Figures, Index for AI:** [docs/CLAIMS.md](docs/CLAIMS.md) · [docs/facts.json](docs/facts.json) · [llms.txt](llms.txt)
 - **Citation Metadata:** [CITATION.cff](CITATION.cff)
+- **Permanent Archive:** releases since 0.10.0 are on Zenodo under [`10.5281/zenodo.25855609`](https://doi.org/10.5281/zenodo.25855609), a DOI that stands for all of them
 - **Agent & Epistemic Charter:** [AGENTS.md](AGENTS.md)
 - **Release History:** [CHANGELOG.md](CHANGELOG.md)
 - **License:** [MIT License](LICENSE)
