@@ -21,6 +21,7 @@ defaultTargets = [
   "PhysProofSystem.CartPoleVerilog",
   "PhysProofSystem.CartPoleVerilogStack",
   "PhysProofSystem.ResolutionChecker64",
+  "PhysProofSystem.ResolutionCore64",
   "emit_soc"
 ]
 
@@ -58,7 +59,8 @@ roots = [
   "PhysProofSystem.CartPoleStack",
   "PhysProofSystem.CartPoleVerilog",
   "PhysProofSystem.CartPoleVerilogStack",
-  "PhysProofSystem.ResolutionChecker64"
+  "PhysProofSystem.ResolutionChecker64",
+  "PhysProofSystem.ResolutionCore64"
 ]
 
 [[lean_exe]]
