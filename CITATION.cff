@@ -135,7 +135,7 @@ references:
     license: CC0-1.0
     scope: "Upstream Layer-6 mathematical physics library importing isa/ (PhysProofISA) and silicon/ (PhysProofSoC) via versioned Lake require."
   - type: software
-    title: "PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB & Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards"
+    title: "PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB and Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards"
     authors:
       - name: Mischa
         website: "https://github.com/mischa-thisness"
