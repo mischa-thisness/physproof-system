@@ -11,6 +11,7 @@ contact:
     alias: mischa-thisness
     website: "https://github.com/mischa-thisness"
 repository-code: "https://github.com/mischa-thisness/physproof-system"
+doi: "10.5281/zenodo.25855609"
 repository-artifact: "https://github.com/mischa-thisness/physproof-system/releases"
 url: "https://physproof.thisness.us/#soc"
 license: MIT
@@ -129,6 +130,7 @@ references:
         website: "https://github.com/mischa-thisness"
         orcid: "https://orcid.org/0009-0007-6862-8864"
     repository-code: "https://github.com/mischa-thisness/PhysProof"
+    doi: "10.5281/zenodo.25855823"
     url: "https://physproof.thisness.us/"
     license: CC0-1.0
     scope: "Upstream Layer-6 mathematical physics library importing isa/ (PhysProofISA) and silicon/ (PhysProofSoC) via versioned Lake require."
@@ -139,6 +141,7 @@ references:
         website: "https://github.com/mischa-thisness"
         orcid: "https://orcid.org/0009-0007-6862-8864"
     repository-code: "https://github.com/mischa-thisness/physproof-forge"
+    doi: "10.5281/zenodo.25855667"
     url: "https://physproof.thisness.us/#engine"
     license: MIT
     scope: "Layer 6.5 off-kernel synthesis, primitive-audit guard provenance, and cross-ISA SystemSIM/ForgeSIM transfer."
@@ -149,6 +152,7 @@ references:
         website: "https://github.com/mischa-thisness"
         orcid: "https://orcid.org/0009-0007-6862-8864"
     repository-code: "https://github.com/mischa-thisness/physproof-live"
+    doi: "10.5281/zenodo.25628749"
     url: "https://physproof.thisness.us/"
     license: MIT
     scope: "Layers 5 and 7 live observatory hosting #os, #soc, soc.wasm, noetheron.wasm, and in-browser nanoda_lib proof verification."

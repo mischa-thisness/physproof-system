@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (permanent archive, 1 January 2027)
+- **DOI (`CITATION.cff`, `README.md`, `.zenodo.json`):** all four repositories are in the permanent archive on Zenodo. This one has the DOI [`10.5281/zenodo.25855609`](https://doi.org/10.5281/zenodo.25855609), which stands for all its archived versions. From the next release on, its entry there names the other three by their DOI.
+
 ## [0.10.0] - 2027-01-01
 
 The first version in the permanent archive on Zenodo. This section covers everything since 0.7.0, because the releases 0.8.0 (16 December 2026) and 0.9.0 (20 December 2026) have no sections of their own.
