@@ -14,6 +14,13 @@ Unified zero-Mathlib Lean 4 (`leanprover/lean4:v4.37.0`), `#![no_std]` Rust (`os
   3. **Broad all-module corpus sweeps (`run_scope="corpus_module_swarm"`, `target_module_count >= 50`)** may use **`Gemini Helium`** (`High`/`XHigh`), and nothing else may.
   - **`Argon`**, **`Flash`** (`flash`, `flash_lite`) and **`Hydrogen`** are banned in every scope (`0` exceptions).
 <!-- shared:model-policy:end -->
+<!-- shared:cloud-compute:start -->
+- **Cloud-Allowance-First Compute Directive (2027-01-01; Antigravity & Claude):** Always exhaust the full included/prepaid cloud compute allowance across the maintainer's private compute pools (`U1`, `U2`, `U3`) before using local workstation CPU or GPU compute for Lean builds, proof sweeps, GPU/ML/numerical campaigns, solvers, simulations, or other heavy compute:
+  1. **Colab first (`U1`/`U2`/`U3`):** Route CPU High-RAM, GPU (`T4`/`L4`/`G4`/`A100`/`H100`), and TPU workloads to the included Google Colab compute-unit allowance first, prioritizing soonest-expiring units (per the maintainer's private `bitflux` budget ledger).
+  2. **Prepaid GCP credits second:** When Colab capacity is unsuitable or full, use Spot GCE VMs covered strictly by existing prepaid/monthly GCP credits while keeping a safe zero-overdraft reserve.
+  3. **Local fallback only:** Fall back to local workstation compute only after available included cloud allowance is exhausted (or at its zero-overdraft reserve), all cloud slots are full/unavailable/halted (`HALTED`), or for trivial/inherently local tasks (git operations, small edits, quick local unit/hygiene checks, or local UI/browser checks).
+  - **Hard stop unchanged:** Never incur paid out-of-pocket spend, overdraft, extra unit purchases, or billable APIs beyond included credits without Mischa's explicit approval; verify VM teardown and zero leftover sessions after every run.
+<!-- shared:cloud-compute:end -->
 - **Standing Permission to Publish (Mischa, 27 December 2026; for Claude and Gemini, in `PhysProof`, `physproof-live`, `physproof-system` and `physproof-forge`):**
   - **Allowed without asking, once all other checks pass:** committing, pushing to `main`, merging pull requests, closing and reopening a pull request, deploying `physproof.thisness.us`, and setting the `tcb-override` label, with a comment that names the commit and the protected files. Tell Mischa afterwards what went live.
   - **Still ask Mischa first:** before setting the label if a check, a limit or a list of accepted warnings gets looser; before spending money; before anything that can't be undone; and before changing what PhysProof claims or aims for.
