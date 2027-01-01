@@ -15,8 +15,8 @@ repository-artifact: "https://github.com/mischa-thisness/physproof-system/releas
 url: "https://physproof.thisness.us/#soc"
 license: MIT
 license-url: "https://github.com/mischa-thisness/physproof-system/blob/main/LICENSE"
-version: "0.9.0"
-date-released: 2026-12-20
+version: "0.10.0"
+date-released: 2027-01-01
 identifiers:
   - type: url
     value: "https://github.com/mischa-thisness/physproof-system"
