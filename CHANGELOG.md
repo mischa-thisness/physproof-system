@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (the processor model checks a logic proof, 31 December 2026)
+- **A checker for resolution proofs (`integration/PhysProofSystem/ResolutionChecker64.lean`):** a small specification for formulas with up to 64 yes-or-no variables. If it accepts a list of steps, the formula has no solution.
+- **The checker as a program on the circuit (`integration/PhysProofSystem/ResolutionCore64.lean`):** 76 instructions, run on the processor model `Core64` from reset. If the model prints `R`, the formula in its memory has no solution, whatever the rest of the memory holds. Every run ends with `R` or `F` and then halts, and `R` comes exactly if the specification accepts. The program writes only to its work area.
+- **An example with a control:** the formula that says that the 18 directions of Cabello, Estebaranz and García-Alcaine (1996) have fixed yes-or-no answers is refuted in 135 steps. With a single bit changed in the last step the model prints `F`.
+- **Not covered:** whether every formula without a solution gets an `R`, formulas beyond the fixed sizes (64 variables, 512 clauses, 1,024 steps), clock speed, and hardware. `Core64` is a mathematical model of a circuit, and no chip has been made.
+
 ### Added (permanent archive, 1 January 2027)
 - **DOI (`CITATION.cff`, `README.md`, `.zenodo.json`):** all four repositories are in the permanent archive on Zenodo. This one has the DOI [`10.5281/zenodo.25855609`](https://doi.org/10.5281/zenodo.25855609), which stands for all its archived versions. From the next release on, its entry there names the other three by their DOI.
 

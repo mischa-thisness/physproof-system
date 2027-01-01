@@ -12,3 +12,5 @@ import PhysProofSystem.CartPoleClosedLoop
 import PhysProofSystem.CartPoleStack
 import PhysProofSystem.CartPoleVerilog
 import PhysProofSystem.CartPoleVerilogStack
+import PhysProofSystem.ResolutionChecker64
+import PhysProofSystem.ResolutionCore64

@@ -4,8 +4,8 @@ import Init
 # PhysProofSystem.ResolutionChecker64 — 64-Variable Bitmask Resolution Proof Checker (Specification & Soundness)
 
 Zero-Mathlib (`import Init` only) formal specification and soundness contract for a fixed-width,
-64-variable propositional resolution proof checker designed to compile directly onto the verified
-RV64IM processor `PhysProofSoC.Core64` in `CHIP-2b`.
+64-variable propositional resolution proof checker made to run on `PhysProofSoC.Core64`, a processor model
+that is proved to follow our RISC-V model (`PhysProofSystem.ResolutionCore64`).
 
 How this relates to existing modules (no duplication):
 - `PhysProofSoC.Lrat0` formalizes pure-`CIC_0` LRAT (RUP + `Add`/`Delete`) over unbounded
@@ -29,7 +29,7 @@ soundness unconditionally, even when `c1` or `c2` is tautological or `i = j`.
 What this module does NOT claim:
 - Completeness of resolution or any SAT solver; only universal soundness of `checkResolution64`.
 - Formulas with more than 64 boolean variables (`Fin 64`).
-- RV64IM machine code, `Stage3Isa` execution, or `Core64` RTL verification (deferred to `CHIP-2b`).
+- RV64IM machine code, `Stage3Isa` execution, or `Core64` RTL: those are in `PhysProofSystem.ResolutionCore64`.
 -/
 
 namespace PhysProofSystem.ResolutionChecker64

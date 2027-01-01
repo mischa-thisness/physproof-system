@@ -2,10 +2,10 @@ import PhysProofSoC.Core64Correct
 import PhysProofSystem.ResolutionChecker64
 
 /-!
-# PhysProofSystem.ResolutionCore64 — RV64I Resolution Proof Checker on the Verified `Core64` Processor
+# PhysProofSystem.ResolutionCore64 — RV64I Resolution Proof Checker on the `Core64` Processor Model
 
 Concrete 76-instruction RV64I (+ privileged `wfi`) machine-code resolution proof checker (`resolutionCheckerProg`)
-running directly from hardware reset on the proved RTL processor `PhysProofSoC.Core64.core`,
+running from reset on `PhysProofSoC.Core64.core`, a processor model that is proved to follow our RISC-V model,
 connected end-to-end to `PhysProofSystem.ResolutionChecker64.checkResolution64_sound`.
 
 Memory map inside `Core64`'s 64 KiB physical DRAM (`0x8000_0000..0x8000_FFFF`) + memory-mapped UART0 strobe (`0x1000_0000`):
@@ -321,8 +321,8 @@ def mkResolutionCore64State (mem : BitVec 64 → BitVec 8) (r0 : BitVec 5 → Bi
 /-! ### Part 4: Concrete 18-Vector Kochen–Specker Formula (63 Clauses), 135-Step Proof & 1-Bit Control -/
 
 /-- The nine orthogonal tetrads of the Cabello–Estebaranz–García-Alcaine (1996) 18-vector
-    Kochen–Specker set in `ℝ⁴`, using the exact ray numbering `0..17` of `KS-1`
-    (`PhysProof.Quantum.Contextuality.Cabello18.tetrad`). -/
+    Kochen–Specker set in `ℝ⁴`, using the same ray numbering `0..17` as
+    `PhysProof.Quantum.Contextuality.Cabello18.tetrad` in the repository PhysProof. -/
 def ks18Tetrads : List (Nat × Nat × Nat × Nat) :=
   [ (0, 1, 2, 3)
   , (0, 4, 5, 6)
