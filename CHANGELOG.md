@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
+The first version in the permanent archive on Zenodo. This section covers everything since 0.7.0, because the releases 0.8.0 (16 December 2026) and 0.9.0 (20 December 2026) have no sections of their own.
+
 ### Changed (permanent archive, 31 December 2026)
 - **Author ORCID iD (`CITATION.cff`, `.zenodo.json`):** added ORCID iD `0009-0007-6862-8864` (`https://orcid.org/0009-0007-6862-8864`) for the permanent Zenodo archive metadata.
 
