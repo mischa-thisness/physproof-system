@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Not covered:** whether every formula without a solution gets an `R`, formulas beyond the fixed sizes (64 variables, 512 clauses, 1,024 steps), clock speed, and hardware. `Core64` is a mathematical model of a circuit, and no chip has been made.
 
 ### Added (permanent archive, 1 January 2027)
-- **DOI (`CITATION.cff`, `README.md`, `.zenodo.json`):** all four repositories are in the permanent archive on Zenodo. This one has the DOI [`10.5281/zenodo.25855609`](https://doi.org/10.5281/zenodo.25855609), which stands for all its archived versions. From the next release on, its entry there names the other three by their DOI.
+- **DOI (`CITATION.cff`, `README.md`, `.zenodo.json`):** all four repositories are in the permanent archive on Zenodo. This one has the DOI [`10.5281/zenodo.25855609`](https://doi.org/10.5281/zenodo.25855609), which stands for all its archived versions. From the next release on, its entry there names the other three by their DOI and routes releases to the [PhysProof Zenodo Community](https://zenodo.org/communities/physproof/); `CITATION.cff` also lists the Verilog noninterference preprint (`10.5281/zenodo.25858984`) under `references:`.
 
 ### Added (papers and ORCID iD, 1 January 2027)
 - **Papers, Archive and ORCID iD (`README.md`):** Mischa's ORCID iD, the two preprints and the DOIs of the four repositories, in the text that all of them share. One of the preprints reports the proof in this repository that two programs are kept apart.
