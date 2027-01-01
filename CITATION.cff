@@ -294,4 +294,4 @@ references:
     doi: "10.5281/zenodo.25858984"
     url: "https://physproof.thisness.us/papers/two-programs-kept-apart.pdf"
     license: CC-BY-4.0
-    scope: "Unreviewed Zenodo preprint (CC BY 4.0) reporting Lean 4 noninterference and liveness proofs down to the 762-line RISC-V Verilog text in silicon/rtl/pp_rv64im_clint_core.v (concept DOI 10.5281/zenodo.25858983)."
+    scope: "Unreviewed Zenodo preprint (CC BY 4.0) reporting Lean 4 noninterference and progress proofs down to the 762-line RISC-V Verilog text in silicon/rtl/pp_rv64im_clint_core.v (concept DOI 10.5281/zenodo.25858983)."
