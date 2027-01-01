@@ -21,6 +21,8 @@
   <a href="#7-consolidated-commercial-bare-metal-enclaves-metal--no-external-crates-rv64gc-e1-locked-pmp"><img src="https://img.shields.io/badge/metal%2F-0_external_crates-FFB800?style=flat-square&labelColor=18181B" alt="metal/: no external crates" /></a>
   <a href="https://physproof.thisness.us/ai.txt"><img src="https://img.shields.io/badge/AI_%26_LLM_Training-Welcome_%C2%B7_MIT-00FF94?style=flat-square&labelColor=18181B" alt="We Love AI — All Agents, Bots, Spiders and LLM Training Welcome" /></a>
   <a href="https://doi.org/10.5281/zenodo.25855609"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25855609-FFB800?style=flat-square&labelColor=18181B" alt="DOI 10.5281/zenodo.25855609: permanent archive on Zenodo" /></a>
+  <a href="https://orcid.org/0009-0007-6862-8864"><img src="https://img.shields.io/badge/ORCID-0009--0007--6862--8864-A6CE39?style=flat-square&labelColor=18181B&logo=orcid&logoColor=A6CE39" alt="ORCID iD of Mischa: 0009-0007-6862-8864" /></a>
+  <a href="#papers-archive-and-orcid-id"><img src="https://img.shields.io/badge/Papers-Preprints_on_Zenodo-FFB800?style=flat-square&labelColor=18181B" alt="Papers: preprints on Zenodo, not peer reviewed" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=18181B" alt="MIT License" /></a>
 </p>
 
@@ -719,6 +721,23 @@ Current figures are on the [live site](https://physproof.thisness.us/) and in ea
 <!-- shared:repositories:end -->
 
 *Historical lineage consolidated into this stack:* Earlier standalone `lean-os` *(now `isa/`, `os/`, `os-aeneas/`)*, `physproof-soc` *(now `silicon/`, `integration/`)*, `lean-quantum-info` *(clean-room `PhysProof/QuantumInfo/`)*, `verified-metal` *(now `metal/`)*, and `physproof-site` *(superseded by `physproof-live`)* have been consolidated; the 1,062-session early-generation research archive remains public at [**`PhysProof-early`**](https://github.com/mischa-thisness/PhysProof-early).
+
+---
+
+## Papers, Archive and ORCID iD
+
+<!-- shared:papers:start -->
+Mischa's ORCID iD is [0009-0007-6862-8864](https://orcid.org/0009-0007-6862-8864). That page lists the two papers and the four archived repositories below.
+
+**Papers.** Both are preprints of 1 January 2027 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). They have not been submitted to a journal or peer reviewed, and nobody outside the project has checked them. AI systems drafted the text, the calculations and the proofs. Mischa asked the questions and decided on publication.
+
+| Paper | What it reports | Read it |
+| :--- | :--- | :--- |
+| Two programs kept apart, proved down to the processor's Verilog text | A small RISC-V system that switches between two programs. Lean proofs say that what a program finds in its registers and memory before each of its instructions does not depend on the other program, except through one mailbox by which the first can send the second a message. The proofs are about the processor's Verilog text, as read by our own Lean model of Verilog. They do not cover timing, the serial port can reveal secrets, and no hardware has been built | [10.5281/zenodo.25858984](https://doi.org/10.5281/zenodo.25858984) · [PDF](https://physproof.thisness.us/papers/two-programs-kept-apart.pdf) · [summary](https://github.com/mischa-thisness/physproof-live/blob/main/docs/papers/two-programs-kept-apart.md) |
+| Is dark energy nothing but counting noise? A converged Bayesian test of Everpresent Λ (Model 1) with DESI DR2 and supernovae | One version of the idea that dark energy is only the noise in a count of spacetime's grains, tested against published measurements. The data favour dark energy that stays constant, least clearly with the Union3 supernovae. Several unreviewed studies came to the same main conclusion before. It is a test against data, not a proof | [10.5281/zenodo.25858954](https://doi.org/10.5281/zenodo.25858954) · [PDF](https://physproof.thisness.us/papers/dark-energy.pdf) · [summary](https://github.com/mischa-thisness/physproof-live/blob/main/docs/papers/dark-energy-counting-noise.md) |
+
+**Archived software.** Zenodo keeps the releases of all four repositories. Each DOI stands for all archived versions, and its page gives the DOI of each one: [`PhysProof`](https://doi.org/10.5281/zenodo.25855823) 10.5281/zenodo.25855823, [`physproof-system`](https://doi.org/10.5281/zenodo.25855609) 10.5281/zenodo.25855609, [`physproof-forge`](https://doi.org/10.5281/zenodo.25855667) 10.5281/zenodo.25855667, [`physproof-live`](https://doi.org/10.5281/zenodo.25628749) 10.5281/zenodo.25628749.
+<!-- shared:papers:end -->
 
 ---
 
