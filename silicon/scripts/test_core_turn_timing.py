@@ -547,30 +547,60 @@ class TestPlan020da37GeneratorComparatorsT1cAndWatch(unittest.TestCase):
             self.assertIn(f"pp_rv64im_clint_core__DOT__{internal}", tb_text)
 
     def test_watch_lines_valid_with_default_plan_commit_020da37(self) -> None:
-        buf = io.StringIO()
-        now = [1_798_900_000.0]
-        w = ctt.make_watch("turn-test-02", out=buf, clock=lambda: now[0])
-        self.assertTrue(w.tick("t1a old kernel", 1, 20, num={"pairs_done": 1, "max_diff_cycles": 15}))
-        now[0] += 30.0
-        self.assertTrue(
-            w.state(
-                "t1a old kernel",
-                20,
-                20,
-                num={"pairs_done": 20, "max_diff_cycles": 565, "nonzero_pairs": 19},
-                series={"pair_starts": [[1, 0, 15], [2, 0, 565]]},
-                now=True,
+        for engine, kernel, expected_tool, expected_series in (
+            ("python", "old", "Python core64_clint_sim", "old_kernel"),
+            ("verilator", "new", "Verilator", "new_kernel"),
+        ):
+            self.assertEqual(ctt.watch_tool_name(engine), expected_tool)
+            self.assertEqual(ctt.watch_series_key(kernel), expected_series)
+            buf = io.StringIO()
+            now = [1_798_900_000.0]
+            w = ctt.make_watch("turn-test-02", out=buf, clock=lambda: now[0])
+            base_num = {"kernel": kernel, "tool": expected_tool}
+            self.assertTrue(w.tick(f"{kernel} kernel", 1, 20, num={**base_num, "pairs_done": 1, "max_diff_cycles": 15}))
+            now[0] += 30.0
+            self.assertTrue(
+                w.state(
+                    f"{kernel} kernel",
+                    20,
+                    20,
+                    num={**base_num, "pairs_done": 20, "max_diff_cycles": 562, "nonzero_pairs": 19},
+                    series={expected_series: [[1, 0, 15], [2, 0, 562]]},
+                    now=True,
+                )
             )
-        )
-        self.assertTrue(w.end("done", part="t1a old kernel", done=20, of=20, num={"pairs_done": 20, "max_diff_cycles": 565}))
-        lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
-        self.assertEqual(len(lines), 3)
-        for ln in lines:
-            parsed = ctt.parse_watch_line(ln)
-            self.assertIsNotNone(parsed, f"watch_line.parse rejected: {ln}")
-            job, kind, payload = parsed
-            self.assertEqual(job, "turn")
-            self.assertEqual(payload["plan"], ctt.PLAN_COMMIT)
+            self.assertTrue(
+                w.end("done", part=f"{kernel} kernel", done=20, of=20, num={**base_num, "pairs_done": 20, "max_diff_cycles": 562})
+            )
+            lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 3)
+            for ln in lines:
+                parsed = ctt.parse_watch_line(ln)
+                self.assertIsNotNone(parsed, f"watch_line.parse rejected: {ln}")
+                job, kind, payload = parsed
+                self.assertEqual(job, "turn")
+                self.assertEqual(payload["plan"], ctt.PLAN_COMMIT)
+                self.assertEqual(payload["num"]["kernel"], kernel)
+                self.assertEqual(payload["num"]["tool"], expected_tool)
+                if kind == "state":
+                    self.assertIn(expected_series, payload["series"])
+
+    def test_cross_check_results_detects_single_cycle_and_hash_diffs(self) -> None:
+        t0 = (ctt.TurnEvent("A", 32768, 0x2000, 0, 100), ctt.TurnEvent("B", 43008, 0x4000, 1000, 200))
+        s0 = (ctt.BSlotResult(1, "00" * 16, 51200, 200, "aa" * 32, "bb" * 32),)
+        r_ok = ctt.RunResult("r0", "turns", 94208, 32768, 12000, 8000, 30000, 2000, 51440, 6, 5, b"MAC_", t0, s0)
+        self.assertEqual(ctt.cross_check_results({"r0": r_ok}, {"r0": r_ok}), [])
+
+        # +1 cycle shift in turn start
+        r_turn = ctt.RunResult("r0", "turns", 94208, 32768, 12000, 8000, 30000, 2000, 51440, 6, 5, b"MAC_", (t0[0], ctt.TurnEvent("B", 43009, 0x4000, 1000, 200)), s0)
+        self.assertTrue(any("turns mismatch" in d for d in ctt.cross_check_results({"r0": r_ok}, {"r0": r_turn})))
+
+        # +1 cycle shift in t_end or 1-bit SHA-256 diff in bslots
+        r_tend = ctt.RunResult("r0", "turns", 94208, 32768, 12000, 8000, 30000, 2000, 51440, 6, 5, b"MAC_", t0, (ctt.BSlotResult(1, "00" * 16, 51201, 200, "aa" * 32, "bb" * 32),))
+        self.assertTrue(any("bslots mismatch" in d for d in ctt.cross_check_results({"r0": r_ok}, {"r0": r_tend})))
+
+        r_hash = ctt.RunResult("r0", "turns", 94208, 32768, 12000, 8000, 30000, 2000, 51440, 6, 5, b"MAC_", t0, (ctt.BSlotResult(1, "00" * 16, 51200, 200, "ab" * 32, "bb" * 32),))
+        self.assertTrue(any("bslots mismatch" in d for d in ctt.cross_check_results({"r0": r_ok}, {"r0": r_hash})))
 
 
 if __name__ == "__main__":

@@ -1866,6 +1866,46 @@ def verify_synthetic_1cycle_drift_control() -> tuple[bool, int]:
     return (not cmp.ok_fixed_turn) and cmp.max_abs_diff == 1 and len(cmp.metric1_errors) > 0, cmp.max_abs_diff
 
 
+def watch_tool_name(engine: str) -> str:
+    """Exact live-feed `num["tool"]` label per Claude's 18:47 PT `lab_core_clock.js` schema."""
+    return "Python core64_clint_sim" if engine == "python" else "Verilator"
+
+
+def watch_series_key(kernel: str) -> str:
+    """Exact live-feed `series` key (`"old_kernel"` or `"new_kernel"`)."""
+    if kernel not in ("old", "new"):
+        raise ValueError(f"watch kernel must be 'old' or 'new', got {kernel!r}")
+    return "old_kernel" if kernel == "old" else "new_kernel"
+
+
+def cross_check_results(
+    res_a: dict[str, RunResult],
+    res_b: dict[str, RunResult],
+    label_a: str = "verilator",
+    label_b: str = "python",
+) -> list[str]:
+    """Compare two independent engine runs cycle-by-cycle on every turn start, `t_end`, `u_insns`,
+    T5 counters, UART bytes, and Dual Metric #2 SHA-256 hashes. Empty list means 100% agreement."""
+    diffs: list[str] = []
+    keys_a, keys_b = set(res_a), set(res_b)
+    if keys_a != keys_b:
+        diffs.append(f"run-name set mismatch: only_in_{label_a}={sorted(keys_a - keys_b)[:5]}, only_in_{label_b}={sorted(keys_b - keys_a)[:5]}")
+    for name in sorted(keys_a & keys_b):
+        a, b = res_a[name], res_b[name]
+        for fld in (
+            "end", "total_cycles", "boot_tick", "wait_cycles", "wait_post",
+            "kernel_cycles", "kernel_post", "user_post", "mti_irqs", "switch_count", "uart_bytes",
+        ):
+            va, vb = getattr(a, fld), getattr(b, fld)
+            if va != vb:
+                diffs.append(f"{name}: {fld} mismatch ({label_a}={va!r}, {label_b}={vb!r})")
+        if a.turns != b.turns:
+            diffs.append(f"{name}: turns mismatch ({label_a}={a.turns!r}, {label_b}={b.turns!r})")
+        if a.bslots != b.bslots:
+            diffs.append(f"{name}: bslots mismatch ({label_a}={a.bslots!r}, {label_b}={b.bslots!r})")
+    return diffs
+
+
 def evaluate_pairs(
     engine: str,
     rom_words: list[int],
@@ -1884,6 +1924,7 @@ def evaluate_pairs(
     stop_tick: int = 0,
     watch=None,
     watch_part: str = "turn timing",
+    watch_kernel: str = "old",
 ) -> tuple[list[PairComparison], dict[str, RunResult]]:
     specs: list[RunSpec] = []
     for p in pairs:
@@ -1912,6 +1953,8 @@ def evaluate_pairs(
     b_turns_checked = 0
     series_rows: list[list[int]] = []
     ref_b0: int | None = (expected_c0 + expected_period) if (expected_c0 and expected_period) else None
+    w_tool = watch_tool_name(engine)
+    w_series_key = watch_series_key(watch_kernel) if watch is not None else ""
 
     for idx, p in enumerate(pairs, start=1):
         r1 = results[f"{p.name}__a1"]
@@ -1937,6 +1980,8 @@ def evaluate_pairs(
             series_rows.append([idx, c.b_starts_1[0] - ref_b0, c.b_starts_2[0] - ref_b0])
         if watch is not None:
             nums = {
+                "kernel": watch_kernel,
+                "tool": w_tool,
                 "pairs_done": idx,
                 "max_diff_cycles": max_diff_seen,
                 "nonzero_pairs": nonzero_pairs,
@@ -1949,7 +1994,7 @@ def evaluate_pairs(
                     idx,
                     len(pairs),
                     num=nums,
-                    series={"pair_starts": series_rows[-64:]},
+                    series={w_series_key: series_rows[-64:]},
                     now=True,
                 )
     return comps, results
@@ -2248,6 +2293,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-fast", action="store_true", help="Disable fast MULDIV/HALTED skip in Python simulator")
     ap.add_argument("--watch-run", help="Emit `[WATCH|turn|...]` lines with this run id (e.g. turn-test-01)")
     ap.add_argument("--watch-plan", default=PLAN_COMMIT, help="Frozen plan commit SHA for watch lines")
+    ap.add_argument("--watch-kernel", choices=("old", "new"), help="Explicit kernel label for watch lines (auto-detected if omitted)")
+    ap.add_argument("--cross-check", action="store_true", help="Run BOTH Verilator and Python engines on identical pairs and require 0 cycle/hash discrepancies")
+    ap.add_argument("--cross-check-limit", type=int, default=0, help="Limit cross-check to first N pairs (0 = all pairs in run)")
     ap.add_argument("--json-out", type=Path, help="Write structured computed results JSON to path")
     args = ap.parse_args(argv)
 
@@ -2255,6 +2303,9 @@ def main(argv: list[str] | None = None) -> int:
     rom_words, consts, rom_label = _load_rom_from_args(args)
     watch = make_watch(args.watch_run, args.watch_plan) if args.watch_run else None
     fast = not args.no_fast
+    is_rr = "RoundRobin" in rom_label or "round_robin" in rom_label
+    watch_kernel = args.watch_kernel or ("old" if (args.mode == "t1a" or is_rr) else "new")
+    w_tool = watch_tool_name(args.engine)
     engine_note = "computed in Python simulator (Verilator check pending)" if args.engine == "python" else "computed in Verilator"
 
     if args.mode == "witness":
@@ -2305,7 +2356,7 @@ def main(argv: list[str] | None = None) -> int:
         pairs = canonical_t1a_pairs(turn0_budget=RR_TURN0_BUDGET) + generate_random_pairs(
             seed=args.seed, count=n_rand, turn0_budget=RR_TURN0_BUDGET
         )
-        comps, _ = evaluate_pairs(
+        comps, primary_res = evaluate_pairs(
             engine=args.engine,
             rom_words=rom_words,
             pairs=pairs,
@@ -2317,7 +2368,30 @@ def main(argv: list[str] | None = None) -> int:
             fast=fast,
             watch=watch,
             watch_part="t1a old kernel",
+            watch_kernel=watch_kernel,
         )
+        cc_diffs: list[str] = []
+        cc_runs = 0
+        if args.cross_check:
+            other_engine = "python" if args.engine == "verilator" else "verilator"
+            cc_pairs = pairs[: args.cross_check_limit] if args.cross_check_limit > 0 else pairs
+            _, other_res = evaluate_pairs(
+                engine=other_engine,
+                rom_words=rom_words,
+                pairs=cc_pairs,
+                consts=consts,
+                max_cycles=args.max_cycles,
+                target_turns=args.turns,
+                core_bin=args.core_bin,
+                workers=args.workers,
+                fast=fast,
+            )
+            sub_primary = {k: primary_res[k] for k in other_res}
+            cc_runs = len(sub_primary)
+            cc_diffs = cross_check_results(sub_primary, other_res, label_a=args.engine, label_b=other_engine)
+            print(f"CROSS-CHECK {args.engine} vs {other_engine}: {cc_runs} runs compared, {len(cc_diffs)} discrepancies")
+            for d in cc_diffs[:10]:
+                print(f"  CROSS-CHECK DIFF: {d}")
         clean_ctrl = next(c for c in comps if c.name == "clean-control-identical")
         leaks = [c for c in comps if c.name != "clean-control-identical" and (c.max_abs_diff > 0 or c.b_count_mismatch)]
         max_leak = max(comps, key=lambda c: c.max_abs_diff)
@@ -2333,14 +2407,20 @@ def main(argv: list[str] | None = None) -> int:
             f"largest_abs_diff={max_leak.max_abs_diff} cycles ({max_leak.name}), "
             f"clean_control_diff={clean_ctrl.max_abs_diff}"
         )
-        ok = (clean_ctrl.max_abs_diff == 0) and clean_ctrl.b_ran and (len(leaks) > 0)
+        ok = (clean_ctrl.max_abs_diff == 0) and clean_ctrl.b_ran and (len(leaks) > 0) and (len(cc_diffs) == 0)
         if watch is not None:
             watch.end(
                 "done" if ok else "failed",
                 part="t1a old kernel",
                 done=len(comps),
                 of=len(comps),
-                num={"pairs_done": len(comps), "max_diff_cycles": max_leak.max_abs_diff, "nonzero_pairs": len(leaks)},
+                num={
+                    "kernel": watch_kernel,
+                    "tool": w_tool,
+                    "pairs_done": len(comps),
+                    "max_diff_cycles": max_leak.max_abs_diff,
+                    "nonzero_pairs": len(leaks),
+                },
             )
         if args.json_out:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2349,6 +2429,8 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "mode": "t1a",
                         "plan_commit": args.watch_plan,
+                        "kernel": watch_kernel,
+                        "tool": w_tool,
                         "engine": args.engine,
                         "computed_not_proved": True,
                         "rom_label": rom_label,
@@ -2358,6 +2440,7 @@ def main(argv: list[str] | None = None) -> int:
                         "leaking_pairs": len(leaks),
                         "largest_abs_diff": max_leak.max_abs_diff,
                         "largest_leak_pair": max_leak.name,
+                        "cross_check": {"enabled": args.cross_check, "runs_compared": cc_runs, "discrepancies": len(cc_diffs), "ok": len(cc_diffs) == 0},
                         "pairs": [asdict(c) for c in comps],
                     },
                     indent=2,
@@ -2372,7 +2455,7 @@ def main(argv: list[str] | None = None) -> int:
         pairs = generate_random_pairs(seed=args.seed, count=n_rand, turn0_budget=args.quantum)
         t6 = args.c0 + 6 * args.period
         horizon = max(args.max_cycles, t6 + 2000)
-        comps, _ = evaluate_pairs(
+        comps, primary_res = evaluate_pairs(
             engine=args.engine,
             rom_words=rom_words,
             pairs=pairs,
@@ -2389,7 +2472,35 @@ def main(argv: list[str] | None = None) -> int:
             stop_tick=t6,
             watch=watch,
             watch_part="t1b fixed turn",
+            watch_kernel=watch_kernel,
         )
+        cc_diffs = []
+        cc_runs = 0
+        if args.cross_check:
+            other_engine = "python" if args.engine == "verilator" else "verilator"
+            cc_pairs = pairs[: args.cross_check_limit] if args.cross_check_limit > 0 else pairs
+            _, other_res = evaluate_pairs(
+                engine=other_engine,
+                rom_words=rom_words,
+                pairs=cc_pairs,
+                consts=consts,
+                max_cycles=horizon,
+                target_turns=0,
+                core_bin=args.core_bin,
+                workers=args.workers,
+                fast=fast,
+                expected_c0=args.c0,
+                expected_period=args.period,
+                require_all_3_b_turns=True,
+                check_metric2=True,
+                stop_tick=t6,
+            )
+            sub_primary = {k: primary_res[k] for k in other_res}
+            cc_runs = len(sub_primary)
+            cc_diffs = cross_check_results(sub_primary, other_res, label_a=args.engine, label_b=other_engine)
+            print(f"CROSS-CHECK {args.engine} vs {other_engine}: {cc_runs} runs compared, {len(cc_diffs)} discrepancies")
+            for d in cc_diffs[:10]:
+                print(f"  CROSS-CHECK DIFF: {d}")
         failures = [c for c in comps if not c.ok_fixed_turn]
         matched_n = sum(1 for p in pairs if p.mailbox_matched)
         m2_fails = sum(1 for c in comps if c.metric2_errors)
@@ -2401,14 +2512,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         for c in failures[:10]:
             print(f"  FAIL [{c.name}]: m1={list(c.metric1_errors)} m2={list(c.metric2_errors)}")
-        ok = len(failures) == 0
+        ok = (len(failures) == 0) and (len(cc_diffs) == 0)
         if watch is not None:
             watch.end(
                 "done" if ok else "failed",
                 part="t1b fixed turn",
                 done=len(comps),
                 of=len(comps),
-                num={"pairs_done": len(comps), "max_diff_cycles": max_diff, "nonzero_pairs": len(failures)},
+                num={
+                    "kernel": watch_kernel,
+                    "tool": w_tool,
+                    "pairs_done": len(comps),
+                    "max_diff_cycles": max_diff,
+                    "nonzero_pairs": len(failures),
+                },
             )
         if args.json_out:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -2417,6 +2534,8 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "mode": "t1b",
                         "plan_commit": args.watch_plan,
+                        "kernel": watch_kernel,
+                        "tool": w_tool,
                         "engine": args.engine,
                         "computed_not_proved": True,
                         "rom_label": rom_label,
@@ -2430,6 +2549,7 @@ def main(argv: list[str] | None = None) -> int:
                         "max_abs_diff": max_diff,
                         "failures": len(failures),
                         "metric2_failures": m2_fails,
+                        "cross_check": {"enabled": args.cross_check, "runs_compared": cc_runs, "discrepancies": len(cc_diffs), "ok": len(cc_diffs) == 0},
                         "sample_failures": [asdict(c) for c in failures[:20]],
                     },
                     indent=2,
@@ -2480,11 +2600,17 @@ def main(argv: list[str] | None = None) -> int:
             rows.append({"mutant": mid, "caught": caught, "detail": detail})
             print(f"  T1c [{mid}] caught={caught} {detail}")
             if watch is not None:
-                watch.tick("t1c planted mistakes", idx, len(T1C_MISTAKE_IDS), num={"found": caught_n, "checked": idx})
+                watch.tick("t1c planted mistakes", idx, len(T1C_MISTAKE_IDS), num={"kernel": watch_kernel, "tool": w_tool, "found": caught_n, "checked": idx})
         ok = caught_n == len(T1C_MISTAKE_IDS)
         print(f"SUMMARY T1c ({engine_note}): {caught_n}/{len(T1C_MISTAKE_IDS)} planted mistakes caught")
         if watch is not None:
-            watch.end("done" if ok else "failed", part="t1c planted mistakes", done=len(T1C_MISTAKE_IDS), of=len(T1C_MISTAKE_IDS), num={"found": caught_n})
+            watch.end(
+                "done" if ok else "failed",
+                part="t1c planted mistakes",
+                done=len(T1C_MISTAKE_IDS),
+                of=len(T1C_MISTAKE_IDS),
+                num={"kernel": watch_kernel, "tool": w_tool, "found": caught_n},
+            )
         if args.json_out:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
             args.json_out.write_text(
