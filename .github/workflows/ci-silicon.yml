@@ -189,6 +189,25 @@ jobs:
           python3 silicon/scripts/core_kernel_verilog.py
           python3 silicon/scripts/core_kernel_verilog.py --faults
 
+      - name: Run Round 9 TURN Verilator timing suite (T1a, T1b 1000 pairs, T1c 4/4 faults, T5, Python cross-check)
+        working-directory: .
+        run: |
+          mkdir -p build/turn
+          python3 silicon/scripts/core_turn_timing.py --engine verilator --mode controls --json-out build/turn/controls_verilator.json
+          python3 silicon/scripts/core_turn_timing.py --engine verilator --mode t1a --pairs 20 --cross-check --workers 2 --json-out build/turn/t1a_verilator.json
+          python3 silicon/scripts/core_turn_timing.py --engine verilator --mode t1b --rom-lean os/PhysProofOS/FixedTurnRom.lean --rom-def bootStage3FixedTurnRom --pairs 1000 --cross-check --cross-check-limit 200 --workers 2 --json-out build/turn/t1b_1000_verilator.json
+          python3 silicon/scripts/core_turn_timing.py --engine verilator --mode t1c --rom-lean os/PhysProofOS/FixedTurnRom.lean --rom-def bootStage3FixedTurnRom --json-out build/turn/t1c_verilator.json
+          python3 silicon/scripts/core_turn_timing.py --engine verilator --mode t5 --rom-lean os/PhysProofOS/FixedTurnRom.lean --rom-def bootStage3FixedTurnRom --json-out build/turn/t5_new_verilator.json
+          python3 silicon/scripts/core_turn_timing.py --engine verilator --mode t5 --json-out build/turn/t5_old_verilator.json
+
+      - name: Upload Round 9 TURN Verilator receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: r9-turn-verilator-receipts
+          path: build/turn/*.json
+          if-no-files-found: ignore
+
       - name: Compile the core for the browser and compare that version with the ISA model
         working-directory: .
         run: |
