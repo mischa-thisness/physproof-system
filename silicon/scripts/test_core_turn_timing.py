@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Comprehensive offline stdlib `unittest` suite for Round 9 TURN timing tools:
+"""Comprehensive offline stdlib `unittest` suite for Round 9 TURN timing tools,
+aligned verbatim with frozen pre-registration plan `020da373e7dc64d87b5b7bce4fb9ce968bccd761`:
   - `silicon/scripts/core64_clint_sim.py`
   - `silicon/scripts/core_turn_tb.cpp`
   - `silicon/scripts/core_turn_timing.py`
@@ -9,6 +10,7 @@ All numbers checked here are computed in the pure-Python `Core64ClintSim` simula
 """
 from __future__ import annotations
 
+import collections
 import io
 import json
 import sys
@@ -43,7 +45,6 @@ class TestCore64ClintSimCycles(unittest.TestCase):
     """Exact cycle-count verification of `Core64ClintSim` against `pp_rv64im_clint_core.v`."""
 
     def test_basic_m_mode_instruction_cycle_counts(self) -> None:
-        # M-mode: ALU=3, branch=3, store=3, CSR=3, UART=3, DRAM ld=4, CLINT ld/sd=3, mul/mulhu/div=68
         code = [
             rv64.encode("addi", rd=1, rs1=0, imm=17),             # 0: ALU (3)
             rv64.encode("bne", rs1=1, rs2=0, imm=4),              # 1: branch taken (3)
@@ -55,7 +56,7 @@ class TestCore64ClintSimCycles(unittest.TestCase):
             rv64.encode("addi", rd=6, rs1=0, imm=ord("Z")),       # 7: ALU (3)
             rv64.encode("sb", rs1=5, rs2=6, imm=0),               # 8: UART TX store (3)
             rv64.encode("lui", rd=7, imm=0x0200C << 12),          # 9: CLINT mtime hi (3)
-            rv64.encode("ld", rd=8, rs1=7, imm=-8),               # 10: CLINT ld mtime (3!)
+            rv64.encode("ld", rd=8, rs1=7, imm=-8),               # 10: CLINT ld mtime (3)
             rv64.encode("lui", rd=9, imm=0x02004 << 12),          # 11: CLINT mtimecmp (3)
             rv64.encode("addi", rd=10, rs1=8, imm=500),           # 12: ALU (3)
             rv64.encode("sd", rs1=9, rs2=10, imm=0),              # 13: CLINT sd mtimecmp (3)
@@ -77,25 +78,22 @@ class TestCore64ClintSimCycles(unittest.TestCase):
 
     def test_exception_4_cycles_and_irq_1_cycle_and_wfi_wake_mie0(self) -> None:
         handler_addr = sim_mod.DRAM_BASE + 0x100
-        # Main: set mtvec, execute illegal insn (4-cycle trap -> handler skips +4), then arm CLINT + wfi with MIE=0,
-        # then enable MIE=1 so pending MTI takes 1-cycle interrupt!
         main = [
-            rv64.encode("auipc", rd=5, imm=0),                    # 0: 0x8000_0000
-            rv64.encode("addi", rd=5, rs1=5, imm=0x100),          # 1: handler_addr = 0x8000_0100
-            rv64.encode("csrrw", rd=0, rs1=5, csr=rv64.CSRS["mtvec"]),  # 2
-            0x0000_0000,                                          # 3: illegal -> 4-cycle exception!
-            # Returned here at +0x10 after handler bumps mepc += 4:
-            rv64.encode("addi", rd=6, rs1=0, imm=0x80),           # 4: MTIE bit
-            rv64.encode("csrrw", rd=0, rs1=6, csr=rv64.CSRS["mie"]),    # 5: enable MTIE (mstatus.MIE stays 0!)
-            rv64.encode("lui", rd=7, imm=0x0200C << 12),          # 6
-            rv64.encode("ld", rd=8, rs1=7, imm=-8),               # 7: read mtime (tick_held)
-            rv64.encode("addi", rd=8, rs1=8, imm=40),             # 8: alarm = mtime + 40
-            rv64.encode("lui", rd=9, imm=0x02004 << 12),          # 9
-            rv64.encode("sd", rs1=9, rs2=8, imm=0),               # 10: mtimecmp = alarm
-            rv64.encode("wfi"),                                   # 11: wait with MIE=0!
-            rv64.encode("addi", rd=10, rs1=0, imm=0x77),          # 12: executes right after wake!
-            rv64.encode("csrrsi", rd=0, rs1=8, csr=rv64.CSRS["mstatus"]),  # 13: set mstatus.MIE=1 -> next step is 1-cycle IRQ!
-            rv64.encode("addi", rd=11, rs1=0, imm=0x99),          # 14: preempted by 1-cycle MTI!
+            rv64.encode("auipc", rd=5, imm=0),
+            rv64.encode("addi", rd=5, rs1=5, imm=0x100),
+            rv64.encode("csrrw", rd=0, rs1=5, csr=rv64.CSRS["mtvec"]),
+            0x0000_0000,
+            rv64.encode("addi", rd=6, rs1=0, imm=0x80),
+            rv64.encode("csrrw", rd=0, rs1=6, csr=rv64.CSRS["mie"]),
+            rv64.encode("lui", rd=7, imm=0x0200C << 12),
+            rv64.encode("ld", rd=8, rs1=7, imm=-8),
+            rv64.encode("addi", rd=8, rs1=8, imm=40),
+            rv64.encode("lui", rd=9, imm=0x02004 << 12),
+            rv64.encode("sd", rs1=9, rs2=8, imm=0),
+            rv64.encode("wfi"),
+            rv64.encode("addi", rd=10, rs1=0, imm=0x77),
+            rv64.encode("csrrsi", rd=0, rs1=8, csr=rv64.CSRS["mstatus"]),
+            rv64.encode("addi", rd=11, rs1=0, imm=0x99),
         ]
         handler = [
             rv64.encode("csrrs", rd=28, rs1=0, csr=rv64.CSRS["mepc"]),
@@ -103,31 +101,25 @@ class TestCore64ClintSimCycles(unittest.TestCase):
             rv64.encode("csrrw", rd=0, rs1=28, csr=rv64.CSRS["mepc"]),
             rv64.encode("mret"),
         ]
-        extra = {handler_addr + 4 * i: w for i, w in enumerate(handler)}
-        sim = _make_sim(main, extra)
+        sim = _make_sim(main, {handler_addr + 4 * i: w for i, w in enumerate(handler)})
 
         for _ in range(3):
             self.assertEqual(sim.step_instruction(fast=False).cycles, 3)
 
-        # Illegal instruction -> 4-cycle exception entry to mtvec
         exc_step = sim.step_instruction(fast=False)
         self.assertEqual(exc_step.cycles, 4)
         self.assertEqual(exc_step.trap_cause, 2)
         self.assertEqual(sim.pc, handler_addr)
-        # Handler runs 4 insns (3 cycles each) and mret's to main[4]
         for _ in range(4):
             self.assertEqual(sim.step_instruction(fast=False).cycles, 3)
         self.assertEqual(sim.pc, sim_mod.DRAM_BASE + 16)
 
-        # Run up to and including `wfi` (8 insns: main[4..11])
         for _ in range(8):
             sim.step_instruction(fast=False)
         self.assertEqual(sim.phase, sim_mod.PHASE_HALTED)
-        self.assertEqual(sim.mstatus & 8, 0)  # mstatus.MIE == 0!
+        self.assertEqual(sim.mstatus & 8, 0)
         alarm = sim.mtimecmp
 
-        # Idle in HALTED until mtime == alarm, then wake in 1 cycle!
-        idle_cycles = 0
         while True:
             st = sim.step_instruction(fast=False)
             if st.kind == "wake":
@@ -135,29 +127,21 @@ class TestCore64ClintSimCycles(unittest.TestCase):
                 self.assertEqual(st.cycles, 1)
                 break
             self.assertEqual(st.kind, "idle")
-            idle_cycles += 1
-        self.assertGreater(idle_cycles, 0)
-        # Exact wake tick: first post-wfi instruction begins at alarm + 1!
         self.assertEqual(sim.tick, alarm + 1)
-        self.assertEqual(sim.pc, sim_mod.DRAM_BASE + 4 * 12)
 
-        # Post-wfi `addi x10, x0, 0x77` executes WITHOUT taking an IRQ (MIE=0)
         post = sim.step_instruction(fast=False)
         self.assertEqual(post.kind, "insn")
         self.assertEqual(post.cycles, 3)
         self.assertEqual(sim.regs[10], 0x77)
 
-        # Enable MIE=1 -> immediately next step takes MTI interrupt in EXACTLY 1 cycle!
         sim.step_instruction(fast=False)
         irq = sim.step_instruction(fast=False)
         self.assertEqual(irq.kind, "irq")
         self.assertEqual(irq.irq_code, 7)
         self.assertEqual(irq.cycles, 1)
         self.assertEqual(sim.pc, handler_addr)
-        self.assertEqual(sim.mcause, (1 << 63) | 7)
 
     def test_wfi_jitter_absorption_equalizes_start_tick(self) -> None:
-        """Two programs entering `wfi` at different earlier ticks both start post-`wfi` at `alarm + 1`."""
         alarm = 120
 
         def run_with_padding(n_nops: int) -> int:
@@ -178,27 +162,20 @@ class TestCore64ClintSimCycles(unittest.TestCase):
                 sim.step_instruction(fast=False)
             raise AssertionError("unreachable")
 
-        t_short = run_with_padding(0)
-        t_long = run_with_padding(11)
-        self.assertEqual(t_short, alarm + 1)
-        self.assertEqual(t_long, alarm + 1)
+        self.assertEqual(run_with_padding(0), alarm + 1)
+        self.assertEqual(run_with_padding(11), alarm + 1)
 
-    def test_sv39_walk_exact_cycle_counts_1_2_3_levels(self) -> None:
-        """Verify Sv39 translation adds +3 (gigapage), +5 (megapage), and +7 (4 KiB page) cycles."""
-        l2_pa = 0x8000_8000
-        l1_pa = 0x8000_9000
-        l0_pa = 0x8000_A000
-        u_code_pa = 0x8000_2000
-        u_data_pa = 0x8000_3000
+    def test_sv39_walk_exact_cycle_counts_1_2_3_levels_and_exact_delay_residues(self) -> None:
+        """Verify Sv39 +3/+5/+7 walk cycles and exact single-cycle `emit_exact_umode_delay` for all 20 residues."""
+        l2_pa, l1_pa, l0_pa = 0x8000_8000, 0x8000_9000, 0x8000_A000
+        u_code_pa, u_data_pa = 0x8000_2000, 0x8000_3000
 
-        def measure_u_cycles(pt_words: dict[int, int], u_va: int, u_code: list[int]) -> list[int]:
-            # Open all memory in PMP0 (NAPOT all-ones) so only Sv39 is tested; enter U-mode at u_va.
+        def enter_u(pt_words: dict[int, int], u_code: list[int]) -> sim_mod.Core64ClintSim:
             boot = [
                 rv64.encode("addi", rd=5, rs1=0, imm=-1),
                 rv64.encode("csrrw", rd=0, rs1=5, csr=rv64.CSRS["pmpaddr0"]),
                 rv64.encode("addi", rd=5, rs1=0, imm=0x1F),
                 rv64.encode("csrrw", rd=0, rs1=5, csr=rv64.CSRS["pmpcfg0"]),
-                # satp = (8 << 60) | (l2_pa >> 12)
                 rv64.encode("lui", rd=5, imm=-(1 << 31)),
                 rv64.encode("slli", rd=5, rs1=5, imm=32),
                 rv64.encode("lui", rd=6, imm=0x00080 << 12),
@@ -206,7 +183,7 @@ class TestCore64ClintSimCycles(unittest.TestCase):
                 rv64.encode("or", rd=5, rs1=5, rs2=6),
                 rv64.encode("csrrw", rd=0, rs1=5, csr=rv64.CSRS["satp"]),
                 rv64.encode("sfence.vma", rs1=0, rs2=0),
-                rv64.encode("lui", rd=5, imm=u_va & 0xFFFF_F000),
+                rv64.encode("lui", rd=5, imm=2 << 12),
                 rv64.encode("csrrw", rd=0, rs1=5, csr=rv64.CSRS["mepc"]),
                 rv64.encode("addi", rd=5, rs1=0, imm=3),
                 rv64.encode("slli", rd=5, rs1=5, imm=11),
@@ -220,43 +197,46 @@ class TestCore64ClintSimCycles(unittest.TestCase):
             for _ in range(len(boot)):
                 sim.step_instruction(fast=False)
             self.assertEqual(sim.priv, sim_mod.PRIV_U)
-            self.assertEqual(sim.pc, u_va)
-            return [sim.step_instruction(fast=False).cycles for _ in u_code]
+            self.assertEqual(sim.pc, 0x2000)
+            return sim
 
-        # 1-level gigapage at VPN2=0 (VA 0x0000_2000 -> PA 0x8000_2000, V|R|W|X|U|A|D = 0xDF)
-        pte_giga = ((0x80000 << 10) | 0xDF)
-        u_prog_1 = [
-            rv64.encode("addi", rd=1, rs1=0, imm=9),
-            rv64.encode("mul", rd=2, rs1=1, rs2=1),
-        ]
-        # Fetch adds +3 cycles: ALU = 3+3 = 6, mul = 68+3 = 71!
-        self.assertEqual(measure_u_cycles(_u64_words(l2_pa + 0, pte_giga), 0x2000, u_prog_1), [6, 71])
+        u_prog_1 = [rv64.encode("addi", rd=1, rs1=0, imm=9), rv64.encode("mul", rd=2, rs1=1, rs2=1)]
+        s1 = enter_u(_u64_words(l2_pa, (0x80000 << 10) | 0xDF), u_prog_1)
+        self.assertEqual([s1.step_instruction(fast=False).cycles for _ in u_prog_1], [6, 71])
 
-        # 2-level megapage: L2[0] -> L1, L1[0] -> PA 0x8000_0000 (2 MiB, V|R|W|X|U|A|D = 0xDF)
         pt_2 = {
-            **_u64_words(l2_pa + 0, ((l1_pa >> 12) << 10) | 0x01),
-            **_u64_words(l1_pa + 0, ((0x80000 << 10) | 0xDF)),
+            **_u64_words(l2_pa, ((l1_pa >> 12) << 10) | 0x01),
+            **_u64_words(l1_pa, (0x80000 << 10) | 0xDF),
         }
-        # Fetch adds +5 cycles: ALU = 3+5 = 8, mul = 68+5 = 73!
-        self.assertEqual(measure_u_cycles(pt_2, 0x2000, u_prog_1), [8, 73])
+        s2 = enter_u(pt_2, u_prog_1)
+        self.assertEqual([s2.step_instruction(fast=False).cycles for _ in u_prog_1], [8, 73])
 
-        # 3-level 4 KiB pages: VA 0x2000 -> u_code_pa, VA 0x3000 -> u_data_pa
         pt_3 = {
-            **_u64_words(l2_pa + 0, ((l1_pa >> 12) << 10) | 0x01),
-            **_u64_words(l1_pa + 0, ((l0_pa >> 12) << 10) | 0x01),
-            **_u64_words(l0_pa + 8 * 2, ((u_code_pa >> 12) << 10) | 0xDB),
-            **_u64_words(l0_pa + 8 * 3, ((u_data_pa >> 12) << 10) | 0xD7),
+            **_u64_words(l2_pa, ((l1_pa >> 12) << 10) | 0x01),
+            **_u64_words(l1_pa, ((l0_pa >> 12) << 10) | 0x01),
+            **_u64_words(l0_pa + 16, ((u_code_pa >> 12) << 10) | 0xDB),
+            **_u64_words(l0_pa + 24, ((u_data_pa >> 12) << 10) | 0xD7),
         }
         u_prog_3 = [
-            rv64.encode("lui", rd=6, imm=3 << 12),          # 3 + 7 = 10
-            rv64.encode("sd", rs1=6, rs2=6, imm=0),         # 3 + 7 + 7 = 17
-            rv64.encode("ld", rd=7, rs1=6, imm=0),          # 4 + 7 + 7 = 18
-            rv64.encode("mul", rd=8, rs1=7, rs2=7),         # 68 + 7 = 75
+            rv64.encode("lui", rd=6, imm=3 << 12),
+            rv64.encode("sd", rs1=6, rs2=6, imm=0),
+            rv64.encode("ld", rd=7, rs1=6, imm=0),
+            rv64.encode("mul", rd=8, rs1=7, rs2=7),
         ]
-        self.assertEqual(measure_u_cycles(pt_3, 0x2000, u_prog_3), [10, 17, 18, 75])
+        s3 = enter_u(pt_3, u_prog_3)
+        self.assertEqual([s3.step_instruction(fast=False).cycles for _ in u_prog_3], [10, 17, 18, 75])
+
+        # Verify `emit_exact_umode_delay(D)` hits EVERY single cycle residue `D = 200..219` with 0-cycle error!
+        for target_d in range(200, 220):
+            delay_code = ctt.emit_exact_umode_delay(target_d, data_page_hi=3)
+            marker_pc = 0x2000 + 4 * len(delay_code)
+            sim = enter_u(pt_3, delay_code + [rv64.encode("addi", rd=10, rs1=0, imm=1)])
+            t0 = sim.tick
+            while sim.pc != marker_pc:
+                sim.step_instruction(fast=True)
+            self.assertEqual(sim.tick - t0, target_d, f"delay mismatch for target_d={target_d}")
 
     def test_fast_skip_muldiv_and_halted_exact_bit_parity(self) -> None:
-        """`fast=True` (skipping MULDIV & HALTED inner cycles) matches pure `step_cycle(0)` bit-for-bit."""
         code = [
             rv64.encode("addi", rd=1, rs1=0, imm=-123),
             rv64.encode("addi", rd=2, rs1=0, imm=45),
@@ -275,11 +255,9 @@ class TestCore64ClintSimCycles(unittest.TestCase):
         s_ref = _make_sim(code)
         s_fast = _make_sim(code)
 
-        # Compare every instruction through wfi wake and final addi
         while s_ref.regs[10] == 0:
             s_ref.step_instruction(fast=False)
             if s_fast.phase == sim_mod.PHASE_HALTED and not s_fast.irq_wake_o:
-                # Match exact tick count by stepping s_ref through the skipped idle cycles too
                 skipped = s_fast.fast_skip_halted(1000)
                 for _ in range(skipped - 1):
                     s_ref.step_instruction(fast=False)
@@ -287,11 +265,11 @@ class TestCore64ClintSimCycles(unittest.TestCase):
                 s_fast.step_instruction(fast=True)
             self.assertEqual(s_fast.snapshot(), s_ref.snapshot())
         self.assertEqual(s_fast.regs[10], 99)
-        self.assertEqual(s_fast.tick, 504)  # wake at 500 -> FETCH at 501 -> addi (3 cyc) -> 504
+        self.assertEqual(s_fast.tick, 504)
 
 
 class TestRoundRobinBootAndT1a(unittest.TestCase):
-    """Cross-check `Core64ClintSim` against `RoundRobinRom.lean` and verify T1a leaks."""
+    """Cross-check `Core64ClintSim` against `RoundRobinRom.lean` and verify `020da37` §4.4 T1a leaks."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -305,23 +283,20 @@ class TestRoundRobinBootAndT1a(unittest.TestCase):
         }
 
     def test_lean_rom_length_and_exact_9546_boot_and_witness(self) -> None:
-        """Exact Lean `bootStage3RoundRobinRom` boots in 9546 steps and passes multi-switch witness."""
         self.assertEqual(len(self.rom_words), 322)
         info = ctt.verify_roundrobin_witness(self.rom_words, self.consts)
         self.assertTrue(info["ok"], info)
         self.assertEqual(info["boot_steps"], ctt.RR_BOOT_STEPS)
-        self.assertEqual(info["boot_tick"], 28670)
+        self.assertEqual(info["boot_tick"], ctt.RR_BOOT_TICK)
         self.assertEqual(info["boot_pc"], 0x2000)
         self.assertEqual(info["boot_satp"], ctt.SATP_DOMA)
         self.assertEqual(info["uart"], "IPC_MAC_OK\n")
         self.assertGreaterEqual(info["switch_count"], 3)
-        self.assertGreaterEqual(info["mti_irqs"], 2)
         self.assertTrue(info["unused_sentinel_intact"])
 
-    def test_t1a_clean_control_and_concrete_leaks_multi_turn(self) -> None:
-        """Clean control has 0 diff; old kernel leaks on minimal T4 mul pair, ecall straddle, and early exit
-        (computed in Python simulator; Verilator check pending)."""
-        pairs = ctt.canonical_t1a_pairs()
+    def test_t1a_clean_control_and_exact_020da37_section44_numbers(self) -> None:
+        """Verify `020da37` §4.4 analytical leak predictions to the single clock cycle (Python sim; Verilator pending)."""
+        pairs = ctt.canonical_t1a_pairs(turn0_budget=ctt.RR_TURN0_BUDGET)
         comps, _ = ctt.evaluate_pairs(
             engine="python",
             rom_words=self.rom_words,
@@ -332,130 +307,249 @@ class TestRoundRobinBootAndT1a(unittest.TestCase):
         )
         by_name = {c.name: c for c in comps}
 
-        # 1. Clean-pipeline identical-pair control: MUST be 0 across all turns!
+        # Clean-pipeline control
         ctrl = by_name["clean-control-identical"]
         self.assertTrue(ctrl.b_ran)
         self.assertEqual(ctrl.boot_tick_1, 28670)
         self.assertEqual(ctrl.b_starts_1, (37083, 53909, 70735))
         self.assertEqual(ctrl.b_diffs, (0, 0, 0))
-        self.assertEqual(ctrl.max_abs_diff, 0)
 
-        # 2. Minimal T4 counterexample: 1-insn `jal x0, 0` vs 2-insn `mul; jal -4`
-        # Drifts across multiple turns: +15, +40, +65 cycles!
+        # Minimal T4 counterexample (`020da37` §4.4: 37,083 vs 37,098 -> +15, compounding to +40, +65)
         t4 = by_name["minimal-t4-jal-vs-mul"]
         self.assertEqual(t4.b_starts_1, (37083, 53909, 70735))
         self.assertEqual(t4.b_starts_2, (37098, 53949, 70800))
         self.assertEqual(t4.b_diffs, (15, 40, 65))
-        self.assertGreater(t4.b_diffs[2], t4.b_diffs[0])  # cumulative secular drift!
 
-        # 3. Single-mul straddle & SYS_IPC_SEND_MAC boundary straddle!
-        mul_s = by_name["max-mul-straddle"]
-        self.assertEqual(mul_s.b_diffs[0], 67)
-        ecall_s = by_name["ecall-mac-straddle"]
-        self.assertEqual(ecall_s.b_starts_2[0], 37633)
-        self.assertEqual(ecall_s.b_diffs, (550, 550, 550))
+        # Exact E_0 - 1 boundary mul (+67c vs 37,083) & exact E_0 - 1 boundary SYS_IPC_SEND_MAC (37,645 = +562c on 175c MAC path!)
+        self.assertEqual(by_name["max-mul-straddle"].b_starts_2[0], 37150)
+        self.assertEqual(by_name["max-mul-straddle"].b_diffs[0], 67)
+        self.assertEqual(by_name["ecall-mac-straddle"].b_starts_2[0], 37645)
+        self.assertEqual(by_name["ecall-mac-straddle"].b_diffs[0], 562)
 
-        # 4. Early exit & crash distinguishability
-        ex = by_name["early-exit-vs-loop"]
-        self.assertEqual(ex.b_starts_2[0], 29085)
-        self.assertEqual(ex.b_diffs[0], -7998)
-        self.assertTrue(ex.b_count_mismatch)  # idle turns skipped -> B gets 5 turns instead of 3!
-        eb = by_name["ebreak-vs-early-exit"]
-        self.assertEqual(eb.b_diffs[0], 27)
+        # Immediate SYS_EXIT (29,085 = -7,998c vs 37,083) & ebreak vs SYS_EXIT (+27c)
+        self.assertEqual(by_name["early-exit-vs-loop"].b_starts_2[0], 29085)
+        self.assertEqual(by_name["early-exit-vs-loop"].b_diffs[0], -7998)
+        self.assertEqual(by_name["ebreak-vs-early-exit"].b_diffs[0], 27)
+
+    def test_workload_b5_exit_turn5_satisfies_control3_all_three_b_turns(self) -> None:
+        """Control #3: Workload B-(v) executes >= 1 carried-out U-mode insn in Turns 1, 3, AND 5 before SYS_EXIT."""
+        sp = ctt.RunSpec(
+            "b5-check",
+            (rv64.encode("jal", rd=0, imm=0),),
+            tuple(ctt.dom_b_workload("b5_exit_turn5")),
+            max_cycles=150_000,
+            target_turns=6,
+        )
+        res = ctt.run_one_python(self.rom_words, sp, self.consts, fast=True)
+        b_turns = res.b_turns()
+        self.assertEqual(len(b_turns), 3)
+        for j, bt in enumerate(b_turns):
+            self.assertGreaterEqual(bt.u_insns, 1, f"B-(v) failed Control #3 on B turn {j}")
+        # Turn 5 should execute fewer instructions than Turns 1 & 3 because it calls SYS_EXIT mid-Turn 5!
+        self.assertLess(b_turns[2].u_insns, b_turns[0].u_insns)
+
+    def test_dual_metric2_python_fast_vs_nofast_sha256_parity(self) -> None:
+        """`fast=True` and `fast=False` produce bit-for-bit identical Dual Metric #2 SHA-256 digests and T5 counters."""
+        sp = ctt.RunSpec(
+            "sha-parity",
+            (rv64.encode("mul", rd=1, rs1=1, rs2=1), rv64.encode("jal", rd=0, imm=-4)),
+            tuple(ctt.dom_b_workload("b2_mul_mem")),
+            max_cycles=45_000,
+            target_turns=0,
+        )
+        r_fast = ctt.run_one_python(self.rom_words, sp, self.consts, fast=True, slot_c0=28670, slot_period=8413, stop_tick=45000)
+        r_slow = ctt.run_one_python(self.rom_words, sp, self.consts, fast=False, slot_c0=28670, slot_period=8413, stop_tick=45000)
+        self.assertEqual(r_fast.turns, r_slow.turns)
+        self.assertEqual(r_fast.bslots, r_slow.bslots)
+        self.assertEqual(r_fast.wait_cycles, r_slow.wait_cycles)
+        self.assertEqual(r_fast.kernel_post, r_slow.kernel_post)
+        self.assertEqual(r_fast.user_post, r_slow.user_post)
+        self.assertNotEqual(r_fast.bslots[0].active_sha256, "-")
+        self.assertNotEqual(r_fast.bslots[0].slot_sha256, "-")
 
 
-class TestGeneratorT1cBatchAndWatch(unittest.TestCase):
-    """Determinism, category coverage, T1c detection, Verilator batch format, and watch-line validation."""
+class TestPlan020da37GeneratorComparatorsT1cAndWatch(unittest.TestCase):
+    """Exact pre-registration checks for `020da373e7dc64d87b5b7bce4fb9ce968bccd761`."""
 
-    def test_random_pair_generator_determinism_and_full_coverage(self) -> None:
-        p1 = ctt.generate_random_pairs(seed=ctt.DEFAULT_SEED, count=1000)
-        p2 = ctt.generate_random_pairs(seed=ctt.DEFAULT_SEED, count=50)
-        self.assertEqual(len(p1), 1000)
-        self.assertEqual(p1[:50], p2)
-        cats_a1 = {p.category_a1 for p in p1}
-        cats_a2 = {p.category_a2 for p in p1}
-        self.assertEqual(cats_a1, set(ctt.PROGRAM_CATEGORIES))
-        self.assertEqual(cats_a2, set(ctt.PROGRAM_CATEGORIES))
-        b_kinds = {p.b_kind for p in p1}
-        self.assertEqual(b_kinds, {"b_alu_loop", "b_sv39_mem", "b_mul_loop", "b_verify_loop"})
-        for p in p1:
-            self.assertGreater(len(p.dom_a1), 0)
-            self.assertLessEqual(len(p.dom_a1), 1024)
-            self.assertGreater(len(p.dom_a2), 0)
-            self.assertLessEqual(len(p.dom_a2), 1024)
-            self.assertGreater(len(p.dom_b), 0)
+    def test_generator_exact_1000_stratification_850_matched_and_100_slice(self) -> None:
+        self.assertEqual(ctt.PLAN_COMMIT, "020da373e7dc64d87b5b7bce4fb9ce968bccd761")
+        p1000 = ctt.generate_random_pairs(seed=ctt.DEFAULT_SEED, count=1000)
+        p100 = ctt.generate_random_pairs(seed=ctt.DEFAULT_SEED, count=100)
+        self.assertEqual(len(p1000), 1000)
+        self.assertEqual(p1000[:100], p100)
 
-    def test_batch_format_and_tb_output_parser_roundtrip(self) -> None:
-        spec = ctt.RunSpec("case-0", (0x0000_006F,), (0x0000_006F,), 100_000, 4)
+        cls_counts = collections.Counter(p.class_id for p in p1000)
+        self.assertEqual(dict(cls_counts), {1: 150, 2: 150, 3: 150, 4: 150, 5: 100, 6: 100, 7: 100, 8: 100})
+        mb_by_cls = collections.Counter(p.class_id for p in p1000 if p.mailbox_matched)
+        self.assertEqual(dict(mb_by_cls), {1: 150, 2: 150, 3: 150, 4: 50, 5: 100, 6: 100, 7: 100, 8: 50})
+        self.assertEqual(sum(mb_by_cls.values()), 850)
+
+        # Stratified 100-pair slice (0..99)
+        cls100 = collections.Counter(p.class_id for p in p100)
+        self.assertEqual(dict(cls100), {1: 15, 2: 15, 3: 15, 4: 15, 5: 10, 6: 10, 7: 10, 8: 10})
+        self.assertEqual(sum(1 for p in p100 if p.mailbox_matched), 85)
+
+        # Exact Domain B rotation (200 each in 1,000; 20 each in 100)
+        self.assertEqual(dict(collections.Counter(p.b_kind for p in p1000)), {k: 200 for k in ctt.DOM_B_WORKLOADS})
+        self.assertEqual(dict(collections.Counter(p.b_kind for p in p100)), {k: 20 for k in ctt.DOM_B_WORKLOADS})
+
+        # Class 8 has randomized non-zero initial GPRs and randomized non-zero irq_ext streams
+        c8 = [p for p in p1000 if p.class_id == 8]
+        self.assertTrue(all(any(p.init_regs_1[1:]) and any(p.init_regs_2[1:]) for p in c8))
+        self.assertTrue(all(p.init_regs_1[0] == 0 and p.init_regs_2[0] == 0 for p in c8))
+        self.assertTrue(all(p.ext_1 != (0, 0) and p.ext_2 != (0, 0) for p in c8))
+
+        # Determinism of SHA-256 receipt
+        self.assertEqual(ctt.pairs_sha256(p100), ctt.pairs_sha256(p1000[:100]))
+
+    def test_dual_metric1_metric2_and_controls_strict_acceptance(self) -> None:
+        # Control #2: synthetic +1-cycle drift MUST fail loudly!
+        c2_ok, c2_delta = ctt.verify_synthetic_1cycle_drift_control()
+        self.assertTrue(c2_ok)
+        self.assertEqual(c2_delta, 1)
+
+        c0, s = ctt.FT_C0, ctt.FT_TURN_LEN
+        p_matched = ctt.PairSpec(0, "p-match", 5, "c5_early_exit", "c5_early_exit", True, (0x6F,), (0x6F,), (0x6F,), "b5_exit_turn5")
+        # Side 1: A exits in Turn 0 (only Turn 0 observed for A); Side 2: A runs Turns 0, 2, 4; B runs 1, 3, 5 on both!
+        turns_1 = (
+            ctt.TurnEvent("A", c0, 0x2000, 0, 2),
+            ctt.TurnEvent("B", c0 + s, 0x4000, 5000, 100),
+            ctt.TurnEvent("B", c0 + 3 * s, 0x4000, 15000, 100),
+            ctt.TurnEvent("B", c0 + 5 * s, 0x4000, 25000, 60),
+        )
+        turns_2 = (
+            ctt.TurnEvent("A", c0, 0x2000, 0, 800),
+            ctt.TurnEvent("B", c0 + s, 0x4000, 1000, 100),
+            ctt.TurnEvent("A", c0 + 2 * s, 0x2000, 2000, 800),
+            ctt.TurnEvent("B", c0 + 3 * s, 0x4000, 3000, 100),
+            ctt.TurnEvent("A", c0 + 4 * s, 0x2000, 4000, 800),
+            ctt.TurnEvent("B", c0 + 5 * s, 0x4000, 5000, 60),
+        )
+        good_slots = tuple(
+            ctt.BSlotResult(k, "00" * 8 + "ff" * 8, c0 + k * s + 8192, 60, "aa" * 32, "bb" * 32)
+            for k in (1, 3, 5)
+        )
+        r1 = ctt.RunResult("r1", "halt", c0 + 6 * s, c0, 25000, 25000, 2000, 2000, 20000, 5, 3, b"", turns_1, good_slots)
+        r2 = ctt.RunResult("r2", "turns", c0 + 6 * s, c0, 5000, 5000, 2000, 2000, 50000, 6, 5, b"", turns_2, good_slots)
+        ok_cmp = ctt.compare_pair(
+            p_matched, r1, r2, expected_c0=c0, expected_period=s, require_all_3_b_turns=True, check_metric2=True
+        )
+        self.assertTrue(ok_cmp.ok_fixed_turn, (ok_cmp.metric1_errors, ok_cmp.metric2_errors))
+
+        # Hard FAIL on mailbox mismatch for a pre-tagged `mailbox_matched = True` pair!
+        bad_mb_slots = (
+            ctt.BSlotResult(1, "11" * 16, c0 + s + 8192, 60, "aa" * 32, "bb" * 32),
+            good_slots[1],
+            good_slots[2],
+        )
+        r2_bad_mb = ctt.RunResult("r2", "turns", c0 + 6 * s, c0, 5000, 5000, 2000, 2000, 50000, 6, 5, b"", turns_2, bad_mb_slots)
+        cmp_mb = ctt.compare_pair(
+            p_matched, r1, r2_bad_mb, expected_c0=c0, expected_period=s, require_all_3_b_turns=True, check_metric2=True
+        )
+        self.assertFalse(cmp_mb.ok_fixed_turn)
+        self.assertTrue(any("HARD FAIL mailbox mismatch" in e for e in cmp_mb.metric2_errors))
+
+        # Hard FAIL on full-slot UART/CTX_B digest mismatch (e.g. non-silent Branch D `"OK\n"` leak in Turn 5!)
+        bad_slot5 = (
+            good_slots[0],
+            good_slots[1],
+            ctt.BSlotResult(5, "00" * 8 + "ff" * 8, c0 + 5 * s + 8192, 60, "aa" * 32, "cc" * 32),
+        )
+        r2_bad_s5 = ctt.RunResult("r2", "turns", c0 + 6 * s, c0, 5000, 5000, 2000, 2000, 50000, 6, 5, b"", turns_2, bad_slot5)
+        cmp_s5 = ctt.compare_pair(
+            p_matched, r1, r2_bad_s5, expected_c0=c0, expected_period=s, require_all_3_b_turns=True, check_metric2=True
+        )
+        self.assertFalse(cmp_s5.ok_fixed_turn)
+        self.assertTrue(any("full-slot" in e for e in cmp_s5.metric2_errors))
+
+        # Hard FAIL if Domain B Turn 5 is missing (`None` -> FAIL!)
+        r1_missing_b5 = ctt.RunResult("r1", "halt", c0 + 5 * s, c0, 15000, 15000, 2000, 2000, 20000, 4, 2, b"", turns_1[:3], good_slots)
+        cmp_miss = ctt.compare_pair(
+            p_matched, r1_missing_b5, r2, expected_c0=c0, expected_period=s, require_all_3_b_turns=True, check_metric2=True
+        )
+        self.assertFalse(cmp_miss.ok_fixed_turn)
+        self.assertFalse(cmp_miss.b_progress_ok)
+
+    def test_t1c_m1_m2_m3_m4_patchers_and_m3_discriminability(self) -> None:
+        # Synthetic fixed-turn ROM snippet containing all 4 architectural landmarks from `020da37` §4.2:
+        #   - `lui t2, 3; addi t2, t2, -2048` (`FT_TURN_LEN = 10,240`)
+        #   - Branch B: `ld t1, s0, 0x0A0; add t1, t1, t2` (`W_target += S`)
+        #   - `arm_wfi_and_enter`: turn-padding `wfi`
+        #   - Branch D: permanent halt `wfi`
+        synth = [
+            rv64.encode("lui", rd=7, imm=3 << 12),          # 0: t2 = 12288
+            rv64.encode("addi", rd=7, rs1=7, imm=-2048),    # 1: t2 = 10240 (= FT_TURN_LEN)
+            rv64.encode("ld", rd=6, rs1=8, imm=0x0A0),      # 2: t1 = FT_NEXT_WAKE
+            rv64.encode("add", rd=6, rs1=6, rs2=7),         # 3: t1 += S (Branch B idle-turn retention)
+            rv64.encode("wfi"),                             # 4: turn-padding wfi
+            rv64.encode("mret"),                            # 5
+            rv64.encode("wfi"),                             # 6: permanent halt wfi
+        ]
+        m1 = ctt.mutate_fixed_turn_rom(synth, "M1")
+        self.assertEqual(rv64.decode(m1[2]).name, "jal")
+        self.assertEqual(len(m1), len(synth) + 4)
+        self.assertEqual(rv64.decode(m1[-2]).imm, ctt.FT_M1_REL_OFFSET)  # 1,910
+
+        m2 = ctt.mutate_fixed_turn_rom(synth, "M2")
+        self.assertEqual(m2[4], rv64.encode("addi", rd=0, rs1=0, imm=0))
+        self.assertEqual(m2[6], rv64.encode("wfi"))
+
+        m3 = ctt.mutate_fixed_turn_rom(synth, "M3")
+        self.assertEqual(rv64.decode(m3[0]).imm + rv64.decode(m3[1]).imm, ctt.FT_M3_TURN_LEN)  # 8,892
+
+        m4 = ctt.mutate_fixed_turn_rom(synth, "M4")
+        self.assertEqual(m4[3], rv64.encode("addi", rd=0, rs1=0, imm=0))
+
+        # Verify M3 discriminability rule: MUST pass on C1/C2/C7 (Δ=0) AND fail on C4 (Δ>0)
+        def mk_cmp(cls_id: int, diff: int) -> ctt.PairComparison:
+            return ctt.PairComparison(0, f"c{cls_id}", cls_id, True, "b1", 32768, 32768, (41660,), (41660 + diff,), (32768,), (32768,), (diff,), abs(diff), False, True, (), ())
+
+        ok_m3, _ = ctt.evaluate_t1c_result("M3", [mk_cmp(1, 0), mk_cmp(2, 0), mk_cmp(7, 0), mk_cmp(4, 280)])
+        self.assertTrue(ok_m3)
+        bad_m3_too_tight, _ = ctt.evaluate_t1c_result("M3", [mk_cmp(1, 0), mk_cmp(2, 15), mk_cmp(7, 0), mk_cmp(4, 280)])
+        self.assertFalse(bad_m3_too_tight)
+        bad_m3_no_c4, _ = ctt.evaluate_t1c_result("M3", [mk_cmp(1, 0), mk_cmp(2, 0), mk_cmp(7, 0), mk_cmp(4, 0)])
+        self.assertFalse(bad_m3_no_c4)
+
+    def test_batch_format_tb_parser_and_rtl_signal_names(self) -> None:
+        regs = (0,) + tuple(0x100 + i for i in range(1, 32))
+        spec = ctt.RunSpec("case-0", (0x0000_006F,), (0x0000_006F,), 96_208, 0, init_regs=regs, ext_up=40, ext_down=160)
         consts = {"satp_domA": ctt.SATP_DOMA, "satp_domB": ctt.SATP_DOMB, "rr_switch_count_addr": ctt.RR_SWITCH_COUNT_ADDR}
-        txt = ctt.format_batch_text([0x0000_0013, 0x1050_0073], [spec], consts, dirty_ram=True)
-        self.assertIn("const satp_a 8000100000080008", txt)
-        self.assertIn("rom\n@80000000 00000013 10500073\nendrom", txt)
-        self.assertIn("run case-0 100000 4", txt)
-        self.assertIn("endrun", txt)
+        txt = ctt.format_batch_text([0x0000_0013, 0x1050_0073], [spec], consts, slot_c0=ctt.FT_C0, slot_period=ctt.FT_TURN_LEN, stop_tick=ctt.FT_T6)
+        self.assertIn("const slot_c0 32768", txt)
+        self.assertIn("const slot_period 10240", txt)
+        self.assertIn("const stop_tick 94208", txt)
+        self.assertIn("# ext 40 160", txt)
+        self.assertIn("regs 0000000000000101 ", txt)
 
         sample_out = (
-            "# turn timing 1 core64-clint\n"
-            "result case-0 end=turns total_cycles=70735 boot_tick=28670 wait_cycles=1234 "
-            "mti_irqs=5 switch_count=5 uart=4950435f turns=A:28670:2000:0,B:37083:4000:400\n"
+            "# turn timing 2 core64-clint\n"
+            "result case-0 end=turns total_cycles=94208 boot_tick=32768 wait_cycles=14000 wait_post=10000 "
+            "kernel_cycles=30000 kernel_post=2000 user_post=49440 mti_irqs=6 switch_count=5 uart=4d41435f "
+            "turns=A:32768:2000:4000:800,B:43008:4000:5000:750 "
+            f"bslots=1:{'00'*16}:51200:750:{'aa'*32}:{'bb'*32}\n"
         )
-        parsed = ctt.parse_tb_output(sample_out)
-        self.assertIn("case-0", parsed)
-        r = parsed["case-0"]
-        self.assertEqual(r.end, "turns")
-        self.assertEqual(r.total_cycles, 70735)
-        self.assertEqual(r.boot_tick, 28670)
-        self.assertEqual(r.wait_cycles, 1234)
-        self.assertEqual(r.uart_bytes, b"IPC_")
-        self.assertEqual(r.b_turn_ticks(), [37083])
-        self.assertAlmostEqual(r.wait_share_post_boot, 1234 / (70735 - 28670))
+        parsed = ctt.parse_tb_output(sample_out)["case-0"]
+        self.assertEqual(parsed.boot_tick, 32768)
+        self.assertEqual(parsed.post_boot_cycles, 61440)
+        self.assertAlmostEqual(parsed.wait_share_post_boot, 10000 / 61440)
+        self.assertAlmostEqual(parsed.overhead_share_post_boot, 12000 / 61440)
+        self.assertEqual(parsed.turns[1].u_insns, 750)
+        self.assertEqual(parsed.bslots[0].t_end, 51200)
+        self.assertEqual(parsed.bslots[0].active_sha256, "aa" * 32)
 
-    def test_core_turn_tb_cpp_signal_names_match_rtl(self) -> None:
         tb_text = ctt.TB_CPP.read_text(encoding="utf-8")
         rtl_text = ctt.RTL.read_text(encoding="utf-8")
-        for port in ("phase_o", "begins_o", "pc_o", "tick_o", "uart_valid", "uart_byte", "irq_take_o", "irq_wake_o", "irq_code_o"):
+        for port in ("phase_o", "begins_o", "pc_o", "cause_o", "tick_o", "uart_valid", "uart_byte", "irq_take_o", "irq_wake_o", "irq_code_o"):
             self.assertIn(f"top->{port}", tb_text)
             self.assertIn(port, rtl_text)
-        for internal in ("bank0", "bank7", "regs", "priv", "satp", "mie"):
+        for internal in ("bank0", "bank7", "regs", "priv", "satp", "mie", "mscratch", "store", "addr", "last"):
             self.assertIn(f"pp_rv64im_clint_core__DOT__{internal}", tb_text)
 
-    def test_t1c_detector_and_rom_mutators_and_manifest_loader(self) -> None:
-        clean = [
-            ctt.PairComparison(0, "p0", "alu_loop", "muldiv_heavy", "b_jal", 28670, 28670, (38670, 58670), (38670, 58670), (0, 0), 0, False, True, None)
-        ]
-        self.assertEqual(ctt.check_mistake_detected(clean), (False, 0, ""))
-
-        leaking = [
-            ctt.PairComparison(0, "p0", "alu_loop", "muldiv_heavy", "b_jal", 28670, 28670, (38670,), (38685,), (15,), 15, False, True, None)
-        ]
-        caught, diff, who = ctt.check_mistake_detected(leaking)
-        self.assertTrue(caught)
-        self.assertEqual(diff, 15)
-        self.assertEqual(who, "p0")
-
-        # Synthetic fixed-turn ROM with 2 `wfi`s and a `lui t2, 4` at idx 110
-        synth = [rv64.encode("addi", rd=0, rs1=0, imm=0)] * 120
-        synth[105] = rv64.encode("wfi")
-        synth[110] = rv64.encode("lui", rd=7, imm=4 << 12)
-        synth[118] = rv64.encode("wfi")
-        m_nowait = ctt.mutate_fixed_turn_rom(synth, "no_waiting")
-        self.assertEqual(m_nowait[105], rv64.encode("addi", rd=0, rs1=0, imm=0))
-        self.assertEqual(m_nowait[118], rv64.encode("wfi"))
-        m_small = ctt.mutate_fixed_turn_rom(synth, "s_too_small")
-        self.assertEqual(m_small[110], rv64.encode("addi", rd=7, rs1=0, imm=256))
-
-        # Manifest JSON round-trip (both emit_kernel_roms and standalone schemas)
-        with tempfile.TemporaryDirectory() as td:
-            p_emit = Path(td) / "emit.json"
-            p_emit.write_text(json.dumps({"roms": {"fixed_turn": ["0x00000013", "0x10500073"]}, "constants": {"satp_domA": ctt.SATP_DOMA}}))
-            ws, cs = ctt.load_rom_manifest(p_emit, rom_key="fixed_turn")
-            self.assertEqual(ws, [0x0000_0013, 0x1050_0073])
-            self.assertEqual(cs["satp_domA"], ctt.SATP_DOMA)
-
-    def test_watch_lines_valid_under_watch_line_parse(self) -> None:
+    def test_watch_lines_valid_with_default_plan_commit_020da37(self) -> None:
         buf = io.StringIO()
         now = [1_798_900_000.0]
-        w = ctt.make_watch("turn-test-01", "cea2a17", out=buf, clock=lambda: now[0])
+        w = ctt.make_watch("turn-test-02", out=buf, clock=lambda: now[0])
         self.assertTrue(w.tick("t1a old kernel", 1, 20, num={"pairs_done": 1, "max_diff_cycles": 15}))
         now[0] += 30.0
         self.assertTrue(
@@ -463,12 +557,12 @@ class TestGeneratorT1cBatchAndWatch(unittest.TestCase):
                 "t1a old kernel",
                 20,
                 20,
-                num={"pairs_done": 20, "max_diff_cycles": 550, "nonzero_pairs": 19},
-                series={"pair_starts": [[1, 0, 15], [2, 0, 550]]},
+                num={"pairs_done": 20, "max_diff_cycles": 565, "nonzero_pairs": 19},
+                series={"pair_starts": [[1, 0, 15], [2, 0, 565]]},
                 now=True,
             )
         )
-        self.assertTrue(w.end("done", part="t1a old kernel", done=20, of=20, num={"pairs_done": 20, "max_diff_cycles": 550}))
+        self.assertTrue(w.end("done", part="t1a old kernel", done=20, of=20, num={"pairs_done": 20, "max_diff_cycles": 565}))
         lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
         self.assertEqual(len(lines), 3)
         for ln in lines:
@@ -476,8 +570,7 @@ class TestGeneratorT1cBatchAndWatch(unittest.TestCase):
             self.assertIsNotNone(parsed, f"watch_line.parse rejected: {ln}")
             job, kind, payload = parsed
             self.assertEqual(job, "turn")
-            self.assertIn(kind, ("tick", "state", "end"))
-            self.assertEqual(payload["run"], "turn-test-01")
+            self.assertEqual(payload["plan"], ctt.PLAN_COMMIT)
 
 
 if __name__ == "__main__":

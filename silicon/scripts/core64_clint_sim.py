@@ -106,6 +106,40 @@ class StepResult:
     uart_bytes: bytes
 
 
+class ExtLine:
+    """External interrupt line PRNG matching `core_clint_tb.cpp` and `core_turn_tb.cpp` bit-for-bit."""
+
+    __slots__ = ("up", "down", "state", "now")
+
+    def __init__(self, up: int = 0, down: int = 0, name: str = "") -> None:
+        self.up = up
+        self.down = down
+        self.state = 1
+        self.now = 0
+        if name:
+            self.seed(name)
+
+    def seed(self, name: str) -> None:
+        self.now = 0
+        state = 14695981039346656037
+        for b in name.encode("utf-8"):
+            state = ((state ^ b) * 1099511628211) & MASK64
+        self.state = state
+
+    def next(self) -> int:
+        if self.up == 0 and self.down == 0:
+            return 0
+        s = self.state
+        s = (s ^ ((s << 13) & MASK64)) & MASK64
+        s = (s ^ (s >> 7)) & MASK64
+        s = (s ^ ((s << 17) & MASK64)) & MASK64
+        self.state = s
+        dice = ((s * 0x2545F4914F6CDD1D) & MASK64) >> 54
+        if (dice < self.down) if self.now else (dice < self.up):
+            self.now ^= 1
+        return self.now
+
+
 class Core64ClintSim:
     """Cycle-accurate state machine matching `silicon/rtl/pp_rv64im_clint_core.v`."""
 
@@ -158,6 +192,7 @@ class Core64ClintSim:
         "regs",
         "mem",
         "uart_tx",
+        "last_store",
         "_pmp_cache_key",
         "_pmp_entries",
     )
@@ -167,6 +202,7 @@ class Core64ClintSim:
         self.regs = [0] * 32
         self.pmpaddr = [0] * 8
         self.uart_tx = bytearray()
+        self.last_store: tuple[int, int] | None = None
         self._pmp_cache_key: tuple[int, ...] | None = None
         self._pmp_entries: tuple[tuple[int, int, int, int, int, bool], ...] = ()
         self.reset(image=image, regs=regs)
@@ -233,6 +269,7 @@ class Core64ClintSim:
         self.mtimecmp = MASK64
         self.offset = 0
         self.uart_tx.clear()
+        self.last_store = None
         self._pmp_cache_key = None
 
     def load_words(self, words: dict[int, int]) -> None:
@@ -259,6 +296,10 @@ class Core64ClintSim:
     def read_u64(self, addr: int) -> int:
         off = addr - DRAM_BASE
         return int.from_bytes(self.mem[off : off + 8], "little")
+
+    def read_bytes(self, addr: int, length: int) -> bytes:
+        off = addr - DRAM_BASE
+        return bytes(self.mem[off : off + length])
 
     def _read_q_word(self, addr16: int) -> int:
         """Exact equivalent of latching `bank0..7[row0..7[15:3]]` and rotating by `load_off = addr[2:0]`."""
@@ -493,6 +534,7 @@ class Core64ClintSim:
         Phase-dispatched exact transcription of `pp_rv64im_clint_core.v`.
         Returns `(uart_valid, uart_byte)` asserted during this cycle.
         """
+        self.last_store = None
         phase = self.phase
         pc = self.pc
         tick = self.tick
@@ -1315,6 +1357,7 @@ class Core64ClintSim:
             base_off = addr & MASK16
             for j in range(size + 1):
                 mem[(base_off + j) & MASK16] = (b >> (8 * j)) & 0xFF
+            self.last_store = (addr, last)
 
         if uart_we:
             self.uart_tx.append(uart_data)
