@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (papers and ORCID iD, 1 January 2027)
 - **Papers, Archive and ORCID iD (`README.md`):** Mischa's ORCID iD, the two preprints and the DOIs of the four repositories, in the text that all of them share. One of the preprints reports the proof in this repository that two programs are kept apart.
+- **Third Paper (`README.md`):** *What a proof checker does not check: an audit of our own Lean library* (Zenodo [`10.5281/zenodo.25883744`](https://doi.org/10.5281/zenodo.25883744)) is listed in the text that all repositories share. It is about `PhysProof`, not about this repository.
 
 ## [0.10.0] - 2027-01-01
 
